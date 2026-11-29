@@ -6,7 +6,7 @@ const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostin
 const detailPath = "/jobstreaming/linkedin/jobs/view/8411";
 
 for (const phase of ["detail", "listing"] as const) {
-  test(`a worker loss after LinkedIn retry headers replays the interrupted ${phase} before a fresh query`, async ({ api, app }) => {
+  test(`a worker loss during a LinkedIn retry replays the interrupted ${phase} before a fresh query`, async ({ api, app }) => {
     if (phase === "detail") {
       await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/known-title",
         title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: "Previously captured duties." });
@@ -37,7 +37,8 @@ for (const phase of ["detail", "listing"] as const) {
     retry.holdResponseBody();
     const retryEvents = () => json<{ events: { payload: { httpStatus: number; phase: string; unitId: string; retryAtEpochSeconds: number } }[] }>(
       api, "get", `/v1/events?aggregateId=${runId}&type=DiscoverySourceRetryResponse`);
-    await expect.poll(async () => (await retryEvents()).events.map(event => event.payload.httpStatus)).toEqual([200]);
+    // BoardSession returns a buffered response. Headers alone cannot advance retry progress.
+    expect((await retryEvents()).events).toHaveLength(0);
     const committed = () => json<{ events: { payload: { unitId: string; phase: string; receiptKey?: string; hasDescription?: boolean } }[] }>(
       api, "get", `/v1/events?aggregateId=${runId}&type=DiscoverySourceRetryProgressCommitted`);
     expect((await committed()).events).toHaveLength(0);
@@ -55,9 +56,7 @@ for (const phase of ["detail", "listing"] as const) {
     expect(after.receiptKeys.filter(row => row.isNew)).toHaveLength(2);
     expect(after.received.map(row => row.status)).not.toContain("pending");
     const responses = (await retryEvents()).events.map(event => event.payload);
-    expect(responses).toHaveLength(2);
-    expect(new Set(responses.map(response => response.unitId)).size).toBe(1);
-    for (const response of responses) expect(response).toMatchObject({ phase, retryAtEpochSeconds: deadline, httpStatus: 200 });
+    expect(responses).toEqual([expect.objectContaining({ phase, retryAtEpochSeconds: deadline, httpStatus: 200 })]);
     expect((await committed()).events.map(event => event.payload)).toEqual([expect.objectContaining({
       phase, retryAtEpochSeconds: deadline, unitId: responses[0]!.unitId, progress: phase === "detail" ? "detail_saved" : "page_acknowledged",
       ...(phase === "detail" ? { receiptKey: expect.stringMatching(/^jobstreaming:/), hasDescription: true } : {}),
