@@ -564,11 +564,12 @@ class PreparationService:
             except Exception as error:
                 self.checkpoints.finish_step(context.run_id, job_id, "fit", "failed", error_code=_error_code(error))
 
-    def _assert_search_binding(self, job_id, inputs, connection=None):
+    def _assert_search_binding(self, job_id, inputs, connection=None, *, check_requirements_revision=True):
         binding = inputs.get("_requirements_binding")
         if binding is not None:
             current = self.requirements.get_job_requirements(job_id, connection=connection)
-            if any(current[key] != value for key, value in binding.items()):
+            if any(current[key] != value for key, value in binding.items()
+                   if check_requirements_revision or key != "revision"):
                 raise ConflictError("Requirements changed after the search cohort was prepared.")
             self.requirements.assert_current(current, connection=connection)
 
@@ -587,7 +588,10 @@ class PreparationService:
                 inputs = step["input"] or {}
                 if connection is not None and not inputs.get("_requirements_binding"):
                     raise ConflictError("The completed result has no frozen Requirements binding.")
-                self._assert_search_binding(job_id, inputs, connection=connection)
+                # Current Fit owns the compatibility of accepted scores with
+                # the latest catalog. Skips have no score to verify.
+                self._assert_search_binding(job_id, inputs, connection=connection,
+                                            check_requirements_revision=step["status"] == "skipped")
                 if step["status"] == "skipped":
                     continue
                 current = self.fit.get_job_fit(job_id, connection=connection, include_coverage=False)

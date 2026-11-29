@@ -6,7 +6,7 @@ import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-
 import type { FitState } from "./fit-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, NORMALIZATION_PROMPT_VERSION } from "./requirements-data.js";
+import { catalogContext, catalogMatching, modelSources, NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 
 // Source pages and independent Fit actions may be at external boundaries simultaneously.
@@ -278,6 +278,42 @@ test("a selected-job retry owns a new Requirements attempt and reuses its accept
   expect(await json<FitState>(api, "get", "/v1/jobs/" + jobId + "/fit")).toMatchObject({ current: true, score: { score: 10 } });
   expect(app.external.calls.slice(priorCalls).filter(call => call.path !== "/catalog").map(call => call.body["operation"]))
     .toEqual(["requirements.match_catalog", "fit.qualification-batch"]);
+});
+
+test("search finalization keeps a current Fit after an equivalent Requirements revision", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const search = await action(api, "discovery.search", { boards: ["indeed"], hoursOld: 0, newJobLimit: 3,
+    queries: ["Synthetic first job", "Synthetic second job"], locations: [{ location: "Madrid", remote: true }] });
+  const posting = { job_key: "equivalent-fit-requirements", url: "https://www.indeed.com/viewjob?jk=equivalent-fit-requirements",
+    title: "Synthetic Workflow Engineer", company: "Synthetic Test Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
+  (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+  const heldSource = await boardPage(app);
+  await servePostingAssessment(assessments(app), library, posting);
+  const { jobs } = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
+  expect(jobs).toHaveLength(1);
+  const job = jobs[0]!;
+  const readFit = () => json<FitState>(api, "get", "/v1/jobs/" + job.job_id + "/fit");
+  await expect.poll(async () => (await readFit()).current).toBe(true);
+  const score = (await readFit()).score;
+  const path = "/v1/jobs/" + job.job_id + "/requirements";
+  const prior = await json<NormalizedSnapshot>(api, "get", path);
+
+  const pending = api.post(path, { data: { expected_posting_revision: prior.posting_revision,
+    expected_revision: prior.revision, force: true } });
+  const extraction = await modelCall(assessments(app), "requirements.extract");
+  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: modelSources(extraction)[0]!.text }] }));
+  const catalog = await modelCall(assessments(app), "requirements.match_catalog");
+  catalog.reply(catalogMatching(catalog, { capability: { verdict: "equivalent", requirementId: prior.requirements[0]!.requirement_id } }));
+  const refreshed = await pending;
+  expect(refreshed.status(), await refreshed.text()).toBe(200);
+  expect(await refreshed.json()).toMatchObject({ posting_revision: prior.posting_revision, revision: prior.revision + 1 });
+  expect(await readFit()).toMatchObject({ current: true, score });
+
+  heldSource.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  const result = (await completed(api, search.runId)).result;
+  expect(result).toMatchObject({ preparation: { status: "succeeded", assessedJobs: 1, failedJobs: 0, failures: [] } });
+  expect(await readFit()).toMatchObject({ current: true, score });
+  expect(app.external.calls.filter(call => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
 
 test("a refused first posting check explains unassessed Fit only for the revision submitted to the run", async ({ api, app, page }) => {
