@@ -9,7 +9,6 @@ stream without teaching the domain layer about provider classes.
 
 from __future__ import annotations
 
-import math
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -21,7 +20,6 @@ from jobstreaming import (
     AckMode,
     AdapterRegistry,
     CheckpointStore,
-    Scraper,
     InvalidRequestError,
     JobEvent,
     JobPost,
@@ -75,7 +73,6 @@ class JobStreamingSearchSpec:
             raise ValueError("results_per_site must be positive")
 
 
-_TLS_CLIENT_SITES = frozenset({Site.GLASSDOOR, Site.ZIP_RECRUITER})
 
 
 class UnsupportedRemoteSearch(InvalidRequestError):
@@ -137,17 +134,17 @@ def _remote_safe_registry(
     page_accepted: threading.Event | None,
 ) -> AdapterRegistry:
     """Retain unsupported boards as failures instead of broadening a search."""
-    normalized = _normalize_tls_adapter_timeouts(registry)
-    guarded = normalized.copy()
-    registered = {site.value for site in normalized.sites}
+    source = registry or default_registry()
+    guarded = source.copy()
+    registered = {site.value for site in source.sites}
     for site in spec.sites:
         if site not in registered:
             continue
-        cursor_version = normalized.cursor_schema_version(site)
+        cursor_version = source.cursor_schema_version(site)
 
         def guarded_factory(*, _site: str = site, **kwargs: Any) -> _RemoteScopeAdapter:
             return _RemoteScopeAdapter(
-                normalized.create(_site, **kwargs),
+                source.create(_site, **kwargs),
                 page_accepted,
             )
 
@@ -181,56 +178,6 @@ def _apply_provider_filter_evidence(
     return projected
 
 
-class _IntegralTlsTimeoutAdapter(Scraper):
-    """Normalize the provider timeout for tls-client adapters that require ints."""
-
-    def __init__(self, delegate: Scraper) -> None:
-        super().__init__(
-            delegate.site,
-            proxies=delegate.proxies,
-            ca_cert=delegate.ca_cert,
-            user_agent=delegate.user_agent,
-        )
-        self._delegate = delegate
-        self.capabilities = delegate.capabilities
-
-    def scrape(
-        self,
-        scraper_input: SearchRequest,
-        context: Any | None = None,
-    ) -> Any:
-        timeout = max(1, math.ceil(scraper_input.request_timeout))
-        normalized = scraper_input.model_copy(
-            update={"request_timeout": timeout},
-        )
-        return self._delegate.scrape(normalized, context=context)
-
-    def close(self) -> None:
-        self._delegate.close()
-
-
-def _normalize_tls_adapter_timeouts(
-    registry: AdapterRegistry | None,
-) -> AdapterRegistry:
-    """Keep the pinned provider fingerprint while satisfying tls-client's int ABI."""
-
-    source = registry or default_registry()
-    normalized = source.copy()
-    for site in _TLS_CLIENT_SITES:
-        if site not in source.sites:
-            continue
-
-        def factory(*, _site: Site = site, **kwargs: Any) -> Scraper:
-            return _IntegralTlsTimeoutAdapter(source.create(_site, **kwargs))
-
-        normalized.register(
-            site,
-            factory,
-            replace=True,
-        )
-    return normalized
-
-
 class JobStreamingGateway:
     """Build and consume the pinned JobStreaming event contract."""
 
@@ -250,14 +197,9 @@ class JobStreamingGateway:
             installed = set()
 
             def observe(session):
-                transports = tuple(session.adapters.values()) if hasattr(session, "adapters") else (session,)
-                for transport in transports:
-                    if id(transport) in installed:
-                        continue
-                    method = "send" if hasattr(transport, "send") else "execute_request"
-                    if hasattr(transport, method):
-                        setattr(transport, method, partial(requests.send, getattr(transport, method)))
-                        installed.add(id(transport))
+                if id(session) not in installed and callable(getattr(session, "request", None)):
+                    session.request = partial(requests.request, session.request)
+                    installed.add(id(session))
                 return session
 
             if getattr(adapter, "session", None) is not None:
@@ -402,7 +344,7 @@ class JobStreamingGateway:
                 user_agent=user_agent,
                 description_format="markdown",
                 request_timeout=request_timeout,
-                registry=_normalize_tls_adapter_timeouts(registry),
+                registry=registry,
             )
         finally:
             detail_job_key.reset(token)

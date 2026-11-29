@@ -60,10 +60,10 @@ test.describe("Indeed without a key", () => {
   });
 });
 
-test.describe("local TLS failure", () => {
+test.describe("SDK TLS configuration", () => {
   test.use({ discoveryTransport: "jobstreaming-tls-failure" });
 
-  test("board access diagnostics distinguish a TLS failure from a board credential failure", async ({ api, app }) => {
+  test("board access diagnostics distinguish a custom CA refusal from a board credential failure", async ({ api, app }) => {
     const started = await action(api, "discovery.search", { ...search, boards: ["indeed"] });
     expect(await failuresFor(api, app, started.runId)).toEqual([
       expect.objectContaining({ boards: ["indeed"], diagnostic: "tls_configuration", message: expect.stringContaining("TLS configuration") }),

@@ -55,10 +55,10 @@ class _BoardRequests:
             return "detail", receipt
         return "other", None
 
-    def send(self, send_request, *args, **kwargs):
+    def request(self, send_request, method, url, **kwargs):
         from jobstreaming.exception import RateLimitError, StreamCancelledError
-        request = args[0] if args else kwargs.get("request")
-        phase, receipt = self._coordinates(getattr(request, "url", None))
+
+        phase, receipt = self._coordinates(url)
         while not self.stop.is_set() and not self.cancelled():
             slot = self.repository.reserve_board_request(self.lease, self.board, self.interval,
                                                          unit_id=self.unit_id, phase=phase, receipt_key=receipt)
@@ -69,7 +69,7 @@ class _BoardRequests:
                 if self.stop.is_set() or self.cancelled():
                     break
                 requested = datetime.now(timezone.utc)
-                response = send_request(*args, **kwargs)
+                response = send_request(method, url, **kwargs)
                 self.observe(response, requested)
                 return response
             self.stop.wait(slot["pace"])

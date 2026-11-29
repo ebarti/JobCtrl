@@ -5,6 +5,7 @@ parsing, events, limits, cancellation and checkpoint implementation remain real.
 """
 
 import os
+from urllib.parse import urlsplit, urlunsplit
 
 from jobctrl.app.errors import AppError
 from jobctrl.app.synthetic import synthetic_boundary
@@ -21,22 +22,45 @@ def controlled_registry(workspace):
     from jobstreaming.indeed import Indeed
     from jobstreaming.linkedin import LinkedIn
     from jobstreaming.ziprecruiter import ZipRecruiter
-    from requests.adapters import HTTPAdapter
 
     access = os.environ.get("JOBCTRL_E2E_BOARD_ACCESS")
 
+    def use_loopback(adapter, *, linkedin=False):
+        loopback = urlsplit(endpoint)
+        wrapped = set()
+
+        def attach(session):
+            if id(session) in wrapped:
+                return session
+            wrapped.add(id(session))
+            native_request = session.request
+
+            def request(method, url, **kwargs):
+                parts = urlsplit(url)
+                if linkedin:
+                    url = endpoint + "/linkedin" + urlunsplit(("", "", parts.path, parts.query, ""))
+                elif parts.netloc != loopback.netloc or not parts.path.startswith(loopback.path + "/"):
+                    raise AppError("synthetic_boundary_unowned", "The SDK request must stay on the synthetic listener.", 503)
+                kwargs["allow_redirects"] = False
+                return native_request(method, url, **kwargs)
+
+            session.request = request
+            session.headers.update({"Authorization": "Bearer " + owner["token"]})
+            return session
+
+        attach(adapter.session)
+        register = adapter.track_transport
+        adapter.track_transport = lambda session: attach(register(session))
+        return adapter
+
     def indeed(**kwargs):
+        if access == "jobstreaming-tls-failure":
+            kwargs["ca_cert"] = "synthetic-private-ca.pem"
         adapter = Indeed(api_key=owner["token"], **kwargs)
         adapter.api_url = endpoint + "/indeed"
         if access == "jobstreaming-indeed-missing":
             adapter.api_key = None
-        if access == "jobstreaming-tls-failure":
-            # Negotiate TLS with the same owned plaintext listener. Requests
-            # raises a real SSL error before any HTTP data can be exchanged.
-            adapter.api_url = "https://" + adapter.api_url.removeprefix("http://")
-        adapter.session.headers.update({"Authorization": "Bearer " + owner["token"]})
-        adapter.session.max_redirects = 0
-        return adapter
+        return use_loopback(adapter)
 
     def zip_recruiter(**kwargs):
         authorized = access == "jobstreaming-indeed-missing"
@@ -47,24 +71,10 @@ def controlled_registry(workspace):
             adapter.authorization = None
         adapter.base_url = endpoint + "/ziprecruiter"
         adapter.api_url = endpoint + "/ziprecruiter"
-        return adapter
-
-    class LinkedInLoopback(HTTPAdapter):
-        def send(self, request, **kwargs):
-            # Preserve the SDK's canonical listing URL for targeted detail
-            # validation. Only the socket destination changes.
-            request.url = endpoint + "/linkedin" + request.path_url
-            kwargs["proxies"] = {}
-            return super().send(request, **kwargs)
+        return use_loopback(adapter)
 
     def linkedin(**kwargs):
-        adapter = LinkedIn(**kwargs)
-        transport = LinkedInLoopback()
-        adapter.session.mount("http://", transport)
-        adapter.session.mount("https://", transport)
-        adapter.session.max_redirects = 0
-        adapter.session.headers.update({"Authorization": "Bearer " + owner["token"]})
-        return adapter
+        return use_loopback(LinkedIn(**kwargs), linkedin=True)
 
     registry = AdapterRegistry()
     registry.register("indeed", indeed)

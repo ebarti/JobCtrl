@@ -568,19 +568,6 @@ async function prunePlaywrightMcpRuntime(mcpRoot) {
   }
 }
 
-async function pruneTlsClientForDarwinArm64(workerSite) {
-  const dependencies = path.join(workerSite, "tls_client", "dependencies");
-  const retained = new Set(["__init__.py", "tls-client-arm64.dylib"]);
-  for (const entry of await readdir(dependencies)) {
-    if (!retained.has(entry)) await rm(path.join(dependencies, entry), { recursive: true, force: true });
-  }
-  const actual = (await readdir(dependencies)).sort(bytewiseCompare);
-  invariant(
-    JSON.stringify(actual) === JSON.stringify([...retained].sort(bytewiseCompare)),
-    `tls-client target prune produced an unexpected dependency closure: ${actual.join(", ")}`,
-  );
-}
-
 export async function pruneUnusedPythonRuntime(pythonRoot) {
   const libraryRoot = path.join(pythonRoot, "lib");
   const dynamicModules = path.join(libraryRoot, "python3.12", "lib-dynload");
@@ -936,7 +923,6 @@ async function preparePythonWorker(payloadRoot, root, contracts, scratchDirector
   }
   await Promise.all([removeDirectUrls(workerSite), removeDirectUrls(playwrightSite)]);
   await prunePlaywrightDevelopmentMetadata(playwrightSite);
-  await pruneTlsClientForDarwinArm64(workerSite);
   await Promise.all([pruneInstalledPythonTree(workerSite), pruneInstalledPythonTree(playwrightSite)]);
   await normalizeInstalledPythonMetadata([workerSite, playwrightSite]);
 
@@ -960,7 +946,7 @@ async function preparePythonWorker(payloadRoot, root, contracts, scratchDirector
   });
   await run(pythonExecutable, [
     "-I", "-B", "-c",
-    "import tls_client\nfrom tls_client.cffi import library\nassert library is not None",
+    "from jobstreaming.util import create_session\nsession = create_session()\nsession.close()",
   ], {
     cwd: payloadRoot,
     env: {
@@ -2281,7 +2267,7 @@ finally:
   ], { cwd: payloadRoot, env: stockEnvironment });
   await runLoopbackSandboxed(stockEnvironment.JOBCTRL_PYTHON_EXECUTABLE, [
     "-I", "-B", "-c",
-    "import tls_client\nfrom tls_client.cffi import library\nassert library is not None",
+    "from jobstreaming.util import create_session\nsession = create_session()\nsession.close()",
   ], { cwd: payloadRoot, env: stockEnvironment });
   const applicationJourneys = deferApplicationJourneys
     ? await planInstalledApplicationJourneys()
@@ -2297,7 +2283,7 @@ finally:
     postgresVersion,
     postgresInitialization: "isolated-cluster-created",
     playwrightMcp: mcpProtocol,
-    tlsClientNative: "darwin-arm64-load-pass",
+    jobStreamingTransport: "darwin-arm64-load-pass",
     dbBackedRoute: "/v1/jobs",
     browserRevision: 1248,
     applicationJourneys,
