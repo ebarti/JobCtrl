@@ -884,6 +884,19 @@ for index in 0..<document.pageCount {
         const inspected = await execFile(pythonExecutable, ["-c", "import sys, zipfile, xml.etree.ElementTree as ET\nwith zipfile.ZipFile(sys.argv[1]) as archive:\n document = ET.fromstring(archive.read('word/document.xml'))\n print('\\n'.join(node.text or '' for node in document.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t')))\n", file], { env, timeout: 10_000, maxBuffer: 2_000_000 });
         return inspected.stdout;
       },
+      async linkedInReservationDeadline() {
+        const inspected = await execFile(pythonExecutable, ["-c", `
+import json, os, pathlib, sys
+import psycopg
+root = pathlib.Path(sys.argv[1])
+owner = json.loads((root / ".jobctrl-e2e-owned.json").read_text())
+assert owner["workspace"] == str(root) and owner["token"] == os.environ["JOBCTRL_E2E_TOKEN"]
+with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_transaction_read_only=on") as conn:
+    deadline, = conn.execute("SELECT next_request_at FROM discovery_provider_cooldowns WHERE board='linkedin'").fetchone()
+print(round(deadline * 1000))
+`, workspace], { env, timeout: 5000 });
+        return Number(inspected.stdout);
+      },
       async discoveryCheckpoint(runId) {
         // Read actual committed SDK checkpoints/receipts; never seed domain
         // state or infer an acknowledgement from the next outbound request.
