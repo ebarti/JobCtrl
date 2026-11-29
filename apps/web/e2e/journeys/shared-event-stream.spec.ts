@@ -97,7 +97,7 @@ test("Jobs tabs reconnect to the same database and require reload when the works
   // Hold unrelated page reads through the intentional listener gap. The real
   // EventSource is left free to disconnect from and reconnect to the real API.
   const jobsReads = new Set(["/v1/health", "/v1/preparation/runs", "/v1/jobs/query", "/v1/jobs",
-    "/v1/jobs/url-imports", "/v1/digest"]);
+    "/v1/jobs/url-imports", "/v1/digest", "/v1/discovery/runs"]);
   const inFlightReads = new Set<Request>();
   let releaseReads: () => void;
   let readGate: Promise<void> | undefined;
