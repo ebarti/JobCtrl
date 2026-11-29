@@ -9,7 +9,9 @@ export const SOURCE_DICTIONARY_PROMPT_VERSION = "requirements-capability-demand-
 export const V9_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v9-tables";
 export const V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION = V9_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const V10_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v10-demand-choices";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
+const V11_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v12-citation-ranges";
+const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
 export const COHORT_NORMALIZATION_PROMPT_VERSION = v7CohortPrompt + "-background-v1";
 export const PARTITION_V5_PROMPT_VERSION = "requirements-capability-demand-partition-v5";
@@ -203,7 +205,7 @@ function tableRequest(call: ExternalCall) {
   const prior = tableRequests.get(call);
   if (prior) return prior;
   const { catalog_tables: tables, citation_segments: offers, ...header } = call.body["context"] as
-    Record<string, unknown> & { catalog_tables: CatalogTables; citation_segments: Record<string, [number, string]> };
+    Record<string, unknown> & { catalog_tables: CatalogTables; citation_segments: Record<string, [number, string | number]> };
   const decode = (value: unknown): unknown => {
     if (Array.isArray(value)) {
       const first = value[0];
@@ -221,12 +223,14 @@ function tableRequest(call: ExternalCall) {
     if (typeof value === "string" && /^~\d+$/.test(value)) return tables.strings[Number(value.slice(1))];
     return value;
   };
-  const sources = new Map(modelSources(call).map(row => [row.source_id, decode(JSON.parse(row.text))]));
+  const sources = new Map(modelSources(call).map(row => [row.source_id, decode(typeof row.text === "string" ? JSON.parse(row.text) : row.text)]));
   const context = Object.fromEntries(Object.entries(header).map(([key, value]) =>
     [key, value !== null && typeof value === "object" ? decode(value) : value])) as CatalogContext;
   context.citation_segments = Object.fromEntries(Object.entries(offers).map(([source, [layout, identifiers]]) => {
     const paths = tables.segment_layouts[layout]!;
-    const ids = identifiers.split(" ");
+    const ids = typeof identifiers === "number"
+      ? paths.map((_, i) => "c" + String(identifiers + i).padStart(4, "0"))
+      : identifiers.split(" ");
     if (ids.length !== paths.length) throw new Error("Incomplete citation layout");
     return [source, Object.fromEntries(ids.map((id, i) => [id, tables.segment_paths[paths[i]!]!]))];
   }));
@@ -240,7 +244,7 @@ function tableRequest(call: ExternalCall) {
 }
 
 export function catalogContext(call: ExternalCall): CatalogContext {
-  return [V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
+  return [V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))
     ? tableRequest(call).context : call.body["context"] as CatalogContext;
 }
 
@@ -255,7 +259,7 @@ type OccurrenceEvidence = Omit<CatalogContext["occurrences"][number],
 /** The current wire carries structural references. Meanings are read from the
  * referenced live source DTOs, never reconstructed from names or identifiers. */
 export function catalogSource<T>(call: ExternalCall, sourceId: string): T {
-  if ([V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))) {
+  if ([V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))) {
     const { sources } = tableRequest(call);
     expect(sources.has(sourceId)).toBe(true);
     return sources.get(sourceId) as T;
@@ -308,7 +312,7 @@ export function catalogOccurrenceEvidence(call: ExternalCall, occurrenceId: stri
   // These lineage fields belong to context and its persisted source_context;
   // the source document carries the remaining shared identity/evidence pins.
   const { correction_determination_id, previous_occurrence_id, resolution_determination_ids, prior_demand_source_id, ...sourcePins } = occurrence!;
-  if ([V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))) {
+  if ([V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))) {
     const prior = catalogContext(call).accepted_demands.find(row => row.demand_fingerprint === source.normalized_demand?.demand_fingerprint);
     expect(prior_demand_source_id).toBe(prior?.source_id ?? null);
   }
@@ -370,7 +374,7 @@ export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.dem
 export function catalogNormalization(call: ExternalCall, capabilities: CapabilityChoice[], demands: DemandChoice[]): CatalogSlots {
   const prompt = call.body["prompt_version"];
   if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION,
-    V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION, SOURCE_DICTIONARY_PROMPT_VERSION,
+    V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS, SOURCE_DICTIONARY_PROMPT_VERSION,
     v7CohortPrompt, COHORT_NORMALIZATION_PROMPT_VERSION].includes(prompt)) throw new Error("Unexpected catalog partition version");
   return normalizationSlots(call, capabilities, demands, prompt);
 }
@@ -400,7 +404,7 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   const demand_groups: CatalogSlots["demand_groups"] = Object.fromEntries(handles.demands.map((id) => [id, null]));
   authored.demands.forEach((demand, index) => {
     const groupId = handles.demands[index]!;
-    if (![V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(prompt)) {
+    if (![V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(prompt)) {
       demand_groups[groupId] = { kind: "group", definition: demand.definition,
         reuse_demand_fingerprint: demand.reuse_demand_fingerprint, citations: demand.citations };
     } else if (demand.reuse_demand_fingerprint === null) {
@@ -416,7 +420,7 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
         : { kind: "select", prior_demand_source_id: previous.source_id, citations: demand.citations };
     }
     for (const occurrenceId of demand.bindings.flatMap((binding) => binding.occurrence_ids))
-      occurrence_slots[occurrenceId] = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
+      occurrence_slots[occurrenceId] = CITED_OCCURRENCE_PROMPTS.includes(prompt) ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
   });
   return { status: "complete", catalog_revision: authored.catalog_revision, member_slots, occurrence_slots,
     capability_groups, demand_groups, corrections: [] };

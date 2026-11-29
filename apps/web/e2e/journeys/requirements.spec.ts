@@ -672,6 +672,9 @@ test("an oversized complete catalog request refuses without truncation or automa
   expect(context.members).toHaveLength(101);
   expect(context.incoming).toHaveLength(100);
   const sentBytes = Buffer.byteLength(JSON.stringify(packed.body));
+  expect(modelSources(packed).every((source) => typeof source.text === "object")).toBe(true);
+  const offered = (packed.body["context"] as { citation_segments: Record<string, [number, number]> }).citation_segments;
+  expect(Object.values(offered).every(([, first]) => Number.isSafeInteger(first) && first > 0)).toBe(true);
   const originalSourceBytes = modelSources(packed).reduce((total, source) =>
     total + Buffer.byteLength(JSON.stringify(catalogSource(packed, source.source_id))), 0);
   expect(sentBytes).toBeLessThan(1024 * 1024);
