@@ -9,6 +9,8 @@ from .domain import RequirementError
 
 DEMAND_CHOICE_PROMPT = "requirements-capability-demand-partition-v10-demand-choices"
 CITED_OCCURRENCE_PROMPT = "requirements-capability-demand-partition-v11-cited-occurrences"
+RANGE_CITED_OCCURRENCE_PROMPT = "requirements-capability-demand-partition-v12-citation-ranges"
+CITED_OCCURRENCE_PROMPTS = (CITED_OCCURRENCE_PROMPT, RANGE_CITED_OCCURRENCE_PROMPT)
 CITED_OCCURRENCE_INSTRUCTION = (
     "Assign each member to one offered capability_group_id or mark it unresolved. In each occurrence slot choose cited or unresolved. "
     "Assign a cited occurrence by selecting its own source_id and an offered segment in exactly one demand group's citations. "

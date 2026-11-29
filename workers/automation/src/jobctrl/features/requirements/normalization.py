@@ -16,7 +16,7 @@ from .normalization_domain import (
     demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
-from .normalization_demand_choices import CITED_OCCURRENCE_PROMPT, DEMAND_CHOICE_PROMPT, add_demand_choice_context
+from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, RANGE_CITED_OCCURRENCE_PROMPT, add_demand_choice_context
 from .normalization_partitions import (cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
@@ -24,7 +24,7 @@ from .cohort_transport import (
     COHORT_INSTRUCTIONS, COHORT_PROMPT_VERSION, REFRESH_CATALOG_INSTRUCTIONS, REFRESH_CATALOG_PROMPT_VERSION,
     expand_catalog_sources, pack_catalog_sources,
 )
-from .catalog_transport import TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
+from .catalog_transport import RANGE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
 
 
 PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
@@ -34,7 +34,8 @@ PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
                      NORMALIZATION_PARTITION_V4_PROMPT_VERSION: partition_selection_schema_v4,
                      COHORT_PROMPT_VERSION: cohort_partition_schema}
 PARTITION_SCHEMAS.update({prompt: PARTITION_SCHEMAS[wire] for prompt, wire in BACKGROUND_TRANSPORTS.items()})
-PARTITION_SCHEMAS.update({DEMAND_CHOICE_PROMPT: demand_choice_partition_schema, CITED_OCCURRENCE_PROMPT: cited_occurrence_partition_schema})
+PARTITION_SCHEMAS[DEMAND_CHOICE_PROMPT] = demand_choice_partition_schema
+PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrence_partition_schema))
 
 
 def _catalog_sources(prepared):
@@ -47,7 +48,7 @@ def _catalog_sources(prepared):
         if prepared["context"].get("normalization_prompt_version") != prepared["prompt_version"]:
             raise RequirementError("requirements_citation_wire_changed")
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            return expand_catalog_tables(prepared["context"], sources)
+            return expand_catalog_tables(prepared["context"], sources, ranges=version == RANGE_CITED_OCCURRENCE_PROMPT)
         return expand_catalog_sources(prepared["context"], sources)
     return prepared["context"], sources
 
@@ -306,7 +307,7 @@ class CatalogNormalizationService:
             NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION)
         if transport not in allowed_transports:
             raise RequirementError("requirements_citation_wire_changed")
-        if version in (DEMAND_CHOICE_PROMPT, CITED_OCCURRENCE_PROMPT):
+        if version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
             add_demand_choice_context(context, sources, NORMALIZATION_VERSION)
         context["normalization_prompt_version"] = version
         context["partition_group_handles"] = partition_group_handles(context)
@@ -317,12 +318,13 @@ class CatalogNormalizationService:
         context["citation_source_context_fingerprint"] = fingerprint(citation_source_context(context, sources))
         schema = PARTITION_SCHEMAS[version](context).model_json_schema()
         instructions = {DEMAND_CHOICE_PROMPT: DEMAND_CHOICE_INSTRUCTION,
-                        CITED_OCCURRENCE_PROMPT: CITED_OCCURRENCE_PARTITION_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
+                        **dict.fromkeys(CITED_OCCURRENCE_PROMPTS, CITED_OCCURRENCE_PARTITION_INSTRUCTION)}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            context, sources = pack_catalog_tables(context, sources)
-            instructions += TABLE_CATALOG_INSTRUCTIONS
+            ranges = version == RANGE_CITED_OCCURRENCE_PROMPT
+            context, sources = pack_catalog_tables(context, sources, ranges=ranges)
+            instructions += RANGE_CATALOG_INSTRUCTIONS if ranges else TABLE_CATALOG_INSTRUCTIONS
         elif transport in (COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION):
             context, sources = pack_catalog_sources(context, sources)
             instructions += COHORT_INSTRUCTIONS if cohort else REFRESH_CATALOG_INSTRUCTIONS

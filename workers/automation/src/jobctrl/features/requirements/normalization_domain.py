@@ -12,7 +12,7 @@ from .normalization_citations import CitationSelection, bind_citation_selections
 from .cohort_transport import COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, expand_group_references
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import (
-    CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPT, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices,
+    CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices,
 )
 from .normalization_partitions import bind_partition_selection
 from .normalization_partitions_v4 import bind_partition_selection as bind_partition_selection_v4
@@ -34,7 +34,7 @@ BACKGROUND_TRANSPORTS = {
     BACKGROUND_COHORT_PROMPT: COHORT_PROMPT_VERSION,
     BACKGROUND_REFRESH_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
     DEMAND_CHOICE_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
-    CITED_OCCURRENCE_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
+    **dict.fromkeys(CITED_OCCURRENCE_PROMPTS, TABLE_CATALOG_PROMPT_VERSION),
 }
 BACKGROUND_INSTRUCTION = """
 SOURCE-ESTABLISHED ALTERNATIVES IN PRIOR BACKGROUND
@@ -148,8 +148,8 @@ def bind_normalization_selection(value: CatalogNormalizationSelection, *, contex
 
 def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZATION_PROMPT_VERSION):
     transport = BACKGROUND_TRANSPORTS.get(prompt_version, prompt_version)
-    if prompt_version in (DEMAND_CHOICE_PROMPT, CITED_OCCURRENCE_PROMPT):
-        expanded = expand_demand_choices(value.model_dump(), context, sources, cited_occurrences=prompt_version == CITED_OCCURRENCE_PROMPT)
+    if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
+        expanded = expand_demand_choices(value.model_dump(), context, sources, cited_occurrences=prompt_version in CITED_OCCURRENCE_PROMPTS)
         intermediate, partition_binding = bind_partition_selection(value, context=context, expanded=expanded)
     elif transport == COHORT_PROMPT_VERSION:
         expanded = expand_group_references(value.model_dump(), context, sources)
