@@ -131,7 +131,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   const detailStart = performance.now();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1237");
   expect(detailStart - listingStart).toBeGreaterThan(3500);
-  detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery.</p></div>');
+  detail.raw('<div class="show-more-less-html__markup"><p>This role is fully remote from Madrid, Spain. Maintain durable workflow recovery.</p></div>');
   const firstReview = await modelCall(roleTargetStream(app), "discovery.role_target_match");
   const secondDetail = await app.external.next({ timeout: 12_000, match: (call) => call.path === "/jobstreaming/linkedin/jobs/view/1238" });
   expect(performance.now() - detailStart).toBeGreaterThan(3500);

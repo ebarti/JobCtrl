@@ -10,7 +10,7 @@ from contextlib import nullcontext, suppress
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings
-from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
+from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES, ROLE_TARGET_POLICY, WORK_LOCATION_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
 from jobctrl.features.discovery.query_fairness import FAIR_QUERY_SCHEDULING, BoardQueryTurn, query_allowances
 from jobctrl.features.discovery.retry_turns import select_retry_turn
 from jobctrl.features.discovery.remote_search import validate_remote_search_scope
@@ -331,16 +331,18 @@ class DiscoveryService:
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
-        binding = role_binding(run_id, posting, plan["planId"])
+        policy = request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
+        locations = request["settings"]["locations"]
+        binding = role_binding(run_id, posting, plan["planId"], policy)
         reviewed = self.repository.role_review(binding)
         if reviewed is not None:
-            reviewed = read_role_decision(self.model, reviewed, posting, plan)
+            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, locations=locations)
         elif not read_only:
             def current(conn):
                 self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=conn)
 
             reviewed = await match_role_targets(self.model, posting, plan, store=self.repository,
-                                                owner="role-call:review:" + fingerprint(binding), guard=current)
+                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, locations=locations)
             reviewed = self.repository.role_review(binding, decision=reviewed, guard=current)
         self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"])
         if read_only and reviewed is None and not posting_role_evidence(posting)["description"].strip():
@@ -427,6 +429,10 @@ class DiscoveryService:
                         "targetPlan": target_plan["accepted"],
                     }
             needs_role_match = bool(role_target_sources(settings.get("targetPlan")))
+            role_policy = (
+                WORK_LOCATION_POLICY if any(isinstance(row, dict) and row.get("remote") is True for row in settings["locations"])
+                else ROLE_TARGET_POLICY
+            )
             request = {
                 "settings": settings,
                 "sources": self.list_sources()["sources"],
@@ -436,10 +442,10 @@ class DiscoveryService:
                 "sourceFetchPolicy": SOURCE_FETCH_POLICY,
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
-                **({"roleTargetPolicy": ROLE_TARGET_POLICY, "roleCallCustody": ROLE_CALL_CUSTODY}
+                **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY}
                    if needs_role_match else {}),
             }
-        if request.get("roleTargetPolicy") not in {None, ROLE_TARGET_POLICY} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
+        if request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
             raise AppError("discovery_role_policy_unsupported", "This search has an unsupported frozen role policy.", 409)
         if request.get("roleTargetPolicy") and not role_target_sources(request["settings"].get("targetPlan")):
             raise AppError("discovery_role_targets_missing", "The search lost its frozen role targets.", 409)
@@ -569,7 +575,8 @@ class DiscoveryService:
         decision = None
         unavailable = None
         excluded = forced_exclusion or excluded_title(settings, posting.get("title"))
-        if not excluded and settings.get("_roleTargetPolicy") == ROLE_TARGET_POLICY:
+        policy = settings.get("_roleTargetPolicy")
+        if not excluded and policy in ROLE_TARGET_POLICIES:
             limit = int(settings["newJobLimit"])
             settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
             if settled is not None:
@@ -617,13 +624,14 @@ class DiscoveryService:
                         if on_role_review is not None:
                             on_role_review()
                         decision = await match_role_targets(self.model, posting, plan, store=self.repository, owner=owner, guard=guard,
-                                                            legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None)
+                                                            legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
+                                                            policy=policy, locations=settings["locations"])
                 except _SettledIntake as previous:
                     return previous.outcome
                 posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
                 excluded = decision["verdict"] != "match"
             else:
-                unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": ROLE_TARGET_POLICY}
+                unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": policy}
                 excluded = True
         return self.repository.accept_posting(
             lease,

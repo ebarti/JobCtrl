@@ -66,7 +66,9 @@ uses one of the new-job places. It compares the offered role with the roles,
 tracks, levels, functions and specializations saved for that search. The decision
 cites both the posting and the relevant preference. A posting can use a different
 title and still qualify. Unsupported or unresolved role scope stays outside the
-new-job count. A LinkedIn card without a description receives a targeted detail
+new-job count. If the search includes Remote, the same check also confirms the
+posting’s work location. A city listed under a remote-only preference needs
+evidence of a fully remote option. A LinkedIn card without a description receives a targeted detail
 request before the role check. A missing description leaves role scope unresolved. Model or source failures remain visible
 in the search result. A durable search waits when the model lane is occupied.
 If the worker stops during a paid role check, recovery uses a completed receipt

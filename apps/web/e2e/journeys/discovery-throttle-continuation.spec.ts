@@ -67,7 +67,7 @@ async function detailFor(app: ApplicationStack, id: number) {
 }
 
 function description(text: string) {
-  return `<div class="show-more-less-html__markup"><p>${text}</p></div>`;
+  return `<div class="show-more-less-html__markup"><p>This role is fully remote from Madrid, Spain. ${text}</p></div>`;
 }
 
 type Throttle = { receivedAt: string; retryAtEpochSeconds: number; retryAfterSeconds: number | null; phase: string };

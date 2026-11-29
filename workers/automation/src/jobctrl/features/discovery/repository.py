@@ -1253,10 +1253,11 @@ class DiscoveryRepository:
                 evidence["roleTargetUnavailable"] = role_target_unavailable
             if role_target_decision:
                 evidence["roleTargetMatch"] = role_target_decision
+                policy = role_target_decision["policy"]
                 if excluded:
-                    evidence["roleTargetPosting"] = posting_role_evidence(posting)
-                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(saved)):
-                    self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"]),
+                    evidence["roleTargetPosting"] = posting_role_evidence(posting, policy)
+                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(saved, policy)):
+                    self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"], policy),
                                      decision=role_target_decision, connection=conn)
             conn.execute(
                 "INSERT INTO discovery_intake_receipts VALUES(?,?,?,?,?,?,?)",

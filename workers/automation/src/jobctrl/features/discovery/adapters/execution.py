@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds
-from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICY
+from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
 from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointStore
 
@@ -325,7 +325,7 @@ class DiscoveryExecutionAdapter:
                 posting["application_url"] = cached["application_url"]
             return cached.get("description")
 
-        check_role = listing["site"] == "linkedin" and settings.get("_roleTargetPolicy") == ROLE_TARGET_POLICY
+        check_role = listing["site"] == "linkedin" and settings.get("_roleTargetPolicy") in ROLE_TARGET_POLICIES
         return _Listing(key, posting, age is not None and not age["accepted"], check_role, fetch_detail)
 
     async def _process_listing(self, context, lease, unit, settings, item, on_role_review):
