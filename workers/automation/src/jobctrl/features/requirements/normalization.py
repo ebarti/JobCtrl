@@ -16,7 +16,7 @@ from .normalization_domain import (
     demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
-from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, RANGE_CITED_OCCURRENCE_PROMPT, add_demand_choice_context
+from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPT, RANGE_CATALOG_PROMPTS, add_demand_choice_context
 from .normalization_partitions import (cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
@@ -48,7 +48,7 @@ def _catalog_sources(prepared):
         if prepared["context"].get("normalization_prompt_version") != prepared["prompt_version"]:
             raise RequirementError("requirements_citation_wire_changed")
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            return expand_catalog_tables(prepared["context"], sources, ranges=version == RANGE_CITED_OCCURRENCE_PROMPT)
+            return expand_catalog_tables(prepared["context"], sources, ranges=version in RANGE_CATALOG_PROMPTS)
         return expand_catalog_sources(prepared["context"], sources)
     return prepared["context"], sources
 
@@ -322,12 +322,23 @@ class CatalogNormalizationService:
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            ranges = version == RANGE_CITED_OCCURRENCE_PROMPT
+            ranges = version in RANGE_CATALOG_PROMPTS
             context, sources = pack_catalog_tables(context, sources, ranges=ranges)
             instructions += RANGE_CATALOG_INSTRUCTIONS if ranges else TABLE_CATALOG_INSTRUCTIONS
         elif transport in (COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION):
             context, sources = pack_catalog_sources(context, sources)
             instructions += COHORT_INSTRUCTIONS if cohort else REFRESH_CATALOG_INSTRUCTIONS
+        if version == OPTIONAL_SCOPE_PROMPT:
+            instructions += (
+                "\nINCOMPLETE OPTIONAL PREFERENCES. When the posting labels a preference optional and its cited "
+                "clause supplies a complete, independently assessable demand before an unfinished modifier, "
+                "normalize that demand at the exact supported scope. Treat the unfinished optional modifier as "
+                "outside the demand. For example, a preference for operating cloud services that ends "
+                "with 'across distributed' still supports operating cloud services. Do not infer a distributed "
+                "environment or mark that otherwise complete preference unresolved solely because the optional "
+                "tail is missing. Keep needs_review for an incomplete mandatory qualification, a fragment without "
+                "an independently supported demand, or evidence that leaves the stated demand materially unclear."
+            )
         return {"operation": "requirements.match_catalog", "prompt_version": version,
                 "instructions": instructions, "response_schema": schema,
                 "context": context, "sources": [{"source_id": ident, "text": text} for ident, text in sources.items()]}
