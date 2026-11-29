@@ -12,6 +12,7 @@ import {
 import { applicationStack, postgresStack } from "./runtime.mjs";
 
 export type ExternalCall = {
+  receivedAtMs: number;
   method: string;
   path: string;
   body: Record<string, unknown>;
@@ -39,6 +40,7 @@ export type ApplicationStack = {
     setCatalog(value: { providers: Record<string, unknown>[] }): void;
     next(options?: { timeout?: number; match?: (call: ExternalCall) => boolean }): Promise<ExternalCall>;
   };
+  linkedInReservationDeadline(): Promise<number>;
   discoveryCheckpoint(runId: string): Promise<{
     adapters: { unitId: string; site: string; state: Record<string, unknown>; emittedCount: number; completed: boolean; requestFingerprint: string; acknowledgedKeys: string[] }[];
     received: { unitId: string; site: string; jobKey: string; status: string }[];
