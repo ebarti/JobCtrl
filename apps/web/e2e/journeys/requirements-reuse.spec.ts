@@ -225,7 +225,7 @@ test.describe("complete retained catalog after the supported SQLite import", () 
     }
     const schema = call.body["response_schema"] as { $defs: { OccurrenceSlots: { properties: Record<string, unknown>; required: string[] } } };
     expect(context.occurrences).toHaveLength(100);
-    expect(schema.$defs.OccurrenceSlots.required.slice().sort()).toEqual(context.occurrences.map(row => row.occurrence_id).sort());
+    expect(schema.$defs.OccurrenceSlots.required.slice().sort()).toEqual(context.occurrences.map(row => row.source_id).sort());
     expect(new Set(Object.values(schema.$defs.OccurrenceSlots.properties).map(value => JSON.stringify(value))).size).toBe(1);
     const sentBytes = Buffer.byteLength(JSON.stringify(call.body));
     expect(sentBytes).toBeLessThan(1024 * 1024);

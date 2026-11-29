@@ -12,9 +12,10 @@ export const V10_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-
 const V11_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
 const V12_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v12-citation-ranges";
 const V13_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v13-optional-scope";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
+const V14_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
-  V13_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+  V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
 export const COHORT_NORMALIZATION_PROMPT_VERSION = v7CohortPrompt + "-background-v1";
 export const PARTITION_V5_PROMPT_VERSION = "requirements-capability-demand-partition-v5";
@@ -398,20 +399,23 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   expect(handles.capabilities).toHaveLength(context.members.length);
   expect(handles.demands).toHaveLength(context.occurrences.length);
   const authored = normalizationResponse(call, capabilities, demands, (references) => citationSelections(call, references));
+  const sourceSlots = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION;
+  const memberKeys = new Map(context.members.map(row => [row.member_id, row.source_id]));
+  const occurrenceKeys = new Map(context.occurrences.map(row => [row.occurrence_id, row.source_id]));
   const member_slots: CatalogSlots["member_slots"] = {};
   const capability_groups: CatalogSlots["capability_groups"] = Object.fromEntries(handles.capabilities.map((id) => [id, null]));
   authored.capabilities.forEach((group, index) => {
     const groupId = handles.capabilities[index]!;
     const meaning = { category: group.category, name: group.name, definition: group.definition };
     const evidence = { reason: group.reason, citations: group.citations };
-    const boundReuse = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION;
+    const boundReuse = sourceSlots || prompt === V14_NORMALIZATION_PROMPT_VERSION;
     if (boundReuse) {
       capability_groups[groupId] = group.reuse_requirement_id === null
         ? { kind: "author", ...meaning, ...evidence } : { kind: "reuse", ...evidence };
     } else {
       capability_groups[groupId] = { kind: "group", reuse_requirement_id: group.reuse_requirement_id, ...meaning, ...evidence };
     }
-    for (const memberId of group.member_ids) member_slots[memberId] = {
+    for (const memberId of group.member_ids) member_slots[sourceSlots ? memberKeys.get(memberId)! : memberId] = {
       kind: boundReuse && group.reuse_requirement_id === memberId ? "reuse" : "assigned", capability_group_id: groupId,
     };
   });
@@ -435,7 +439,7 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
         : { kind: "select", prior_demand_source_id: previous.source_id, citations: demand.citations };
     }
     for (const occurrenceId of demand.bindings.flatMap((binding) => binding.occurrence_ids))
-      occurrence_slots[occurrenceId] = CITED_OCCURRENCE_PROMPTS.includes(prompt) ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
+      occurrence_slots[sourceSlots ? occurrenceKeys.get(occurrenceId)! : occurrenceId] = CITED_OCCURRENCE_PROMPTS.includes(prompt) ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
   });
   return { status: "complete", catalog_revision: authored.catalog_revision, member_slots, occurrence_slots,
     capability_groups, demand_groups, corrections: [] };
@@ -609,14 +613,15 @@ function matchingSlots(call: ExternalCall, choices: Record<string, CatalogChoice
   const result = normalize(call, groups, demands);
   const uncertain = context.incoming.filter((row) => choices[row.local_id]!.verdict === "uncertain");
   if (uncertain.length) {
+    const sourceSlots = call.body["prompt_version"] === REFRESH_NORMALIZATION_PROMPT_VERSION;
     result.status = "needs_review";
     for (const row of uncertain) {
-      result.member_slots[row.member_id] = { kind: "unresolved",
+      result.member_slots[sourceSlots ? row.model_source_id : row.member_id] = { kind: "unresolved",
         reason: "Explicit uncertain source-bound choice; preserve accepted state.", citations: citationSelections(call, [
           { sourceId: row.model_source_id, valuePath: ["definition"] }, { sourceId: context.catalog_inventory_source_id },
         ]) };
       for (const occurrence of context.occurrences.filter((item) => item.member_id === row.member_id))
-        result.occurrence_slots[occurrence.occurrence_id] = { kind: "unresolved",
+        result.occurrence_slots[sourceSlots ? occurrence.source_id : occurrence.occurrence_id] = { kind: "unresolved",
           reason: "The explicitly unresolved capability leaves this source demand unresolved.", citations: citationSelections(call, [
             { sourceId: occurrence.source_id, valuePath: ["original", "spans", 0, "quote"] }, { sourceId: context.catalog_inventory_source_id },
           ]) };

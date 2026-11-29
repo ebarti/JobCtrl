@@ -186,14 +186,19 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
     expect(observed.provenance).toMatchObject({ provider: "jobstreaming", authority: "provider", providerHoursOld: null, postingAge: { accepted: true, requestedHours: 73, reportedDate: new Date(now).toISOString().slice(0, 10) } });
     expect(Number.isFinite(Date.parse(observed.provenance.postingAge.referenceAt))).toBe(true);
     await expect(progress).toContainText("Search completed · some sources unavailable");
-    await expect(progress.getByRole("list", { name: "Search source failures" })).toContainText("ZipRecruiter");
+    const notices = progress.getByRole("list", { name: "Search source failures" });
+    await expect(notices).toBeHidden();
+    await progress.getByText("Search details", { exact: true }).click();
+    await expect(notices).toContainText("ZipRecruiter");
     await expect(progress).toContainText("JOBSTREAMING_ZIPRECRUITER_AUTHORIZATION");
     await expect(progress).toContainText("Glassdoor cannot verify a location together with Remote");
     await expect(page.getByRole("link", { name: "Synthetic Current Engineer", exact: true })).toBeVisible();
     for (const name of ["Stale", "Unknown", "Boundary", "Future"]) await expect(page.getByRole("link", { name: `Synthetic ${name} Engineer`, exact: true })).toHaveCount(0);
     await expect(start).toBeEnabled();
     await page.reload();
-    await expect(progress).toContainText("ZipRecruiter");
+    await expect(progress.getByRole("heading")).toHaveText("Search completed · some sources unavailable");
+    await progress.getByText("Search details", { exact: true }).click();
+    await expect(notices).toContainText("ZipRecruiter");
     const saved = await json<{ settings: { boards: string[]; hoursOld: number } }>(api, "get", "/v1/discovery/settings");
     expect(saved.settings).toMatchObject({ boards, hoursOld: 73 });
   }
@@ -239,14 +244,18 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
   await page.goto("/jobs");
   const progress = page.getByRole("region", { name: "Job search progress", exact: true });
   await expect(progress).toContainText("Search completed · some sources unavailable");
-  await expect(progress).toContainText("4 new jobs");
-  await expect(progress).toContainText("4 observed");
+  const newJobs = progress.getByText("4 new jobs", { exact: true });
+  await expect(newJobs).toHaveAttribute("data-status-tone", "ok");
+  const summaryTypeSize = await progress.getByRole("heading").evaluate(element => getComputedStyle(element).fontSize);
+  expect(await newJobs.evaluate(element => getComputedStyle(element).fontSize)).toBe(summaryTypeSize);
+  await expect(progress.getByText("4 observed", { exact: true })).toBeHidden();
+  await progress.getByText("Search details", { exact: true }).click();
+  await expect(progress.getByText("4 observed", { exact: true })).toBeVisible();
   const notices = progress.getByRole("list", { name: "Search source failures", exact: true }).getByRole("listitem");
   await expect(notices).toHaveCount(2);
   await expect(notices.filter({ hasText: "ZipRecruiter" })).toContainText("4 query/location combinations affected");
   await expect(notices.filter({ hasText: "Glassdoor" })).toContainText("4 query/location combinations affected");
   for (const key of ["Compact0", "Compact1", "Compact2", "Compact3"]) await expect(page.getByRole("link", { name: `Synthetic ${key} Engineer`, exact: true })).toBeVisible();
-  await progress.getByText("Search details", { exact: true }).click();
   const recorded = progress.getByRole("list", { name: "Recorded source failures", exact: true }).getByRole("listitem");
   await expect(recorded).toHaveCount(8);
   for (const failure of multiResult.failures) {
@@ -259,7 +268,10 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
   }
   await progress.getByText("Search details", { exact: true }).click();
   await page.reload();
+  await expect(notices).toHaveCount(0);
+  await progress.getByText("Search details", { exact: true }).click();
   await expect(notices).toHaveCount(2);
+  await progress.getByText("Search details", { exact: true }).click();
   const recordedRuns = await json<{ runs: { runId: string; failures: SearchResult["failures"] }[] }>(api, "get", "/v1/discovery/runs");
   expect(recordedRuns.runs.find((run) => run.runId === multi.runId)?.failures).toEqual(multiResult.failures);
   const viewport = page.viewportSize()!;
@@ -274,8 +286,10 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
   // Registry entries stay active when a board is simply deselected.
   await settings(api, ["indeed"]);
   await expect(notices).toHaveCount(0);
-  await expect(progress.getByText("Recorded failures from sources no longer enabled are retained in Search details.", { exact: true })).toBeVisible();
-  await expect(progress).toContainText("Last search result");
+  await progress.getByText("Search details", { exact: true }).click();
+  await expect(progress.getByText("Includes recorded failures from sources no longer enabled.", { exact: true })).toBeVisible();
+  await progress.getByText("Search details", { exact: true }).click();
+  await expect(progress.getByRole("heading")).toHaveText("Search completed · some sources unavailable");
   await progress.getByRole("button", { name: "Dismiss last search result", exact: true }).click();
   await expect(progress.getByRole("button", { name: "Show last search result", exact: true })).toBeVisible();
   await expect(progress.getByRole("heading")).toHaveCount(0);
@@ -288,7 +302,8 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
   await progress.getByText("Search details", { exact: true }).click();
   await expect(recorded).toHaveCount(8);
   await expect(recorded.first()).toContainText("Currently not selected or disabled");
-  await expect(progress).toContainText("4 new jobs · 4 observed");
+  await expect(progress.getByText("Search completed · some sources unavailable · 4 new jobs", { exact: true })).toBeVisible();
+  await expect(progress.getByText("4 observed", { exact: true })).toBeVisible();
   await progress.getByText("Search details", { exact: true }).click();
   await progress.getByRole("button", { name: "Show last search result", exact: true }).click();
   await expect(progress.getByRole("heading")).toContainText("Search completed · some sources unavailable");

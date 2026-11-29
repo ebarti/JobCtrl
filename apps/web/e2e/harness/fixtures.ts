@@ -128,6 +128,7 @@ type Fixtures = {
     response: Response,
     expected:
       | { method: "GET" | "POST"; status: 409; code: string }
+      | { method: "GET"; status: 422; code: "legacy_resume_template_requires_selection" }
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
       | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate"; idempotencyKey: string; databaseInstanceId: string },
@@ -167,6 +168,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         const headers = response.request().headers();
         expect(headers["idempotency-key"]).toBe(expected.idempotencyKey);
         expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
+      } else if (expected.status === 422) {
+        expect(url.pathname).toBe("/v1/profile/preview.html");
+        expect([...url.searchParams.entries()]).toEqual([["v", "0"]]);
       } else {
         expect(expected.status).toBe(409);
         if (expected.method === "PATCH") {

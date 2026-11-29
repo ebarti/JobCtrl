@@ -26,7 +26,7 @@ its accepted category, name and definition apply verbatim. Otherwise choose null
 
 
 TABLE_CATALOG_INSTRUCTIONS = _TABLE_FORMAT + _TABLE_CITATIONS + _TABLE_REUSE
-RANGE_CATALOG_INSTRUCTIONS = _TABLE_FORMAT + """In sources, text is the packed JSON object or row itself.
+RANGE_CATALOG_FORMAT_INSTRUCTIONS = _TABLE_FORMAT + """In sources, text is the packed JSON object or row itself.
 In context.citation_segments each source offers [layout number, first segment ordinal].
 For each entry at zero-based offset i in catalog_tables.segment_layouts[layout number],
 the offered segment ID is "c" followed by (first segment ordinal + i) as a decimal with
@@ -34,7 +34,8 @@ at least four digits, padded with leading zeros as needed. For example, [2, 17] 
 with c0017, c0018, c0019 if layout 2 has three entries. Each layout entry selects its
 exact JSON path/range in catalog_tables.segment_paths. Cite only that source and its
 generated segment IDs. Table positions and dictionary strings are not citations.
-""" + _TABLE_REUSE
+"""
+RANGE_CATALOG_INSTRUCTIONS = RANGE_CATALOG_FORMAT_INSTRUCTIONS + _TABLE_REUSE
 
 
 def _segment_ids(first, count):

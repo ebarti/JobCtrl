@@ -293,10 +293,12 @@ for (const fault of ["missing member", "foreign member", "foreign citation", "wo
     const input = catalogContext(matching);
     expect(input.incoming).toHaveLength(1);
     expect(input.members).toEqual(expect.arrayContaining([expect.objectContaining({ requirement_id: accepted.requirements[0]!.requirement_id })]));
-    const incoming = input.incoming[0]!.member_id;
+    const incoming = input.incoming[0]!.model_source_id;
     const invalid = catalogMatching(matching, { r1: { verdict: "new" } });
+    const assignment = invalid.member_slots[incoming];
+    expect(assignment).toBeDefined();
     if (fault === "missing member") delete invalid.member_slots[incoming];
-    if (fault === "foreign member") invalid.member_slots["incoming:foreign-job:r1"] = structuredClone(invalid.member_slots[incoming]!);
+    if (fault === "foreign member") invalid.member_slots["foreign:unrecorded-member"] = assignment!;
     if (fault === "foreign citation") memberRoots(invalid)[0]!.slot.citations.push({ source_id: "foreign-source", segment_id: "foreign-segment" });
     const refusal = fault === "worker interruption" ? "requirements_consolidation_call_unsettled" : "model_schema_violation";
     if (fault === "worker interruption") {

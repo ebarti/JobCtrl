@@ -9,7 +9,7 @@ export interface FitPreparationInput {
   currentRequirements?: { status: string; revision: number } | null | undefined;
   latestRunId?: string | null | undefined;
 }
-export interface FitPreparationReason { label: string; detail: string; runId: string | null }
+export interface FitPreparationReason { state: "failed" | "skipped" | "progress"; label: string; detail: string; runId: string | null }
 
 const stages = new Map([
   ["enrich", "Posting check"], ["role_analysis", "Role analysis"], ["requirements_extract", "Requirements extraction"],
@@ -35,7 +35,7 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   const fit = steps?.get("fit");
   if (currentRequirements?.status === "unsupported_language") {
     const linked = languageFromRun && currentRequirements.revision === recorded?.revision;
-    return { label: "Skipped · non-English posting", detail: "The accepted posting-language check identified a non-English posting.",
+    return { state: "skipped", label: "Skipped · non-English posting", detail: "The accepted posting-language check identified a non-English posting.",
       runId: linked ? selected!.run.runId : null };
   }
   if (!selected || !steps) return null;
@@ -43,10 +43,10 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   // Older Jobs grids omit the current Requirements binding. Describe only what
   // this run recorded for this exact posting, even if it is later reassessed.
   if (currentRequirements === undefined && languageFromRun) {
-    if (!fit) return { label: "Non-English in this run", detail: "This run’s requirements check marked this posting revision as non-English.", runId: run.runId };
+    if (!fit) return { state: "skipped", label: "Non-English in this run", detail: "This run’s requirements check marked this posting revision as non-English.", runId: run.runId };
     if (fit.status === "skipped" && fit.result?.skip === "unsupported_posting_language" && fit.result.requirements_revision === recorded.revision &&
       (fit.postingRevision === undefined || fit.postingRevision === job.revision))
-      return { label: "Skipped in this run · non-English", detail: "This run skipped Fit after its requirements check marked this posting revision as non-English.", runId: run.runId };
+      return { state: "skipped", label: "Skipped in this run · non-English", detail: "This run skipped Fit after its requirements check marked this posting revision as non-English.", runId: run.runId };
   }
   const enrich = steps.get("enrich");
   const role = steps.get("role_analysis");
@@ -57,7 +57,7 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
     if (step?.status !== "failed") continue;
     const revision = step.postingRevision ?? recorded?.postingRevision ?? upstreamRevision;
     if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) return null;
-    return { label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };
+    return { state: "failed", label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };
   }
   if (languageFromRun || !active(run) || run.recipe !== "search") return null;
   const searchAssessment = selected.searchAssessment;
@@ -67,10 +67,10 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
     const acceptedByRun = enrich?.status === "succeeded" && enrich.result?.revision === job.revision;
     if (!sameHandoff && !acceptedByRun) return null;
     if (searchAssessment.status === "queued") {
-      return { label: "Fit queued", detail: "This job is in the assessment queue.", runId: run.runId };
+      return { state: "progress", label: "Fit queued", detail: "This job is in the assessment queue.", runId: run.runId };
     }
     if (!fit) {
-      return { label: "Checking the job", detail: "The search is checking the posting and requirements for this job.", runId: run.runId };
+      return { state: "progress", label: "Checking the job", detail: "The search is checking the posting and requirements for this job.", runId: run.runId };
     }
   } else if (!run.cohortFrozen || !["per_job", "cohort"].includes(run.targetRoute ?? "")) return null;
   if (recorded && !matchesPosting || upstreamRevision !== undefined && upstreamRevision !== job.revision) return null;
@@ -79,12 +79,12 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   }
   if (fit && !["pending", "running"].includes(fit.status)) return null;
   if (fit) return fit.status === "running"
-    ? { label: "Assessing fit", detail: "The search is assessing fit for this job.", runId: run.runId }
-    : { label: "Fit queued", detail: "This search has queued the job’s Fit assessment.", runId: run.runId };
+    ? { state: "progress", label: "Assessing fit", detail: "The search is assessing fit for this job.", runId: run.runId }
+    : { state: "progress", label: "Fit queued", detail: "This search has queued the job’s Fit assessment.", runId: run.runId };
   if (run.executionPolicy?.version === "search-jobs-v1") {
-    return { label: "Waiting for job checks", detail: "Fit can start once this job’s posting and requirements checks finish.", runId: run.runId };
+    return { state: "progress", label: "Waiting for job checks", detail: "Fit can start once this job’s posting and requirements checks finish.", runId: run.runId };
   }
-  return { label: "Waiting for search checks", detail: "This job is in the active search. Fit scoring waits for posting and requirements checks across the search.", runId: run.runId };
+  return { state: "progress", label: "Waiting for search checks", detail: "This job is in the active search. Fit scoring waits for posting and requirements checks across the search.", runId: run.runId };
 }
 
 /** Only jobs on this page participate. Group the bulk run steps once for all rows. */

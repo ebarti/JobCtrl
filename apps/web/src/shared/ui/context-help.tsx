@@ -6,14 +6,19 @@ import { Popover, PopoverContent, PopoverTrigger } from "./popover.js";
 export interface ContextHelpProps {
   readonly label: string;
   readonly description: string;
+  readonly openOnHover?: boolean;
+  readonly documentation?: { readonly href: string; readonly label: string };
 }
 
 /** A short, keyboard-accessible explanation beside a displayed value or section. */
-export function ContextHelp({ label, description }: ContextHelpProps) {
+export function ContextHelp({ label, description, openOnHover = false, documentation }: ContextHelpProps) {
   const name = `Help for ${label}`;
   return (
-    <Popover modal>
+    <Popover modal={!openOnHover}>
       <PopoverTrigger
+        openOnHover={openOnHover}
+        delay={160}
+        closeDelay={180}
         render={
           <Button
             aria-label={name}
@@ -38,6 +43,9 @@ export function ContextHelp({ label, description }: ContextHelpProps) {
         <div className="grid gap-2">
           <p data-typography="component-title">{label}</p>
           <p data-typography="body">{description}</p>
+          {documentation ? <a className="underline underline-offset-4" href={documentation.href} target="_blank" rel="noreferrer">
+            {documentation.label}
+          </a> : null}
         </div>
       </PopoverContent>
     </Popover>

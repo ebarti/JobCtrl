@@ -30,7 +30,7 @@ test("a refused dual occurrence assignment stays refused on replay and a new sou
     expect(owners).toHaveLength(1);
     const [owner, demand] = owners[0]!;
     const other = Object.entries(raw.demand_groups).find(([key, value]) => value !== null && key !== owner)![0];
-    return { raw, occurrence, source, demand: demand!, other };
+    return { raw, source, demand: demand!, other };
   };
 
   const first = await start("extra-assignment");
@@ -40,8 +40,8 @@ test("a refused dual occurrence assignment stays refused on replay and a new sou
   const firstCall = await modelCall(app, "requirements.match_catalog");
   expect(firstCall.body.prompt_version).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
   const previous = selection(firstCall);
-  expect(previous.raw.occurrence_slots[previous.occurrence]).toEqual({ kind: "cited" });
-  Object.assign(previous.raw.occurrence_slots[previous.occurrence]!, { demand_group_id: previous.other });
+  expect(previous.raw.occurrence_slots[previous.source]).toEqual({ kind: "cited" });
+  Object.assign(previous.raw.occurrence_slots[previous.source]!, { demand_group_id: previous.other });
   firstCall.reply(previous.raw);
   const refused = await terminal(api, first);
   expect(refused).toMatchObject({ status: "failed", errorCode: "model_schema_violation" });
@@ -55,8 +55,8 @@ test("a refused dual occurrence assignment stays refused on replay and a new sou
     const fresh = await start(choice);
     const call = await modelCall(app, "requirements.match_catalog");
     expect(call.body.prompt_version).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
-    const { raw, occurrence, source, demand, other } = selection(call);
-    expect(raw.occurrence_slots[occurrence]).toEqual({ kind: "cited" });
+    const { raw, source, demand, other } = selection(call);
+    expect(raw.occurrence_slots[source]).toEqual({ kind: "cited" });
     if (choice === "cross-capability") {
       const moved = demand.citations.filter(ref => ref.source_id === source);
       demand.citations = demand.citations.filter(ref => ref.source_id !== source);

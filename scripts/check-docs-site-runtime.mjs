@@ -327,7 +327,7 @@ const EXPLANATION_CONTRACTS = [
       "Fetch once, then walk the configured extraction cascade.",
       "Verify active state independently.",
       "Determine content quality from the captured sources.",
-      "Quarantine low-confidence content.",
+      "Quarantine uncertain or low-confidence content.",
       "Resolve duplicate identity.",
     ],
     tokens: ["JSON-LD", "verbatim", "determination", "last accepted snapshot", "signals remain unknown", "operator override", "Availability-only uncertainty does not create a content-review entry"],

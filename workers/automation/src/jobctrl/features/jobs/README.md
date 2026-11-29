@@ -53,8 +53,9 @@ original identities, and the recovery uses the saved capture rationale.
 
 Typed manual fields remain an explicit user source. Captured pages use strict
 page interpretation, exact source-range description selection and a separate
-source-bound quality determination. Citation and structural failures preserve
-accepted content. Availability checks retain description provenance and record
+source-bound sufficiency verdict. A confident finding of insufficient content
+blocks replacement. Uncertain content is held for review. Citation and
+structural failures preserve accepted content. Availability checks retain description provenance and record
 their own current evidence; an access wall, incomplete capture or identity loss
 stays unknown. Repeating the same availability state still records a fresh
 observation without manufacturing a new content version.

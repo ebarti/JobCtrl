@@ -96,6 +96,31 @@ test("typed qualifications share one batch, use permitted Profile sections and r
       await expect(assessments.getByRole("article", { name: `Requirement ${index + 1}`, exact: true })).not.toContainText(row.definition);
     }
   }
+  const fitPanel = page.getByRole("region", { name: "Person fit", exact: true });
+  const providerHelp = page.getByRole("button", { name: "Help for Prepare resume", exact: true });
+  await expect(providerHelp).toBeVisible();
+  await providerHelp.focus();
+  await providerHelp.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Prepare resume explanation", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  const fitHelp = fitPanel.getByRole("button", { name: "Help for Person fit", exact: true });
+  await expect(fitPanel.getByText(/Compares saved Profile evidence/)).toHaveCount(0);
+  await fitHelp.hover();
+  await expect(page.getByRole("dialog", { name: "Person fit explanation", exact: true })).toBeVisible();
+  const scoreHelp = fitPanel.getByRole("button", { name: "Help for Fit score", exact: true });
+  await scoreHelp.hover();
+  const scoreDocs = page.getByRole("link", { name: "How JobCtrl calculates Fit", exact: true });
+  await expect(scoreDocs).toBeVisible();
+  await scoreDocs.hover();
+  await expect(scoreDocs).toHaveAttribute("href", /#how-the-score-is-calculated$/);
+  await page.mouse.move(0, 0);
+  await expect(scoreDocs).toBeHidden();
+  const firstAssessment = assessments.getByRole("article", { name: "Requirement 1", exact: true });
+  await expect(firstAssessment.getByText("Requirement", { exact: true })).toBeVisible();
+  await expect(firstAssessment.getByRole("heading", { name: "Assessment", exact: true })).toBeVisible();
+  const match = firstAssessment.locator('[data-slot="status-badge"]');
+  await expect(match).toHaveText("Matched");
+  await expect(match).toHaveAttribute("data-status-tone", "ok");
   expect((await json<Fit>(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`)).score).toEqual(seed.fit.score);
   expect(app.external.calls).toHaveLength(callsBeforeName);
   await testInfo.attach("typed-readable-direct-demands", { contentType: "image/png", body: await page.screenshot({ fullPage: true }) });

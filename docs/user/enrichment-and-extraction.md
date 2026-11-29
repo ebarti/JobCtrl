@@ -29,13 +29,14 @@ posting detail to use it.” The current decision path is:
    failures, lost posting identity, invalid deadlines and conflicting current
    signals remain unknown. A nonempty body alone cannot prove availability.
 3. **Determine content quality from the captured sources.** A model records
-   whether the description is usable and trustworthy, citing verbatim captured text
-   and explaining its confidence. Code validates those citations and the posting
-   identity. Description length and extraction tier do not set a trust verdict.
-   An absent provider, denied budget or invalid response blocks this determination
-   and preserves the last accepted snapshot.
-4. **Quarantine low-confidence content.** Low content confidence without an
-   override is held for review. An explicit operator
+   whether the description is sufficient, insufficient or uncertain. It cites
+   verbatim captured text and gives its confidence in that verdict. A verdict of
+   insufficient stops the capture and preserves the last accepted snapshot,
+   including when the model has high confidence. Code validates the citations and
+   posting identity. An absent provider, denied budget or invalid response also
+   blocks acceptance.
+4. **Quarantine uncertain or low-confidence content.** Uncertain descriptions
+   and low-confidence positive verdicts are held for review. An explicit operator
    override can admit a low-confidence snapshot and is persisted with the audit
    trail. Availability-only uncertainty does not create a content-review entry
    or claim a tailoring quarantine; readable, trusted content can feed preparation. Application-target readiness

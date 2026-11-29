@@ -27,11 +27,11 @@ for (const partition of ["separate", "merged"] as const) {
     ];
     const raw = authoredPartition(normalization, groups, groups.map((group) => ({ groupId: group.groupId,
       definition: group.definition, jobIds: [posting.job_id] })));
-    expect(Object.keys(raw.member_slots).sort()).toEqual(context.members.map((row) => row.member_id).sort());
-    expect(Object.keys(raw.occurrence_slots).sort()).toEqual(context.occurrences.map((row) => row.occurrence_id).sort());
+    expect(Object.keys(raw.member_slots).sort()).toEqual(context.members.map((row) => row.source_id).sort());
+    expect(Object.keys(raw.occurrence_slots).sort()).toEqual(context.occurrences.map((row) => row.source_id).sort());
     const schema = normalization.body["response_schema"] as { $defs: Record<string, { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean; enum?: string[] }> };
-    for (const [name, inventory] of [["MemberSlots", context.members.map((row) => row.member_id)],
-      ["OccurrenceSlots", context.occurrences.map((row) => row.occurrence_id)],
+    for (const [name, inventory] of [["MemberSlots", context.members.map((row) => row.source_id)],
+      ["OccurrenceSlots", context.occurrences.map((row) => row.source_id)],
       ["CapabilityGroups", context.partition_group_handles.capabilities], ["DemandGroups", context.partition_group_handles.demands]] as const) {
       expect(schema.$defs[name]!.required!.slice().sort()).toEqual(inventory.slice().sort());
       expect(Object.keys(schema.$defs[name]!.properties!).sort()).toEqual(inventory.slice().sort());
