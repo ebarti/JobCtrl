@@ -38,7 +38,10 @@ All-source failure after accepted new jobs does not abandon their initial
 assessment: Preparation consumes the exact committed acquisition outcome and
 reports composite partial status while retaining failed acquisition authority.
 Terminal failed/blocked job stages are immutable on same-run worker replay;
-explicit retries get a new admitted identity. Action finalization seals
+explicit retries get a new admitted identity. An independent search retry
+carries forward completed stages and derives current inputs and new operation
+IDs for unfinished stages. It refuses admission while an earlier provider
+call has an unresolved outcome. Action finalization seals
 interrupted preparation state transactionally without touching model accounting.
 
 ## Detail Enrichment

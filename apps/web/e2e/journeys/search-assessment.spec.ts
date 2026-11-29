@@ -4,9 +4,9 @@ import { test, expect, json, action, completed, terminal, modelCall, type Applic
 import { baseline, createBaseline, createPosting } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { FitState } from "./fit-data.js";
-import { servePostingAssessment, serveSavedAssessment } from "./search-assessment-data.js";
+import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogMatching, NORMALIZATION_PROMPT_VERSION } from "./requirements-data.js";
+import { catalogContext, catalogMatching, NORMALIZATION_PROMPT_VERSION } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 
 // Source pages and independent Fit actions may be at external boundaries simultaneously.
@@ -237,6 +237,47 @@ test("search reports a saved job's refused person fit separately from successful
   const panel = page.getByRole("region", { name: "Person fit", exact: true });
   await expect(panel).toContainText(result.preparation.failures[0]!.code);
   await expect(panel.getByRole("link", { name: "View preparation run" })).toHaveAttribute("href", `/runs/${started.runId}`);
+});
+
+test("a selected-job retry owns a new Requirements attempt and reuses its accepted extraction", async ({ api, app, page }) => {
+  const { library } = await createBaseline(api);
+  const search = await action(api, "discovery.search", { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
+    queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const posting = { job_key: "retry-requirements", url: "https://www.indeed.com/viewjob?jk=retry-requirements",
+    title: "Synthetic Retry Engineer", company: "Synthetic Test Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
+  (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+  await servePostingAssessment(app, library, posting, { qualificationExpected: false,
+    catalogDecision: call => ({ status: "needs_review", catalog_revision: catalogContext(call).catalog_revision }) });
+  const settled = await completed(api, search.runId);
+  const jobId = (settled.result as { newJobIds: string[] }).newJobIds[0]!;
+  const attempt = () => json<{ attempt_id: string; state: string; failure_code: string | null }>(
+    api, "get", "/v1/jobs/" + jobId + "/requirements/attempts/latest");
+  const refused = await attempt();
+  expect(refused).toMatchObject({ state: "blocked", failure_code: "model_schema_violation" });
+  const priorRun = await json(api, "get", "/v1/preparation/runs/" + search.runId);
+  const priorCalls = app.external.calls.length;
+  await page.goto("/jobs/" + jobId + "?jobTab=fit");
+  const admitted = page.waitForResponse(response => new URL(response.url()).pathname === "/v1/actions/preparation.retry"
+    && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Retry fit assessment for this job", exact: true }).click();
+  const response = await admitted;
+  expect(response.status()).toBe(202);
+  expect(response.request().postDataJSON()).toEqual({ run_id: search.runId, job_ids: [jobId] });
+  const retryRunId = (await response.json() as { runId: string }).runId;
+  const matching = await modelCall(app, "requirements.match_catalog");
+  matching.reply(catalogMatching(matching, { capability: { verdict: "new" } }));
+  await serveQualification(app, library);
+  await completed(api, retryRunId);
+
+  const accepted = await attempt();
+  expect(accepted).toMatchObject({ state: "accepted", failure_code: null });
+  expect(accepted.attempt_id).not.toEqual(refused.attempt_id);
+  expect(await json(api, "get", "/v1/preparation/runs/" + search.runId)).toMatchObject({
+    status: "partial", steps: (priorRun as { steps: unknown[] }).steps,
+  });
+  expect(await json<FitState>(api, "get", "/v1/jobs/" + jobId + "/fit")).toMatchObject({ current: true, score: { score: 10 } });
+  expect(app.external.calls.slice(priorCalls).filter(call => call.path !== "/catalog").map(call => call.body["operation"]))
+    .toEqual(["requirements.match_catalog", "fit.qualification-batch"]);
 });
 
 test("a refused first posting check explains unassessed Fit only for the revision submitted to the run", async ({ api, app, page }) => {
