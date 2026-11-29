@@ -131,3 +131,53 @@ test("posting fetch refusals retain safe typed evidence and accepted sources wit
   await testInfo.attach("posting-fetch-failure-evidence", { contentType: "application/json",
     body: Buffer.from(JSON.stringify({ jobId: posting.job_id, modelCalls: 0, attempts: evidence }, null, 2)) });
 });
+
+test("a high-confidence incomplete description cannot replace the saved posting", async ({ api, app }) => {
+  const url = "https://example.com/jobs/source-heading-only";
+  const title = "Synthetic Workshop Coordinator";
+  const description = "Coordinate equipment inspections and document maintenance handovers.";
+  const saved = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url, title, company: "Synthetic Workshop", description,
+  });
+  const historyPath = `/v1/jobs/${saved.job_id}/snapshots`;
+  type History = { snapshots: unknown[]; observations: unknown[]; attempts: unknown[] };
+  const before = await json<History>(api, "get", historyPath);
+  const submitted = await action(api, "jobs.refresh", { job_id: saved.job_id, expectedRevision: saved.revision });
+  const page = await app.external.next();
+  expect(page.path).toBe("/posting-page");
+  expect(page.body).toEqual({ url });
+  page.respond({ finalUrl: url, html: `<html><body><h1>${title}</h1></body></html>`, statusCode: 200,
+    evidenceComplete: true, visibilityVerified: true });
+
+  const interpreting = await modelCall(app, "page_interpretation");
+  const field = (value: string) => ({ value, citations: citeSources(interpreting, ["rendered_page"]),
+    rationale: "The heading identifies one opening. The captured page does not establish its current availability." });
+  interpreting.reply({ availability: field("unknown"), page_kind: field("posting"),
+    access_state: field("unknown"), apply_control: field("unknown") });
+  const extracting = await modelCall(app, "posting_extraction");
+  const { line_inventory } = extracting.body["context"] as {
+    line_inventory: { source_id: string; lines: { line_id: string; text: string }[] }[];
+  };
+  const rendered = line_inventory.find(item => item.source_id === "rendered_page")!;
+  const heading = rendered.lines.find(line => line.text.trim() === title)!;
+  expect(heading).toBeTruthy();
+  const absent = { value: "", citations: [], rationale: "This field was absent from the capture." };
+  extracting.reply({
+    title: { value: title, citations: citeSources(extracting, ["rendered_page"]), rationale: "Copy the heading." },
+    employer: absent, location: absent, salary: absent, application_url: absent,
+    description: { source_id: rendered.source_id, first_line_id: heading.line_id,
+      last_line_id: heading.line_id, rationale: "The capture includes only the heading.", value: null, citations: [] },
+    source_origins: [],
+  });
+  const quality = await modelCall(app, "description_quality");
+  quality.reply({ verdict: "insufficient", confidence: "high", citations: citeSources(quality, ["description"]),
+    rationale: "The captured heading establishes the job title. It omits responsibilities and qualifications." });
+
+  expect(await terminal(api, submitted.runId)).toMatchObject({ status: "failed", errorCode: "posting_description_incomplete" });
+  const after = await json<History>(api, "get", historyPath);
+  expect(after.snapshots).toEqual(before.snapshots);
+  expect(after.observations).toEqual(before.observations);
+  expect(after.attempts[0]).toMatchObject({ failure_code: "posting_description_incomplete",
+    data: { captureEvidence: { quality: { verdict: "insufficient", confidence: "high" },
+      provenance: { receipt_id: expect.any(String) } } } });
+});

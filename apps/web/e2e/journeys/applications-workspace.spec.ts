@@ -33,8 +33,8 @@ test("preparation history stays readable in the Jobs split pane and mobile Appli
 
     const geometry = await inspection.evaluate((element) => {
       const bounds = (selector: string) => {
-        const { top, right, bottom } = element.querySelector(selector)!.getBoundingClientRect();
-        return { top, right, bottom };
+        const { left, top, right, bottom } = element.querySelector(selector)!.getBoundingClientRect();
+        return { left, top, right, bottom };
       };
       return {
         history: bounds(".preparation-run-list"),
@@ -49,7 +49,11 @@ test("preparation history stays readable in the Jobs split pane and mobile Appli
     expect(geometry.heading.bottom).toBeLessThan(geometry.row.top);
     expect(geometry.name.top).toBeGreaterThan(geometry.toggle.top);
     expect(geometry.name.bottom).toBeLessThan(geometry.toggle.bottom);
-    expect(geometry.toggle.bottom).toBeLessThan(geometry.retry.top);
+    if (width === 390) {
+      expect(geometry.toggle.bottom).toBeLessThan(geometry.retry.top);
+    } else {
+      expect(geometry.toggle.right <= geometry.retry.left || geometry.toggle.bottom <= geometry.retry.top).toBe(true);
+    }
     expect(geometry.retry.right).toBeLessThanOrEqual(geometry.history.right + 1);
     expect(geometry.row.bottom).toBeLessThan(geometry.tools.top);
     await testInfo.attach(`preparation-history-${width}`, {
@@ -101,6 +105,8 @@ test("application tasks retain edits and selection across desktop and mobile nav
     await expect(
       preparation.getByRole("button", { name: "Prepare resume", exact: true }),
     ).toBeVisible();
+    const help = preparation.getByRole("button", { name: "Help for Prepare resume", exact: true });
+    await expect(help).toBeVisible();
     const geometry = await preparation.evaluate((task) => {
       const card = task.closest(".application-review-workspace")!;
       const tabs = card.querySelector(
@@ -122,7 +128,7 @@ test("application tasks retain edits and selection across desktop and mobile nav
         controls: rect(controls),
         select: rect(controls.querySelector("select")!),
         button: rect(controls.querySelector("button")!),
-        scope: rect(task.querySelector(".job-preparation-task__scope")!),
+        help: rect(controls.querySelector('[aria-label="Help for Prepare resume"]')!),
         summary: rect(
           task.querySelector(".job-preparation-inspection > summary")!,
         ),
@@ -138,16 +144,14 @@ test("application tasks retain edits and selection across desktop and mobile nav
     expect(geometry.controls.top - geometry.tabs.bottom).toBeGreaterThanOrEqual(
       15,
     );
-    expect(
-      geometry.scope.top - geometry.controls.bottom,
-    ).toBeGreaterThanOrEqual(10);
-    expect(geometry.summary.top - geometry.scope.bottom).toBeGreaterThanOrEqual(
+    expect(geometry.help.left).toBeGreaterThanOrEqual(geometry.button.right);
+    expect(geometry.summary.top - geometry.controls.bottom).toBeGreaterThanOrEqual(
       10,
     );
     for (const bounds of [
       geometry.select,
       geometry.button,
-      geometry.scope,
+      geometry.help,
       geometry.summary,
       ...geometry.notices,
     ]) {
@@ -156,6 +160,15 @@ test("application tasks retain edits and selection across desktop and mobile nav
       );
       expect(bounds.right).toBeLessThanOrEqual(geometry.card.right - inset + 1);
     }
+
+    const explanation = page.getByRole("dialog", { name: "Prepare resume explanation" });
+    await expect(explanation).toBeHidden();
+    if (width === 390) await help.click();
+    else await help.hover();
+    await expect(explanation.getByText(/Composes a resume from approved wording/)).toBeVisible();
+    if (width === 390) await page.keyboard.press("Escape");
+    else await page.mouse.move(0, 0);
+    await expect(explanation).toBeHidden();
 
     await options.click();
     await expect(

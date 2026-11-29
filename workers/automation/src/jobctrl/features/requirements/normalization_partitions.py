@@ -16,6 +16,8 @@ from .normalization_partitions_v4 import SlotValue, UnresolvedSlot, _id_type
 PARTITION_BINDER_VERSION = "requirements-partition-binding-v2"
 NORMALIZATION_BINDING_VERSION = "requirements-normalization-binding-v3"
 BOUND_CAPABILITY_REUSE_PROMPT = "requirements-capability-demand-partition-v14-bound-capability-reuse"
+SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
+BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT)
 
 
 class CapabilityGroup(QualifiedMeaning):
@@ -100,6 +102,11 @@ def bound_capability_reuse_schema(context):
                                        demand_choices=True, cited_occurrences=True, member_reuse=True)
 
 
+def source_slot_partition_schema(context):
+    return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
+                                       demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True)
+
+
 def _capability_choice_schema(citation, *, has_retained):
     provenance = {"reason": (StrictStr, Field(min_length=1, max_length=6000)),
                   "citations": (list[citation], Field(min_length=1))}
@@ -121,11 +128,13 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
         raise RequirementError("catalog_snapshot_invalid")
+    member_keys = _source_slot_keys(context["members"]) if source_slots else member_ids
+    occurrence_keys = _source_slot_keys(context["occurrences"]) if source_slots else occurrence_ids
     handles = partition_group_handles(context)
     member_id = _id_type("MemberId", member_ids)
     capability_id = _id_type("CapabilityGroupId", handles["capabilities"])
@@ -173,12 +182,12 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
         retained_slot = TypeAliasType("RetainedMemberSlotValue", member_assignment | reuse_assignment | unresolved)
         incoming_slot = TypeAliasType("MemberSlotsValue", member_assignment | unresolved)
         members = create_model("MemberSlots", __base__=SlotValue, **{
-            row["member_id"]: (retained_slot if row["requirement_id"] is not None else incoming_slot, ...)
-            for row in context["members"]
+            key: (retained_slot if row["requirement_id"] is not None else incoming_slot, ...)
+            for key, row in zip(member_keys, context["members"], strict=True)
         })
     else:
-        members = slots("MemberSlots", member_ids, member_assignment | unresolved)
-    occurrences = slots("OccurrenceSlots", occurrence_ids, occurrence_assignment | unresolved)
+        members = slots("MemberSlots", member_keys, member_assignment | unresolved)
+    occurrences = slots("OccurrenceSlots", occurrence_keys, occurrence_assignment | unresolved)
     capabilities = slots("CapabilityGroups", handles["capabilities"], capability | None)
     demands = slots("DemandGroups", handles["demands"], demand | None)
     correction = create_model("PartitionCorrection", __base__=SlotValue,
@@ -190,6 +199,26 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
         status=(Literal["complete", "needs_review"], ...), catalog_revision=(StrictInt, Field(ge=0)),
         member_slots=(members, ...), occurrence_slots=(occurrences, ...),
         capability_groups=(capabilities, ...), demand_groups=(demands, ...), corrections=(list[correction], ...))
+
+
+def _source_slot_keys(rows):
+    keys = tuple(row["source_id"] for row in rows)
+    if len(keys) != len(set(keys)):
+        raise RequirementError("catalog_snapshot_invalid")
+    return keys
+
+
+def expand_source_slots(raw, context):
+    """Resolve short slot keys through the exact source inventory before binding."""
+    for collection, canonical_key, slot_map in (
+        ("members", "member_id", "member_slots"),
+        ("occurrences", "occurrence_id", "occurrence_slots"),
+    ):
+        rows = context[collection]
+        keyed = raw[slot_map]
+        if keyed.keys() != set(_source_slot_keys(rows)):
+            raise RequirementError("requirements_consolidation_partition_invalid")
+        raw[slot_map] = {row[canonical_key]: keyed[row["source_id"]] for row in rows}
 
 
 def bind_capability_reuse(raw, context, sources):

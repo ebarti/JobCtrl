@@ -301,18 +301,13 @@ continues to describe the last analyzed requirements.
 Review the recorded results on the current product surfaces:
 
 - `/jobs` exposes fit-score filters, sorting, bands, and stage state.
-- `/jobs/:jobId` shows the employer analysis, score breakdown, confidence,
-  hard blockers, matched/missing/transferable signals, requirement-fit report,
-  policy metadata, correction history, and stale state when recorded. Profile
-  evidence attached to a requirement resolves through the Evidence map into its
-  title and a useful source excerpt; unresolved references are labeled
-  unavailable, with the raw storage key kept under **Technical details**.
-  Each requirement's **Show evidence / Hide evidence** control operates
-  independently. Every requirement starts expanded, including matched,
-  transferable, missing, blocked, and unassessed requirements. The title, tier,
-  importance, and match status remain visible when collapsed.
-  A new analysis generation resets these defaults; ordinary page updates preserve
-  your open cards. Fit evidence must match the current analysis and requirement.
+- `/jobs/:jobId` shows the saved score, confidence, and the outcome for each
+  demand. The question mark next to the score links to the calculation guide.
+  Each card labels the posting’s **Requirement** separately from the
+  **Assessment**, which shows its outcome, support credit, and rationale.
+  Open **Evidence and assessment details** to see the evidence excerpts and
+  recorded source identities for that card. **Assessment source versions**
+  shows the version used for the score.
   Resume coverage must separately match the requirement recorded when that
   resume was generated. If that source identity is unavailable or changed,
   coverage is marked **not recorded** while the accepted resume remains available.

@@ -90,7 +90,7 @@ test("Profile manually updates the previously missing match, reuses unaffected a
   await expect(requirementRows.nth(0)).toContainText("Matched");
   await expect(requirementRows.nth(1)).toContainText("Missing");
   for (const [index, assessment] of savedRequirements.entries())
-    await expect(requirementRows.nth(index).getByRole("heading")).toHaveText(assessment.text);
+    await expect(requirementRows.nth(index).getByRole("heading", { level: 4 })).toHaveText(assessment.text);
   const unassessedWording = fitPanel.getByText(
     "No approved achievement-wording coverage has been recorded for this result. This does not establish a wording gap.",
     { exact: true },

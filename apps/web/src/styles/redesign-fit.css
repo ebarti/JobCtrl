@@ -4,6 +4,8 @@
   gap: 18px;
   overflow-wrap: anywhere;
 }
+.fit-inline-help { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.fit-inline-help > :is(h3, h4),
 .person-fit-panel > :is(h3, p),
 .fit-wording-coverage > :is(h4, p) {
   margin: 0;
@@ -64,27 +66,25 @@
   gap: 10px;
   padding-block: 20px;
 }
+.fit-requirement__demand,
+.fit-requirement__assessment { display: grid; min-width: 0; gap: 6px; }
+.fit-requirement__demand > p,
+.fit-requirement__assessment > p { margin: 0; }
+.fit-requirement__assessment { padding: 10px 12px; border-inline-start: 2px solid var(--border); background: var(--muted); }
+.fit-requirement__label { margin: 0; font-size: 12px; font-weight: 600; }
 .fit-requirement__heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: start;
-  gap: 8px 16px;
+  align-items: center;
+  gap: 4px 12px;
 }
 .fit-requirement__text {
-  flex: 1 1 320px;
   margin: 0;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.fit-requirement__status {
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 12px;
-  white-space: nowrap;
 }
 .fit-requirement__contribution {
   margin: 0;

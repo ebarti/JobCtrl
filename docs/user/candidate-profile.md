@@ -199,6 +199,9 @@ opens the PDF import link and, in Experience, opt-in Required bullet coaching.
 **Profile export and transfer** opens browser-source inspection and export;
 inspection reads the retained records without changing them. In Resume,
 **Resume template and style** opens the template controls alongside the document.
+If the saved resume uses a legacy template, choose **Choose a template**, select
+a structured template, and use **set default**. The editor loads its preview
+after the selection and keeps the saved legacy template text.
 
 If this browser retains an unfinished Profile/Plate draft, editing pauses until
 you explicitly restore or discard that copy. A recovery read/schema failure also

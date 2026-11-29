@@ -101,6 +101,7 @@ test.describe("retained board failures", () => {
     ]);
     expect((await terminal(api, previous.runId)).result).toEqual(receipt.result);
     await page.goto("/jobs");
+    await page.getByRole("region", { name: "Job search progress" }).getByText("Search details", { exact: true }).click();
     const notice = page.getByRole("list", { name: "Search source failures" });
     await expect(notice).toContainText(`Indeed: ${message}`);
     const { sources } = await json<{ sources: { sourceId: string; politeness: { rateLimitedCount: number } }[] }>(api, "get", "/v1/discovery/sources");

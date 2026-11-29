@@ -582,7 +582,7 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
     .runs.find((run) => run.runId === runId)?.status).toBe("completed");
   expect((await json<{ status: string }>(api, "get", `/v1/action-runs/${runId}`)).status).toBe("running");
   await expect(progress.getByRole("heading", { name: "Assessing saved jobs", exact: true })).toBeVisible();
-  await expect(progress).toContainText("0 of 3 jobs assessed · 0 failed");
+  await expect(progress.getByText("0 of 3 jobs assessed", { exact: true })).toBeVisible();
   await expect(progress.getByRole("progressbar")).toBeVisible();
   await expect(progress.getByRole("button", { name: "Dismiss last search result", exact: true })).toHaveCount(0);
   await expect(start).toBeDisabled();
@@ -619,7 +619,8 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
   expect([...result.newJobIds].sort()).toEqual([...jobIds].sort());
   await expect(progress).toContainText("Search completed");
   await expect(progress).toContainText("3 new jobs");
-  await expect(progress).toContainText("3 of 3 jobs assessed · 0 failed");
+  await expect(progress.getByText("3 of 3 jobs assessed", { exact: true })).toBeVisible();
+  await expect(progress.getByText("0 failed", { exact: true })).toHaveCount(0);
   await expect(progress.getByRole("progressbar")).toHaveCount(0);
   await expect(start).toBeEnabled();
   await expect(page.getByRole("link", { name: "Synthetic Systems Engineer", exact: true })).toBeVisible();

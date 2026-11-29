@@ -3670,6 +3670,13 @@ copied definition on a reused group. Group evidence, exhaustive assignments and
 the existing stable survivor rule still apply. The receipt records the raw
 selection, and a separate binding records the resolved core.
 
+**Source keys for response slots.** V15 offers the existing short source IDs
+as capability-member and occurrence slot keys. The binder resolves each key
+through the exact supplied inventory before it checks the complete partition.
+The request gives the model the same original evidence. The receipt records
+the short-key response and the audit records the resulting durable identities
+separately.
+
 **Fit and wording.** Qualification reuse binds Profile, capability ID/revision,
 normalized demand, permitted factual sources and qualification-policy/prompt
 version. The existing complete missing-item batch handles all applicable demands;

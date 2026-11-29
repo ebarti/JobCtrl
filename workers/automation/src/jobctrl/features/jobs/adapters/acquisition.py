@@ -274,9 +274,24 @@ class SourceBoundPostingAcquirer:
             schema=DescriptionQuality,
             sources=[Source(source_id="description", text=description)],
             context={"postingUrl": url},
-            prompt_version="description-quality-v1",
-            instructions="Judge whether this extracted text is a sufficiently complete description of one specific job, rather than navigation, a list of openings, a login page or fragments. Cite exact source spans and explain confidence. Do not grade by length, extraction tier or application URL presence.",
+            prompt_version="description-quality-v2-verdict",
+            instructions=(
+                "Judge whether this extracted text supplies a usable description of one specific job. Select "
+                "sufficient when the captured text describes the actual work or qualifications. Select insufficient "
+                "for a heading alone, a list of openings, navigation, a login page or fragments that do not describe "
+                "the work. Select uncertain when the evidence leaves completeness unresolved. Report confidence "
+                "in the chosen verdict, including for an insufficient description. Cite exact source spans. "
+                "Description length, extraction tier and application URL presence do not establish sufficiency."
+            ),
         )
+        if quality.verdict == "insufficient":
+            raise AppError(
+                "posting_description_incomplete",
+                "The captured page does not provide a usable job description.",
+                409,
+                {"captureEvidence": {"descriptionSelection": span.model_dump(), "quality": quality.model_dump(),
+                                     "provenance": quality_receipt}},
+            )
         active_state = interpretation.availability.value
         if not page.status_evidence_complete or not page.status_visibility_verified:
             active_state = "unknown"
@@ -293,7 +308,7 @@ class SourceBoundPostingAcquirer:
             "application_url": extraction.application_url.value,
             "active_state": active_state,
             "observed_at": page.fetched_at or utc_now(),
-            "quarantine": quality.confidence == "low",
+            "quarantine": quality.verdict == "uncertain" or quality.confidence == "low",
             "provenance": {
                 "authority": "source_bound_model",
                 "sourceKind": "captured_page",

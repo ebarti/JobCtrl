@@ -169,11 +169,11 @@ Canonical counts and newly saved jobs update as work proceeds. Progress is
 restored after navigation or reload, and another tab detects the active search
 before offering another launch. An unavailable status check stays explicit and
 blocks another launch until reconciled.
-Finished feedback is labeled **Last search result**. **Dismiss result** hides
-that exact terminal outcome in this browser and workspace across navigation and
-reload. **Show last search result** and **Search details** keep its recorded
-status, counts and failures available. New searches and changed outcomes appear
-again. Acquisition, ongoing assessment and unresolved request recovery remain
+The finished summary shows the outcome, saved jobs, and assessment counts.
+Open **Search details** for observed and excluded counts, skip reasons, and
+source failures. **Dismiss result** hides that exact outcome in this browser
+and workspace across navigation and reload. **Show last search result** restores
+the summary. New searches and changed outcomes appear again. Acquisition, ongoing assessment and unresolved request recovery remain
 visible until the outer search action settles.
 
 Historical source remedies use the current saved board selection and source
