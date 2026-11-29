@@ -514,7 +514,11 @@ test.describe("retained capability authority", () => {
         }
       }
       if (fault === "stale catalogue") invalid.catalog_revision -= 1;
-      if (fault === "blank normalized definition") memberRoots(invalid)[0]!.slot.definition = " \n\t ";
+      if (fault === "blank normalized definition") {
+        const slot = memberRoots(invalid)[0]!.slot;
+        if (slot.kind !== "group") throw new Error("This historical transport carries the complete capability definition");
+        slot.definition = " \n\t ";
+      }
       if (fault === "active correction") {
         const context = call.body["context"] as CatalogContext;
         const retained = memberRoots(invalid)[0]!;

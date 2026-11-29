@@ -3660,6 +3660,16 @@ citations from raw authority nor widens the validator. Exact v5 schemas remain i
 explicit historical dispatch. Prompt/schema v6 changes new request/action identity;
 partition binder v2, citation binder v1, envelope v3, semantic v2 and SQL remain.
 
+**Member-bound capability reuse.** V14 selects a reused capability core on the
+retained member's own assignment. A reused group requires exactly one marked
+member assigned to that group. Its category, name and definition come from
+that member's recorded canonical source. An authored group supplies its own
+core and requires ordinary assignments for all its members. The provider schema
+offers reuse only on retained members and accepts no separate canonical ID or
+copied definition on a reused group. Group evidence, exhaustive assignments and
+the existing stable survivor rule still apply. The receipt records the raw
+selection, and a separate binding records the resolved core.
+
 **Fit and wording.** Qualification reuse binds Profile, capability ID/revision,
 normalized demand, permitted factual sources and qualification-policy/prompt
 version. The existing complete missing-item batch handles all applicable demands;
