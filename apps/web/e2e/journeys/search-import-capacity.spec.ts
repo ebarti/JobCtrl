@@ -28,7 +28,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     const id = String(index + 1).padStart(3, "0");
     return { job_key: "search-stress-" + id, url: "https://www.indeed.com/viewjob?jk=search-stress-" + id,
       title: "Reliability Engineer, Team " + id, company: "Example Systems " + id, location: "Madrid",
-      description: "This is the reliability engineering position for Team " + id + ". " + requirement };
+      description: "Fully remote from Madrid, Spain. This is the reliability engineering position for Team " + id + ". " + requirement };
   });
   const importedPosition = { job_key: "separate-import", url: "https://example.com/jobs/reliability-lead-import",
     title: "Reliability Lead, Platform Operations", location: "Madrid", company: "Example Platform Operations",

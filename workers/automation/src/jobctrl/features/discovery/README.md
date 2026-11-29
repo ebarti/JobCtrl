@@ -23,7 +23,11 @@ escape hatch.
 - Profile target plans, explicit Discovery query controls and one-run overrides
   are distinct authorities. Model suggestions do not change Profile preferences.
   Unknown or invalid refreshes preserve the previous accepted plan.
-- New searches with an accepted authored role plan freeze `saved-role-scope-v1`.
+- New searches with an accepted authored role plan freeze their role policy.
+  Searches with a Remote preference use the same determination to check
+  the work location against all frozen location rows. A fully remote result
+  requires affirmative posting evidence. Local results can cite the posted
+  location when the user's scope allows work there.
   Before Jobs admission, Discovery validates a typed `discovery.role_target_match`
   against the exact public posting and authored role, track, seniority, function
   and specialization sources. Only a source-supported match spends new-job

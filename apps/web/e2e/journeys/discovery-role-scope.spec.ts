@@ -1,11 +1,13 @@
 import { indeedPage } from "./indeed-data.js";
 import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { linkedinLocatedCard } from "./linkedin-data.js";
+import { modelSources } from "./requirements-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
-type Scope = { verdict: string; targetPlanId: string; profileRevision: number; provenance: { receipt_id: string; lane: string } };
+type Scope = { verdict: string; work_location?: string; targetPlanId: string; profileRevision: number; provenance: { receipt_id: string; lane: string } };
 type Job = { job_id: string; revision: number; title: string; provenance: { roleTargetMatch?: Scope } };
 type Review = { decision: Scope | null; jobId: string; postingRevision: number };
 
@@ -87,4 +89,49 @@ test("the same saved role and posting honor the opposite external scope decision
   await serveRoleTarget(app, "mismatch");
   expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, roleTargetObservations: { mismatch: 1 } });
   expect((await json<{ jobs: Job[] }>(api, "get", "/v1/jobs")).jobs).toEqual([]);
+});
+
+test("saved remote targets reject an office posting outside the allowed local locations", async ({ api, app }) => {
+  const { profile } = await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic systems engineer", target_locations: "Barcelona, Spain\nSpain", target_work_models: "hybrid, onsite\nremote",
+  } });
+  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+  await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 3 });
+  const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+  const listing = async (location: string, remote: boolean) => {
+    const call = await app.external.next({ match: request => request.path.includes("seeMoreJobPostings/search"), timeout: 35_000 });
+    const url = new URL(call.path, "http://localhost");
+    expect(url.searchParams.get("location")).toEqual(location);
+    expect(url.searchParams.get("f_WT")).toEqual(remote ? "2" : null);
+    return call;
+  };
+  const locationChoice = async (id: number, detail: string, result: "local_match" | "remote_match" | "mismatch" | "unknown") => {
+    const page = await app.external.next({ match: call => call.path === "/jobstreaming/linkedin/jobs/view/" + id, timeout: 35_000 });
+    page.raw('<div class="show-more-less-html__markup"><p>' + detail + '</p></div>');
+    const call = await roleTargetStream(app).external.next();
+    expect(call.body["prompt_version"]).toBe("saved-role-and-work-location-v2");
+    const scope = modelSources(call).find(source => source.source_id === "target:work_locations")!;
+    expect(JSON.parse(scope.text)).toEqual(expect.arrayContaining([
+      { location: "Barcelona, Spain", remote_only: false }, { location: "Spain", remote_only: true },
+    ]));
+    replyRoleTarget(call, "match", undefined, result);
+  };
+
+  (await listing("Barcelona, Spain", false)).raw(linkedinLocatedCard(8991, "Barcelona, Spain"));
+  await locationChoice(8991, "Design reliable software. Work in the Barcelona office.", "local_match");
+  (await listing("Spain", true)).raw([8992, 8993, 8994].map(id => linkedinLocatedCard(id, "Madrid, Spain")).join(""));
+  await locationChoice(8992, "Design reliable software. Attend the Madrid office three days per week.", "mismatch");
+  await locationChoice(8993, "Design reliable software. The office location is Madrid.", "unknown");
+  await locationChoice(8994, "Design reliable software. This role is fully remote from anywhere in Spain.", "remote_match");
+
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 2,
+    roleTargetObservations: { match: 2, mismatch: 1, unknown: 1 } });
+  const { jobs } = await json<{ jobs: (Job & { source_native_id: string })[] }>(api, "get", "/v1/jobs");
+  const decisions = jobs.map(job => job.provenance.roleTargetMatch).sort((a, b) => String(a?.work_location).localeCompare(String(b?.work_location)));
+  expect(decisions).toMatchObject([{ verdict: "match", work_location: "local_match" }, { verdict: "match", work_location: "remote_match" }]);
+  for (const job of jobs) {
+    const review = await json<Review>(api, "get", "/v1/discovery/runs/" + search.runId + "/jobs/" + job.job_id + "/role-target");
+    expect(review.decision).toEqual(job.provenance.roleTargetMatch);
+  }
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(4);
 });
