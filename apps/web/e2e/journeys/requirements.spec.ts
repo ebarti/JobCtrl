@@ -576,8 +576,12 @@ for (const defect of [
       });
     }
     if (defect === "incoming reuse ID") {
-      const schema = matching.body["response_schema"] as { $defs: { RetainedCapabilityId: { enum: string[] } } };
-      expect(schema.$defs.RetainedCapabilityId.enum).toEqual([accepted.requirements[0]!.requirement_id]);
+      const schema = matching.body["response_schema"] as { $defs: { MemberSlots: { properties: Record<string, unknown> } } };
+      const slots = schema.$defs.MemberSlots.properties;
+      const incoming = catalogContext(matching).incoming[0]!.member_id;
+      expect(slots[accepted.requirements[0]!.requirement_id]).toMatchObject({ $ref: "#/$defs/RetainedMemberSlotValue" });
+      expect(slots[incoming]).toMatchObject({ $ref: "#/$defs/MemberSlotsValue" });
+      expect(schema.$defs).not.toHaveProperty("RetainedCapabilityId");
       expect(await result.json()).toMatchObject({ error: { code: "model_schema_violation" } });
     }
     const retained = await json<Requirements>(

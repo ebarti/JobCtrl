@@ -11,8 +11,10 @@ export const V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION = V9_NORMALIZATION_PROMP
 export const V10_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v10-demand-choices";
 const V11_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
 const V12_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v12-citation-ranges";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v13-optional-scope";
-const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+const V13_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v13-optional-scope";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
+const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
+  V13_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
 export const COHORT_NORMALIZATION_PROMPT_VERSION = v7CohortPrompt + "-background-v1";
 export const PARTITION_V5_PROMPT_VERSION = "requirements-capability-demand-partition-v5";
@@ -358,15 +360,18 @@ export type DemandChoiceSlot = (
   | { kind: "author"; definition: string; citations: CitationSelection[] }
 ) & { reuse_demand_fingerprint?: never };
 type UnresolvedSlot = { kind: "unresolved"; reason: string; citations: CitationSelection[] };
-export type MemberSlot = { kind: "assigned"; capability_group_id: string } | UnresolvedSlot;
+type CapabilitySlot = MemberRootSlot
+  | ({ kind: "author" } & Omit<MemberRootSlot, "kind" | "reuse_requirement_id">)
+  | ({ kind: "reuse" } & Pick<MemberRootSlot, "reason" | "citations">);
+export type MemberSlot = { kind: "assigned" | "reuse"; capability_group_id: string } | UnresolvedSlot;
 export type OccurrenceSlot = { kind: "assigned"; demand_group_id: string } | { kind: "cited" } | UnresolvedSlot;
 export type CatalogSlots = { status: "complete" | "needs_review"; catalog_revision: number;
   member_slots: Record<string, MemberSlot>; occurrence_slots: Record<string, OccurrenceSlot>;
-  capability_groups: Record<string, MemberRootSlot | null>; demand_groups: Record<string, OccurrenceRootSlot | DemandChoiceSlot | null>;
+  capability_groups: Record<string, CapabilitySlot | null>; demand_groups: Record<string, OccurrenceRootSlot | DemandChoiceSlot | null>;
   corrections: CorrectionWitness[] };
 export const memberRoots = (value: CatalogSlots) => Object.entries(value.capability_groups).flatMap(([groupId, slot]) =>
   slot === null ? [] : [{ groupId, memberId: Object.entries(value.member_slots).find(([, assignment]) =>
-    assignment.kind === "assigned" && assignment.capability_group_id === groupId)![0], slot }]);
+    assignment.kind !== "unresolved" && assignment.capability_group_id === groupId)![0], slot }]);
 export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.demand_groups).flatMap(([groupId, slot]) =>
   slot === null ? [] : [{ groupId, slot }]);
 
@@ -397,9 +402,18 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   const capability_groups: CatalogSlots["capability_groups"] = Object.fromEntries(handles.capabilities.map((id) => [id, null]));
   authored.capabilities.forEach((group, index) => {
     const groupId = handles.capabilities[index]!;
-    capability_groups[groupId] = { kind: "group", category: group.category, name: group.name, definition: group.definition,
-      reuse_requirement_id: group.reuse_requirement_id, reason: group.reason, citations: group.citations };
-    for (const memberId of group.member_ids) member_slots[memberId] = { kind: "assigned", capability_group_id: groupId };
+    const meaning = { category: group.category, name: group.name, definition: group.definition };
+    const evidence = { reason: group.reason, citations: group.citations };
+    const boundReuse = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION;
+    if (boundReuse) {
+      capability_groups[groupId] = group.reuse_requirement_id === null
+        ? { kind: "author", ...meaning, ...evidence } : { kind: "reuse", ...evidence };
+    } else {
+      capability_groups[groupId] = { kind: "group", reuse_requirement_id: group.reuse_requirement_id, ...meaning, ...evidence };
+    }
+    for (const memberId of group.member_ids) member_slots[memberId] = {
+      kind: boundReuse && group.reuse_requirement_id === memberId ? "reuse" : "assigned", capability_group_id: groupId,
+    };
   });
   const occurrence_slots: CatalogSlots["occurrence_slots"] = {};
   const demand_groups: CatalogSlots["demand_groups"] = Object.fromEntries(handles.demands.map((id) => [id, null]));
