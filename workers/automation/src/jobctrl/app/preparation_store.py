@@ -448,13 +448,9 @@ class PreparationStore:
                 + selection + "status IN ('succeeded','skipped','warning') ORDER BY storage_order ON CONFLICT DO NOTHING", parameters,
             )
             if request.get("execution_policy", {}).get("version") == "search-jobs-v1" or request.get("search_retry"):
-                conn.execute(
-                    "INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) "
-                    "SELECT ?,job_id,stage,'pending',input_json,NULL,NULL,? FROM preparation_steps "
-                    + selection + "input_json IS NOT NULL AND status IN ('running','failed','cancelled') "
-                    "AND COALESCE(error_code,'') <> 'posting_check_deferred_source_rate_limited' ON CONFLICT DO NOTHING",
-                    parameters,
-                )
+                # A new search retry only inherits completed work. Unfinished
+                # stages derive their inputs and operation IDs from the new run.
+                return
             if cohort:
                 # Strict score publication can safely recover its exact prior
                 # operation, even when the preparation acknowledgement failed.
