@@ -11,7 +11,7 @@ const metadata = z.object({
   origin: z.enum(["preparation", "recorded_round", "candidate_recollection"]),
 });
 const question = z.object({
-  sourceKey: z.string(), prompt: z.string(), probes: z.array(z.string()), cardId: z.string().nullable(),
+  sourceKey: z.string(), cue: z.string().optional(), prompt: z.string(), probes: z.array(z.string()), cardId: z.string().nullable(),
 });
 const index = z.object({ edition: z.string(), sets: z.array(metadata) });
 const detail = z.object({ edition: z.string(), set: metadata.extend({ questions: z.array(question) }) });

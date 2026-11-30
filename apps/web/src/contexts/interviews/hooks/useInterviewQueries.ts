@@ -41,7 +41,7 @@ export function useInterviewEvidenceChoices(_jobId: string) {
   const choices = sources.filter((source) => source.kind === "evidence" && source.confirmation === "confirmed"
       && (source.record?.evidence_strength === "supported" || source.record?.evidence_strength === "verified")
       && source.source_id.length <= 200 && Boolean(source.text.trim()) && counts.get(source.source_id) === 1)
-    .map((source) => ({ evidenceId: source.source_id, title: "Achievement evidence", excerpt: source.record?.source_text ?? source.text }));
+    .map((source) => ({ evidenceId: source.source_id, sourceRevision: source.revision, title: "Achievement evidence", excerpt: source.record?.source_text ?? source.text }));
   return { choices, profileVersion: query.data?.profileVersion ?? null,
     isPending: query.isPending || query.isFetching, error: query.error,
     refetch: async () => { await query.refetch(); } };

@@ -6,7 +6,8 @@ from starlette.routing import Route
 from jobctrl.app.contracts import Feature
 from jobctrl.app.http import json_object
 from jobctrl.features.interviews.domain.practice_sets import practice_index, practice_set
-from jobctrl.features.interviews.schema import RUN_SCHEMA, SCHEMA
+from jobctrl.features.interviews.round_routes import round_routes
+from jobctrl.features.interviews.schema import ROUND_SCHEMA, RUN_SCHEMA, SCHEMA
 from jobctrl.features.interviews.repository import PostgresInterviewRepository
 from jobctrl.features.interviews.service import InterviewService
 
@@ -14,6 +15,7 @@ from jobctrl.features.interviews.service import InterviewService
 def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resumes=None, **_ports):
     runtime.database.initialize_feature("interviews", SCHEMA)
     runtime.database.initialize_feature("interviews_runs", RUN_SCHEMA)
+    runtime.database.initialize_feature("interview_rounds_v1", ROUND_SCHEMA)
     service = InterviewService(PostgresInterviewRepository(runtime.database, runtime.events, runtime.workspace),
                                model=runtime.model, profile=profile, jobs=jobs, requirements=requirements, fit=fit, resumes=resumes)
 
@@ -61,5 +63,5 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
               Route("/v1/jobs/{jobId}/interview-notes", notes, methods=["GET"]),
               Route("/v1/jobs/{jobId}/interview-notes", save_note, methods=["POST"]),
               Route("/v1/jobs/{jobId}/actions/generate-interview-prep", submit, methods=["POST"]))
-    return Feature(name="interviews", service=service, routes=routes, actions={"interviews.generate": service.generate},
+    return Feature(name="interviews", service=service, routes=routes + round_routes(service), actions={"interviews.generate": service.generate},
                    action_versions={"interviews.generate": "requirements-v2"})

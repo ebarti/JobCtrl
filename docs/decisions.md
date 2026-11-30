@@ -1777,6 +1777,10 @@ Consequences:
 
 Cites: `docs/plans/implemented/2026-07-05-evidence-map-interview-prep-plan.md` (Phase 0).
 
+### 2026-11-30 extension for private round workbooks
+
+The Interviews owner retains each job's ordered workbook revision and explicit source labels, independently of versioned model-generated preparation. Editorial sets can seed many questions. Only the explicitly selected catalog cards and their individual evidence selections enter a generation.
+
 ### 2026-10-02 extension: Shared catalog, retained context, and separate notes
 
 The first-release integration in [#993](https://github.com/ebarti/JobCtrl/issues/993)

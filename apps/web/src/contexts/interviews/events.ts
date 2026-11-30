@@ -2,7 +2,7 @@ import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { interviewKeys } from "./queryKeys.js";
 
 export const interviewEvents: FeatureEventHandler = {
-  eventTypes: ["InterviewPrepGenerated", "InterviewPrepFailed", "InterviewQuestionNoteSaved", "ProfileUpdated", "ProfileSourceUpdated", "JobSourceObserved", "JobUpdated", "RequirementsUpdated", "RequirementBindingCorrected", "FitAssessed", "FitCorrected", "FitRequirementCorrected"],
+  eventTypes: ["InterviewRoundSaved", "InterviewPrepGenerated", "InterviewPrepFailed", "InterviewQuestionNoteSaved", "ProfileUpdated", "ProfileSourceUpdated", "JobSourceObserved", "JobUpdated", "RequirementsUpdated", "RequirementBindingCorrected", "FitAssessed", "FitCorrected", "FitRequirementCorrected"],
   handle(event, invalidate) {
     if (event.eventType === "ProfileUpdated" || event.eventType === "ProfileSourceUpdated") {
       invalidate(interviewKeys.evidence(event.tenantId));

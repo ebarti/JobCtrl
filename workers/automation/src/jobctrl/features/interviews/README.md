@@ -22,6 +22,8 @@ Applications bind an optional interview reflection to an accepted or
 superseded generation without reading this feature's tables. Events carry IDs
 and revisions only and commit with their owning writes.
 
+Round workbooks retain job-specific audience and criteria, immutable revisions, source-ordered questions, selected evidence snapshots, and user-authored cues. Saving a round checks its current revision in the same transaction as the Jobs existence check. Its history is independent of a generated preparation. Reviewed permanent deletion includes every workbook revision.
+
 Reviewed permanent Job deletion removes that Job's preparation, notes and
 Interview-owned determination records in the same transaction. Independently
 retained Learning snapshots and the shared model/accounting audit remain, as

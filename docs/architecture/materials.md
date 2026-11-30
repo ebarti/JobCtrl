@@ -42,6 +42,8 @@ Notes or activity never silently become Profile facts, Fit evidence or an
 application submission. The migrated product must retain existing interview
 capabilities; parked expansions remain outside this transformation.
 
+Job-scoped round workbooks retain immutable list revisions and stable question identifiers. Each question stores its own source label, direction, authored cue, practice-set or catalog binding and selected confirmed evidence snapshots. Compare-and-swap writes share the Jobs deletion transaction boundary. Historical views resolve the saved revision and explicit source IDs. An empty selection remains empty when linked cards enter preparation.
+
 ## Accepted Editable Export
 
 Resumes owns editing, rendering and accepted artifact identity. An approval is
