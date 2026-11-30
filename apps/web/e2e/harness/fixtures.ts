@@ -90,8 +90,8 @@ export type ApplicationStack = {
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   inspectPdf(
     bytes: Buffer,
-    options?: { selectWithPdfKit?: boolean },
-  ): Promise<{ pages: number; text: string; images: Buffer[]; pdfKitSelection?: string }>;
+    options?: { selectWithPdfKit?: boolean; pasteFromPreview?: boolean },
+  ): Promise<{ pages: number; text: string; images: Buffer[]; pdfKitSelection?: string; previewPaste?: string }>;
   inspectDocx(bytes: Buffer): Promise<string>;
   file(relative: string): Promise<Buffer>;
   close(options?: { retainState?: boolean }): Promise<void>;

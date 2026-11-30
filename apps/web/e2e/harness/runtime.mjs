@@ -843,7 +843,7 @@ with psycopg.connect(os.environ['JOBCTRL_DATABASE_URL']) as connection:
           throw error;
         }
       },
-      async inspectPdf(bytes, { selectWithPdfKit = false } = {}) {
+      async inspectPdf(bytes, { selectWithPdfKit = false, pasteFromPreview = false } = {}) {
         const pdf = path.join(directory, `export-${randomUUID()}.pdf`);
         await writeFile(pdf, bytes, { flag: "wx", mode: 0o600 });
         const inspected = await execFile(
@@ -882,6 +882,14 @@ for index in 0..<document.pageCount {
             { timeout: 30_000, maxBuffer: 2_000_000 },
           );
           result.pdfKitSelection = selected.stdout;
+        }
+        if (pasteFromPreview) {
+          if (process.platform !== "darwin") throw new Error("The Preview clipboard journey requires macOS.");
+          const selected = await execFile("/usr/bin/swift", [
+            "-module-cache-path", path.join(directory, "swift-cache"),
+            fileURLToPath(new URL("preview-clipboard.swift", import.meta.url)), pdf,
+          ], { timeout: 60_000, maxBuffer: 2_000_000 });
+          result.previewPaste = selected.stdout;
         }
         return { ...result, images };
       },

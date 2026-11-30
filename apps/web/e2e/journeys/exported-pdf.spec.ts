@@ -1,9 +1,45 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { jsPDF } from "jspdf";
 import { test, expect, json } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, composeBaseline, createBaseline, createPosting, current, getResume, type Resume } from "./core-data.js";
 
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+test("Profile and accepted PDF exports preserve whole lines for extraction and selection", async ({ page, api, app }, testInfo) => {
+  const paragraph = [
+    "Led platform engineers in Łódź and Barcelona.",
+    "Café teams prepared step-by-step handover guides for long-running projects.",
+    "Reviewed milestones and documented the recovery process.",
+  ].join(" ");
+  const { profile } = await createBaseline(api, {
+    ...baseline,
+    resume: { ...baseline.resume, executive_profile: { baseline_text: paragraph } },
+  });
+  await page.goto("/profile?section=resume");
+  const editor = page.getByRole("region", { name: "Baseline resume editor", exact: true });
+  await expect(editor.getByText(paragraph, { exact: true }).first()).toBeVisible();
+  const downloaded = page.waitForEvent("download");
+  await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const profileBytes = await readFile((await (await downloaded).path())!);
+  const job = await createPosting(api, "clipboard");
+  const accepted = await acceptBaseline(api, job.job_id, profile.profileVersion);
+  const response = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);
+  expect(response.status()).toBe(200);
+  for (const [name, bytes] of [["profile", profileBytes], ["accepted", await response.body()]] as const) {
+    await testInfo.attach(name, { body: bytes, contentType: "application/pdf" });
+    const pasteFromPreview = process.env.JOBCTRL_E2E_PREVIEW_CLIPBOARD === "1";
+    const result = await app.inspectPdf(bytes, { selectWithPdfKit: true, pasteFromPreview });
+    const texts = [result.text];
+    if (process.platform === "darwin") texts.push(result.pdfKitSelection!);
+    if (pasteFromPreview) texts.push(result.previewPaste!);
+    for (const text of texts) {
+      const normalized = text.normalize("NFC").replace(/\s+/gu, " ");
+      expect(normalized, name).toContain(paragraph);
+      expect(normalized, name).toContain("Synthetic Candidate");
+    }
+  }
+});
 
 test("the exported PDF audit binds ordered Unicode source text and refuses faulty prints without replacing the accepted file", async ({
   app, api, browser, page,

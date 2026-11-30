@@ -2,7 +2,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import {
   BrowserPdfExportAdapter,
-  pdfInvisibleTextOptions,
+  createPdfDocument,
   type PdfDocumentFactory,
 } from "../shared/adapters/local/BrowserPdfExportAdapter.js";
 
@@ -177,20 +177,10 @@ export async function renderDemoResume(documentValue: Data, plate?: unknown, the
     const source = frame.contentDocument?.querySelector<HTMLElement>(".resume-page");
     if (!source) throw new Error("The browser resume surface is unavailable.");
     const layoutConflicts = [...source.querySelectorAll<HTMLElement>("[data-resume-layout-target]")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => ({ kind: "horizontal_overflow", source_id: node.dataset.resumeLayoutTarget }));
-    const factory: PdfDocumentFactory = async (page) => {
-      const { jsPDF } = await import("jspdf");
-      const pdf = new jsPDF({ compress: true, format: page.format, orientation: "portrait", putOnlyUsedFonts: true, unit: "mm" });
-      return {
-        addPage: () => { pdf.addPage(page.format, "portrait"); },
-        addPageImage: (image, alias) => { pdf.addImage(image, "PNG", 0, 0, page.widthMm, page.heightMm, alias, "FAST"); },
-        addSearchableText: (fragment) => {
-          pdf.setFont("helvetica", "normal"); pdf.setFontSize(fragment.fontSizePt);
-          pdf.text(fragment.text, fragment.xMm, fragment.yMm, pdfInvisibleTextOptions(pdf.getTextWidth(fragment.text), fragment.widthMm));
-        },
-        setPage: (number) => { pdf.setPage(number); },
-        save: () => { blob = pdf.output("blob"); pages = pdf.getNumberOfPages(); },
-      };
-    };
+    const factory: PdfDocumentFactory = (page) => createPdfDocument(page, (result, count) => {
+      blob = result;
+      pages = count;
+    });
     await new BrowserPdfExportAdapter(factory).downloadPdf({ source, filename: "synthetic-resume.pdf" });
     if (!blob) throw new Error("The browser did not produce PDF bytes.");
     const result: Blob = blob;

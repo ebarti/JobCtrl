@@ -323,6 +323,20 @@ the downloaded bytes. The [baseline copy journey](../../../apps/web/e2e/journeys
 also checks spacing in a justified A4 PDF. Both retain rendered page images for
 inspection.
 
+The Profile editor download and the accepted job PDF must each preserve the
+synthetic source paragraph, including wrapped lines, spaces, hyphens, and
+accented letters. The journey reads each file with pypdf. On macOS it also
+selects the same lines with PDFKit. Run the native clipboard qualification on
+an interactive Mac with Accessibility permission:
+
+```sh
+JOBCTRL_E2E_PREVIEW_CLIPBOARD=1 corepack pnpm e2e -- exported-pdf.spec.ts -g "Profile and accepted" --workers=1
+```
+
+This opens the same PDFs in macOS Preview, selects and copies the text, pastes
+it into a native plain-text view, and compares the pasted paragraph with the
+source. The clipboard qualification requires its own successful result.
+
 Fault controls replace the external browser’s print response only. The worker
 reads those bytes through the production PDF parser. Controls cover changed
 reading order, missing or repeated fields, changed dates and Unicode, lost word
