@@ -41,8 +41,8 @@ FEATURE_SCHEMAS = (
 
 
 TARGET_ONLY_SCHEMAS = (
-    ("interview_practice_v1", "features.interviews.practice_storage", "SCHEMA"),
     ("interview_rounds_v1", "features.interviews.schema", "ROUND_SCHEMA"),
+    ("interview_practice_v1", "features.interviews.practice_storage", "SCHEMA"),
     ("model_operation_receipts_v1", "app.model_custody", "SCHEMA"),
     ("shared_model_work_v1", "app.model_shared_work", "SCHEMA"),
     ("codex_subscription_v1", "app.codex_subscription", "SCHEMA"),
