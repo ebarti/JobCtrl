@@ -109,7 +109,12 @@ rewriting the saved template. An empty Languages default changes neither the
 baseline document projection nor earlier accepted artifacts. Selected language
 sources participate in accepted-source freshness alongside Education and Skills.
 
-Physical PDF source-text preservation is checked after rendering. Exact literal
+The final-byte audit compares the PDF’s selectable text to the exact document
+and print order and checks visible paint operations. Registered artifacts
+carry the PDF, document and source HTML digests, resume and revision IDs,
+extractor version and per-check results. A failed render attempt retains the
+candidate report separately from previously accepted bytes. Historical draft
+files qualify their original bytes on a new acceptance. Exact literal
 per-page text binds page identities where unambiguous. Retained DOM coordinates
 are explicitly labelled `continuous_dom`, with
 `geometry_physical_verified: false`; they are not physical PDF glyph geometry.

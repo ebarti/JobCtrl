@@ -74,6 +74,7 @@ export type ApplicationStack = {
     stored_report: { storage_version?: string; report?: unknown; intermediate_selection?: unknown; partition_binding?: unknown; derived_decision?: unknown;
       citation_binding?: unknown; [key: string]: unknown };
   }>;
+  supplyPrintedPdf(bytes: Buffer | null): Promise<void>;
   failRendering(): Promise<void>;
   restoreRendering(): Promise<void>;
   inspectLogicalBackup(archiveName: string, runId: string): Promise<{

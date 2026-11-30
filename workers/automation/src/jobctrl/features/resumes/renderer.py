@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from collections import Counter
 import ctypes
 import errno
 import html
-import io
 import math
 import os
 from pathlib import Path
@@ -104,40 +102,15 @@ class ResumeRenderer:
         return build_resume_html_document(str(edited), resume_theme=theme)
 
     def render(self, document, theme, binding):
-        from .html_renderer import render_resume_html_to_pdf, normalize_resume_date_range
-        from pypdf import PdfReader
+        from .html_renderer import render_resume_html_to_pdf
+        from .pdf_audit import audit_pdf
         html_content = self.html(document, theme, binding.get("plate_document"), binding.get("template_layout"))
         # Temporary and final files are owned by this renderer, never accepted paths.
         with tempfile.TemporaryDirectory(prefix="resume-render-", dir=self.root) as temporary:
             output = Path(temporary) / "candidate.pdf"
             boxes = render_resume_html_to_pdf(html_content, str(output), executable_path=self.browser_executable)
             data = output.read_bytes()
-        if not data.startswith(b"%PDF-"):
-            raise ResumeError("resume_renderer_invalid_pdf")
-        reader = PdfReader(io.BytesIO(data))
-        page_texts = [normalized(page.extract_text() or "") for page in reader.pages]
-        text = normalized(" ".join(page_texts))
-        missing = []
-        expected_counts = Counter()
-        source_groups = {}
-        for line in document_lines(document):
-            expected = normalize_resume_date_range(line["text"]) if line["source_id"].endswith(":date_range") else line["text"]
-            if line["source_id"].startswith("heading:"):
-                expected = expected.upper()
-            expected = normalized(expected)
-            expected_counts[expected] += 1
-            source_groups.setdefault(expected, []).append(line["source_id"])
-            if expected not in text:
-                missing.append(line["source_id"])
-        shortfalls = [{"source_ids": source_groups[fragment], "expected_occurrences": count,
-                       "observed_occurrences": text.count(fragment)}
-                      for fragment, count in expected_counts.items() if text.count(fragment) < count]
-        for group in shortfalls:
-            missing.extend(group["source_ids"])
-        if missing:
-            raise ResumeError("resume_pdf_source_text_missing",
-                              "The PDF did not preserve every source line; the accepted artifact is unchanged.",
-                              details={"source_ids": sorted(set(missing)), "occurrence_shortfalls": shortfalls})
+        audit, page_texts = audit_pdf(data, document, theme, binding, html_content)
         for box in boxes:
             excerpt = normalized(box.get("text_excerpt", ""))
             pages = [index + 1 for index, page_text in enumerate(page_texts) if excerpt and excerpt in page_text]
@@ -151,22 +124,37 @@ class ResumeRenderer:
         if theme.get("maxPages") is not None:
             if type(theme["maxPages"]) is not int or theme["maxPages"] < 1:
                 raise ResumeError("invalid_explicit_page_limit")
-            if len(reader.pages) > theme["maxPages"]:
+            if len(page_texts) > theme["maxPages"]:
                 conflicts.append({"kind": "explicit_page_limit", "requested": theme["maxPages"],
-                                  "actual": len(reader.pages)})
+                                  "actual": len(page_texts)})
         if binding.get("ephemeral") is True:
-            return {"data": data, "page_count": len(reader.pages), "layout_conflicts": conflicts,
-                    "text_verified": True}
+            return {"data": data, "page_count": len(page_texts), "layout_conflicts": conflicts,
+                    "text_verified": True, "pdf_audit": audit}
         artifact_id = str(uuid4())
         filename = artifact_id + ".pdf"
         file_identity = self._write(filename, data, binding)
         return {"artifact_id": artifact_id, "path": str(self.root / filename), "filename": filename,
-                "sha256": sha256(data).hexdigest(), "size_bytes": len(data), "format": "pdf",
+                "sha256": audit["sha256"], "size_bytes": len(data), "format": "pdf",
                 "file_identity": file_identity, "root_identity": dict(self.root_identity),
-                "page_count": len(reader.pages), "layout_boxes": boxes, "layout_conflicts": conflicts,
+                "page_count": len(page_texts), "layout_boxes": boxes, "layout_conflicts": conflicts,
                 "layout_metadata": {"coordinate_space": "continuous_dom", "geometry_physical_verified": False,
                                     "physical_page_binding": "exact_literal_source_text"},
-                "text_verified": True, "resume_id": binding["resume_id"], "revision_id": binding["revision_id"]}
+                "text_verified": True, "pdf_audit": audit, "resume_id": binding["resume_id"], "revision_id": binding["revision_id"]}
+
+    def verify_for_acceptance(self, artifact, revision):
+        from .pdf_audit import POLICY, audit_pdf
+
+        data = self.read_pdf(artifact)
+        report = artifact.get("pdf_audit") or {}
+        if (report.get("policy") == POLICY and report.get("status") == "checked"
+                and report.get("revision_id") == revision["revision_id"] and report.get("resume_id") == artifact["resume_id"]
+                and report.get("sha256") == artifact["sha256"] and report.get("document_sha256") == digest(revision["document"])):
+            return
+        # A draft rendered by an earlier version must qualify its original bytes
+        # before a new acceptance. Downloading a historical acceptance is read-only.
+        html_content = self.html(revision["document"], revision["theme"], (revision.get("edit_draft") or {}).get("plate_document"),
+                                 (revision.get("template") or {}).get("layout"))
+        artifact["pdf_audit"], _ = audit_pdf(data, revision["document"], revision["theme"], artifact, html_content)
 
     def _root_fd(self):
         try:

@@ -372,6 +372,7 @@ export async function applicationStack(
     env.PYTHONPATH = process.env.JOBCTRL_E2E_SOURCE_PATH;
   }
   const renderFailure = path.join(directory, "fail-chromium-launch");
+  const printResponse = path.join(directory, "synthetic-print-response.pdf");
   const services = [];
   let worker;
   let server;
@@ -501,7 +502,9 @@ export async function applicationStack(
       const chromiumWrapper = path.join(directory, "chromium");
       await writeFile(
         chromiumWrapper,
-        `#!/bin/sh\nif [ -e ${shellQuote(renderFailure)} ]; then exit 79; fi\nexec ${shellQuote(browser.stdout.trim())} "$@"\n`,
+        `#!/bin/sh\nif [ -e ${shellQuote(renderFailure)} ]; then exit 79; fi\n` +
+        `if [ -e ${shellQuote(printResponse)} ]; then exec ${shellQuote(process.execPath)} ${shellQuote(path.join(repo, "apps/web/e2e/harness/pdf-print-boundary.mjs"))} ${shellQuote(printResponse)} ${shellQuote(browser.stdout.trim())} "$@"; fi\n` +
+        `exec ${shellQuote(browser.stdout.trim())} "$@"\n`,
         { mode: 0o700, flag: "wx" },
       );
       env.JOBCTRL_CHROMIUM_EXECUTABLE = chromiumWrapper;
@@ -771,6 +774,10 @@ print(json.dumps(result, sort_keys=True))
           flag: "wx",
           mode: 0o600,
         });
+      },
+      async supplyPrintedPdf(bytes) {
+        if (bytes === null) await rm(printResponse);
+        else await writeFile(printResponse, bytes, { flag: "wx", mode: 0o600 });
       },
       async restoreRendering() {
         await rm(renderFailure);

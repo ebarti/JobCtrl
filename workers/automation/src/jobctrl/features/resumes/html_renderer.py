@@ -488,6 +488,21 @@ def build_resume_html_document(body: str, resume_theme: dict[str, Any] | None = 
 </html>"""
 
 
+def printed_sections(document: ResumeDocument, theme: dict | None) -> list[str]:
+    if not isinstance(theme, dict):
+        return list(RESUME_SECTIONS)
+    requested = theme.get("sectionOrder")
+    if not isinstance(requested, list):
+        requested = RESUME_SECTIONS
+    hidden = theme.get("hiddenSections")
+    if not isinstance(hidden, list):
+        hidden = []
+    order = list(dict.fromkeys(section for section in requested if section in RESUME_SECTIONS and section not in hidden))
+    if document.get("languages") and "languages" not in order:
+        order.append("languages")
+    return order or [section for section in RESUME_SECTIONS if section not in hidden]
+
+
 def build_resume_html(
     document: ResumeDocument,
     resume_theme: dict[str, Any] | None = None,
@@ -518,23 +533,6 @@ def build_resume_html(
 
     def section_title(section_id: str, label: str) -> str:
         return target(f"section:{section_id}", label, tag="h2", class_name="resume-section-title")
-
-    def resolved_section_order() -> list[str]:
-        if not isinstance(resume_theme, dict):
-            return list(RESUME_SECTIONS)
-        raw_order = resume_theme.get("sectionOrder")
-        requested = raw_order if isinstance(raw_order, list) else list(RESUME_SECTIONS)
-        hidden_raw = resume_theme.get("hiddenSections")
-        hidden = set(hidden_raw) if isinstance(hidden_raw, list) else set()
-        order: list[str] = []
-        for section in requested:
-            if section in RESUME_SECTIONS and section not in hidden and section not in order:
-                order.append(section)
-        # Saved four-section templates remain valid. New factual sections are
-        # appended during rendering without rewriting the saved presentation.
-        if document.get("languages") and "languages" not in order:
-            order.append("languages")
-        return order or [section for section in RESUME_SECTIONS if section not in hidden]
 
     personal = document.get("personal", {})
     body: list[str] = [
@@ -706,7 +704,7 @@ def build_resume_html(
         "skills": render_skills,
         "languages": render_languages,
     }
-    for section_name in resolved_section_order():
+    for section_name in printed_sections(document, resume_theme):
         body.extend(section_renderers[section_name]())
     body.append("</main>")
 

@@ -191,9 +191,24 @@ def accept(service, resume_id, locale_id, *, expected_version, user_confirmed=Fa
     accepted, revision = source(service, state)
     if accepted["acceptance_id"] != locale["source_acceptance_id"]:
         raise ResumeError("accepted_resume_changed")
-    artifact = service.renderer.render(locale["document"], revision["theme"],
-                                       {"resume_id": resume_id, "revision_id": locale_id,
-                                        "template_layout": (revision.get("template") or {}).get("layout")})
+    try:
+        artifact = service.renderer.render(locale["document"], revision["theme"],
+                                           {"resume_id": resume_id, "revision_id": locale_id,
+                                            "template_layout": (revision.get("template") or {}).get("layout")})
+    except ResumeError as exc:
+        if not (exc.details or {}).get("pdf_audit"):
+            raise
+        attempt = {"status": "failed", "failure_code": exc.code, "details": exc.details, "created_at": now()}
+
+        def record_failure(latest, conn):
+            if source(service, latest, conn)[0]["acceptance_id"] != accepted["acceptance_id"]:
+                raise ResumeError("accepted_resume_changed")
+            target = next(row for row in latest["locales"] if row["locale_id"] == locale_id)
+            target.setdefault("render_attempts", []).append(attempt)
+
+        updated = service.repository.change(resume_id, expected_version, record_failure, event="ResumeLocaleUpdated")
+        exc.details = {**exc.details, "locale_id": locale_id, "version": updated["version"]}
+        raise
     if artifact["layout_conflicts"]:
         raise ResumeError("resume_layout_conflict")
 
