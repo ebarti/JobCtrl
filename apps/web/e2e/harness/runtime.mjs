@@ -637,6 +637,25 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
       },
       fitProviderReceipts: () => inspectProviderReceipts("fit.qualification-batch"),
       requirementsExtractionReceipts: () => inspectProviderReceipts("requirements.extract"),
+      async interviewPracticeCounts(jobId) {
+        const inspected = await execFile(pythonExecutable, ["-c", `
+import json, os, pathlib, sys
+import psycopg
+from psycopg import sql
+root = pathlib.Path(sys.argv[1])
+marker = root / ".jobctrl-e2e-owned.json"
+assert root.resolve() == root and not marker.is_symlink()
+owner = json.loads(marker.read_text())
+assert owner["workspace"] == str(root) and owner["token"] == os.environ["JOBCTRL_E2E_TOKEN"]
+tables = {"rounds": "interview_rounds", "sessions": "interview_rehearsals", "turns": "interview_rehearsal_turns",
+          "debriefs": "interview_debriefs", "reviews": "interview_round_reviews"}
+with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_transaction_read_only=on") as conn:
+    counts = {key: conn.execute(sql.SQL("SELECT count(*) FROM {} WHERE job_id=%s").format(sql.Identifier(table)),
+                                (sys.argv[2],)).fetchone()[0] for key, table in tables.items()}
+print(json.dumps(counts))
+`, workspace, jobId], { env, timeout: 5_000 });
+        return JSON.parse(inspected.stdout);
+      },
       async armFitRecoveryPause(operation) {
         if (!recoveryDebuggerEnabled || !["fit.catalog-impact", "fit.qualification-batch"].includes(operation))
           throw new Error("Only the declared predecessor external-call gap can be armed.");

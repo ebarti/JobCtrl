@@ -44,6 +44,8 @@ capabilities; parked expansions remain outside this transformation.
 
 Job-scoped round workbooks retain immutable list revisions and stable question identifiers. Each question stores its own source label, direction, authored cue, practice-set or catalog binding and selected confirmed evidence snapshots. Compare-and-swap writes share the Jobs deletion transaction boundary. Historical views resolve the saved revision and explicit source IDs. An empty selection remains empty when linked cards enter preparation.
 
+The rehearsal cursor and append-only attempt turns reference an immutable workbook edition. Debriefs have independent versions with stable speaker-turn IDs and optional links to a saved preparation generation. Provider review runs through `interviews.review_round`. Admission binds the source digest and model-input fingerprint. The interview lane and the gateway's operation receipt guard model execution. Publication rechecks the active subject and canonical receipt in one transaction. Reads resolve the persisted receipt and its exact source quotes. Removing a job cascades through round editions, rehearsals, turns, debriefs and feature-owned review rows. The shared model gateway independently retains its model/accounting audit, including feedback output.
+
 ## Accepted Editable Export
 
 Resumes owns editing, rendering and accepted artifact identity. An approval is

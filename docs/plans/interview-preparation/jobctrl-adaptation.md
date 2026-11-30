@@ -4,6 +4,10 @@ The 121 existing cards provide a base for personalized preparation. The fieldwor
 
 [Question inventory](README.md) · [Answer and rehearsal playbook](answer-cues.md)
 
+## Delivery record
+
+The [workbook and rehearsal guide](../../user/materials-and-tailoring.md#round-workbooks) describes the implemented flows in this stack. The original design below identifies the field questions behind them. All 37 editorial sets are available, including the staged specialist and take-home questions. Debriefs and coach reviews are separately versioned and user-initiated. Audio capture and validated hiring assessment are outside this text workflow.
+
 ## Current foundation
 
 | Existing owner | What the source already supports | Consequence for this proposal |
@@ -14,7 +18,7 @@ The 121 existing cards provide a base for personalized preparation. The fieldwor
 | Independent question notes | Revisioned, job-scoped notes with optional originating generation and conflict detection | A rehearsal recollection can remain an editable note. Candidate review through Profile is the route for accepting a new factual claim. |
 | Applications and company context | A manual interview reflection can reference a preparation generation. An existing company briefing can supply dated context for a job | Bind the debrief to the right round and generation. Store the actual hiring outcome in Applications. Cite the dated company source for a strategic question. |
 
-Implementation owners and contracts are in the [Interviews feature](../../../workers/automation/src/jobctrl/features/interviews/README.md), [preparation guide](../../user/materials-and-tailoring.md#interview-preparation), [catalog contract](../../research/interview-preparation/catalog-contract.md), [company briefings](../../user/company-briefings.md) and [outcome guide](../../user/outcomes-and-feedback.md). These are source-tree capabilities. This proposal describes future workbook, rehearsal and debrief behavior.
+Implementation owners and contracts are in the [Interviews feature](../../../workers/automation/src/jobctrl/features/interviews/README.md), [preparation guide](../../user/materials-and-tailoring.md#interview-preparation), [catalog contract](../../research/interview-preparation/catalog-contract.md), [company briefings](../../user/company-briefings.md) and [outcome guide](../../user/outcomes-and-feedback.md). The delivery record above links to the current user flow. The design below preserves its original rationale and acceptance examples.
 
 ## Content decisions
 

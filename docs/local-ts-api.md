@@ -262,6 +262,10 @@ original outcome on same-run replay; an explicit new retry admits further work.
 
 `GET /v1/jobs/{jobId}/interview-rounds` lists saved rounds. Append an immutable workbook revision with `PUT /v1/jobs/{jobId}/interview-rounds/{roundId}`, including `expectedRevision` (zero for creation), title, ordered stable item IDs, source labels and optional round context. A selection of confirmed evidence binds to the submitted Profile version. Changed source bindings and concurrent saves return 409. The detail GET returns the latest round and its revision numbers. Append `/revisions/{revision}` to read a historical snapshot. The `InterviewRoundSaved` event carries only job, round and revision identity.
 
+Under `/v1/jobs/{jobId}/interview-rounds/{roundId}/revisions/{revision}`, `GET /rehearsals` lists sessions and `PUT /rehearsals/{sessionId}` starts one with an optional stable starting item and mode. GET resumes its saved position. POST applies an `expectedVersion` and an explicit answer, mode change, retry, probe, next, skip, pause or resume. GET/PUT `/debrief` reads or writes a separate versioned post-round record. GET `/debrief/{version}` reads its exact source document.
+
+GET/POST `/rehearsals/{sessionId}/answers/{version}/reviews` and `/debrief/{version}/reviews` read source-bound reviews or explicitly admit the next numbered review. POST returns a 202 durable action receipt. Identical numbered requests reconcile to the same run. The worker fences current subject, source digest, external model receipt, citations and cancellation. Earlier accepted results stay visible after a failure. Events `InterviewRehearsalChanged`, `InterviewDebriefSaved` and `InterviewRoundReviewChanged` carry identifying fields only.
+
 ## Action and error semantics
 
 Synchronous operations return 200/201. A durable command returns, for example:

@@ -1,8 +1,7 @@
 # Interviews
 
 This feature owns the versioned public question catalog, installed editorial practice sets, job-scoped generated
-preparation and its history, and independent revisioned question notes. It does
-not create live sessions, transcripts, mock interviewing or grading.
+preparation and its history, and independent revisioned question notes. Private workbooks own pre-interview typed rehearsal and explicitly supplied post-round debriefs.
 
 Preparation uses public Profile and Jobs snapshots. Current Requirements, Fit
 and accepted Resume references are optional inputs. Each selected question has
@@ -23,6 +22,8 @@ superseded generation without reading this feature's tables. Events carry IDs
 and revisions only and commit with their owning writes.
 
 Round workbooks retain job-specific audience and criteria, immutable revisions, source-ordered questions, selected evidence snapshots, and user-authored cues. Saving a round checks its current revision in the same transaction as the Jobs existence check. Its history is independent of a generated preparation. Reviewed permanent deletion includes every workbook revision.
+
+Rehearsal stores a revision-bound cursor and append-only turns. Debriefs retain speaker changes, source types, uncertainty and separate interpretations. Only a user-requested `interviews.review_round` action sends the bound question and saved answer, or the debrief claim and its supplied turns, to the configured model. Reads join the original sources and exact gateway receipt. Failed refreshes retain the earlier review. The feature does not capture microphone audio or offer live interview assistance.
 
 Reviewed permanent Job deletion removes that Job's preparation, notes and
 Interview-owned determination records in the same transaction. Independently

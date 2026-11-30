@@ -9,6 +9,10 @@ export const interviewsSearchSchema = z.object({
   mode: z.enum(["graph", "list"]).catch("list"),
   card: z.string().max(100).catch(""),
   job: z.string().max(200).catch(""),
+  round: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional().catch(undefined),
+  edition: z.coerce.number().int().positive().optional().catch(undefined),
+  activity: z.enum(["workbook", "rehearsal", "debrief"]).optional().catch(undefined),
+  session: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional().catch(undefined),
 });
 
 export type InterviewsSearch = z.infer<typeof interviewsSearchSchema>;

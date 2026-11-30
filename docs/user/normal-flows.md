@@ -284,7 +284,7 @@ These tasks remain available without forcing a selected job:
 | Task | Entry and authority |
 | --- | --- |
 | Browse requirements and source history | **Jobs → Requirements**; canonical meanings, recorded assessment/coverage and your separate unassessed links. |
-| Browse interview guidance | **Jobs → Interview library**; local graph/list catalog without a provider call. Job-specific Beta preparation keeps evidence, retained inputs, notes and stale history separate. Research-draft criteria do not establish readiness or hiring outcomes. |
+| Browse interview guidance | **Jobs → Interview library**; local graph/list catalog without a provider call. For a selected job, save a versioned round, rehearse exact prompts, download the cue sheet and review the supplied post-interview turns. Job-specific Beta preparation keeps evidence, retained inputs, notes and stale history separate. Research-draft criteria do not establish readiness or hiring outcomes. |
 | Keep people and outreach drafts | **Jobs → Contacts**; import/edit facts with provenance, review supervised proposals, draft/approve/copy, log your own send and follow-ups. JobCtrl does not send contact outreach. |
 | Review learning and career evidence | **My profile → Learning**; activity, aspirations, posting demand and demonstrated capability remain different records. Completing activity proves no skill. |
 | Inspect retained documents | **Jobs → Materials**, or the job itself; accepted versions, provenance, comparison and supported exports. |
