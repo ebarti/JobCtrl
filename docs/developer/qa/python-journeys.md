@@ -384,6 +384,35 @@ The full-batch path includes the supported 120-character extraction ID and its
 untruncated 129-character incoming identity; bounded projection handles retain
 their exact recorded joins.
 
+#### Reported retained-catalog case
+
+On 15 November 2026, the public consolidation action on
+[`9b0a92d6f`](https://github.com/ebarti/JobCtrl/commit/9b0a92d6f77644dc4d2ecf33e01f82299b4063e8)
+completed a full comparison on the configured Codex `gpt-6.1-sol` model in the
+Requirements lane using `requirements-capability-demand-partition-v4`.
+Read-only verification of the paired recovery copies joined the successful
+gateway receipt, raw selection, saved reconciliation and publication
+certificate. The input accounted for all 88 retained meanings and 94 accepted
+occurrences. The publication recorded 48 capabilities (42 Skills and six
+Professional Experience), 40 aliases and 72 job demands.
+
+Each of the two reported duplicate families consolidated from two members into
+one capability. Their source-specific demands remained separately represented
+(two and three respectively), and the historical correction's witness resolved
+to a separate capability representing independently supported expertise. All
+prior Requirements meaning, snapshot and occurrence rows remained intact.
+Profile and Fit records, including 29 approved wording variants, were unchanged.
+The paired workspace had no saved resume documents or artifact files. The
+[controlled consolidation journey](../../../apps/web/e2e/journeys/requirements-consolidation.spec.ts)
+supplies accepted-PDF preservation coverage.
+
+Two earlier paid attempts left their raw responses intact without publishing a
+reconciliation. The successful receipt reported 217,742 input tokens and
+27,232 output tokens. This result covers the original retained-catalog case in
+[#1488](https://github.com/ebarti/JobCtrl/issues/1488) on the v4 candidate. Later
+normalization uses a different request and response contract, whose semantic
+behavior requires its own configured-provider result.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)
