@@ -1,6 +1,7 @@
 import type { InterviewCatalog } from "@jobctrl/contracts";
 import { usePorts } from "../../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../../shared/providers/TenantProvider.js";
+import { getApiCapabilityAvailability, LOCAL_INSTALL_GUIDE_URL } from "../../../shared/lib/apiCapabilityAvailability.js";
 import { Button } from "../../../shared/ui/button.js";
 import { emptyRound, RoundDraftSchema, useRoundDetail, useRoundList, type RoundLocation } from "../rounds.js";
 import { useRoundEditors } from "../stores/round-drafts.js";
@@ -11,8 +12,19 @@ import { DebriefPanel } from "./DebriefPanel.js";
 import { RehearsalPanel } from "./RehearsalPanel.js";
 import { RoundSheets } from "./RoundSheets.js";
 
-export function RoundWorkbooks({ job, catalog, location, navigate }: { job: string; catalog: InterviewCatalog; location: RoundLocation;
-  navigate: (next: RoundLocation) => void }) {
+type WorkbookProps = { job: string; catalog: InterviewCatalog; location: RoundLocation; navigate: (next: RoundLocation) => void };
+
+export function RoundWorkbooks(props: WorkbookProps) {
+  const { featureFlags } = usePorts();
+  const availability = getApiCapabilityAvailability(featureFlags, "interviewRoundWorkbooks");
+  if (!availability.available) return <section className="card full" aria-label="Round workbooks">
+    <h2 data-typography="section-title">Round workbooks</h2>
+    <p>{availability.reason} <a href={LOCAL_INSTALL_GUIDE_URL}>Install JobCtrl</a></p>
+  </section>;
+  return <LocalRoundWorkbooks {...props} />;
+}
+
+function LocalRoundWorkbooks({ job, catalog, location, navigate }: WorkbookProps) {
   const index = useRoundList(job);
   const identity = location.round || index.data?.rounds[0]?.roundId || "";
   const detail = useRoundDetail(job, identity, location.edition);

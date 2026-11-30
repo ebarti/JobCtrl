@@ -9,7 +9,7 @@ from jobctrl.features.interviews.coaching import ACTION, RoundCoaching
 from jobctrl.features.interviews.practice_routes import practice_routes
 from jobctrl.features.interviews.practice_storage import SCHEMA as PRACTICE_SCHEMA
 from jobctrl.features.interviews.rehearsal import RoundPractice
-from jobctrl.features.interviews.domain.practice_sets import practice_index, practice_set
+from jobctrl.features.interviews.domain.practice_sets import practice_index, practice_playbook, practice_set
 from jobctrl.features.interviews.round_routes import round_routes
 from jobctrl.features.interviews.schema import ROUND_SCHEMA, RUN_SCHEMA, SCHEMA
 from jobctrl.features.interviews.repository import PostgresInterviewRepository
@@ -29,6 +29,9 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
 
     async def practice_sets(request):
         return JSONResponse(practice_index())
+
+    async def playbook(request):
+        return JSONResponse(practice_playbook())
 
     async def read_practice_set(request):
         return JSONResponse(practice_set(request.path_params["setId"]))
@@ -62,6 +65,7 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
         return JSONResponse(receipt, status_code=202)
 
     routes = (Route("/v1/interviews/practice-sets", practice_sets, methods=["GET"]),
+              Route("/v1/interviews/practice-playbook", playbook, methods=["GET"]),
               Route("/v1/interviews/practice-sets/{setId}", read_practice_set, methods=["GET"]),
               Route("/v1/interviews/catalog", catalog, methods=["GET"]),
               Route("/v1/interviews/questions/{questionId}", question, methods=["GET"]),

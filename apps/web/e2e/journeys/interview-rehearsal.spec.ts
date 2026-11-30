@@ -14,6 +14,38 @@ async function workbook(api: APIRequestContext) {
 const cite = (source_id: string, quote: string) => ({ source_id, quote });
 const observation = (text: string, ...citations: { source_id: string; quote: string }[]) => ({ text, citations });
 
+test.describe("round feedback from the first prompt edition", () => {
+  test.use({ sourceRevision: "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae" });
+  test("round feedback preserves accepted receipts and finishes an already admitted review through upgrade", async ({ api, app }) => {
+    const { edition } = await workbook(api);
+    const session = edition + "/rehearsals/upgrade";
+    await json(api, "put", session, { mode: "feedback_on_cue" });
+    await json(api, "post", session, { expectedVersion: 1, action: "answer", text: "The sponsor owns the cost." });
+    const path = session + "/answers/2/reviews";
+    const request = async (number: number) => (await json<{ runId: string }>(api, "post", path, { reviewNumber: number })).runId;
+    const feedback = async (id: string) => {
+      const call = await modelCall(app, "interviews.review_rehearsal");
+      const a = cite("answer", "sponsor owns"), q = cite("question", "ongoing cost");
+      call.reply({ answered: observation("The sponsor is named.", a), improvement: observation("Describe the recurring cost.", a, q),
+        nextQuestion: observation("How is the cost estimated?", q) });
+      await completed(api, id);
+    };
+    const history = async () => (await json<{ reviews: { runId: string; receipt: { prompt_version: string } }[] }>(api, "get", path)).reviews;
+    await feedback(await request(1));
+    const [first] = await history();
+    expect(first!.receipt.prompt_version).toBe("interview-round-review-v1");
+    let admitted = "";
+    await app.upgradeSource({ whileWorkerSuspended: async () => { admitted = await request(2); } });
+    await feedback(admitted);
+    await feedback(await request(3));
+    const [latest, resumed, original] = await history();
+    expect(original).toEqual(first);
+    expect(resumed).toMatchObject({ runId: admitted, receipt: { prompt_version: "interview-round-review-v1" } });
+    expect(latest!.receipt.prompt_version).toBe("interview-round-review-v2");
+    expect(app.external.calls.filter((row) => row.path === "/model")).toHaveLength(3);
+  });
+});
+
 test("round rehearsal waits for a cue, saves an interrupted answer and resumes the exact historical follow-up", async ({ api, app, page }, info) => {
   const { job, base, draft, items } = await workbook(api);
   await page.goto(`${app.baseURL}/interviews?job=${job.job_id}`);
@@ -69,7 +101,7 @@ test("round feedback uses the actual attempt with receipt-bound citations and pr
   await completed(api, admission.runId);
   await expect(page.getByText("You identify the decision owner.", { exact: true })).toBeVisible();
   const accepted = (await read()).reviews[0]!;
-  expect(accepted.receipt).toMatchObject({ lane: "interview", prompt_version: "interview-round-review-v1", input_fingerprint: expect.any(String) });
+  expect(accepted.receipt).toMatchObject({ lane: "interview", prompt_version: "interview-round-review-v2", input_fingerprint: expect.any(String) });
   expect(accepted.feedback).toEqual(reply);
   for (const [i, invalid] of [
     { ...reply, answered: observation("Invalid citation.", cite("answer", "words never supplied")) },
@@ -121,6 +153,8 @@ test("round debrief revisions keep source turns, competing readings and the limi
   call.reply({ panelReading: observation("The feedback requests more detail.", claim, first), candidateReading: observation("A method was offered.", first, last),
     unresolved: observation("The panel did not say what outcome it preferred.", first), nextChange: observation("Offer a short example after the method.", last) });
   await expect(panel.getByText("A method was offered.", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 1400 });
+  await panel.scrollIntoViewIfNeeded();
   await info.attach("debrief-sources", { body: await panel.screenshot(), contentType: "image/png" });
   const replies = await Promise.all(["A", "B"].map((sourceNote) => api.put(path, { data: { ...content, expectedVersion: 1, sourceNote } })));
   expect(replies.map((reply) => reply.status()).sort()).toEqual([200, 409]);

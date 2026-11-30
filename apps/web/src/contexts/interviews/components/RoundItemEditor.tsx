@@ -12,7 +12,7 @@ export function RoundItemEditor({ item, catalog, choices, onChange, onEvidence }
   return <fieldset className="grid gap-3"><legend data-typography="component-title">Question details</legend>
     <label>Source number or label<Input value={item.label} onChange={(e) => onChange({ label: e.target.value })} /></label>
     <label>Question wording<Textarea value={item.prompt} onChange={(e) => onChange({
-      prompt: e.target.value, origin: supplied ? item.origin : "authored", practiceSource: null, evidenceIds: [],
+      prompt: e.target.value, origin: supplied ? item.origin : "authored", practiceSource: null, cardId: null, evidenceIds: [],
     })} /></label>
     <PracticeSelect label="Question direction" value={item.direction}
       options={[{ value: "to_candidate", label: "For the candidate" }, { value: "candidate_to_panel", label: "To ask the panel" }]}

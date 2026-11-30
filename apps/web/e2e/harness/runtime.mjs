@@ -706,13 +706,22 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         }, "migrated Python worker registration");
         return { first, repeated };
       },
-      async upgradeSource() {
+      async upgradeSource({ whileWorkerSuspended } = {}) {
         if (!sourceRevision || upgraded || preflight)
           throw new Error("Only the fixed owned predecessor runtime can upgrade once.");
         const previous = worker.pid;
         try {
           if (JSON.parse(await readFile(recoveryPaused, "utf8")).pid === previous) worker.crash();
         } catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (whileWorkerSuspended) {
+          worker.assertRunning();
+          process.kill(previous, "SIGSTOP");
+          try {
+            await whileWorkerSuspended();
+          } finally {
+            worker.crash();
+          }
+        }
         for (const service of [worker, server]) {
           await service.stop();
           services.splice(services.indexOf(service), 1);

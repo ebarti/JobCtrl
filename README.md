@@ -83,7 +83,7 @@ retain their durable identity through interruptions.
 
 JobCtrl also shows posted salaries and market estimates with their evidence,
 records application outcomes, keeps contacts, and drafts outreach for you to
-send. In Interviews, build a private workbook from the question library or a supplied list,
+send. In Interviews, use the preparation playbook, build a private workbook from a chosen case, a whole set or a supplied list,
 rehearse a saved edition, and review feedback against timestamped turns after the interview.
 [Interview preparation and round workbooks](https://jobctrl.dev/user/materials-and-tailoring#interview-preparation)
 

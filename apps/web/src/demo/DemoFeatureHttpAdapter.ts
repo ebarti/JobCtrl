@@ -209,6 +209,21 @@ export class DemoFeatureHttpAdapter {
   ): Promise<Result> {
     const [, owner, id, action, detail] = path;
     const body = data(options.body);
+    if (method === "GET" && owner === "interviews") {
+      if (id === "practice-playbook" && path.length === 3) {
+        const { default: guide } = await import("../../../../workers/automation/src/jobctrl/assets/interview/practice-methods.v1.json");
+        return handled(guide.playbook);
+      }
+      if (id === "practice-sets" && (path.length === 3 || path.length === 4)) {
+        const { default: library } = await import("../../../../workers/automation/src/jobctrl/assets/interview/practice.v1.json");
+        if (!action) return handled({ edition: library.edition, sets: library.sets.map(({ questions: _questions, ...metadata }) => metadata) });
+        const set = library.sets.find((entry) => entry.id === action);
+        if (!set) throw notFound("This practice set is unavailable.");
+        const { default: guide } = await import("../../../../workers/automation/src/jobctrl/assets/interview/practice-methods.v1.json");
+        const instructions: Readonly<Record<string, string>> = guide.instructions;
+        return handled({ edition: library.edition, set: { ...set, instructions: instructions[set.id] } });
+      }
+    }
     if (owner === "actions" && id === "preparation.run" && method === "POST") return handled(await this.prepareBaseline(body, options));
     if (owner === "actions" && id === "preparation.retry" && method === "POST") throw new JobCtrlApiError(422, "Demo Action Unavailable",
       "Browser-local baseline preparation commits only after composition and rendering succeed. There is no unfinished worker run to continue; prepare the baseline again.",

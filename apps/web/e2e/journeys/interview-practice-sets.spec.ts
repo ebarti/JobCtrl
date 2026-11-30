@@ -1,12 +1,13 @@
 import { test, expect, json } from "../harness/fixtures.js";
 
-test("editorial interview sets retain source order, follow-ups and direction without a job", async ({ api, app, page }) => {
+test("editorial interview sets retain source order, follow-ups, methods and direction without a job", async ({ api, app, page }, info) => {
   const index = await json<{ sets: { id: string; count: number }[] }>(api, "get", "/v1/interviews/practice-sets");
   expect(index.sets).toHaveLength(37);
   expect(index.sets.reduce((sum, set) => sum + set.count, 0)).toBe(826);
-  const reads = await Promise.all(index.sets.map((set) => json<{ set: { questions: { prompt: string; probes: string[] }[] } }>(
+  const reads = await Promise.all(index.sets.map((set) => json<{ set: { instructions: string; questions: { prompt: string; probes: string[] }[] } }>(
     api, "get", `/v1/interviews/practice-sets/${set.id}`)));
   const all = reads.flatMap((read) => read.set.questions);
+  expect(reads.every((read) => read.set.instructions.trim().length > 0)).toBe(true);
   expect(new Set(all.map((item) => item.prompt)).size).toBe(781);
   expect(all.reduce((sum, item) => sum + item.probes.length, 0)).toBe(374);
   await page.goto(`${app.baseURL}/interviews`);
@@ -21,5 +22,17 @@ test("editorial interview sets retain source order, follow-ups and direction wit
   await picker.click();
   await page.getByRole("option", { name: /Questions for a recruiter/ }).click();
   await expect(page.getByText(/Questions to ask the panel ·/)).toBeVisible();
+  await page.getByText("Preparation playbook", { exact: true }).click();
+  const methods = page.getByRole("region", { name: "Preparation methods" });
+  await expect(methods.getByRole("listitem")).toHaveCount(6);
+  const section = methods.getByRole("combobox", { name: "Playbook section" });
+  await section.click();
+  await expect(page.getByRole("option")).toHaveCount(6);
+  await page.getByRole("option", { name: "Match the answer to the ask" }).click();
+  await expect(methods.getByText(/Compare consequence, effort, delay, dependency and capacity/)).toBeVisible();
+  await section.click();
+  await page.getByRole("option", { name: "Conduct the mock" }).click();
+  await expect(methods.getByText(/A pause, restart or mid-answer correction/)).toBeVisible();
+  await info.attach("preparation-playbook", { body: await methods.screenshot(), contentType: "image/png" });
   expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
 });

@@ -24,6 +24,7 @@ export function RoundEditor({ job, draftKey, draft, catalog, onSaved, onClose }:
   const [active, setActive] = useState(draft.value.items[0]?.itemId ?? "");
   const [paste, setPaste] = useState("");
   const [setId, setSetId] = useState("");
+  const [sourceKey, setSourceKey] = useState("");
   const [cardId, setCardId] = useState("");
   const [message, setMessage] = useState("");
   const sets = usePracticeSets();
@@ -63,7 +64,8 @@ export function RoundEditor({ job, draftKey, draft, catalog, onSaved, onClose }:
   function appendSet() {
     const data = selectedSet.data;
     if (!data || data.set.id !== setId) return;
-    append(data.set.questions.map((row) => ({
+    const rows = sourceKey ? data.set.questions.filter((row) => row.sourceKey === sourceKey) : data.set.questions;
+    append(rows.map((row) => ({
       ...newItem(requestIdentity.create(), row.sourceKey, row.prompt), probes: row.probes, cardId: row.cardId,
       origin: "practice_set", direction: data.set.direction,
       practiceSource: { edition: data.edition, setId, sourceKey: row.sourceKey }, cue: row.cue ?? "",
@@ -88,9 +90,14 @@ export function RoundEditor({ job, draftKey, draft, catalog, onSaved, onClose }:
     <fieldset className="grid gap-2"><legend data-typography="component-title">Add questions</legend>
       <label>Paste one question per line<Textarea value={paste} onChange={(e) => setPaste(e.target.value)} /></label>
       <Button type="button" variant="outline" disabled={!paste.trim()} onClick={appendLines}>Add pasted questions</Button>
-      <PracticeSelect label="Workbook practice set" value={setId} onChange={setSetId}
+      <PracticeSelect label="Workbook practice set" value={setId} onChange={(next) => { setSetId(next); setSourceKey(""); }}
         options={(sets.data?.sets ?? []).map((set) => ({ value: set.id, label: `${set.title} (${set.count})` }))} />
-      <Button type="button" variant="outline" disabled={!selectedSet.data} onClick={appendSet}>Add practice set</Button>
+      {selectedSet.data ? <>
+        <p className="muted">{selectedSet.data.set.instructions}</p>
+        <PracticeSelect label="Questions to add from this set" value={sourceKey} onChange={setSourceKey}
+          options={[{ value: "", label: "Entire set" }, ...selectedSet.data.set.questions.map((row) => ({ value: row.sourceKey, label: `${row.sourceKey} · ${row.prompt}` }))]} />
+      </> : null}
+      <Button type="button" variant="outline" disabled={!selectedSet.data} onClick={appendSet}>{sourceKey ? "Add selected practice question" : "Add practice set"}</Button>
       {sets.error || selectedSet.error ? <p role="alert">Practice set unavailable. <Button type="button" variant="ghost" onClick={() => void (sets.error ? sets.refetch() : selectedSet.refetch())}>Retry</Button></p> : null}
       <PracticeSelect label="Catalog question to add" value={cardId} onChange={setCardId}
         options={catalog.questions.map((card) => ({ value: card.id, label: `${card.id} · ${card.title}` }))} />

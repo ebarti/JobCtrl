@@ -226,7 +226,7 @@ These documents remain in the repository but are not separate site sections:
 - [`incidents/`](incidents/): incident records and corrective actions.
 - [Interview preparation from prior rounds](plans/interview-preparation/README.md)
   collects source-numbered question sets, answer cues and rehearsal methods,
-  with the source tables for installed practice sets and the workbook delivery record.
+  with the sources for all installed practice sets and the preparation playbook and the workbook delivery record.
 - [`research/interview-preparation/README.md`](research/interview-preparation/README.md):
   canonical interview research draft, source-reading ledger, question guidance,
   synthetic examples and catalog authoring contract. [Round workbooks](user/materials-and-tailoring.md#round-workbooks) own typed practice and post-round debriefs.

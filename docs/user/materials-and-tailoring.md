@@ -209,7 +209,7 @@ and switch between graph and list. The selected card and filters live in the
 URL, so you can bookmark the same view. The list provides the same card content
 and preparation actions as the graph.
 
-Open **Browse practice sets** for 37 ordered collections covering recruiter screens, IT leadership, managing managers, security cases, technical design defenses and questions to ask the panel. Choose a set to read the original numbering, question direction and available follow-ups. Each set identifies its editorial edition. These practice prompts complement the catalog's sourced answer guidance.
+Open **Browse practice sets** for 37 ordered collections covering recruiter screens, IT leadership, managing managers, security cases, technical design defenses and questions to ask the panel. Choose a set to see how to use it, its original numbering, question direction and available follow-ups. Open **Preparation playbook** to choose among six sections covering the round brief, answer types, the revised IT cue map, situation-first examples, mock interviews and debriefing. Both resources work without a selected job or model call in the local app and the public browser demo. Use the local app to store private workbooks, attempts and debriefs. Each set identifies its editorial edition. These practice prompts complement the catalog's sourced answer guidance.
 
 The library contains 121 active question families across 15 topics, with 57
 sources and 20 author groups. In **Graph**, **Questions** shows all matching
@@ -256,7 +256,7 @@ remain declared checklist facts.
 
 ### Round Workbooks
 
-Open a job in Interviews and choose **New round workbook**. Record the panel, language, time, confirmed criteria and the source and date of the brief. Paste a numbered list, add an installed practice set with its probes, or add a catalog question. Select **Edit question** to change the wording, direction, answer cue, situation or confirmed achievement evidence. Each item keeps its original label when moved.
+Open a job in Interviews and choose **New round workbook**. Record the panel, language, time, confirmed criteria and the source and date of the brief. Paste a numbered list, add one question or an entire installed practice set with its probes, or add a catalog question. Select **Edit question** to change the wording, direction, answer cue, situation or confirmed achievement evidence. Each item keeps its original label when moved. Changing the wording clears its source binding, linked card and evidence selection, so you can choose the appropriate material for the new wording.
 
 **Save workbook revision** retains the complete list. Reopen a previous revision from **Workbook revision** to recover the wording that belonged to that edition. **Workbook view** switches between the ordered list, answer cues and situation-first examples. **Download this sheet** exports the selected view as local text. Up to 250 questions fit in a workbook. **Use linked cards in preparation** transfers up to 16 explicitly chosen cards and their own evidence selections into the existing generation form. Review and start generation separately.
 

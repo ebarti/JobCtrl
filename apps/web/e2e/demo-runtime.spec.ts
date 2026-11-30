@@ -117,6 +117,16 @@ test("demo tour retains local exact wording approval, durable edits and a real a
   await expect(
     page.getByRole("button", { name: "Open demo guide", exact: true }),
   ).toBeVisible();
+  await page.goto("/interviews?job=6e2f4a10-20be-4d5f-98a4-a4bb9a877a35");
+  const workbooks = page.getByRole("region", { name: "Round workbooks" });
+  await expect(workbooks.getByRole("link", { name: "Install JobCtrl" })).toBeVisible();
+  await expect(workbooks.getByRole("button", { name: "New round workbook" })).toHaveCount(0);
+  await page.getByText("Browse practice sets", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Practice set" }).click();
+  await page.getByRole("option", { name: /Six-stage incident exercise/ }).click();
+  await expect(page.getByRole("list", { name: "Practice set questions" }).locator(":scope > li")).toHaveCount(6);
+  await page.getByText("Preparation playbook", { exact: true }).click();
+  await expect(page.getByRole("region", { name: "Preparation methods" }).getByRole("listitem")).toHaveCount(6);
   await page.goto("/runs");
   await expect(
     page.getByRole("heading", { name: "Runs", level: 1, exact: true }),

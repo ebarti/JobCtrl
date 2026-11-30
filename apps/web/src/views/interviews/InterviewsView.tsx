@@ -9,7 +9,7 @@ import { InterviewQuestionDetail } from "../../contexts/interviews/components/In
 import { InterviewQuestionConnections } from "../../contexts/interviews/components/InterviewQuestionConnections.js";
 import { InterviewJobPreparation } from "../../contexts/interviews/components/InterviewJobPreparation.js";
 import { RoundWorkbooks } from "../../contexts/interviews/components/RoundWorkbooks.js";
-import { PracticeLibrary } from "../../contexts/interviews/components/PracticeLibrary.js";
+import { PracticeLibrary, PracticePlaybook } from "../../contexts/interviews/components/PracticeLibrary.js";
 import { InterviewLibraryGraph } from "../../contexts/interviews/components/InterviewLibraryGraph.js";
 import { useInterviewCatalogQuery, useInterviewQuestionQuery } from "../../contexts/interviews/hooks/useInterviewQueries.js";
 import { useJob } from "../../contexts/jobs/index.js";
@@ -66,6 +66,7 @@ export function InterviewsView({ companyBriefing }: { readonly companyBriefing?:
         actions={search.job ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/interviews" search={{ ...search, job: "" }}>Browse without job</Link> : <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/jobs">Choose a job to prepare</Link>} />
       {search.job && catalog ? <RoundWorkbooks key={search.job} job={search.job} catalog={catalog} location={search} navigate={setSearch} /> : null}
       <PracticeLibrary />
+      <PracticePlaybook />
       <section className="card full interview-library" aria-label="Interview library">
         {query.error ? <p role="alert">Could not load the public interview catalog: {query.error.message}</p> : null}
         <div className="interview-library__toolbar"><div className="interview-library__filters">
