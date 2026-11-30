@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
 
 import { useRuntimeHealth } from "../../contexts/runtime/index.js";
 import { useEventStreamStatus } from "../providers/EventStreamProvider.js";
@@ -14,6 +15,11 @@ const STATUS_LABEL: Record<EventStreamStatus, string> = {
   workspace_changed: "Workspace changed",
 };
 const CONNECTION_LOST_THRESHOLD_MS = 30_000;
+const WEEKLY_BLOCK_LABEL = {
+  shared_limit_reached: "Codex weekly limit reached",
+  shared_usage_unavailable: "Check Codex weekly usage",
+  jobctrl_usage_unavailable: "JobCtrl-only allowance unavailable",
+} as const;
 
 export function ConnectionStatusPill() {
   const status = useEventStreamStatus();
@@ -46,7 +52,9 @@ export function ConnectionStatusPill() {
   return <div className="connection-pill-group">
     <span className="connection-pill" data-status={databaseProblem || workspaceChanged || healthUnavailable || dbosUnavailable || workerUnhealthy || lostForLong ? "lost" : status} aria-live="polite" data-typography="status">{label}</span>
     {health.data?.runtimeIdentity ? <span className="connection-workspace" data-typography="metadata" title={health.data.runtimeIdentity.workspace}>Workspace {health.data.runtimeIdentity.workspace.split("/").filter(Boolean).at(-1)}</span> : null}
-    {spend ? <span className="connection-spend" title={spendDetails || undefined} data-status={active ? "pending" : accountingBlocked ? "incomplete" : "ok"} aria-live="polite" data-typography="metadata">
+    {spend?.codexWeeklyBlock ? <Link to="/settings/budgets" className="connection-spend underline" data-status="incomplete" data-typography="metadata">
+      {WEEKLY_BLOCK_LABEL[spend.codexWeeklyBlock]}
+    </Link> : spend ? <span className="connection-spend" title={spendDetails || undefined} data-status={active ? "pending" : accountingBlocked ? "incomplete" : "ok"} aria-live="polite" data-typography="metadata">
       {spendLabel}
     </span> : null}
     {databaseProblem ? <div className="connection-banner" data-state="error" role="alert">{databaseProblem.message}</div>

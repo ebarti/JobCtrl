@@ -29,6 +29,9 @@ class _Call:
     record_usage: Callable[[int | None, int | None], None] | None
     record_usage_details: Callable[[int | None, int | None], None] | None = None
     outcome: CodexTurnOutcome | None = None
+    before_turn: Callable[[], None] | None = None
+    record_turn: Callable[[str, str], None] | None = None
+    record_estimate: Callable[[int], None] | None = None
 
 
 _call: contextvars.ContextVar[_Call] = contextvars.ContextVar('jobctrl_codex_kit_call')
@@ -104,6 +107,9 @@ class _Thread:
             run_kwargs={key: value for key, value in kwargs.items() if value is not None},
             record_usage=state.record_usage,
             record_usage_details=state.record_usage_details,
+            before_turn=state.before_turn,
+            record_turn=state.record_turn,
+            record_estimate=state.record_estimate,
         )
         state.outcome = outcome
         return SimpleNamespace(

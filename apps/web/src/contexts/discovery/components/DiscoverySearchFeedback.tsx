@@ -26,6 +26,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   failed: "Search failed", "cancel-requested": "Stop requested", cancelled: "Search cancelled",
   "status-unavailable": "Search status unavailable", checking: "Checking search status…", unconfirmed: "Search request needs confirmation",
 };
+const WEEKLY_CODES = new Set(["codex_shared_weekly_limit_reached", "codex_shared_weekly_usage_unavailable", "codex_jobctrl_weekly_usage_unavailable"]);
 
 function sourceLabel(failure: DiscoverySearchController["sourceFailures"][number]) {
   return failure.boards?.map((board) => boardLabel(board)).join(", ") ?? "Employer source";
@@ -65,6 +66,8 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
   const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
+  const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
+    .some((code) => code != null && WEEKLY_CODES.has(code));
   const label = accountingFailure ? "Search stopped for missing cost tracking"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
     : status === "partial" && failedJobs !== null && failedJobs > 0 ? controller.sourceFailures.length ? "Search completed · source and fit assessment issues" : "Search completed · some fit assessments unavailable"
@@ -104,7 +107,8 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     {sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
     {assessmentProgress?.unavailable && !controller.assessment ? <p role="alert">Fit assessment progress could not be checked. Recorded search status remains visible.</p> : null}
     {controller.linkedInPaused ? <p>Saved jobs can still be assessed while LinkedIn is paused.</p> : null}
-    {accountingFailure ? <div><p>Search stopped because the selected model needs monetary cost tracking to check postings against your saved roles. Job sources were not searched. Review the exact model pricing quote in Budgets, then start again. Your saved preferences and spending cap are unchanged.</p>{spendingAction}</div> : status === "failed" ? <p>The search did not complete. Any jobs already saved remain available.</p> : null}
+    {weeklyBlock ? <div><p>A Codex weekly limit paused model work. Check the limit in Budgets, then retry the unfinished work.</p>{spendingAction}</div>
+      : accountingFailure ? <div><p>Search stopped because the selected model needs monetary cost tracking. {counts ? "" : "Job sources were not searched. "}Review the daily limit and billing mode in Budgets, then start again.</p>{spendingAction}</div> : status === "failed" ? <p>The search did not complete. Any jobs already saved remain available.</p> : null}
     </> : null}
     {status === "cancel-requested" ? <p>{action?.cancellationDelivery === "pending"
       ? "The workflow service has not confirmed receipt. Retry stop when it is available."

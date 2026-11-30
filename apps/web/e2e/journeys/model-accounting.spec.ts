@@ -1,4 +1,4 @@
-import { test, expect, json, action, completed, terminal, modelCall, type ExternalCall } from "../harness/fixtures.js";
+import { test, expect, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline, createPosting, type Posting } from "./core-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
 
@@ -37,6 +37,140 @@ async function settings(api: Parameters<typeof createBaseline>[0], patch: Record
   return json(api, "patch", "/v1/settings", { expectedRevision: saved.revision, ...patch });
 }
 const spend = async (api: Parameters<typeof createBaseline>[0]) => (await json<{ llmSpend: Spend }>(api, "get", "/v1/health")).llmSpend;
+
+const subscriptionPath = "/v1/providers/codex/subscription-usage";
+const quotaOperation = "providers.codex.subscription_usage";
+const nextQuota = (app: ApplicationStack) => app.external.next({ match: (call) => call.body?.operation === quotaOperation });
+function weeklyReading(usedPercent: number, resetsAt: number, weeklySlot: "primary" | "secondary" = "secondary") {
+  const weekly = { usedPercent, windowDurationMins: 10080, resetsAt };
+  const shorter = { usedPercent: 99, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 };
+  return { account: { type: "chatgpt", binding: "owned-codex-account" },
+    rateLimits: { limitId: "codex", primary: weeklySlot === "primary" ? weekly : shorter, secondary: weeklySlot === "secondary" ? weekly : shorter } };
+}
+
+test("Budgets checks the shared weekly window on request and distinguishes an unavailable JobCtrl-only allowance", async ({ api, app, page }, testInfo) => {
+  const reset = Math.floor(Date.now() / 1000) + 86400;
+  const readSettings = () => json<{ codexSharedWeeklyMaxUsedPercent: number | null; codexJobCtrlWeeklyMaxUsedPercent: number | null; dailyBudgetUsd: number }>(api, "get", "/v1/settings");
+  const original = await readSettings();
+  await page.goto("/settings/budgets");
+  const panel = page.getByRole("region", { name: "Codex weekly limits" });
+  await expect(panel.getByText("Weekly account usage has not been checked yet.", { exact: true })).toBeVisible();
+  const shared = panel.getByRole("checkbox", { name: "Limit shared account usage" });
+  await shared.check();
+  await panel.getByRole("spinbutton", { name: "Pause when account usage reaches (%)", exact: true }).fill("75");
+  await page.getByRole("button", { name: "Save settings", exact: true }).click();
+  await expect.poll(readSettings).toMatchObject({ codexSharedWeeklyMaxUsedPercent: 75, dailyBudgetUsd: original.dailyBudgetUsd });
+  expect(app.external.calls).toHaveLength(0);
+  const check = panel.getByRole("button", { name: "Check weekly usage" });
+  await check.click();
+  (await nextQuota(app)).respond(weeklyReading(75, reset));
+  await expect(panel.getByText("75% weekly usage reported by Codex")).toBeVisible();
+  await expect(panel.getByText("Account usage reached your 75% threshold.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Codex weekly limit reached", exact: true })).toHaveAttribute("href", /settings\/budgets/);
+  await testInfo.attach("weekly-limit-at-threshold", { contentType: "image/png", body: await panel.screenshot() });
+  await page.reload();
+  await expect(panel.getByText("75% weekly usage reported by Codex")).toBeVisible();
+  expect(app.external.calls).toHaveLength(1);
+  await shared.uncheck();
+  await panel.locator("summary").filter({ hasText: "JobCtrl-only allowance" }).click();
+  await panel.getByRole("checkbox", { name: "Require a JobCtrl-only allowance" }).check();
+  await panel.getByRole("spinbutton", { name: "Maximum JobCtrl share (%)" }).fill("20");
+  await page.getByRole("button", { name: "Save settings", exact: true }).click();
+  await expect.poll(readSettings).toMatchObject({ codexSharedWeeklyMaxUsedPercent: null, codexJobCtrlWeeklyMaxUsedPercent: 20 });
+  await expect(panel.getByText("Turn off the JobCtrl-only allowance to use this sign-in.", { exact: false })).toBeVisible();
+  const usage = await json(api, "get", subscriptionPath);
+  expect(usage).toMatchObject({ jobctrl: { limitPercent: 20, usedPercent: null, reason: "denominator_unavailable" } });
+  expect(app.external.calls).toHaveLength(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel.getByRole("spinbutton", { name: "Maximum JobCtrl share (%)" })).toBeVisible();
+  expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await testInfo.attach("weekly-limit-mobile", { contentType: "image/png", body: await panel.screenshot() });
+});
+
+test("a Codex weekly reserve blocks new calls, interrupts active work and preserves accepted job analysis", async ({ api, app }) => {
+  const posting = await postingForAnalysis(api);
+  const reset = Math.floor(Date.now() / 1000) + 86400;
+  await settings(api, { dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: 80 });
+  const admitted = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(weeklyReading(12, reset, "primary"));
+  const first = await modelCall(app, "jobs.role_analysis");
+  first.respond({ value: assessment(first), usage: { input_tokens: 20, output_tokens: 10 } });
+  await completed(api, admitted.runId);
+  const accepted = await readAnalysis(api, posting);
+
+  const ongoing = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(weeklyReading(18, reset));
+  const inference = await modelCall(app, "jobs.role_analysis");
+  // A worker owns the first call. A separate API process attempts another one.
+  const competing = await api.post(`/v1/jobs/${posting.job_id}/analysis`, {
+    data: { expectedRevision: posting.revision, force: true, operationId: "weekly-reserve-contender" },
+  });
+  expect(competing.status()).toBe(503);
+  expect(await competing.json()).toMatchObject({ error: { details: { failures: [{ code: "codex_weekly_reservation_busy" }] } } });
+  (await nextQuota(app)).respond(weeklyReading(81, reset));
+  await expect.poll(() => inference.closed).toBe(true);
+  expect(await terminal(api, ongoing.runId)).toMatchObject({ status: "failed" });
+  expect(await readAnalysis(api, posting)).toEqual(accepted);
+
+  const inferenceCount = () => app.external.calls.filter((call) => call.body?.operation === "jobs.role_analysis").length;
+  const refused = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(weeklyReading(81, reset));
+  expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
+  expect(inferenceCount()).toBe(2);
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({ sharedAccount: { status: "limit_reached", usedPercent: 81 } });
+
+  await settings(api, { codexJobCtrlWeeklyMaxUsedPercent: 20 });
+  const unmeasurable = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond({ ...weeklyReading(5, reset), account: { type: "chatgpt", binding: "owned-second-account" } });
+  expect(await terminal(api, unmeasurable.runId)).toMatchObject({ status: "failed" });
+  expect(inferenceCount()).toBe(2);
+  expect(await readAnalysis(api, posting)).toEqual(accepted);
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({ sharedAccount: { usedPercent: 5 }, jobctrl: { usedPercent: null } });
+
+  await settings(api, { codexSharedWeeklyMaxUsedPercent: null, codexJobCtrlWeeklyMaxUsedPercent: null });
+  const retried = await startAnalysis(api, posting);
+  const retryCall = await modelCall(app, "jobs.role_analysis");
+  retryCall.respond({ value: assessment(retryCall), usage: { input_tokens: 22, output_tokens: 11 } });
+  await completed(api, retried.runId);
+  expect((await readAnalysis(api, posting)).accepted.provenance.receipt_id).not.toBe(accepted.accepted.provenance.receipt_id);
+});
+
+test("weekly checks reject ambiguous periods, stale replies and preserve API-key admission", async ({ api, app }) => {
+  const posting = await postingForAnalysis(api);
+  await settings(api, { dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: 80, codexJobCtrlWeeklyMaxUsedPercent: 25 });
+  const reset = Math.floor(Date.now() / 1000) + 86400;
+  const check = async (metadata: unknown) => {
+    const result = json(api, "post", subscriptionPath, {});
+    (await nextQuota(app)).respond(metadata);
+    return result;
+  };
+  const weekly = weeklyReading(15, reset);
+  const ambiguous = { ...weekly, rateLimits: { ...weekly.rateLimits, primary: weekly.rateLimits.secondary } };
+  expect(await check(ambiguous)).toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null }, jobctrl: { usedPercent: null } });
+  expect(await check(weeklyReading(15, Math.floor(Date.now() / 1000) - 1))).toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null } });
+
+  const slowerCheck = json(api, "post", subscriptionPath, {});
+  const older = await nextQuota(app);
+  const newer = await check(weeklyReading(82, reset));
+  expect(newer).toMatchObject({ sharedAccount: { status: "limit_reached", usedPercent: 82 } });
+  older.respond(weekly);
+  await slowerCheck;
+  await app.restartApi();
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({ sharedAccount: { status: "limit_reached", usedPercent: 82 } });
+  expect(await check(weekly)).toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null } });
+  expect(await check(weeklyReading(2, reset + 300))).toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null } });
+  expect(await check({ ...weeklyReading(2, reset), account: { type: "chatgpt", binding: "another-owned-account" } }))
+    .toMatchObject({ sharedAccount: { status: "available", usedPercent: 2 } });
+
+  const key = { account: { type: "apiKey" } };
+  expect(await check(key)).toMatchObject({ billingMode: "api_key", sharedAccount: { status: "disabled", usedPercent: null }, jobctrl: { status: "disabled" } });
+  const run = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(key);
+  const call = await modelCall(app, "jobs.role_analysis");
+  call.respond({ value: assessment(call), usage: { input_tokens: 20, output_tokens: 10, cost_usd: 0.05 } });
+  await completed(api, run.runId);
+  expect(await spend(api)).toMatchObject({ costUsd: 0.05 });
+});
 
 test("unlimited money accepts repeated settled token receipts without inventing spend or reconciliation and finite money still refuses", async ({ api, app, page }, testInfo) => {
   const posting = await postingForAnalysis(api);

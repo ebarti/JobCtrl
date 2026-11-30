@@ -13,7 +13,9 @@ test("native Discovery preflight explains missing accounting and links to contex
   const forbiddenRequests: string[] = [];
   await page.route("**/v1/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname.startsWith("/v1/credentials") || pathname.startsWith("/v1/providers") || pathname === "/v1/setup/status") {
+    // GET reads the local weekly observation. POST to the same path contacts Codex.
+    const localObservation = pathname === "/v1/providers/codex/subscription-usage" && route.request().method() === "GET";
+    if (pathname.startsWith("/v1/credentials") || (pathname.startsWith("/v1/providers") && !localObservation) || pathname === "/v1/setup/status") {
       forbiddenRequests.push(pathname);
       await route.abort("blockedbyclient");
       return;

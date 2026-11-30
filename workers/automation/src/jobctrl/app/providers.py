@@ -595,7 +595,21 @@ def build_provider_routes(runtime, *, credential_service: CredentialService | No
                 raise AppError("invalid_provider_login", "Codex login accepts an empty object.")
         return JSONResponse(await service.login_codex())
 
+    async def subscription_usage(request):
+        if request.method == "POST":
+            body = await request.body()
+            if body:
+                try:
+                    payload = json.loads(body)
+                except (ValueError, UnicodeDecodeError):
+                    raise AppError("invalid_json", "The request must contain valid JSON.") from None
+                if payload != {}:
+                    raise AppError("invalid_subscription_check", "A subscription usage check accepts an empty object.")
+            await runtime.model.codex_subscription.refresh(reconcile=True)
+        return JSONResponse(await run_in_threadpool(runtime.model.codex_subscription.status))
+
     return (Route("/v1/providers/status", status, methods=["GET"]),
+            Route("/v1/providers/codex/subscription-usage", subscription_usage, methods=["GET", "POST"]),
             Route("/v1/providers/models", catalog, methods=["GET"]),
             Route("/v1/providers/codex/verify", verify, methods=["POST"]),
             Route("/v1/providers/codex/login", login, methods=["POST"]))

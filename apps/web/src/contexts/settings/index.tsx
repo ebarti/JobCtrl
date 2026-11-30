@@ -14,12 +14,21 @@ import { AutosaveUndoController } from "../../shared/ui/autosave-undo-controller
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../shared/ui/select.js";
 import { useProviderCatalog } from "./credentials.js";
 import { ModelUsageSummary } from "./ModelUsageSummary.js";
+import { CodexWeeklyLimits, WeeklyLimitInput } from "./CodexWeeklyLimits.js";
+import { applicationSettingsKeys } from "./queryKeys.js";
+import { runtimeHealthKey } from "../runtime/index.js";
+export { applicationSettingsKeys } from "./queryKeys.js";
+
+const weeklyThreshold = z.number().int().min(1).max(100);
+const weeklyThresholdInput = z.string().trim().min(1).transform(Number).pipe(weeklyThreshold).nullable();
 
 const settingsSchema = z.object({
   revision: z.number().int().positive(),
   defaultProvider: z.enum(["codex", "claude", "google"]),
   providerModels: z.record(z.string(), z.string()),
   dailyBudgetUsd: z.number(),
+  codexSharedWeeklyMaxUsedPercent: weeklyThreshold.nullable().default(null),
+  codexJobCtrlWeeklyMaxUsedPercent: weeklyThreshold.nullable().default(null),
   laneTokenLimits: z.record(z.string(), z.number()),
   laneConcurrency: z.record(z.string(), z.number()),
   providerConfiguration: z.record(z.string(), z.string()),
@@ -36,6 +45,7 @@ const settingsSchema = z.object({
   modelAccounting: z.object({
     provider: z.string(), model: z.string().nullable(), available: z.boolean(),
     costSource: z.string().nullable(),
+    billingMode: z.enum(["chatgpt_subscription", "api_key", "unknown"]).nullish(),
   }).optional(),
   modelPricingQuotes: z.record(z.string(), z.object({
     inputUsdPerMillion: z.number().nonnegative(), outputUsdPerMillion: z.number().nonnegative(),
@@ -45,14 +55,10 @@ const settingsSchema = z.object({
 export type ApplicationSettings = z.infer<typeof settingsSchema>;
 export type ApplicationSettingsPatch = Partial<Pick<ApplicationSettings,
   "defaultProvider" | "providerModels" | "dailyBudgetUsd" | "laneTokenLimits" | "laneConcurrency" |
+  "codexSharedWeeklyMaxUsedPercent" | "codexJobCtrlWeeklyMaxUsedPercent" |
   "providerConfiguration" | "resumeMode" | "aiExecutionPolicy" | "workerActivitySlots" |
   "applyConcurrency" | "applyTimeoutSeconds" | "applyMaxBudgetUsd" | "minFitScore" |
   "scoreCriteria" | "targetCriteria" | "codexReasoningEfforts" | "modelPricingQuotes">>;
-
-export const applicationSettingsKeys = {
-  all: (tenantId: string) => ["tenant", tenantId, "settings"] as const,
-  current: (tenantId: string) => [...applicationSettingsKeys.all(tenantId), "application"] as const,
-};
 
 function parseSettings(value: unknown): ApplicationSettings {
   const parsed = settingsSchema.safeParse(value);
@@ -93,8 +99,13 @@ export function useUpdateApplicationSettings() {
       try { return parseSettings(response); }
       catch (error) { throw createUnconfirmedWriteError("PATCH", path, error); }
     },
-    onSuccess: (saved) => client.setQueryData<ApplicationSettings>(applicationSettingsKeys.current(tenantId), (current) =>
-      !current || current.revision <= saved.revision ? saved : current),
+    onSuccess: (saved, { patch }) => {
+      client.setQueryData<ApplicationSettings>(applicationSettingsKeys.current(tenantId), (current) =>
+        !current || current.revision <= saved.revision ? saved : current);
+      if ("codexSharedWeeklyMaxUsedPercent" in patch || "codexJobCtrlWeeklyMaxUsedPercent" in patch) {
+        void client.invalidateQueries({ queryKey: runtimeHealthKey(tenantId) });
+      }
+    },
   });
 }
 
@@ -120,6 +131,8 @@ const formSchema = z.object({
   claudeModel: z.string().trim().max(200),
   googleModel: z.string().trim().max(200),
   dailyBudgetUsd: z.coerce.number().min(0).max(100000),
+  codexSharedWeeklyMaxUsedPercent: weeklyThresholdInput,
+  codexJobCtrlWeeklyMaxUsedPercent: weeklyThresholdInput,
   workerActivitySlots: z.coerce.number().int().min(1).max(64),
   applyConcurrency: z.coerce.number().int().min(1).max(8),
   applyTimeoutSeconds: z.coerce.number().int().min(30).max(7200),
@@ -143,6 +156,8 @@ function formValues(settings: ApplicationSettings) {
     claudeModel: settings.providerModels.claude ?? "",
     googleModel: settings.providerModels.google ?? "",
     dailyBudgetUsd: String(settings.dailyBudgetUsd),
+    codexSharedWeeklyMaxUsedPercent: settings.codexSharedWeeklyMaxUsedPercent?.toString() ?? null,
+    codexJobCtrlWeeklyMaxUsedPercent: settings.codexJobCtrlWeeklyMaxUsedPercent?.toString() ?? null,
     workerActivitySlots: String(settings.workerActivitySlots),
     applyConcurrency: String(settings.applyConcurrency),
     applyTimeoutSeconds: String(settings.applyTimeoutSeconds),
@@ -256,6 +271,8 @@ function SettingsForm({ saved, section, active, refresh }: { readonly saved: App
           defaultProvider: v.defaultProvider,
           providerModels: models,
           dailyBudgetUsd: v.dailyBudgetUsd, workerActivitySlots: v.workerActivitySlots,
+          codexSharedWeeklyMaxUsedPercent: v.codexSharedWeeklyMaxUsedPercent,
+          codexJobCtrlWeeklyMaxUsedPercent: v.codexJobCtrlWeeklyMaxUsedPercent,
           applyConcurrency: v.applyConcurrency, applyTimeoutSeconds: v.applyTimeoutSeconds,
           applyMaxBudgetUsd: v.applyMaxBudgetUsd, minFitScore: v.minFitScore,
           resumeMode: v.resumeMode, aiExecutionPolicy: { enabled: v.aiEnabled },
@@ -362,6 +379,16 @@ function SettingsForm({ saved, section, active, refresh }: { readonly saved: App
       </> : <>
       {section === "automation" ? <form.Field name="aiEnabled">{(field) => <label><input type="checkbox" checked={field.state.value} onBlur={field.handleBlur} onChange={(event) => field.handleChange(event.target.checked)} /> Enable AI actions</label>}</form.Field> : null}
       {section === "budgets" ? <ModelUsageSummary /> : null}
+      {section === "budgets" ? <CodexWeeklyLimits active={active} revision={saved.revision}
+        jobCtrlLimitEnabled={saved.codexJobCtrlWeeklyMaxUsedPercent !== null}
+        sharedControl={<form.Field name="codexSharedWeeklyMaxUsedPercent">{(field) =>
+          <WeeklyLimitInput label="Limit shared account usage" thresholdLabel="Pause when account usage reaches (%)"
+            value={field.state.value} onChange={field.handleChange} onBlur={field.handleBlur} />}
+        </form.Field>}
+        jobCtrlControl={<form.Field name="codexJobCtrlWeeklyMaxUsedPercent">{(field) =>
+          <WeeklyLimitInput label="Require a JobCtrl-only allowance" thresholdLabel="Maximum JobCtrl share (%)"
+            value={field.state.value} onChange={field.handleChange} onBlur={field.handleBlur} />}
+        </form.Field>} /> : null}
       {numericFields.filter(([name]) => section === "budgets" ? name === "dailyBudgetUsd" || name === "applyMaxBudgetUsd" : section === "automation" ? name === "minFitScore" : name === "dailyBudgetUsd" || name === "applyMaxBudgetUsd" || name === "minFitScore").map(([name, label, min, max]) => <form.Field key={name} name={name}>{(field) => <label>{label}<input type="number" min={min} max={max} step={name.endsWith("Usd") ? "0.01" : "1"} value={field.state.value} onBlur={field.handleBlur} onChange={(event) => field.handleChange(event.target.value)} /></label>}</form.Field>)}
       {section !== "automation" ? <p>A zero daily budget means no daily cap. A zero application budget is a $0 cap.</p> : null}
       {section !== "budgets" ? <>
@@ -379,7 +406,9 @@ function SettingsForm({ saved, section, active, refresh }: { readonly saved: App
       </details> : null}
       {section === "models" || section === "budgets" ? <details open={section === "budgets" && saved.dailyBudgetUsd > 0 && saved.modelAccounting?.available === false ? true : undefined}><summary>Model pricing quotes</summary>
         <p>Selected model: <strong>{saved.defaultProvider}:{saved.providerModels[saved.defaultProvider] ?? "no model selected"}</strong>. {saved.dailyBudgetUsd > 0 ? `Your daily model budget is $${saved.dailyBudgetUsd}.` : "No daily monetary cap is configured."} Saving a quote preserves your selected model and budget. Cost tracking does not verify provider sign-in or live availability.</p>
-        {saved.dailyBudgetUsd > 0 && saved.modelAccounting?.available === false ? <p>Before this model can prepare search queries, enter its exact sourced input and output token prices below. Use only pricing that applies to this exact model and account; a subscription price does not establish token prices.</p> : null}
+        {saved.dailyBudgetUsd > 0 && saved.modelAccounting?.available === false ? <p>{saved.modelAccounting.billingMode === "chatgpt_subscription"
+          ? "This Codex subscription supplies no per-call dollar price. To use it, set the daily LLM budget to 0 and choose a weekly usage limit above."
+          : "For API billing, enter the exact input and output token prices for this model and account. If you use a Codex subscription, check weekly usage to verify the billing mode."}</p> : null}
         <p>For a finite daily budget, add a sourced quote for each Codex or Google model you use. Each JSON key is the exact provider:model identifier; each value has inputUsdPerMillion, outputUsdPerMillion, source and revision. Quotes are supplied by you and are not guessed.</p>
         <form.Field name="modelPricingQuotes">{(field) => <label>Model pricing quotes<textarea value={field.state.value} onBlur={field.handleBlur} onChange={(event) => field.handleChange(event.target.value)} /></label>}</form.Field>
       </details> : null}

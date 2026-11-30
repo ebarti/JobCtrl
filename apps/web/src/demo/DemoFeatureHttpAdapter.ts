@@ -1050,6 +1050,18 @@ export class DemoFeatureHttpAdapter {
         },
       });
       }
+    if (owner === "providers" && id === "codex" && action === "subscription-usage" && path.length === 4 && (method === "GET" || method === "POST")) {
+      const saved = this.settings(await this.workspace.snapshot());
+      const unavailable = (limitPercent: number | null) => ({
+        status: limitPercent === null ? "disabled" : "unavailable",
+        limitPercent, usedPercent: null, reason: "demo", source: null, bucket: null,
+        windowMinutes: null, resetsAt: null, observedAt: null,
+      });
+      return handled({
+        billingMode: "unknown", sharedAccount: unavailable(saved.codexSharedWeeklyMaxUsedPercent ?? null),
+        jobctrl: unavailable(saved.codexJobCtrlWeeklyMaxUsedPercent ?? null),
+      });
+    }
     if (owner === "settings" && path.length === 2) {
       if (method === "GET")
         return handled(this.settings(await this.workspace.snapshot()));

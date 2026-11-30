@@ -25,6 +25,15 @@ Consult `app/model.py` and [settings](../user/configuration.md) for current
 availability and policy; controlled-provider tests do not prove actual provider
 billing or semantic accuracy.
 
+For a Codex subscription with a weekly limit, the gateway binds account
+observations to the workspace, the account binding and the provider's actual
+weekly window. Admission stores the settings revision and its observation with
+the model receipt. One workspace serializes affected Codex dispatches. A check
+during a running call can request interruption. Any usage still unsettled
+retains that status across restart. Per-thread credit estimates and total
+account usage have different units and ownership. The public usage read
+exposes each policy's measurement status. [Codex weekly limits](../user/configuration.md#codex-weekly-limits).
+
 ## Local operations telemetry
 
 Action/run identity, status, cancellation, committed event IDs and feature-owned

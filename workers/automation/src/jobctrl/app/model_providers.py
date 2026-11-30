@@ -274,7 +274,8 @@ def build_claude_options(workspace: Path, environment: Mapping[str, str], *, mod
 
 
 async def _codex(workspace: Path, environment: Mapping[str, str], model: str, instructions: str,
-                 payload: dict, schema: dict, usage: _Usage, attempt: _Attempt, *, effort: str = "high") -> dict:
+                 payload: dict, schema: dict, usage: _Usage, attempt: _Attempt, *, effort: str = "high",
+                 before_turn=None, record_turn=None, record_estimate=None) -> dict:
     from agent_runtime_kit import AgentTask, FilesystemAccess, PermissionMode, PermissionProfile
     from jobctrl.app.provider_support.codex_isolation import _CODEX_PERMISSION_PROFILE
     from jobctrl.app.provider_support.strict_schema import strict_json_schema
@@ -287,7 +288,13 @@ async def _codex(workspace: Path, environment: Mapping[str, str], model: str, in
     def approval():
         return ApprovalMode.deny_all
 
-    state = native._Call(model, "determine", effort, usage.record)
+    def starting():
+        if before_turn is not None:
+            before_turn()
+        attempt.started = True
+
+    state = native._Call(model, "determine", effort, usage.record, before_turn=starting,
+                         record_turn=record_turn, record_estimate=record_estimate)
     token = native._call.set(state)
     try:
         task = AgentTask(
@@ -297,7 +304,6 @@ async def _codex(workspace: Path, environment: Mapping[str, str], model: str, in
             permissions=PermissionProfile(mode=PermissionMode.STRICT, filesystem=FilesystemAccess.READ_ONLY,
                                           native_profile=_CODEX_PERMISSION_PROFILE),
         )
-        attempt.started = True
         await _runtime_service().run_async(
             native._factory_key(factory, model, effort, approval), lambda: native._runtime(factory, approval), task,
         )
@@ -546,7 +552,8 @@ def _safe_failure(error: BaseException, *, provider: str, model: str) -> BaseExc
 
     def sanitize(item):
         if isinstance(item, AppError):
-            return AppError(item.code, item.message, item.status_code)
+            details = item.details if item.code.startswith(("codex_shared_weekly_", "codex_jobctrl_weekly_")) else None
+            return AppError(item.code, item.message, item.status_code, details)
         if isinstance(item, ProviderCallError):
             return ProviderCallError(item.envelope)
         return provider_exception_error(provider=provider, model=model, operation="determine", error=item)
@@ -555,7 +562,8 @@ def _safe_failure(error: BaseException, *, provider: str, model: str) -> BaseExc
 
 
 async def execute_provider(*, workspace: Path, provider: str, model: str, instructions: str,
-                           payload: dict, response_schema: dict, configuration: dict) -> ProviderResult:
+                           payload: dict, response_schema: dict, configuration: dict,
+                           before_codex_turn=None, record_codex_turn=None, record_codex_estimate=None) -> ProviderResult:
     """Execute one selected provider attempt with its native usage, if reported."""
     usage = _Usage()
     attempt = _Attempt()
@@ -573,7 +581,8 @@ async def execute_provider(*, workspace: Path, provider: str, model: str, instru
             effort = configuration.get("codexReasoningEfforts", {}).get(model, "high")
             if effort not in {"low", "medium", "high", "xhigh", "max"}:
                 raise AppError("model_reasoning_effort_invalid", "Choose a supported Codex reasoning effort.")
-            kwargs["effort"] = effort
+            kwargs.update(effort=effort, before_turn=before_codex_turn, record_turn=record_codex_turn,
+                          record_estimate=record_codex_estimate)
         value = await {"codex": _codex, "claude": _claude, "google": _google}[provider](
             workspace, environment, model, instructions, payload, response_schema, usage, attempt, **kwargs,
         )
