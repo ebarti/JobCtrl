@@ -1,6 +1,6 @@
 # Interviews
 
-This feature owns the versioned public question catalog, job-scoped generated
+This feature owns the versioned public question catalog, installed editorial practice sets, job-scoped generated
 preparation and its history, and independent revisioned question notes. It does
 not create live sessions, transcripts, mock interviewing or grading.
 
