@@ -1,5 +1,5 @@
 {
-  "edition": "2026-11-30.1",
+  "edition": "2026-11-30.2",
   "sets": [
     {
       "id": "ED",
@@ -5986,6 +5986,406 @@
         {
           "sourceKey": "6",
           "prompt": "The service is stable and suspicious reads have stopped. Some reads are confirmed but total volume and destination are unknown. Brief leadership and set the criteria for moving to follow-up work.",
+          "probes": [],
+          "cardId": null
+        }
+      ]
+    },
+    {
+      "id": "RI",
+      "title": "Recruiter brief — candidate practice",
+      "count": 13,
+      "direction": "to_candidate",
+      "origin": "preparation",
+      "questions": [
+        {
+          "sourceKey": "1",
+          "prompt": "Why this role and this company?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "2",
+          "prompt": "Tell me about your management experience.",
+          "probes": [
+            "Which managers reported directly to you, at what level, and who led the wider organization?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "3",
+          "prompt": "How would you describe your leadership style?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "4",
+          "prompt": "Why did you leave your previous employer?",
+          "probes": [
+            "How would you explain a shorter transition in your work history?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "5",
+          "prompt": "You moved into leadership quickly. How does your experience meet the role’s tenure requirement?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "6",
+          "prompt": "What experience do you have with governance and compliance?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "7",
+          "prompt": "How do you balance security with business priorities?",
+          "probes": [
+            "Describe a difficult investment or risk decision you made."
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "8",
+          "prompt": "What have you done with AI?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "9",
+          "prompt": "What would your first few months look like?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "S1",
+          "prompt": "Walk me through a change you made to a team’s operating model.",
+          "probes": [
+            "What did you change first, and why?",
+            "How did you involve the existing managers?",
+            "What resistance or trade-off did you encounter?",
+            "How did you define throughput and compare the periods?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "S2",
+          "prompt": "Give an example of improving IT service quality or economics.",
+          "probes": [
+            "What changed in how the service operated?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "S3",
+          "prompt": "Describe a foundational security improvement you chose to prioritize.",
+          "probes": [
+            "Which other work or resources did that choice displace?",
+            "Over what period could you observe the result?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Logistics",
+          "prompt": "What working arrangements and compensation fit your needs, and when could you start?",
+          "probes": [],
+          "cardId": null
+        }
+      ]
+    },
+    {
+      "id": "RA",
+      "title": "Recruiter brief — questions to ask",
+      "count": 9,
+      "direction": "candidate_to_panel",
+      "origin": "preparation",
+      "questions": [
+        {
+          "sourceKey": "1",
+          "prompt": "What changed in the business to make this hire important now, and what does the hiring manager most need this person to improve?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "2",
+          "prompt": "Twelve months after the person joins, what would make the CTO say this was an excellent hire?",
+          "probes": [
+            "Which two or three outcomes would matter most?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "3",
+          "prompt": "How is the organization structured today, and which decisions will this director own?",
+          "probes": [
+            "Where do management responsibility, budget authority and major risk decisions sit?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "4",
+          "prompt": "How has leadership’s view of security changed as AI affects the business and the threat landscape?",
+          "probes": [
+            "What would you expect this director to drive over the next year?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "5",
+          "prompt": "Where do you want to build capability internally and where do you prefer strategic vendors?",
+          "probes": [
+            "Would this director have a mandate to revisit those choices and the dependencies they create?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "6",
+          "prompt": "What will the hiring manager most want to validate in the next conversation?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Location",
+          "prompt": "Can this role be based in my preferred location, and what office attendance and travel do you expect?",
+          "probes": [
+            "Are the office days fixed?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Pay",
+          "prompt": "Could you share the approved compensation range, including base salary, variable pay and equity?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Close",
+          "prompt": "Before we finish, is there anything in my background you think the hiring manager would need clarified to feel confident moving forward?",
+          "probes": [],
+          "cardId": null
+        }
+      ]
+    },
+    {
+      "id": "TW",
+      "title": "Ten-question technical rehearsal",
+      "count": 10,
+      "direction": "to_candidate",
+      "origin": "preparation",
+      "questions": [
+        {
+          "sourceKey": "1",
+          "prompt": "How would you select an EDR for our environment?",
+          "probes": [
+            "The cheapest product detects the same test scenarios. Why pay more?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "2",
+          "prompt": "A SIEM rule has stopped alerting. How do you investigate?",
+          "probes": [
+            "The connector is green and the log volume is unchanged."
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "3",
+          "prompt": "A WAF change is blocking legitimate customers. What do you do?",
+          "probes": [
+            "Would you disable the whole WAF to restore revenue?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "4",
+          "prompt": "A privileged AWS identity may be compromised. What are your priorities?",
+          "probes": [
+            "Revoking the shared role could stop production."
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "5",
+          "prompt": "A production Kubernetes node looks compromised during a peak event. Do you isolate it?",
+          "probes": [
+            "Why not just delete the pod?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "6",
+          "prompt": "We already have Wiz. What would you add or change?",
+          "probes": [
+            "Can Wiz replace our EDR or SIEM?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "7",
+          "prompt": "How would you prove that our detection programme is effective?",
+          "probes": [
+            "We cut alert volume by 80%. Is that success?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "8",
+          "prompt": "How do you turn threat intelligence into operational value?",
+          "probes": [
+            "Three trusted feeds agree. Is that high confidence?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "9",
+          "prompt": "There are thousands of critical vulnerabilities. What gets fixed first?",
+          "probes": [
+            "Would you fix a medium finding before a critical one?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "10",
+          "prompt": "How would you run security operations across multiple brands and countries?",
+          "probes": [
+            "What would you automate first?"
+          ],
+          "cardId": null
+        }
+      ]
+    },
+    {
+      "id": "DP",
+      "title": "Technical-peer brief — director practice",
+      "count": 10,
+      "direction": "to_candidate",
+      "origin": "preparation",
+      "questions": [
+        {
+          "sourceKey": "1",
+          "prompt": "Our testing team reaches a critical system during an authorized exercise and your SOC does not notice. What happens?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "2",
+          "prompt": "A production AWS role was used without authorization. What do you do?",
+          "probes": [
+            "What evidence would you inspect?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "3",
+          "prompt": "A production container is making suspicious outbound connections. Walk me through your response.",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "4",
+          "prompt": "There are thousands of critical findings. A medium-rated issue can lead to account takeover. What takes priority?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "5",
+          "prompt": "How would you evaluate our EDR, SIEM, WAF and cloud-security stack?",
+          "probes": [
+            "Which capabilities would you retain independently of a vendor?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "6",
+          "prompt": "How do you make detection engineering and threat intelligence useful?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "7",
+          "prompt": "There is an incident before a major customer event. Would you disrupt production?",
+          "probes": [
+            "Duplicate payouts are confirmed, the security dashboards are quiet and the event starts in 45 minutes. What do you advise the business to do, and what evidence would justify restoration?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "8",
+          "prompt": "How has AI changed your security strategy, and where would you use agents?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Incident",
+          "prompt": "Tell me about a real incident where you personally made a consequential decision.",
+          "probes": [
+            "What triggered the investigation and what did you initially suspect?",
+            "What evidence changed your assessment?",
+            "Which alternative did you reject, and why?",
+            "What did the team do, and which decision was yours?",
+            "How did you verify containment?",
+            "What did you get wrong or change, and what improvement lasted?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Quarter",
+          "prompt": "What would you do in your first 90 days as security operations director?",
+          "probes": [],
+          "cardId": null
+        }
+      ]
+    },
+    {
+      "id": "DA",
+      "title": "Technical-peer brief — questions to ask",
+      "count": 7,
+      "direction": "candidate_to_panel",
+      "origin": "preparation",
+      "questions": [
+        {
+          "sourceKey": "1",
+          "prompt": "Six months after I join, what would you want your team to be able to rely on from Security Operations that is difficult today?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "2",
+          "prompt": "Where have you actually seen AI change your testing or threat assumptions, and what does Security Operations need to change next?",
+          "probes": [
+            "Where is human approval now too slow, and where would automated response introduce too much risk?"
+          ],
+          "cardId": null
+        },
+        {
+          "sourceKey": "3",
+          "prompt": "Where have you established that a material weakness exists and still have limited confidence in prevention, detection or containment?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "4",
+          "prompt": "How do you decide when repeated findings justify a platform-level change, and who makes that investment decision?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "5",
+          "prompt": "As the security platform consolidates, which capabilities do you want to own independently so detection and response remain testable and adaptable?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "6",
+          "prompt": "How should your team and the security operations director share responsibility for prioritization, emergency mitigation and validation?",
+          "probes": [],
+          "cardId": null
+        },
+        {
+          "sourceKey": "Close",
+          "prompt": "Before we finish, where would a more concrete example of my technical depth or experience help you assess my fit?",
           "probes": [],
           "cardId": null
         }
