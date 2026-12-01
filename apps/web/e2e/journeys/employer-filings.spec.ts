@@ -4,6 +4,8 @@ import path from "node:path";
 import { test, expect, json } from "../harness/fixtures.js";
 
 test("historical filings require exact local review and preserve the last accepted snapshot", async ({ api, app }) => {
+  // Both sources share this workspace. Each review, acceptance and readback starts a fresh CLI process.
+  test.setTimeout(180_000);
   const post = (key: string, title: string) => json<{ job_id: string }>(api, "post", "/v1/jobs/capture", {
     url: `https://example.com/${key}`,
     title,
