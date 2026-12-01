@@ -4,6 +4,24 @@ import { expect, json } from "../harness/fixtures.js";
 
 const widths = [1440, 390] as const;
 
+export async function expectPanelInsets(panel: Locator, content: Locator, minimum: number) {
+  await expect(panel).toBeVisible();
+  await expect(content).toBeVisible();
+  // Loading data can move the whole panel between two browser calls.
+  const insets = await panel.or(content).evaluateAll((elements) => {
+    const [container, child] = elements;
+    if (elements.length !== 2 || !container || !child || !container.contains(child)) {
+      throw new Error("Expected one panel and its descendant to measure insets.");
+    }
+    const outer = container.getBoundingClientRect();
+    const inner = child.getBoundingClientRect();
+    return { left: inner.left - outer.left, top: inner.top - outer.top, right: outer.right - inner.right };
+  });
+  expect(insets.left, "content inset from left panel border").toBeGreaterThanOrEqual(minimum);
+  expect(insets.top, "content inset from top panel border").toBeGreaterThanOrEqual(minimum);
+  expect(insets.right, "content inset from right panel border").toBeGreaterThanOrEqual(minimum);
+}
+
 export async function actionIdentitySnapshot(api: APIRequestContext) {
   const recorded = await json<{
     runs: { runId: string; action: string; workflowId: string }[];
