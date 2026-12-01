@@ -26,7 +26,9 @@ creates fresh owned workspaces. Focus with a normal Playwright filter, for
 example `corepack pnpm e2e -- --grep 'approved baseline'`. There are zero test
 retries. The run reports build, journey and total elapsed time; the hosted job
 also measures dependency preparation. See the exact scenario and coverage
-ledger in [Python application journeys](developer/qa/python-journeys.md).
+ledger in [Python application journeys](developer/qa/python-journeys.md). For
+hosted timing comparisons and release measurements, see
+[Hosted CI and release timing](developer/qa/ci-performance.md).
 
 For the PostgreSQL/DBOS candidate, qualify concurrent admissions, a crash on
 each side of enqueue, lost acknowledgement, worker replacement, cancellation,

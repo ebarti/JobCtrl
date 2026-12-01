@@ -325,3 +325,15 @@ Owning requirements, API/architecture references, Profile/Discovery/normal-flow
 guides, synthetic tour images and the offline demo are updated together.
 The local source app is available for continued product QA. Hosted whole-head
 qualification, merge, release and deployment remain separately reported.
+
+## Remaining acceptance for the shipped redesign
+
+The redesign shipped in [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0). Three recovery checks tracked by [#1124](https://github.com/ebarti/JobCtrl/issues/1124) have since landed.
+
+| Question | Recorded result |
+| --- | --- |
+| Which workspace and build will receive the action? | Workspace/build identity and reconnection are covered by [#1132](https://github.com/ebarti/JobCtrl/issues/1132) and [PR #1513](https://github.com/ebarti/JobCtrl/pull/1513). |
+| Can the selected worker perform the action? | Readiness and manual recovery are covered by [#1133](https://github.com/ebarti/JobCtrl/issues/1133) and [PR #1514](https://github.com/ebarti/JobCtrl/pull/1514). |
+| Was cancellation delivered to the requested run? | Cancellation records and delivery to the selected run are covered by [#1181](https://github.com/ebarti/JobCtrl/issues/1181) and [PR #1518](https://github.com/ebarti/JobCtrl/pull/1518). |
+
+The remaining decisions concern the installed product under failure ([#1135](https://github.com/ebarti/JobCtrl/issues/1135)) and what a person can finish without coaching ([#1136](https://github.com/ebarti/JobCtrl/issues/1136)). The [participant session](../developer/qa/participant-workflows.md) also measures the effort of reviewing a proposed achievement wording. Keep the parent open until both outcomes are recorded. Schedule improvements for optional new-job searches ([#1131](https://github.com/ebarti/JobCtrl/issues/1131)), automatic component restart ([#1134](https://github.com/ebarti/JobCtrl/issues/1134)), expanded multi-workspace UX and the separate Applications expansion ([#1128](https://github.com/ebarti/JobCtrl/issues/1128)) have their own scope.
