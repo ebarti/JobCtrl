@@ -41,7 +41,10 @@ const operation = (api: APIRequestContext, runId: string) =>
   json<RefreshOperation>(api, "get", `/v1/fit/refresh/operations/${runId}`);
 
 async function saveRoleSummary(api: APIRequestContext, label: string) {
-  const current = await json<Profile>(api, "get", "/v1/profile");
+  // A worker restart can outlast the API connection's keep-alive window.
+  const response = await api.get("/v1/profile", { maxRetries: 1 });
+  expect(response.ok(), `GET /v1/profile: ${await response.text()}`).toBe(true);
+  const current = await response.json() as Profile;
   return json<Profile>(api, "patch", "/v1/profile", {
     expectedProfileVersion: current.profileVersion,
     profile: {
