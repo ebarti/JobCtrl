@@ -1,0 +1,164 @@
+# Hosted CI and release timing
+
+[Issue #1397](https://github.com/ebarti/JobCtrl/issues/1397) tracks a reduction to
+one-third of comparable PR and release elapsed time, with a 30% improvement target
+for individual suites. The December 1, 2026 audit found no evidence that either
+elapsed-time target has been met. The historical 50.2-minute PR median included
+different checks and a heavily queued burst before the Python application
+transformation.
+
+## PR verification
+
+All runs below are successful first attempts of the CI workflow. Each passed all
+11 contexts in the [strict main ruleset](https://github.com/ebarti/JobCtrl/rules/24750226)
+and all browser shards. Each six-shard run executed 18 jobs and each eight-shard
+run executed 20. Both sets include the three native lifecycle shards, whole
+candidate privacy admission, backend/frontend/support checks, native credentials,
+and Windows Gmail token ACL proof. GitHub requires two individual native
+lifecycle contexts. The third appears in the measured CI workflow. The required
+browser result depends on every shard succeeding.
+
+The comparison uses production, test-proof and dependency PRs. Checkout
+logs identify the tested merge's exact head and base, including merged PRs whose
+workflow API no longer returns a PR association. Browser jobs use hosted
+Ubuntu 24.04 with two Playwright workers per shard. The six- and eight-shard
+runs have the same required contexts and runner labels. The product revisions,
+case inventories, caches and scheduling conditions can differ.
+
+| Cohort | Runs | Wall | Required | Queue median / max | Browser setup / slowest build-and-run | Browser / all runner time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Six shards, less queued | 7 | 15:02 | 14:50 | 0:16 / 2:35 | 1:16 / 11:48 | 63:27 / 96:03 |
+| Eight shards, less queued product and proof | 2 | 12:21 | 12:20 | 0:03 / 2:36 | 1:10 / 10:10 | 71:26 / 103:31 |
+| Eight shards, less queued dependency updates | 2 | 16:17 | 16:05 | 2:50 / 5:07 | 1:22 / 10:34 | 72:39 / 107:51 |
+| Six shards, November 29 20:00 UTC burst | 4 | 93:09 | 91:55 | 26:23 / 58:50 | 1:15 / 11:56 | 67:06 / 99:42 |
+| Eight shards, November 29 21:40 UTC burst | 8 | 64:22 | 64:19 | 14:48 / 49:03 | 1:17 / 11:17 | 73:49 / 107:27 |
+
+Each cell is the median of the per-run metric, displayed as minutes and seconds.
+Wall starts at workflow creation and required elapsed starts at the earliest
+required job's creation. Both end when the last required job completes.
+Queue measures job creation to start, which can include GitHub scheduling
+or other orchestration. Setup measures the browser job start to its
+build-and-run step. Browser runner time sums shard durations, and total runner
+time sums all CI jobs from start to completion. The two burst windows saw
+28 and 15 PR CI arrivals respectively, counting all conclusions in their
+two-minute creation windows. Account-wide occupancy and runner/cache equivalence
+are unavailable. Less-queued samples have maximum per-run job waits under eight
+minutes.
+
+The less-queued product comparison showed 18% lower wall time and 14% lower
+slowest browser build-and-run time. Browser runner occupancy increased about 13%
+and all-job occupancy increased about 8%. The burst comparison showed 31% lower
+wall time, with lower measured waits and different arrival volume. These are
+observations across workloads. The valid comparison scope is topology and cost
+under the observed conditions. A causal estimate needs a fixed workload and load.
+
+For the closest same-PR examples, #1550 reported 267 browser cases across both
+candidates and its slowest Playwright shard moved from 683.0 to 647.0 seconds
+(5.3%). #1547 reported 264 cases across both candidates, with 686.4 to 633.3
+seconds (7.7%). Their heads and bases changed and the eight-shard samples joined
+the later burst. Equal case counts establish volume and the changing revisions
+leave exact case and workload equivalence unproven. Across these four runs,
+median per-run browser build time was 16.6–18.1 seconds. Moving only that build
+off the slowest shard cannot deliver a 30% saving on the observed six-shard
+browser baseline. For quieter runs, the six-shard required median would need
+to fall to about 4:57 to meet the one-third target. Every cited quieter
+eight-shard sample still has a single browser build-and-run step of at least 9:40.
+
+For other gates, the less-queued product/proof cohorts give these job-duration
+medians from six and two runs respectively. Each gate uses the slowest job in
+its group for each run. These figures include setup and cleanup. Static
+routing depends on the changed paths, so the active durations cannot establish
+a speedup for an individual static command.
+
+| Gate | Six shards | Eight shards |
+| --- | ---: | ---: |
+| Privacy admission | 0:09 | 0:12 |
+| Backend | 1:05 | 0:53 |
+| Frontend | 1:31 | 1:20 |
+| Support | 4:44 | 4:42 |
+| Native lifecycle | 7:51 | 8:04 |
+| Native credentials | 1:35 | 1:23 |
+| Gmail token ACL | 0:35 | 0:35 |
+
+<details>
+<summary>PR timing inputs and exact candidate identities</summary>
+
+| Workflow run | PR | Head / base | Shards | Wall | Required | Queue median | Queue max | Browser setup median | Slowest build-and-run | Browser runner | Total runner |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [46465431459](https://github.com/ebarti/JobCtrl/actions/runs/46465431459) | #1554 | [`67bbf35d8`](https://github.com/ebarti/JobCtrl/commit/67bbf35d8277e2266474045def5192eccd06f3e0) / [`c3f2f36b4`](https://github.com/ebarti/JobCtrl/commit/c3f2f36b43c1504c40897f707431fb6574f3efa1) | 8 | 13:25 | 13:24 | 0:04 | 5:05 | 1:05 | 10:40 | 74:38 | 106:17 |
+| [46403040368](https://github.com/ebarti/JobCtrl/actions/runs/46403040368) | #1553 | [`39ac17ef5`](https://github.com/ebarti/JobCtrl/commit/39ac17ef5cdafd2cff8a25107d4946001323cdcf) / [`cdc0d7816`](https://github.com/ebarti/JobCtrl/commit/cdc0d78160826a9ad166ec07e15a3793ad80e93b) | 8 | 11:17 | 11:16 | 0:03 | 0:07 | 1:15 | 9:40 | 68:14 | 100:46 |
+| [46313504560](https://github.com/ebarti/JobCtrl/actions/runs/46313504560) | #1550 | [`be64459b6`](https://github.com/ebarti/JobCtrl/commit/be64459b66c051edf6a69777ba3c360f62a9b1c3) / [`e8ecf8209`](https://github.com/ebarti/JobCtrl/commit/e8ecf82097350d8ab40fb00d299c6b88b46aa497) | 8 | 77:02 | 75:03 | 36:22 | 52:23 | 1:15 | 11:16 | 73:46 | 109:00 |
+| [46313494097](https://github.com/ebarti/JobCtrl/actions/runs/46313494097) | #1541 | [`c47d47aa3`](https://github.com/ebarti/JobCtrl/commit/c47d47aa35cabafb1f1dbe0753fabf17d677f349) / [`a01c868fb`](https://github.com/ebarti/JobCtrl/commit/a01c868fb05e1bba25b18c564fa295ed88fbdb94) | 8 | 73:32 | 71:53 | 14:06 | 52:07 | 1:19 | 9:41 | 72:19 | 105:54 |
+| [46313492905](https://github.com/ebarti/JobCtrl/actions/runs/46313492905) | #1543 | [`918317f68`](https://github.com/ebarti/JobCtrl/commit/918317f68dc75af9319a2290c9794f51e0b8a527) / [`5c9fb66c1`](https://github.com/ebarti/JobCtrl/commit/5c9fb66c16e770e55b5f4ccdd543e06654b9d43a) | 8 | 68:04 | 68:02 | 26:09 | 52:51 | 1:15 | 12:19 | 73:01 | 108:22 |
+| [46313480648](https://github.com/ebarti/JobCtrl/actions/runs/46313480648) | #1552 | [`12c03e2b4`](https://github.com/ebarti/JobCtrl/commit/12c03e2b41b894ed288744e27be8d3ed93bd1263) / [`03450129f`](https://github.com/ebarti/JobCtrl/commit/03450129fbb661e67ddc1e676c1c6a8b81d18101) | 8 | 60:40 | 60:36 | 14:35 | 41:44 | 1:10 | 12:34 | 79:41 | 115:56 |
+| [46313480683](https://github.com/ebarti/JobCtrl/actions/runs/46313480683) | #1548 | [`2c1d71786`](https://github.com/ebarti/JobCtrl/commit/2c1d717866acc1e14b2984932c597548d33f4326) / [`73a27f282`](https://github.com/ebarti/JobCtrl/commit/73a27f282be30f0c6e7ecae906da35c8acb7ae6c) | 8 | 55:54 | 55:52 | 8:32 | 42:03 | 1:23 | 11:19 | 75:58 | 107:38 |
+| [46313476320](https://github.com/ebarti/JobCtrl/actions/runs/46313476320) | #1546 | [`d6c01ef47`](https://github.com/ebarti/JobCtrl/commit/d6c01ef475e8cb55e179a844d4a5e50cbd984e3b) / [`e30c2f46d`](https://github.com/ebarti/JobCtrl/commit/e30c2f46d8b162f5fa492bb724d5f5fd783a85f6) | 8 | 56:59 | 56:58 | 9:20 | 24:54 | 1:19 | 12:08 | 74:30 | 107:17 |
+| [46313439914](https://github.com/ebarti/JobCtrl/actions/runs/46313439914) | #1542 | [`4a1313a1f`](https://github.com/ebarti/JobCtrl/commit/4a1313a1fa1b8d4778f8e0c946aefa0d94dc4979) / [`c665a881f`](https://github.com/ebarti/JobCtrl/commit/c665a881f1749e1a80ed4cf7374d531a95ac5bf4) | 8 | 69:28 | 69:13 | 42:48 | 60:09 | 1:19 | 9:08 | 69:32 | 97:56 |
+| [46313437561](https://github.com/ebarti/JobCtrl/actions/runs/46313437561) | #1547 | [`5397c03da`](https://github.com/ebarti/JobCtrl/commit/5397c03daabfe7666817e5729ab7ad531bb9f59a) / [`c68af8ce1`](https://github.com/ebarti/JobCtrl/commit/c68af8ce174f2f98f2d1fd841373aaa64c50369a) | 8 | 56:26 | 56:24 | 15:00 | 46:00 | 1:14 | 11:07 | 73:53 | 103:55 |
+| [46567354302](https://github.com/ebarti/JobCtrl/actions/runs/46567354302) | #1561 | [`588f01e73`](https://github.com/ebarti/JobCtrl/commit/588f01e73139a0d085bbca303b9b36976b6c84bc) / [`cdc0d7816`](https://github.com/ebarti/JobCtrl/commit/cdc0d78160826a9ad166ec07e15a3793ad80e93b) | 8 | 19:16 | 19:15 | 4:45 | 7:58 | 1:26 | 11:05 | 73:44 | 111:00 |
+| [46566934137](https://github.com/ebarti/JobCtrl/actions/runs/46566934137) | #1520 | [`3a090e0de`](https://github.com/ebarti/JobCtrl/commit/3a090e0dec765d5c4dbe13ea71838a7a227d014f) / [`cdc0d7816`](https://github.com/ebarti/JobCtrl/commit/cdc0d78160826a9ad166ec07e15a3793ad80e93b) | 8 | 13:19 | 12:55 | 0:55 | 2:16 | 1:19 | 10:04 | 71:34 | 104:43 |
+| [46188473884](https://github.com/ebarti/JobCtrl/actions/runs/46188473884) | #1550 | [`3ead2578a`](https://github.com/ebarti/JobCtrl/commit/3ead2578a23fb18b9652867b9938df0892269c4c) / [`70ccb2fc5`](https://github.com/ebarti/JobCtrl/commit/70ccb2fc5ada7856ae631fca83d33b09e2558bc6) | 6 | 16:22 | 16:22 | 0:16 | 2:35 | 1:32 | 11:48 | 65:13 | 98:19 |
+| [46184645689](https://github.com/ebarti/JobCtrl/actions/runs/46184645689) | #1547 | [`0d7bc1a0d`](https://github.com/ebarti/JobCtrl/commit/0d7bc1a0d8ccaa08b70c144a6d47d553dca050db) / [`f83935722`](https://github.com/ebarti/JobCtrl/commit/f83935722741a4faee7f3cb7ed7d7122ff6f7647) | 6 | 20:05 | 20:04 | 2:04 | 7:35 | 1:22 | 11:52 | 63:56 | 96:38 |
+| [46183898823](https://github.com/ebarti/JobCtrl/actions/runs/46183898823) | #1546 | [`f83935722`](https://github.com/ebarti/JobCtrl/commit/f83935722741a4faee7f3cb7ed7d7122ff6f7647) / [`585a70a04`](https://github.com/ebarti/JobCtrl/commit/585a70a04ea3fe5a8649b7e5b028c6fa0e2897d7) | 6 | 19:35 | 19:34 | 4:29 | 6:08 | 1:14 | 11:49 | 63:27 | 96:03 |
+| [46068520070](https://github.com/ebarti/JobCtrl/actions/runs/46068520070) | #1539 | [`59d42e88f`](https://github.com/ebarti/JobCtrl/commit/59d42e88f451c65145a4c419c3d4872a4d9f2b71) / [`664bb3fd9`](https://github.com/ebarti/JobCtrl/commit/664bb3fd9dd202cf0dd9fa53f63bb9a0d902cf77) | 6 | 15:02 | 14:50 | 0:42 | 5:48 | 1:17 | 12:07 | 64:46 | 95:35 |
+| [46068490866](https://github.com/ebarti/JobCtrl/actions/runs/46068490866) | #1538 | [`27353aaa6`](https://github.com/ebarti/JobCtrl/commit/27353aaa66ef60174b53e4347d9fefb3a0cfd6b7) / [`7ff06f43f`](https://github.com/ebarti/JobCtrl/commit/7ff06f43f4ac8b42cef627ee0ec2ae12e00df299) | 6 | 13:14 | 13:13 | 0:03 | 0:04 | 1:11 | 11:33 | 62:53 | 95:07 |
+| [46061435896](https://github.com/ebarti/JobCtrl/actions/runs/46061435896) | #1536 | [`bf9e0bc5b`](https://github.com/ebarti/JobCtrl/commit/bf9e0bc5b385c3207f815352c189def4c0f31573) / [`a7e04ff6f`](https://github.com/ebarti/JobCtrl/commit/a7e04ff6f2dafb7bf98eed5ecff9913c3559da01) | 6 | 12:24 | 12:23 | 0:03 | 0:05 | 1:14 | 10:45 | 61:49 | 96:45 |
+| [46060119650](https://github.com/ebarti/JobCtrl/actions/runs/46060119650) | #1535 | [`a7e04ff6f`](https://github.com/ebarti/JobCtrl/commit/a7e04ff6f2dafb7bf98eed5ecff9913c3559da01) / [`9a9baa49d`](https://github.com/ebarti/JobCtrl/commit/9a9baa49dd5c8308879868f0d054e97c05a9e338) | 6 | 12:54 | 12:54 | 0:03 | 0:04 | 1:16 | 11:10 | 59:18 | 93:12 |
+| [46304084496](https://github.com/ebarti/JobCtrl/actions/runs/46304084496) | #1539 | [`e5927976f`](https://github.com/ebarti/JobCtrl/commit/e5927976f86999788ea9e0d1db484259bf69f047) / [`21972440b`](https://github.com/ebarti/JobCtrl/commit/21972440b942e0b142450142e9d50f8a682dbeaa) | 6 | 93:22 | 93:22 | 26:07 | 54:32 | 1:10 | 12:21 | 69:32 | 101:53 |
+| [46304074097](https://github.com/ebarti/JobCtrl/actions/runs/46304074097) | #1549 | [`e9d00c5d7`](https://github.com/ebarti/JobCtrl/commit/e9d00c5d77a8e2f68325a635b3ebf98343041429) / [`effedb0c3`](https://github.com/ebarti/JobCtrl/commit/effedb0c308d38e25764b8bae34ba33c52550867) | 6 | 93:38 | 93:07 | 16:33 | 63:08 | 1:24 | 11:47 | 68:44 | 100:13 |
+| [46304059358](https://github.com/ebarti/JobCtrl/actions/runs/46304059358) | #1535 | [`538591f4a`](https://github.com/ebarti/JobCtrl/commit/538591f4ab1ef1239b7537bf5bc7479022a14543) / [`26aa4e8e4`](https://github.com/ebarti/JobCtrl/commit/26aa4e8e4764d6e2eb6f911835cd6f7f8f279bc2) | 6 | 92:57 | 90:43 | 28:55 | 45:18 | 1:12 | 11:52 | 63:51 | 94:54 |
+| [46304054264](https://github.com/ebarti/JobCtrl/actions/runs/46304054264) | #1544 | [`f108d2968`](https://github.com/ebarti/JobCtrl/commit/f108d2968d9ffe4741015f4bb6d8614388775e56) / [`138dfa6d0`](https://github.com/ebarti/JobCtrl/commit/138dfa6d0c3b199a719672967999822e23f004f4) | 6 | 77:55 | 77:54 | 26:39 | 67:13 | 1:19 | 12:01 | 65:29 | 99:11 |
+
+</details>
+
+For the next causal comparison, hold the product tree, full browser inventory,
+worker count and required contexts fixed. Run the shard layouts on the same
+hosted image with interleaved repetitions and record cache hits, overlap and
+exact test identifiers. Retain the per-job and per-step timestamps and the
+browser timings and results before the seven-day artifact expiry. Stratify by
+job-start delay and report execution and occupancy alongside wall time.
+Measure any static, native or release optimization with its own unchanged
+command and scope. The present browser data do not establish a 30% improvement
+for those gates.
+
+## Release publication
+
+The latest published release as of this audit is [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
+Its [distribution run](https://github.com/ebarti/JobCtrl/actions/runs/44547661945)
+took **2h 58m 53s** from dispatch through workflow success across two attempts.
+GitHub marked the immutable release published after **2h 56m 37s** and the
+workflow then finished PyPI verification and publication. The run is a
+pre-parallel-qualification baseline.
+
+| Phase | Observed time |
+| --- | --- |
+| First attempt to failure / time until successful rerun started | 43:08 / 4:26 |
+| Successful attempt, start to terminal update | 2:11:19 |
+| Unsigned candidate build job, first / successful attempt | 37:28 / 38:50 active, after 5:04 / 5:05 pre-start delay |
+| Protected signing wait / scheduling after approval | 29:07 environment waiting to queued, then 10:05 queued to in progress |
+| Signing job / signing, notarization and stapling step | 10:03 / 7:01 |
+| Stable transition qualification | 10:05 pre-start and 5:04 active |
+| Public download, native and Homebrew smoke | 10:08 pre-start and 7:22 active |
+| Stable promotion, Homebrew, GitHub and PyPI chain after public smoke | 3:26 until PyPI publication job completion, including handoffs |
+| Runner time, initial attempt / additional in rerun | 38:07 / 66:07, or 104:14 combined |
+
+The [signing deployment timeline](https://github.com/ebarti/JobCtrl/deployments/activity_log?environment=release-signing)
+records waiting at 16:19:31 UTC, queued at 16:48:38 UTC and in progress at
+16:58:43 UTC. The approval endpoint confirms approval and exposes no timestamp,
+so the waiting-to-queued transition is the observable approval boundary.
+The rerun reused two successful jobs from attempt one. The occupancy calculation
+counts each execution once and excludes skipped jobs. The first attempt failed
+inside the unsigned build before any protected job executed.
+
+[PR #1506](https://github.com/ebarti/JobCtrl/pull/1506) merged after v0.5.0
+and moved installed qualification to four macOS jobs on one prepared archive.
+The protected signer needs the complete archive-bound reports, and the
+distribution, stable transition and public verification gates still apply.
+The distribution dispatch history contains no later execution as of this audit,
+so there is no published comparison for the revised qualification path. Use the
+next authorized release to record unsigned build and four shard timings, signing
+approval and scheduling, public promotion and channel verification, plus all
+rerun occupancy. For comparison, one-third of the v0.5.0 dispatch-to-success
+time is approximately 59:38 across both attempts, and one-third of the successful
+attempt is approximately 43:46. Report both bases and any qualification-scope
+change with the measurement.
