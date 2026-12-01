@@ -5,16 +5,17 @@ const profileSections: Record<string, string> = {
   skills: "Skills",
   education: "Education",
   languages: "Languages",
+  credentials: "Certifications and licenses",
   personal: "Personal details",
   resume: "Resume",
 };
 
-type ProfileSection = "experience" | "skills" | "education" | "languages" | "personal" | "resume";
+type ProfileSection = "experience" | "skills" | "education" | "languages" | "credentials" | "personal" | "resume";
 const legacyProfileAnchors: Record<string, ProfileSection> = {
   "profile-personal": "personal", "profile-eeo": "personal",
   "profile-baseline": "experience", "profile-experience": "experience",
   "profile-education": "education", "profile-skills": "skills",
-  "profile-languages": "languages",
+  "profile-languages": "languages", "profile-credentials": "credentials",
   "profile-resume-editor": "resume",
 };
 

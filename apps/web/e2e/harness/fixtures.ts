@@ -9,9 +9,10 @@ import {
 
 // JavaScript owns native processes. It is used only by the E2E harness.
 // @ts-expect-error Node harness modules do not ship with application declarations.
-import { applicationStack, temporalStack } from "./runtime.mjs";
+import { applicationStack, postgresStack } from "./runtime.mjs";
 
 export type ExternalCall = {
+  receivedAtMs: number;
   method: string;
   path: string;
   body: Record<string, unknown>;
@@ -20,6 +21,7 @@ export type ExternalCall = {
   respond(value: unknown, status?: number): void;
   reply(value: unknown): void;
   disconnect(): void;
+  holdResponseBody(): void;
   invalidJson(): void;
   raw(
     body: string,
@@ -37,26 +39,31 @@ export type ApplicationStack = {
     calls: ExternalCall[];
     sends: ExternalCall[];
     setCatalog(value: { providers: Record<string, unknown>[] }): void;
-    next(options?: { timeout?: number }): Promise<ExternalCall>;
+    next(options?: { timeout?: number; match?: (call: ExternalCall) => boolean }): Promise<ExternalCall>;
   };
+  linkedInReservationDeadline(): Promise<number>;
   discoveryCheckpoint(runId: string): Promise<{
     adapters: { unitId: string; site: string; state: Record<string, unknown>; emittedCount: number; completed: boolean; requestFingerprint: string; acknowledgedKeys: string[] }[];
+    received: { unitId: string; site: string; jobKey: string; status: string }[];
     receipts: Record<string, number>;
     receiptKeys: { unitId: string; site: string; jobKey: string; isNew: boolean }[];
     request: { fingerprint: string; sourceFetchPolicy?: string; settings: { resultsPerSite: number; newJobLimit: number } };
     units: { unitId: string; status: string; resultsPerSite: number | null; sdkFingerprint: string; sdkResultsWanted: number | null; sdkMaxPages: number; result: { termination?: string; sourceTerminations?: Record<string, string> } | null }[];
   }>;
-  restartWorker(features?: string): Promise<{ previous: number; current: number }>;
-  alternateNamespaceApi(namespace: string): Promise<string>;
+  restartWorker(features?: string, afterExit?: () => Promise<void>): Promise<{ previous: number; current: number }>;
+  restartApi(options?: { freshWorkspace?: boolean; afterExit?: () => Promise<void> }): Promise<void>;
+  waitForSearchTimerPause(runId: string): Promise<void>;
+  upgradeSqliteToPostgres(): Promise<{ first: { state: string; rows: number; receipt_sha256: string }; repeated: { state: string; rows: number; receipt_sha256: string } }>;
   upgradeSource(): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
   armFitRecoveryPause(operation: "fit.catalog-impact" | "fit.qualification-batch"): Promise<void>;
   waitForFitRecoveryPause(): Promise<void>;
   armCohortBoundaryPause(): Promise<void>;
-  armCohortReceiptPause(): Promise<void>;
   waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  cohortReceiptCheckpoint(runId: string): Promise<{ operationId: string; phaseStatus: string; stateStatus: string; callStatus: string;
-    inputFingerprint: string; storedReceiptId: string | null; receipts: { receipt_id: string; status: string; operation: string; input_fingerprint: string }[] }>;
+  armModelReceiptPause(): Promise<void>;
+  waitForModelReceiptPause(): Promise<string>;
+  fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
+  requirementsExtractionReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   fitRefreshCheckpoint(operationId: string): Promise<{ calls: Record<string, { kind: string; status: string; result?: { value: unknown; provenance: Record<string, unknown> } }>; checkpoints: Record<string, unknown>; impact_selection_scope_version?: string; qualification_transport_version?: string }>;
   databaseSchemaFingerprint(): Promise<string>;
   databaseSchemaInventory(): Promise<{ type: string; name: string; table: string; sql: string | null }[]>;
@@ -67,24 +74,32 @@ export type ApplicationStack = {
     stored_report: { storage_version?: string; report?: unknown; intermediate_selection?: unknown; partition_binding?: unknown; derived_decision?: unknown;
       citation_binding?: unknown; [key: string]: unknown };
   }>;
+  supplyPrintedPdf(bytes: Buffer | null): Promise<void>;
   failRendering(): Promise<void>;
   restoreRendering(): Promise<void>;
+  inspectLogicalBackup(archiveName: string, runId: string): Promise<{
+    archived: [string, string];
+    afterTrial: [string, string];
+    cli: { exitCode: number; stderr: string };
+    api: { exitCode: number; stderr: string };
+    worker: { exitCode: number; stderr: string };
+  }>;
   cli(
     args: string[],
     options?: { input?: string },
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   inspectPdf(
     bytes: Buffer,
-  ): Promise<{ pages: number; text: string; images: Buffer[] }>;
+    options?: { selectWithPdfKit?: boolean; pasteFromPreview?: boolean },
+  ): Promise<{ pages: number; text: string; images: Buffer[]; pdfKitSelection?: string; previewPaste?: string }>;
   inspectDocx(bytes: Buffer): Promise<string>;
   file(relative: string): Promise<Buffer>;
   close(options?: { retainState?: boolean }): Promise<void>;
 };
 
 type WorkerFixtures = {
-  temporal: {
-    address: string;
-    history(workflowId: string, runId: string): Promise<{ eventType: string }[]>;
+  postgres: {
+    createDatabase(): Promise<string>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     retainForDiagnosis(): void;
@@ -99,8 +114,11 @@ type Fixtures = {
   discoveryTransport: "jobstreaming" | "jobstreaming-indeed-missing" | "jobstreaming-tls-failure";
   nativeAccountingPreflight: boolean;
   sourceRevision: string | undefined;
+  sqlitePredecessor: boolean;
   fitRecoveryDebugger: boolean;
   cohortBoundaryDebugger: boolean;
+  modelReceiptDebugger: boolean;
+  searchTimerDebugger: boolean;
   expectedTransportFailures: {
     request: Request;
     errorText: "net::ERR_FAILED";
@@ -110,8 +128,14 @@ type Fixtures = {
   allowResponseError: (
     response: Response,
     expected:
-      | { method: "GET" | "POST" | "PATCH"; status: 409; code: string }
-      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run"; idempotencyKey: string; databaseInstanceId: string },
+      | { method: "GET" | "POST"; status: 409; code: string }
+      | { method: "GET"; status: 422; code: "legacy_resume_template_requires_selection" }
+      | { method: "PATCH"; status: 400; code: "invalid_discovery_schedule" }
+      | { method: "PATCH"; status: 409; code: "revision_conflict" }
+      | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
+      | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
+      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate"; idempotencyKey: string; databaseInstanceId: string },
+    forwardedResponse?: APIResponse,
   ) => Promise<void>;
 };
 
@@ -120,23 +144,25 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   discoveryTransport: ["jobstreaming", { option: true }],
   nativeAccountingPreflight: [false, { option: true }],
   sourceRevision: [undefined, { option: true }],
+  sqlitePredecessor: [false, { option: true }],
   fitRecoveryDebugger: [false, { option: true }],
   cohortBoundaryDebugger: [false, { option: true }],
+  modelReceiptDebugger: [false, { option: true }],
+  searchTimerDebugger: [false, { option: true }],
   expectedTransportFailures: async ({}, use) => {
     await use([]);
   },
   expectedResponseErrors: async ({}, use) => {
     await use([]);
   },
-  allowResponseError: async ({ app, expectedResponseErrors }, use) => {
-    await use(async (response, expected) => {
+  allowResponseError: async ({ api, app, expectedResponseErrors }, use) => {
+    await use(async (response, expected, forwardedResponse) => {
       expect(response.status()).toBe(expected.status);
       expect(response.request().method()).toBe(expected.method);
       const url = new URL(response.url());
       expect(url.origin).toBe(app.baseURL);
       if (expected.status === 404) {
         expect(expected.method).toBe("GET");
-        expect(expected.action).toBe("preparation.run");
         expect(expected.code).toBe("not_found");
         expect(url.pathname).toBe("/v1/action-runs/by-idempotency-key");
         expect([...url.searchParams.entries()]).toEqual([["action", expected.action]]);
@@ -145,14 +171,38 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         const headers = response.request().headers();
         expect(headers["idempotency-key"]).toBe(expected.idempotencyKey);
         expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
+      } else if (expected.status === 400) {
+        expect(url.pathname).toBe("/v1/discovery/settings");
+        expect(url.search).toBe("");
+      } else if (expected.status === 422) {
+        expect(url.pathname).toBe("/v1/profile/preview.html");
+        expect([...url.searchParams.entries()]).toEqual([["v", "0"]]);
       } else {
         expect(expected.status).toBe(409);
-        if (expected.method === "PATCH") {
+        if (expected.code === "workspace_changed") {
+          if (!("databaseInstanceId" in expected)) throw new Error("A workspace refusal must identify the original database.");
+          expect(url.pathname).toBe(expected.method === "GET" ? expected.path : "/v1/profile");
+          expect(url.search).toBe("");
+          const headers = await response.request().allHeaders();
+          expect(expected.databaseInstanceId).toMatch(/^[a-f0-9]{64}$/);
+          expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
+          const health = await api.get("/v1/health");
+          expect(health.ok()).toBe(true);
+          const current = (await health.json() as { databaseInstanceId?: string }).databaseInstanceId;
+          expect(current).toMatch(/^[a-f0-9]{64}$/);
+          expect(current).not.toBe(expected.databaseInstanceId);
+        } else if (expected.method === "PATCH") {
           expect(url.pathname).toBe("/v1/profile");
+          expect(url.search).toBe("");
           expect(expected.code).toBe("revision_conflict");
         }
       }
-      const body = (await response.json()) as { error?: { code?: unknown } };
+      if (forwardedResponse) {
+        expect(expected.status).toBe(404);
+        expect(forwardedResponse.url()).toBe(response.url());
+        expect(forwardedResponse.status()).toBe(response.status());
+      }
+      const body = (await (forwardedResponse ?? response).json()) as { error?: { code?: unknown } };
       expect(
         body.error?.code,
         "Only the explicitly expected domain refusal may allow its native console entry",
@@ -186,9 +236,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       expectedTransportFailures.push({ request, errorText });
     });
   },
-  temporal: [
+  postgres: [
     async ({}, use) => {
-      const runtime = await temporalStack();
+      const runtime = await postgresStack();
       try {
         await use(runtime);
       } finally {
@@ -198,10 +248,10 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     { scope: "worker", timeout: 60_000 },
   ],
   app: [
-    async ({ temporal, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, fitRecoveryDebugger, cohortBoundaryDebugger }, use, testInfo) => {
+    async ({ postgres, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger }, use, testInfo) => {
       const runtime: ApplicationStack = await applicationStack(
-        temporal.address,
-        { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, fitRecoveryDebugger, cohortBoundaryDebugger },
+        await postgres.createDatabase(),
+        { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, createDatabase: () => postgres.createDatabase() },
       );
       await testInfo.attach("runtime-setup", {
         contentType: "application/json",
@@ -216,11 +266,11 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         await use(runtime);
       } finally {
         const retainState = testInfo.status !== testInfo.expectedStatus;
-        if (retainState) temporal.retainForDiagnosis();
+        if (retainState) postgres.retainForDiagnosis();
         await runtime.close({ retainState });
       }
     },
-    { timeout: 60_000 },
+    { timeout: 240_000 },
   ],
   api: async ({ playwright, app }, use) => {
     const request = await playwright.request.newContext({
@@ -320,7 +370,7 @@ export async function completed(api: APIRequestContext, runId: string) {
   const result = await terminal(api, runId);
   expect(
     result["status"],
-    `Temporal action ${runId}: ${JSON.stringify(result)}`,
+    `Durable action ${runId}: ${JSON.stringify(result)}`,
   ).toBe("succeeded");
   return result;
 }
@@ -341,7 +391,7 @@ export async function terminal(api: APIRequestContext, runId: string) {
       },
       // Production heartbeat timeout is 30s; allow its bounded retry and
       // canonical terminal reconciliation on the declared runner.
-      { timeout: 45_000, message: `Temporal action ${runId} must terminalize` },
+      { timeout: 45_000, message: `Durable action ${runId} must terminalize` },
     )
     .toBe(true);
   return result;

@@ -107,6 +107,19 @@ integrated parity.
 - [Source Startup Preserves Temporal History Identity](#_2026-10-29-source-startup-preserves-temporal-history-identity) · 2026-10-29
 - [Local LLM Spend Ceiling](#_2026-07-03-local-llm-spend-ceiling) · 2026-07-03
 
+## 2026-11-25: Local PostgreSQL and DBOS
+
+The source candidate uses one local PostgreSQL database per workspace for
+application tables and DBOS system tables. Acceptance and durable enqueue share
+a transaction. Stable action identities, cancellation, external-effect fences,
+model accounting and accepted artifacts remain feature-owned. The current
+Python SQLite workspace is the supported import source; a consistent snapshot,
+staged verification and preserved source are required. Predecessor Temporal
+history is retained but is not replayed. This supersedes earlier SQLite and
+Temporal runtime decisions where they conflict; those entries remain historical.
+The [migration plan](plans/2026-11-25-postgres-dbos.md) defines proof gates;
+source changes alone do not establish a release or live migration.
+
 ## 2026-05-01: Local-First Before SaaS Hardening
 
 Status: accepted
@@ -1468,6 +1481,13 @@ Status: accepted
 Decision: record local LLM token usage into `llm_spend` and enforce a daily
 budget before workflows that can spend tokens begin their heavy activity.
 `dailyBudgetUsd` defaults to `25`; `0` means unlimited.
+
+On 30 November 2026 the model gateway added an opt-in weekly account threshold
+for Codex subscription billing. A provider-reported weekly window can establish
+total account usage. Per-thread credit estimates cannot establish JobCtrl's
+percentage of the included allowance without a total in the same units.
+Requiring that percentage therefore pauses new subscription calls. Dollar and
+lane-token policies continue to apply independently. [Quota observation and admission](architecture/observability.md#model-receipts-and-spend).
 
 Rationale:
 
@@ -3647,6 +3667,23 @@ citations from raw authority nor widens the validator. Exact v5 schemas remain i
 explicit historical dispatch. Prompt/schema v6 changes new request/action identity;
 partition binder v2, citation binder v1, envelope v3, semantic v2 and SQL remain.
 
+**Member-bound capability reuse.** V14 selects a reused capability core on the
+retained member's own assignment. A reused group requires exactly one marked
+member assigned to that group. Its category, name and definition come from
+that member's recorded canonical source. An authored group supplies its own
+core and requires ordinary assignments for all its members. The provider schema
+offers reuse only on retained members and accepts no separate canonical ID or
+copied definition on a reused group. Group evidence, exhaustive assignments and
+the existing stable survivor rule still apply. The receipt records the raw
+selection, and a separate binding records the resolved core.
+
+**Source keys for response slots.** V15 offers the existing short source IDs
+as capability-member and occurrence slot keys. The binder resolves each key
+through the exact supplied inventory before it checks the complete partition.
+The request gives the model the same original evidence. The receipt records
+the short-key response and the audit records the resulting durable identities
+separately.
+
 **Fit and wording.** Qualification reuse binds Profile, capability ID/revision,
 normalized demand, permitted factual sources and qualification-policy/prompt
 version. The existing complete missing-item batch handles all applicable demands;
@@ -3792,3 +3829,15 @@ capture and explicit exploratory query overrides retain their original scopes.
 **Accepted.** JobStreaming supplies the list of boards, their native query operations, pagination and posting details. JobCtrl stores the user’s selections, per-board state, run checkpoints and admitted jobs. A saved target search uses the source-bound role determination before admission and sends new jobs to person Fit.
 
 A workspace upgrade keeps its previous jobs, run receipts and board selections. An unfinished request that selected an active employer feed from an earlier version reports the retired source and requires a new search. **Import posting URL** belongs to Jobs and uses its durable request receipt when model capacity is occupied. The browser extension supports user-initiated capture and form assistance.
+
+## 2026-12-01: Structured Certifications and Licenses
+
+JobCtrl stores authored credentials as distinct Profile records and retains them
+in baseline and tailored resumes. A later extraction wire captures explicitly
+sought credentials as job-local demands with exact posting evidence. A direct
+match binds one saved credential source and its revision. Credential records
+cannot be synthesized from possession of a skill or from experience. These
+demands use section evidence and do not enter the reusable catalog or
+achievement wording generation. Retained earlier extraction wires keep their
+recorded scope. The requirements view identifies snapshots that lack the
+credential check and allows a new extraction.

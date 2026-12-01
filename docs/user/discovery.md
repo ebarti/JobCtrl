@@ -24,18 +24,6 @@ shared spend policy.
 
 <DiscoveryPipeline />
 
-When saved tracks, levels or areas of interest need a fresh model-generated
-query plan, **Start search** checks the selected model's recorded cost-accounting
-capability. If a finite daily cap has no supported cost source, the action opens
-an explicit setup dialog. **Review spending setup** opens Budgets and preserves
-the originating Jobs filters or Search preferences view. Add an exact sourced
-`provider:model` pricing quote, save, and use the return link to start deliberately.
-The app does not guess a price, switch providers, remove the cap or retry the
-search automatically. A saved quote establishes accounting configuration, not
-provider sign-in or live model availability. Literal role queries and current accepted plans do not
-need this query-planning setup. A prior `cost_accounting_unavailable` failure is
-shown as a cost-tracking setup problem, before job-source acquisition.
-
 ## Saved Search Preferences
 
 Add target roles as independent repeatable inputs; Enter adds a row and moves
@@ -43,6 +31,8 @@ focus to it. Choose career tracks and levels explicitly. Each location row keeps
 its own work-arrangement selections. These are current search choices, not
 preferences inferred from past employment or a suggestion accepted silently.
 Target-role coaching uses your selected sources and requires an explicit request.
+Open **Search preference suggestions** to review proposed roles and locations.
+Edit your saved roles, locations and other criteria in the main preferences form.
 
 **Search map** sends only that location query to Photon and shows real results.
 Select a result to bind its place identity, display name, coordinates, selection
@@ -53,18 +43,15 @@ a posting fits your location constraints.
 
 Profile owns target facts/preferences and their optimistic Profile version.
 Discovery owns boards, lookback, the new-job limit, sources, schedules and
-execution settings in its own SQLite rows. The connected screen composes those
+execution settings in its own PostgreSQL rows. The connected screen composes those
 public owners rather than creating another settings store. An incomplete or
 conflicting save retains the draft; check saved state before retrying.
 
 ### How target search controls are used
 
-Literal role queries and location/work-arrangement rows retain their authored
-meaning. Track/function/seniority-based recall plans use explicit source-bound
-model determinations with source IDs, revisions and persisted receipts; a
-failed or stale plan preserves the prior accepted one. Search indexes, word
-lists and token similarity cannot infer meanings or turn suggestions into
-consent.
+Each saved role title becomes a search query. The saved locations and work
+arrangements supply the source filters. Tracks, seniority, areas of interest and
+specializations guide the role match after a source returns a posting.
 
 The ordinary **Start search** path uses the current Profile Search preferences
 and saved Discovery board/limit policy. It explicitly sets empty one-run
@@ -79,7 +66,9 @@ uses one of the new-job places. It compares the offered role with the roles,
 tracks, levels, functions and specializations saved for that search. The decision
 cites both the posting and the relevant preference. A posting can use a different
 title and still qualify. Unsupported or unresolved role scope stays outside the
-new-job count. A LinkedIn card without a description receives a targeted detail
+new-job count. If the search includes Remote, the same check also confirms the
+posting’s work location. A city listed under a remote-only preference needs
+evidence of a fully remote option. A LinkedIn card without a description receives a targeted detail
 request before the role check. A missing description leaves role scope unresolved. Model or source failures remain visible
 in the search result. A durable search waits when the model lane is occupied.
 If the worker stops during a paid role check, recovery uses a completed receipt
@@ -97,9 +86,38 @@ accepted observations of previously saved jobs. `roleTargetObservations` shows
 the number of role checks by verdict and the count missing a posting description.
 Filtered listings are recorded separately from observations admitted to Jobs.
 
-Search may make model-backed query preparation only after the explicit launch
-admits that work. Preference saves, reads, navigation and connection remedies
-start no query preparation, match refresh, scoring or resume generation.
+Open **Search details** on Jobs or expand a run in **Recent searches** to see
+what each board returned. The run shows its start, last update and new-job limit.
+Each board shows the last update to its recorded search units and how many
+query/location combinations reached each outcome. **Provider confirmed
+exhaustion** with zero received means that board finished that particular
+search empty. A missing unit means JobCtrl has no board result for that search.
+An SDK page or result limit, a provider cap and a filled new-job limit each have
+their own outcome. If the board finished listing postings on the same page that
+filled the new-job limit, both the listing outcome and the intake limit appear.
+A partial search can show jobs from one board alongside
+another board's failure or rate limit. Listing counts distinguish newly saved,
+already saved, excluded, pending and beyond-limit postings.
+
+The board registry summarizes up to 100 recorded searches per board. Its
+preview reads up to ten saved postings and shows their observation times.
+During a saved-role search, JobCtrl finishes checking each page of LinkedIn
+keyword matches before requesting the next page. While one role check runs,
+JobCtrl can retrieve the next description on that page when at least two
+new-job places remain for the search and query. Role checks and saved results
+follow the order in which the cards arrived.
+During a saved-role LinkedIn search, an exact match to a saved posting is
+recorded as a listing observation. The search keeps the saved revision and
+skips the detail request and role check. Use the job's manual checks to refresh it.
+When several queries in one search return the same LinkedIn posting, JobCtrl
+reuses a description it already fetched for that posting, even after a worker
+restart. Each query still records its result. A new search can fetch fresh details.
+
+Saved role titles are sent to the board as written. Model-backed role checks
+begin when the search receives candidate postings. Before starting a new search
+from saved roles, JobCtrl checks that the selected model can account for monetary
+cost under a positive daily budget. If a pricing quote is missing, review
+**Budgets** from the search feedback and start again after saving.
 Remote and posting age remain valid search preferences. Each board runs with
 its own supported request and checkpoint. Indeed Remote requests retain Remote
 and apply the age cutoff locally using the provider's reported publication date;
@@ -117,6 +135,8 @@ the progress strip. Repeated failures with the same source identity, error code
 and recorded message appear once with the number of affected query/location
 combinations.
 
+New workspaces start with LinkedIn selected. To use Indeed or ZipRecruiter,
+select them under **Search preferences → Job boards**.
 Indeed uses the worker environment variable `JOBSTREAMING_INDEED_API_KEY`.
 ZipRecruiter uses `JOBSTREAMING_ZIPRECRUITER_AUTHORIZATION`. If Search reports
 a missing credential, configure that variable and restart the worker. An HTTP
@@ -124,8 +144,11 @@ a missing credential, configure that variable and restart the worker. An HTTP
 credential has access to its search API. A TLS or proxy diagnostic points to
 the worker’s connection settings. Older runs may show a general access error.
 A board that rate-limits a search appears by name in the progress strip and
-Search details. Wait before starting another search on that board. Older runs
-show this explanation when they recorded the board’s rate-limit code.
+Search details. A board that supplies a retry time pauses its own queries until
+that time. LinkedIn searches also resume automatically when LinkedIn omits the
+retry time. Other boards and assessments of saved jobs can continue during the
+wait, which survives a worker or app restart. Other boards that omit a retry
+time record a rate-limit failure and defer their remaining queries.
 
 **Search details** retains every recorded failure and its query-unit identity;
 different boards, codes or messages remain separate notices.
@@ -140,10 +163,8 @@ The new-job limit is not a promise that enough new or suitable postings exist.
 
 The primary launch also binds the saved `expectedProfileVersion`. Queued or
 replayed planning refuses a changed Profile instead of silently absorbing new
-criteria. A current accepted target plan can be reused without another model
-connection. Otherwise the task shows known local blockers; provider auth,
-lane/spend and dispatch checks run only after deliberate **Start search**, not
-as navigation probes. Unsaved search drafts survive Preferences ↔ Search within
+criteria. A current literal query plan can be reused. Model and spending checks apply when
+a posting needs a role decision or assessment. Unsaved search drafts survive Preferences ↔ Search within
 the same session, tenant and database incarnation; saved values persist through
 reload. The offline demo clears those transient drafts on reset.
 
@@ -164,11 +185,11 @@ Canonical counts and newly saved jobs update as work proceeds. Progress is
 restored after navigation or reload, and another tab detects the active search
 before offering another launch. An unavailable status check stays explicit and
 blocks another launch until reconciled.
-Finished feedback is labeled **Last search result**. **Dismiss result** hides
-that exact terminal outcome in this browser and workspace across navigation and
-reload. **Show last search result** and **Search details** keep its recorded
-status, counts and failures available. New searches and changed outcomes appear
-again. Acquisition, ongoing assessment and unresolved request recovery remain
+The finished summary shows the outcome, saved jobs, and assessment counts.
+Open **Search details** for observed and excluded counts, skip reasons, and
+source failures. **Dismiss result** hides that exact outcome in this browser
+and workspace across navigation and reload. **Show last search result** restores
+the summary. New searches and changed outcomes appear again. Acquisition, ongoing assessment and unresolved request recovery remain
 visible until the outer search action settles.
 
 Historical source remedies use the current saved board selection and source
@@ -187,79 +208,45 @@ and the maximum number of new jobs have one ordinary editor in **Search settings
 Source fetch limits are automatic; there is no per-board results control.
 Opening a disclosure preserves its draft and starts no search or model work.
 
-The task invokes the existing `discovery.search` action with a retained
-idempotency key and database identity. Queued means Temporal accepted the request,
-not that acquisition or person-fit assessment completed. The complete application
-keeps that one action active while the preparation owner enriches each newly
-saved job, records role context and extracts its requirements. It completes this
-work for all newly saved jobs before assessing person fit, so a later posting's
-capability consolidation cannot invalidate an earlier score from the same search.
-If another job temporarily occupies a model lane, the affected stage waits for
-capacity. Activity records the wait. You can cancel the run while it waits.
-When capacity returns, the worker checks the current spending limits and resumes
-the same stage.
-It checks that accepted Fit results are still current before reporting successful
-assessment. A concurrent Profile, posting or requirement change is reported as an
-assessment failure requiring review; accepted scores remain in history and the
-search does not repeatedly rescore jobs. Search does not prepare wording or
-generate resumes. Source counts remain
-acquisition counts; source failures and per-job assessment failures are reported
-separately. A job whose assessment fails stays saved with its explicit outcome,
-and other jobs continue. A completed source alone cannot complete the overall
-search or enable a second launch during assessment.
-The Jobs progress changes to **Assessing saved jobs** while that work runs and
-shows recorded assessed, failed and cohort counts when available. While Fit
-waits, it shows how many of those jobs have completed posting and requirements
-checks. A previously accepted, current posting counts as checked. Smaller
-searches also show when requirements are being reconciled or evidence is being
-checked across jobs. The checkpoint summary gives way to the assessed count
-when per-job scoring starts. In the Jobs table, an unassessed job can show
-that it is waiting for the search, that Fit is running, or which check failed.
-Follow the label to inspect the recorded run. The Fit tab includes the recorded
-failure code. A current non-English posting is marked as skipped. All of these
-jobs still match the **Not assessed** filter while no Fit score exists. When
-the recorded run cannot be tied to the current posting, the table keeps the
-general **Not assessed** label. On older servers, **Non-English in this run**
-means the run’s requirements check classified this exact posting revision.
-**Skipped in this run · non-English** means its Fit step also recorded the skip.
-The Fit tab shows the latest accepted requirements for the posting. Selected job
-details identify an active `search` or `assess` recipe as **Assessing fit**, with
-its current stage; this task generates no resume. The ordinary **Prepare resume**
-action is available again after assessment settles. If the preparation owner is
-absent, the completed result explicitly says initial fit assessment is
-unavailable rather than implying that saved jobs were assessed.
-If every source eventually fails after saving jobs, those retained new jobs
-still receive initial assessment. The overall search reports a partial outcome,
-while its acquisition status and source failures remain failed and inspectable.
+A search receives one action ID. The worker saves each received listing alongside
+the board's acknowledged position in PostgreSQL. The progress strip shows how
+many listings were received, already saved, excluded or still pending. A newly
+saved job and its independent assessment enter the database together. The worker
+can begin checking that job while another page or query is still pending.
+A previously saved job is counted as an observation and keeps its accepted Fit.
+If LinkedIn lists the same Ashby requisition under several cities, JobCtrl
+attaches each listing to the same job when the posting detail supplies the
+direct application URL.
 
-Assessment reuses exact accepted results before making another model request.
-Requirements keeps content-based result reuse separate from each job's actual
-posting identity. Fit reuses current person assessments for the exact capability,
-normalized job demand and Profile evidence; different demands keep separate
-assessments. A newly admitted search with up to ten new jobs stages their source-bound
-extractions, then consolidates all its incoming reusable requirements with the
-complete retained catalog in one determination. After final demands are frozen,
-Fit sends the cohort's distinct missing qualification bindings together, with
-Profile evidence supplied once. Each requirement retains its own evidence and result;
-no source text is shortened or replaced by word-overlap matching. See
-[Scoring](scoring-and-employer-analysis.md#how-the-score-is-calculated) for reuse,
-validation and score calculation. Search still performs no wording preparation.
+Each assessment uses the saved posting revision for enrichment, employer role
+analysis, Requirements and Fit. It reuses the full LinkedIn detail when the
+search's receipt identifies that exact posting revision. Requirements and Fit
+reuse accepted work for the same source content, normalized demand and Profile
+evidence. Changed inputs get their own determination. The same model lanes and
+spending limits apply while other jobs run.
 
-Independent preparation stages may overlap across different model lanes while
-respecting their saved capacities. A finite daily spending cap retains serial
-model work. Shared catalog publication remains ordered, and Fit waits for the
-complete cohort's Requirements results. The action remains active through score
-publication and the final currentness check; acquisition completion is not an
-assessment-completion signal. Legacy queued work and retries retain their
-original execution policy and recorded request identities. Larger searches keep
-per-job matching and qualification, with the same overall acquisition limit.
+If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
+check the account reading or change the limit. Then retry the unfinished
+assessment from the job. Saved postings and earlier accepted assessments stay
+available. [Codex weekly limits](configuration.md#codex-weekly-limits).
 
-The cohort contains only jobs newly saved by this search. Existing accepted
-scores are not reassessed because a Profile or catalog changed; use the explicit
-affected-matches operation for that decision. Reads and preference saves start
-no assessment. In a reduced application with Discovery but no preparation owner,
-the action is acquisition-only and reports `preparationAvailable: false`;
-acquisition success does not establish a person-fit result.
+The Jobs table and job details show when Fit is queued, when the worker is
+checking the posting and requirements, and when it is assessing Fit. These
+statuses appear while the search is still finding jobs. Select a job in **Jobs**
+to see its current assessment and any failure code. **Retry fit assessment for this job** retries its unfinished stages, even
+while the source is waiting. Its completed stages and other jobs keep their
+records. An unresolved paid request requires its receipt to be reconciled
+before another attempt. A classified non-English posting shows its recorded skip.
+The **Not assessed** filter includes jobs without an accepted score.
+
+The search stays active until acquisition and the admitted assessments settle.
+It verifies each score against the current posting, requirements and Profile.
+Source failures and failed assessments are reported separately. Even if every
+source subsequently fails, jobs already admitted still receive assessment.
+Use **Request stop** to stop outstanding work. Accepted jobs, checks and scores
+remain available. A reduced installation with only Discovery reports
+`preparationAvailable: false` in its acquisition result.
+[How Fit scores are calculated](scoring-and-employer-analysis.md#how-the-score-is-calculated).
 
 For already saved jobs that need initial assessment, deliberately submit
 `preparation.run` with `recipe: "assess"`, `scope: "selected"` and the exact
@@ -347,9 +334,9 @@ Legacy saved `resultsPerSite` values, API overrides and CLI `--results-per-site`
 remain readable for compatibility but do not limit new searches. Already admitted
 older searches retain their frozen finite request and checkpoint semantics.
 The shared maximum-new-jobs setting counts canonical new admissions across all
-selected boards. The final accepted job and receipt commit before provider
-acknowledgement and acquisition stops immediately afterward. In-flight provider
-work can still exist; no further job admission is allowed at capacity. Budget
+selected boards. The worker saves received listings with their provider
+acknowledgements. Admitting the final job consumes the last place and stops
+acquisition. Additional listings already received on the page stay recorded. Budget
 exhaustion, user cancellation and confirmed provider exhaustion remain distinct.
 Authentication, native source limits, pacing and cancellation remain enforced.
 
@@ -364,10 +351,14 @@ unsupported combinations are reported explicitly.
 
 <a id="runtime-setting-enable-scheduled-discovery"></a>
 <a id="runtime-setting-schedule-cron"></a>
-**Scheduled discovery.** Disabled until explicitly enabled. A saved cron/schedule
-change is reconciled by the owning worker. Inspect reported saved/effective
-state rather than assuming a successful acknowledgement; ordinary schedule
-editing is not a worker-restart flow.
+**Scheduled discovery.** Enable this control to search for new jobs on a
+five-field UTC cron schedule. For example, `0 7 * * *` runs daily at 07:00 UTC.
+The running worker picks up saved changes. If an expression is invalid, the
+form keeps your draft and the previous schedule stays in effect. An invalid
+expression saved by an older version appears in the same control for correction.
+Turn off scheduled discovery to stop future triggers. Use **Start search** on
+Jobs for a manual search. Refresh a saved posting through its **Check availability**
+control when you want to check its availability.
 
 ### Canonical identity and repeat applications
 
@@ -387,9 +378,39 @@ owns how the accepted analysis supplies qualified requirements and person fit.
 
 ## Crawl Politeness
 
-JobStreaming performs board searches and retrieves supported posting details. Each board has its own access requirements, supported search filters, native page sizes and safety limits. JobCtrl records board-specific authentication failures and rate limits alongside accepted jobs. A terminal rate limit defers the board's remaining queries in that run.
+JobStreaming performs board searches and retrieves supported posting details. Each board has its own access requirements, supported search filters, native page sizes and safety limits. JobCtrl records board-specific authentication failures and rate limits alongside accepted jobs. LinkedIn listing requests and targeted detail requests share a four-second
+minimum interval between request starts across searches and worker restarts.
+Each LinkedIn HTTP 429 adds four seconds to ordinary request spacing, up to
+16 seconds. Each successful LinkedIn search HTTP response reduces the spacing
+by one second until it reaches four again. JobCtrl remembers the interval
+across searches and restarts. The interrupted request can retry at its saved
+deadline once the four-second minimum has passed.
 
-JobCtrl freezes the selected boards and search criteria at launch. Its worker checkpoints the provider cursor, saves an admission or exclusion receipt, and acknowledges the provider. Only a newly created job uses one place in the requested limit. Cancellation and worker recovery keep the same run identity.
+The activity log records when LinkedIn returns HTTP 429 to a listing, a
+targeted detail, or the posting-page check for a newly found job. It shows
+separate response counts and the requested delay. A posting-page throttle
+keeps the saved job and records its failed check for an explicit retry. Later
+LinkedIn board requests wait for the same deadline. The Jobs page
+shows the next retry in your local time. JobCtrl honors a positive
+`Retry-After`, including waits longer than two minutes. When the header is
+missing, invalid or zero, JobCtrl picks a random delay for each retry. The
+first wait is 4–8 seconds, then 8–16, 16–32, 32–64 and finally 60–120 seconds
+for each further retry. Closing the Jobs browser tab leaves the search running.
+If you quit JobCtrl or turn off the computer, that time counts toward the wait.
+When the worker starts again, it waits only until the saved deadline. If the
+deadline has passed, it resumes the same search as soon as it is ready, with
+the original criteria and remaining job allowance. **Request stop** cancels it.
+Jobs already assessed keep their scores. For an older search that already
+ended because of a rate limit, **Continue LinkedIn search** resumes its saved
+position under the current retry behavior.
+
+After the wait, the interrupted LinkedIn page or posting detail gets this
+search's next available LinkedIn turn. If the same request is throttled again, one other
+ready LinkedIn query or location can take a turn before it is retried. Other
+boards continue while LinkedIn waits. When other queries are ready, a retry
+can use one remaining new-job slot, including the last one.
+If the worker stops while reading the retry response, it resumes the same page
+or posting until its progress is saved.
 
 For a user-supplied posting URL, Jobs validates the public destination and redirects. The posting transport respects host cooldowns following server deferrals. A failed refresh retains the last accepted posting snapshot. See [Enrichment & Extraction](enrichment-and-extraction.md).
 

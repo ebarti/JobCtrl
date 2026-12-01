@@ -54,13 +54,14 @@ with example tools remains a Skill. Separately requested skills or background
 retain their own evidence. Material doubt about what the source requires
 continues to refuse the complete comparison.
 
-Personal attributes, certifications/licenses, job conditions, benefits and
+Personal attributes, job conditions, benefits and
 application instructions are excluded. Numerical duration/tenure analysis is
 excluded, including empty generic experience residues manufactured by removing
 a duration threshold. Excluded material does not become unresolved work.
 Education retains its qualification, subjects and any explicit equivalent-
 experience alternative. Languages retain the stated proficiency without an
 invented proficiency scale. Offered language classes establish no requirement.
+Credential demands record the explicitly sought credential and posting conditions.
 There are no generated tiers, weights, scopes or importance labels.
 
 The source-bound prompt preserves the reviewed v6 decomposition and equivalence
@@ -103,7 +104,11 @@ The strict single-posting extraction response contains:
 - `languages`: `language`, nullable `proficiency` and `source_note`, and
   `evidence_refs`.
 - `unresolved`: source-owned material ambiguity (`question`, `reason`,
-  `evidence_refs`). A complete response has none.
+  `evidence_refs`). A complete response has none. When an optional preference
+  cuts off mid-phrase, the v9 instructions retain any independently assessable
+  demand supported by exact text and leave the unfinished modifier out of its
+  scope. Genuine material ambiguity still refuses acceptance. Existing attempts
+  retain the extraction instructions and version they originally used.
 
 Accepted snapshots add `contract_version: requirements-v2`, exact job/posting/
 source identities, monotonic snapshot `revision`, catalog revision, the immutable
@@ -151,10 +156,12 @@ authority. There is no top-k selection, paging, chunking, lexical fallback or
 separate novelty judgment. Existing-only repair and every semantic ingestion or
 correction use this mandatory gate.
 
-New single-job refreshes use `requirements-capability-demand-partition-v11-cited-occurrences`.
+New single-job refreshes use `requirements-capability-demand-partition-v13-optional-scope`.
 The request supplies named column lists for repeated object shapes, a dictionary
 of repeated whole strings across context and sources, and shared citation path
-layouts. Each source retains its own ID and its explicitly offered segment IDs.
+layouts. Packed source rows are sent directly as JSON. Each source retains its
+own ID and its exact segment IDs, represented by the first ordinal and the
+length of its layout.
 The owner reconstructs the complete context and each canonical source before
 dispatch and again for binding. It checks the whole context, source and citation
 hashes. Every member, occurrence and group handle remains an individually
@@ -163,13 +170,17 @@ for their slot types. A capability group can reuse only an assigned retained
 capability whose category, name and definition agree verbatim. With no retained
 capability the only permitted reuse choice is null.
 
+An explicitly optional preference can retain its independently supported scope
+when an unfinished modifier follows its complete source clause. Missing text
+that affects a mandatory or materially uncertain demand still requires review.
+
 The complete serialized request must fit the gateway's 1 MiB limit and the
 selected provider's context. Capacity depends on the number of distinct
 requirements, original postings, and source text as well as the number of jobs.
 A refusal preserves the accepted snapshot without truncating, splitting or
 automatically resending the request.
 
-Every V11 occurrence slot marks its source as `cited` or `unresolved`. The model
+Every V11 or later occurrence slot marks its source as `cited` or `unresolved`. The model
 assigns each cited occurrence once by selecting an offered segment of its
 original source in exactly one demand group. Posting and inventory citations
 retain their evidence roles. The owner verifies complete, unique occurrence
@@ -178,7 +189,7 @@ capability. The receipt records the original response, the bound assignment map
 and the expanded decision fingerprints. Earlier V10 operations retain their
 explicit occurrence-to-group selections and reject contradictions with citations.
 
-Each V10 or V11 demand group makes one source-bound choice. `keep` selects the sole
+Each V10 or later demand group makes one source-bound choice. `keep` selects the sole
 accepted demand found in its assigned occurrence sources and can apply it to
 new occurrences assigned to that group. If the group has zero or several
 distinct prior demands, the owner refuses `keep`. `select` identifies one exact
@@ -191,14 +202,15 @@ final decision. Earlier table comparisons retain their original response schema.
 
 The durable `requirements.refresh` action records its transport in its original
 admission transaction. Searches record it in their initial preparation request
-and carry that request into retries. A missing marker selects v6, including
+and keep it during recovery. A freshly admitted retry of one independently
+assessed search result uses the current wire and may reuse accepted evidence. A missing marker selects v6, including
 unstarted jobs in a frozen search. A recorded v8 uses its original source
 string and citation path dictionaries. Previously paid requests retain their
 exact fingerprints and one-call allowance. Each active format preserves the
 source-established alternative-background instruction. Synchronous and durable
-single-job refreshes use V11 cited occurrence assignments, explicit catalog repair, corrections and
+single-job refreshes use V13 with citation ranges and cited occurrence assignments, explicit catalog repair, corrections and
 independently started Preparation use v6, and shared initial-search cohorts
-use v7. Every earlier v6, v7, v8, v9 or v10 operation keeps its original
+use v7. Every earlier v6, v7, v8, v9, v10, v11 or v12 operation keeps its original
 instructions through recovery. An explicitly admitted fresh action may reuse
 its validated extraction when the source and execution binding still match.
 
@@ -325,7 +337,14 @@ uses a narrow extraction-authorized snapshot publication instead: it makes no
 canonical, alias or certificate changes and no normalization call. Its original
 posting and accepted-head fences still apply.
 
-## Initial Search cohort
+## Initial Search
+
+Each eligible posting enters Requirements independently. Its full accepted
+text binds extraction reuse. Catalog normalization sees the retained catalog
+and the incoming occurrences for that posting. Fit receives its accepted
+snapshot, including exact posting, demand and receipt identities.
+
+### Retained cohort operations
 
 Durable Requirements refresh and Preparation wait through temporary model
 capacity contention. The gateway transaction records an extraction or
@@ -459,6 +478,12 @@ writes admit no Fit followup.
 | `POST /v1/requirements/{requirement_id}/revisions` | Versioned source-bound canonical correction. Proposed shape is the extracted requirement plus exact spans. |
 | `requirements.consolidate`, `requirements.refresh`, `requirements.correct_binding`, `requirements.correct_occurrences`, `requirements.revise` | The same actions through the durable dispatcher, each versioned `requirements-v2:requirements-capability-demand-v2:requirements-capability-demand-partition-v6`. Durable consolidation uses the run identity and accepts `expected_catalog_revision`. |
 
+Only one durable consolidation can be pending or active per workspace. The
+admission transaction refuses a mismatched catalog revision with
+`requirements_consolidation_catalog_changed` and the current revision. A
+previously admitted request keeps its exact identity and still checks the
+catalog before inference and publication.
+
 Public owner methods also include nullable `find_job_requirements`, required
 `get_job_requirements`, exact/historical `get_requirement`, full
 `catalog_snapshot`, `assert_current_catalog`, `demand_catalog_snapshot`,
@@ -512,8 +537,11 @@ are 422, contract/revision/cancellation conflicts are 409, and complete-input
 catalog refusal is 503 `requirements_catalog_unavailable` with safe metadata.
 The attempt stores these details transactionally under its exact completion.
 `GET /v1/jobs/{job_id}/requirements/attempts/latest` reports them for first-use
-and refresh failures, including the gateway receipt ID when available. A
-legacy attempt without recorded details keeps its original failure code.
+and refresh failures, including the gateway receipt ID when a provider fails
+or a settled extraction fails source validation. For a legacy blocked extraction
+the read checks its recorded dispatch owner, gateway input fingerprint, refusal
+code and full-text binding at the attempt's posting revision. It returns the ID
+only for a single matching receipt and preserves the original failure code.
 
 ## Verification
 

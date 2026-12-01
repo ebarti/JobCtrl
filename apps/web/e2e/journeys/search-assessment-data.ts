@@ -81,7 +81,7 @@ export async function servePostingAssessment(
     source_origins: [],
   });
   const quality = await modelCall(app, "description_quality");
-  quality.reply({ confidence: "high", citations: citeSources(quality, ["description"]), rationale: "This authored source describes one complete role." });
+  quality.reply({ verdict: "sufficient", confidence: "high", citations: citeSources(quality, ["description"]), rationale: "This authored source describes one complete role." });
   return serveSavedAssessment(app, library, { kind, invalidEvidence, qualificationExpected,
     ...(catalogDecision ? { catalogDecision } : {}), ...(beforeQualification ? { beforeQualification } : {}) });
 }

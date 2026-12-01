@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 from contextlib import nullcontext, suppress
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
-from jobctrl.features.discovery.domain import SOURCE_FETCH_POLICY, fingerprint, now, search_units, validate_settings
-from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
-from jobctrl.features.discovery.query_fairness import FAIR_QUERY_SCHEDULING, run_fair_query_units
+from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings
+from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES, ROLE_TARGET_POLICY, WORK_LOCATION_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
+from jobctrl.features.discovery.query_fairness import FAIR_QUERY_SCHEDULING, BoardQueryTurn, query_allowances
+from jobctrl.features.discovery.retry_turns import select_retry_turn
 from jobctrl.features.discovery.remote_search import validate_remote_search_scope
 from jobctrl.features.discovery.role_calls import ROLE_CALL_CUSTODY
 from jobctrl.features.discovery.targets import TargetPlanner
@@ -34,7 +36,7 @@ class DiscoveryService:
     ):
         self.repository, self.jobs, self.model = repository, jobs, model
         self.profile, self.execution = profile, execution
-        self.targets = TargetPlanner(repository, profile, model)
+        self.targets = TargetPlanner(repository, profile)
 
     def get_settings(self):
         return self.repository.read_settings()
@@ -66,6 +68,9 @@ class DiscoveryService:
 
     def schedule_definition(self):
         saved = self.get_settings()
+        if saved.get("scheduleIssue"):
+            # Pause an older unexecutable definition while its saved control remains editable.
+            return None
         return {
             "enabled": saved["settings"]["schedulingEnabled"],
             "cron": saved["settings"]["scheduleCron"],
@@ -95,6 +100,7 @@ class DiscoveryService:
 
     def preview_source(self, source_id):
         self.repository.source(source_id)
+        sample_limit = 10
         leads = []
         for snapshot in self.jobs.list_job_snapshots(include_inactive=True):
             if snapshot["source_id"] == source_id:
@@ -109,9 +115,9 @@ class DiscoveryService:
                         "estimatedConfidence": None,
                     }
                 )
-            if len(leads) == 10:
+            if len(leads) == sample_limit:
                 break
-        return {"ok": True, "sourceId": source_id, "leads": leads, "generatedAt": now()}
+        return {"ok": True, "sourceId": source_id, "leads": leads, "sampleLimit": sample_limit, "generatedAt": now()}
 
     async def import_capture(self, item_id, payload):
         item = self.repository.capture_item(item_id)
@@ -304,6 +310,21 @@ class DiscoveryService:
         """Read this exact acquisition's committed outcome, including failure."""
         return self.repository.run_outcome(run_id)
 
+    def has_acquired_linkedin_detail(self, run_id, posting):
+        """Check whether the current description came from this search's targeted fetch."""
+        provenance = posting["provenance"]
+        return bool(
+            posting["source_id"] == "jobstreaming:linkedin"
+            and posting["content_state"] == "provider_detail"
+            and posting["description"] and posting["description"] == posting["full_description"]
+            and provenance.get("authority") == "provider"
+            and provenance.get("provider") == "jobstreaming"
+            and provenance.get("sourceKind") == "provider_detail"
+            and provenance.get("detailMethod") == "jobstreaming.fetch_job_detail"
+            and provenance.get("sourceUrl") == posting["url"]
+            and self.repository.acquired_posting_revision(run_id, posting["job_id"], posting["revision"], posting["source_id"])
+        )
+
     async def review_role_target(self, run_id, job_id, *, expected_revision=None, read_only=False):
         request = self.repository.run_request(run_id)
         if request is None or not self.repository.observed_job(run_id, job_id):
@@ -314,29 +335,71 @@ class DiscoveryService:
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
-        binding = role_binding(run_id, posting, plan["planId"])
+        policy = request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
+        locations = request["settings"]["locations"]
+        binding = role_binding(run_id, posting, plan["planId"], policy)
         reviewed = self.repository.role_review(binding)
         if reviewed is not None:
-            reviewed = read_role_decision(self.model, reviewed, posting, plan)
+            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, locations=locations)
         elif not read_only:
             def current(conn):
                 self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=conn)
 
             reviewed = await match_role_targets(self.model, posting, plan, store=self.repository,
-                                                owner="role-call:review:" + fingerprint(binding), guard=current)
+                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, locations=locations)
             reviewed = self.repository.role_review(binding, decision=reviewed, guard=current)
         self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"])
         if read_only and reviewed is None and not posting_role_evidence(posting)["description"].strip():
             return {**binding, "decision": None, "reason": "posting_description_missing"}
         return {**binding, "decision": reviewed}
 
+    def check_search_admission(self, run_id, payload, connection):
+        if "resumeFromRunId" in payload:
+            self.repository.continuation_request(payload, connection)
+
+    def board_cooling_down(self, board):
+        return self.repository.cooldown(board) > 0
+
+    def observe_posting_response(self, run_id, job_id, revision, response):
+        if response.host == "linkedin.com" or response.host.endswith(".linkedin.com"):
+            self.repository.assessment_response(run_id, job_id, revision, response,
+                                                retry_after_seconds(response.retry_after, response.received))
+
+    async def reserve_linkedin_detail(self, cancelled):
+        """A search assessment using the public posting URL shares board pacing."""
+        while not cancelled():
+            slot = self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS)
+            if slot["cooldown"]:
+                raise AppError("posting_check_deferred_source_rate_limited",
+                               "LinkedIn paused posting checks. Retry this job after the source is available.", 409)
+            if not slot["pace"]:
+                return
+            await asyncio.sleep(min(1, slot["pace"]))
+        raise asyncio.CancelledError()
+
+    def finalize(self, run_id, status, error_code, connection):
+        if status in {"cancelled","failed"}:
+            self.repository.finalize_action(run_id, status, error_code, connection)
+
     async def search(self, context, payload, *, durable=True):
+        while True:
+            turn = await self.search_turn(context, payload, durable=durable)
+            if turn["done"]:
+                return turn["result"]
+            await asyncio.sleep(max(0.0, turn["wakeAt"] - time.time()))
+
+    async def search_turn(self, context, payload, *, durable=True, handoff=None):
+        """Advance one source page or return the outstanding provider deadline."""
         run_id = context.run_id
         saved = self.repository.run_request(run_id)
         if saved:
             if saved.get("command_hash") != fingerprint(payload):
                 raise ConflictError("A restarted Discovery action must retain its original command.")
             request = saved
+        elif "resumeFromRunId" in payload:
+            if not durable:
+                raise AppError("invalid_discovery_resume", "Continue the paused search through the search action.")
+            request = self.repository.continuation_request(payload)
         else:
             settings = self.get_settings()["settings"]
             # Explicit action-scoped controls are frozen with the run, never saved
@@ -369,28 +432,35 @@ class DiscoveryService:
                         "locations": settings["locations"] or target_plan["accepted"]["locations"],
                         "targetPlan": target_plan["accepted"],
                     }
+            needs_role_match = bool(role_target_sources(settings.get("targetPlan")))
+            role_policy = (
+                WORK_LOCATION_POLICY if any(isinstance(row, dict) and row.get("remote") is True for row in settings["locations"])
+                else ROLE_TARGET_POLICY
+            )
             request = {
                 "settings": settings,
                 "sources": self.list_sources()["sources"],
                 "command_hash": fingerprint(payload),
                 "boardUnitsVersion": 1,
+                "pageWorkflowVersion": 1,
                 "sourceFetchPolicy": SOURCE_FETCH_POLICY,
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
-                **({"roleTargetPolicy": ROLE_TARGET_POLICY, "roleCallCustody": ROLE_CALL_CUSTODY}
-                   if role_target_sources(settings.get("targetPlan")) else {}),
+                **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY}
+                   if needs_role_match else {}),
             }
-        if request.get("roleTargetPolicy") not in {None, ROLE_TARGET_POLICY} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
+        if request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
             raise AppError("discovery_role_policy_unsupported", "This search has an unsupported frozen role policy.", 409)
         if request.get("roleTargetPolicy") and not role_target_sources(request["settings"].get("targetPlan")):
             raise AppError("discovery_role_targets_missing", "The search lost its frozen role targets.", 409)
+        isolate_boards = request.get("boardUnitsVersion") == 1
         units = search_units(
-            request["settings"], isolate_boards=request.get("boardUnitsVersion") == 1,
+            request["settings"], isolate_boards=isolate_boards,
             source_fetch_policy=request.get("sourceFetchPolicy"),
         )
         execution_settings = {**request["settings"], "_criteriaAsOf": request.get("criteriaAsOf"),
                               "_roleTargetPolicy": request.get("roleTargetPolicy"), "_roleCallCustody": request.get("roleCallCustody"),
-                              "_durableRoleChecks": durable}
+                              "_durableRoleChecks": durable, "_assessmentHandoff": handoff}
         # Older frozen requests may contain retired feeds. Only the SDK board
         # identity can authorize acquisition when a worker resumes.
         board_states = {source["sourceId"]: source["state"] for source in request["sources"]}
@@ -398,9 +468,16 @@ class DiscoveryService:
             unit["sites"] = [board for board in unit["sites"] if board in self.repository.boards
                              and board_states.get("jobstreaming:" + board, "active") in {"active", "experimental"}]
         units = [unit for unit in units if unit["sites"]]
+        if "resumeUnits" in request:
+            units = [unit for unit in units if unit["unit_id"] in request["resumeUnits"]]
+            execution_settings["_resumeUnits"] = request["resumeUnits"]
+        if units and not saved and "resumeFromRunId" not in request and request.get("roleTargetPolicy"):
+            # Saved-role queries are literal. Admission of new postings can
+            # require a role decision, so check its accounting before reading a board.
+            self.model.preflight_cost_accounting()
         lease = self.repository.claim_run(run_id, request)
         if lease["completed"]:
-            return lease["result"]
+            return {"done": True, "result": lease["result"]}
         supported_sources = {"jobstreaming:" + board for board in self.repository.boards}
         if saved and any(source_id not in supported_sources and state in {"active", "experimental"}
                          for source_id, state in board_states.items()):
@@ -409,8 +486,6 @@ class DiscoveryService:
         if not units:
             self.repository.settle(lease, "failed", failure_code="discovery_targets_missing")
             raise AppError("discovery_targets_missing", "Select an active JobStreaming board and supply a search query and location.", 409)
-        prior_outcome = self.repository.finalize_bounded_units(lease, request["settings"]["newJobLimit"])
-        prior_source_failures = {failure["sourceId"]: failure for failure in prior_outcome["failures"]}
         self.execution.begin(lease)
 
         async def keep_alive():
@@ -424,86 +499,54 @@ class DiscoveryService:
                 context.heartbeat({"runId": run_id})
 
         heartbeat = asyncio.create_task(keep_alive())
-        failures = []
         try:
-            ready = []
-            prior_units = {}
-            fair = request.get("boardQueryScheduling") == FAIR_QUERY_SCHEDULING and len({u["query"] for u in units}) > 1
-            rate_limit_codes = {"rate_limited", "discovery_provider_rate_limited"}
-            rate_limited = {
-                source_id.removeprefix("jobstreaming:") for source_id, failure in prior_source_failures.items()
-                if source_id.startswith("jobstreaming:") and failure["code"] in rate_limit_codes
-            }
-            for unit in units:
-                if context.cancelled():
-                    raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-                previous = self.repository.unit(run_id, unit["unit_id"])
-                if previous and previous["status"] in {"completed", "budget_exhausted", "deferred"}:
-                    continue
-                if previous and previous["status"] == "failed" and (previous.get("result") or {}).get("failure"):
-                    failure = previous["result"]["failure"]
-                    failures.append(failure)
-                    if failure["code"] in rate_limit_codes:
-                        rate_limited.update(unit["sites"])
-                    for board in failure.get("boards", unit["sites"]):
-                        self.repository.source_result(lease, "jobstreaming:" + board, "failed", error_code=failure["code"])
-                    continue
-                ready.append(unit)
-                if previous is not None:
-                    prior_units[unit["unit_id"]] = previous
-
-            def remaining():
-                return self.repository.budget_remaining(lease, execution_settings["newJobLimit"])
-
-            async def visit(unit, turn=None):
-                if context.cancelled():
-                    raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-                previous = prior_units.get(unit["unit_id"])
-                if fair and rate_limited.intersection(unit["sites"]):
-                    if previous:
-                        self.repository.save_unit(lease, unit, status="deferred", cursor=previous["data"].get("cursor"),
-                                                  result={**(previous.get("result") or {}), "termination": "rate_limited"})
-                    return False
+            if context.cancelled():
+                raise AppError("action_cancelled", "Discovery was cancelled.", 409)
+            states = self.repository.unit_states(run_id)
+            failed_boards = {board for unit in units for failure in [(states.get(unit["unit_id"], {}).get("result") or {}).get("failure", {})]
+                             if failure.get("code") in {"rate_limited", "discovery_provider_rate_limited"} for board in unit["sites"]}
+            ready = [unit for unit in units if states.get(unit["unit_id"], {}).get("status") not in
+                     {"completed", "budget_exhausted", "failed", "deferred"} and not failed_boards.intersection(unit["sites"])]
+            remaining = self.repository.budget_remaining(lease, request["settings"]["newJobLimit"])
+            if ready and remaining:
+                cooldowns = {site: self.repository.cooldown_deadline(site) for site in {s for u in ready for s in u["sites"]}}
+                deadlines = {u["unit_id"]: max(cooldowns[site] for site in u["sites"]) for u in ready}
+                clock = time.time()
+                available = [u for u in ready if deadlines[u["unit_id"]] <= clock]
+                if not available:
+                    for unit in ready:
+                        state = states.get(unit["unit_id"], {})
+                        if state.get("status") != "waiting_for_source":
+                            self.repository.save_unit(lease, unit, status="waiting_for_source", result=state.get("result", {}))
+                    return {"done": False, "wakeAt": min(clock + 3600, min(deadlines.values()))}
+                counts = self.repository.board_new_jobs_by_query(lease)
+                fair_units = sorted(available, key=lambda u: (counts.get(u["query"], 0), states.get(u["unit_id"], {}).get("updatedAt", "")))
+                retry_state = self.repository.linkedin_retry_state(run_id) if any("linkedin" in u["sites"] for u in available) else {}
+                interrupted, yielded = select_retry_turn(fair_units, retry_state)
+                limits = query_allowances(dict.fromkeys(u["query"] for u in available), counts, remaining)
+                candidate = interrupted or next(u for u in fair_units if limits[u["query"]] > 0)
+                # A saved retry can settle one new job even when fresh-work
+                # allocation favors a sibling. Every admission still checks the global limit.
+                if interrupted and len(available) > 1:
+                    turn = BoardQueryTurn(1)
+                else:
+                    turn = BoardQueryTurn(limits[candidate["query"]]) if len(limits) > 1 else None
                 try:
-                    yielded = await self.execution.run_board_unit(context, lease, unit, execution_settings, previous, turn)
-                    if yielded:
-                        prior_units[unit["unit_id"]] = self.repository.unit(run_id, unit["unit_id"])
-                    return yielded
+                    await self.execution.run_board_unit(context, lease, candidate, execution_settings, states.get(candidate["unit_id"]), turn)
                 except AppError as error:
                     if error.code == "action_cancelled":
                         raise
-                    if error.code in rate_limit_codes:
-                        rate_limited.update(unit["sites"])
-                    failures.append(self.repository.record_board_failure(lease, unit, error))
-
-            # Recover recorded failures even if a prior lease filled the
-            # budget. Only newly admitted multi-query requests share turns.
-            if fair and ready:
-                admitted = self.repository.board_new_jobs_by_query(lease)
-                yielded = {unit_id for unit_id, state in prior_units.items() if state["status"] == "waiting_for_query_turn"}
-                await run_fair_query_units(ready, admitted, remaining, visit, yielded)
-            else:
-                for unit in ready:
-                    if not remaining():
-                        break
-                    await visit(unit)
-
-            run = next(r for r in self.repository.runs()["runs"] if r["runId"] == run_id)
+                    self.repository.record_board_failure(lease, candidate, error)
+                if yielded:
+                    self.repository.finish_retry_peer_turn(lease, yielded)
+                return {"done": False, "wakeAt": 0.0}
             outcome = self.repository.finalize_bounded_units(lease, request["settings"]["newJobLimit"])
-            represented = {
-                source_id
-                for failure in failures
-                for source_id in ([failure["sourceId"]] if failure.get("sourceId") else ["jobstreaming:" + board for board in failure.get("boards", [])])
-            }
-            failures.extend(failure for failure in outcome["failures"] if failure["sourceId"] not in represented)
+            failures = [state["result"]["failure"] for state in states.values() if state["result"].get("failure")]
+            represented = {board for failure in failures for board in failure.get("boards", [])}
+            failures.extend(item for item in outcome["failures"] if item["sourceId"].removeprefix("jobstreaming:") not in represented)
             status = "failed" if failures and outcome["fulfilledUnitCount"] == 0 else "partial" if failures else "completed"
-            result = {
-                "ok": not failures,
-                **run,
-                **self.repository.run_job_ids(run_id),
-                "status": status,
-                "failures": failures,
-            }
+            result = {**self.repository.run_summary(run_id), **self.repository.run_job_ids(run_id),
+                      "ok": not failures, "status": status, "failures": failures, "postings": self.repository.posting_counts(run_id)}
             settled = self.repository.settle(
                 lease, status, result, failure_code="source_family_failed" if failures else None
             )
@@ -516,13 +559,15 @@ class DiscoveryService:
                     502,
                     {"runId": run_id, "failures": failures},
                 )
-            return result
+            return {"done": True, "result": {**result, "preparationAvailable": False} if handoff is None else result}
+        except asyncio.CancelledError:
+            # Worker shutdown leaves committed pages and pending work recoverable.
+            raise
         except BaseException as error:
             code = getattr(error, "code", "discovery_failed")
-            with suppress(ConflictError):
-                self.repository.settle(
-                    lease, "cancelled" if code == "action_cancelled" else "failed", failure_code=code
-                )
+            if self.repository.run_outcome(run_id) is None:
+                with suppress(ConflictError):
+                    self.repository.settle(lease, "cancelled" if code == "action_cancelled" else "failed", failure_code=code)
             raise
         finally:
             self.execution.stop(lease)
@@ -530,24 +575,36 @@ class DiscoveryService:
             with suppress(asyncio.CancelledError):
                 await heartbeat
 
-    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None):
+    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None):
         decision = None
         unavailable = None
-        excluded = forced_exclusion or (posting.get("title") or "").strip().casefold() in {
-            str(x).strip().casefold() for x in settings["exactTitleExclusions"]
-        }
-        if not excluded and settings.get("_roleTargetPolicy") == ROLE_TARGET_POLICY:
+        excluded = forced_exclusion or excluded_title(settings, posting.get("title"))
+        policy = settings.get("_roleTargetPolicy")
+        if not excluded and policy in ROLE_TARGET_POLICIES:
             limit = int(settings["newJobLimit"])
             settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
             if settled is not None:
                 return settled
             plan = settings["targetPlan"]
+            if fetch_detail is not None:
+                known = self.repository.accept_posting(
+                    lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
+                    limit=limit, cancelled=context.cancelled,
+                )
+                if known is not None:
+                    return known
             if not posting_role_evidence(posting)["description"].strip() and fetch_detail is not None:
                 details = await fetch_detail()
                 if details:
                     posting = {**posting, "description": details, "full_description": details,
                                "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
                                               "detailMethod": "jobstreaming.fetch_job_detail", "sourceUrl": posting["url"]}}
+                    known = self.repository.accept_posting(
+                        lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
+                        limit=limit, cancelled=context.cancelled,
+                    )
+                    if known is not None:
+                        return known
             if posting_role_evidence(posting)["description"].strip():
                 # A different source may have settled this receipt or filled the
                 # last slot while detail or a model lane was pending.
@@ -568,14 +625,17 @@ class DiscoveryService:
                         if settings.get("_durableRoleChecks") else nullcontext())
                 try:
                     with wait:
+                        if on_role_review is not None:
+                            on_role_review()
                         decision = await match_role_targets(self.model, posting, plan, store=self.repository, owner=owner, guard=guard,
-                                                            legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None)
+                                                            legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
+                                                            policy=policy, locations=settings["locations"])
                 except _SettledIntake as previous:
                     return previous.outcome
                 posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
                 excluded = decision["verdict"] != "match"
             else:
-                unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": ROLE_TARGET_POLICY}
+                unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": policy}
                 excluded = True
         return self.repository.accept_posting(
             lease,
@@ -588,4 +648,5 @@ class DiscoveryService:
             role_target_unavailable=unavailable,
             limit=int(settings["newJobLimit"]),
             cancelled=context.cancelled,
+            handoff=settings.get("_assessmentHandoff"),
         )

@@ -73,14 +73,15 @@
 .job-workspace-header__return { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .job-workspace-header__return a { font-size: 13px; }
 .job-workspace-header__company { color: var(--muted-foreground); margin: 0; }
-.job-workspace-state { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-block: 12px; }
+.job-workspace-state { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: 10px 16px; margin-block: 14px; }
+.job-preparation-task { min-width: 0; padding-block-start: 12px; border-block-start: 1px solid var(--border); }
 .job-workspace-state > div { display: grid; gap: 3px; }
 .job-workspace-state dt { color: var(--muted-foreground); font-size: 12px; }
 .job-workspace-state dd { margin: 0; font-size: 14px; font-weight: 500; }
 .job-preparation-task__controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .job-preparation-task__controls > label { display: grid; gap: 5px; }
 .job-preparation-task__controls select { inline-size: 190px; max-inline-size: 100%; min-block-size: 36px; }
-.job-preparation-task__scope { max-inline-size: 72ch; color: var(--muted-foreground); font-size: 12px; margin-block: 6px 0; }
+.job-preparation-task__primary { display: inline-flex; align-items: center; gap: 3px; }
 .job-workspace-header .job-preparation-inspection { padding-block: 8px; }
 .job-workspace-header .job-preparation-inspection > label { display: flex; align-items: flex-start; gap: 8px; }
 .job-workspace-header .job-preparation-inspection > label > input { flex: 0 0 auto; margin-block-start: 4px; }
@@ -94,16 +95,6 @@
 .job-preparation-inspection > :not(summary) { margin-block-start: 12px; }
 
 @media (min-width: 1280px) {
-  .job-workspace-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(320px, .9fr);
-    column-gap: 16px;
-    align-items: start;
-  }
-  .job-workspace-header > :is(.job-workspace-header__return, h1, .job-workspace-header__company) { grid-column: 1 / -1; }
-  .job-workspace-header > .job-workspace-state { grid-column: 1; }
-  .job-workspace-header > .job-preparation-task { grid-column: 2; margin-top: 12px; min-width: 0; }
-  .job-workspace-header > :not(.job-workspace-header__return, h1, .job-workspace-header__company, .job-workspace-state, .job-preparation-task) { grid-column: 1 / -1; }
   .jobs-daily-workspace--selected { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 24px; }
   .jobs-daily-workspace--selected > .jobs-grid-pane,
   .jobs-daily-workspace--selected > .route-page--job-detail { max-block-size: calc(100dvh - 180px); overflow: auto; }
@@ -125,7 +116,8 @@
   .job-column-filter__range { grid-template-columns: minmax(0, 1fr); }
   .job-preparation-task__controls > label { flex: 1 1 100%; }
   .job-preparation-task__controls select { inline-size: 100%; }
-  .job-preparation-task__controls > button { min-block-size: 44px; }
+  .job-preparation-task__controls > button,
+  .job-preparation-task__primary > button { min-block-size: 44px; }
   .job-workspace-state { gap: 12px 18px; }
   .job-workspace-tabs__list > button { min-block-size: 44px; padding-inline: 10px; }
 }

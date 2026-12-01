@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 
 import { Button } from "../../../shared/ui/button.js";
 import { Progress } from "../../../shared/ui/progress.js";
+import { StatusBadge } from "../../../shared/ui/status-badge.js";
 import type { DiscoverySearchController } from "../hooks/useDiscoverySearchController.js";
+import { DiscoveryBoardCoverage } from "./DiscoveryBoardCoverage.js";
 import { useDiscoverySearchFeedback } from "../hooks/useDiscoverySearchFeedback.js";
 
 import "./discovery-search-feedback.css";
@@ -11,7 +13,7 @@ import "./discovery-search-feedback.css";
 export interface DiscoveryAssessmentProgress {
   phase: "acquiring" | "assessing" | null;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
-  checkpoint: { postingsChecked: number | null; requirementsChecked: number | null; phase: "checking" | "normalizing" | "qualifying" } | null;
+  checkpoint: { postingsChecked: number | null; requirementsChecked: number | null; phase: "checking" | "checking_each_job" | "normalizing" | "qualifying" } | null;
   skippedJobs: number | null;
   skipped: readonly { jobId: string; reason: string }[];
   failures: readonly { jobId: string; stage: string; code: string | null }[];
@@ -25,10 +27,18 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   failed: "Search failed", "cancel-requested": "Stop requested", cancelled: "Search cancelled",
   "status-unavailable": "Search status unavailable", checking: "Checking search status…", unconfirmed: "Search request needs confirmation",
 };
-
+const WEEKLY_CODES = new Set(["codex_shared_weekly_limit_reached", "codex_shared_weekly_usage_unavailable", "codex_jobctrl_weekly_usage_unavailable",
+  "codex_estimated_jobctrl_weekly_usage_unavailable", "codex_estimated_jobctrl_weekly_limit_reached"]);
 
 function sourceLabel(failure: DiscoverySearchController["sourceFailures"][number]) {
   return failure.boards?.map((board) => boardLabel(board)).join(", ") ?? "Employer source";
+}
+
+function retryTime(epochSeconds: number | undefined) {
+  if (epochSeconds === undefined) return null;
+  const date = new Date(epochSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return null;
+  return <> (<time dateTime={date.toISOString()}>{date.toLocaleString()}</time>)</>;
 }
 
 function groupSourceFailures(failures: DiscoverySearchController["sourceFailures"]) {
@@ -58,6 +68,8 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
   const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
+  const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
+    .some((code) => code != null && WEEKLY_CODES.has(code));
   const label = accountingFailure ? "Search stopped for missing cost tracking"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
     : status === "partial" && failedJobs !== null && failedJobs > 0 ? controller.sourceFailures.length ? "Search completed · source and fit assessment issues" : "Search completed · some fit assessments unavailable"
@@ -68,32 +80,37 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const disabledFailures = feedback.terminal && sourceFailureGroups.some(({ failure }) => feedback.sourceState(failure) === "disabled");
   const unknownSources = feedback.terminal && sourceFailureGroups.some(({ failure }) => feedback.sourceState(failure) === "unknown");
   const sourceOnly = feedback.terminal && controller.assessmentAvailable === false;
+  const assessmentCount = assessedJobs === null ? null : assessmentProgress?.totalJobs != null
+    ? `${assessedJobs} of ${assessmentProgress.totalJobs} jobs assessed`
+    : `${assessedJobs} jobs assessed`;
+  const staleCounts = controller.countsStale || (assessmentProgress?.unavailable && !controller.assessment);
   return <section className="discovery-search-feedback" aria-label="Job search progress" data-search-state={status}>
-    {feedback.terminal ? <p>{feedback.dismissed ? "Last search result dismissed." : "Last search result"}</p> : null}
     {!feedback.dismissed && !feedback.loading ? <>
-    <div className="discovery-search-status" aria-live="polite" aria-atomic="true">
-      <div className="discovery-search-status-row" role="status"><h2>{label}</h2>{counts ? <p className="discovery-search-counts">{controller.countsStale ? <span>Last recorded:</span> : null}<span>{counts.newJobs} new jobs</span><span>{counts.observedJobs} observed</span></p> : null}</div>
+    <div className="discovery-search-status">
+      <div className="discovery-search-status-row" role="status" aria-atomic="true">
+        <h2 data-typography="strong-body">{label}</h2>
+        {(counts || assessmentCount) ? <div className="discovery-search-counts">
+          {staleCounts ? <span>Last recorded</span> : null}
+          {counts ? <StatusBadge tone={counts.newJobs > 0 ? "ok" : "muted"}>{counts.newJobs} new jobs</StatusBadge> : null}
+          {assessmentCount ? <StatusBadge>{assessmentCount}</StatusBadge> : null}
+          {failedJobs && failedJobs > 0 ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
+          {skippedJobs && skippedJobs > 0 ? <StatusBadge>{skippedJobs} skipped</StatusBadge> : null}
+        </div> : null}
+      </div>
       {active ? <Progress value={null} aria-label="Job search progress" className="discovery-search-progress" /> : null}
     </div>
-    {assessedJobs !== null ? <p>{assessmentProgress?.unavailable && !controller.assessment ? "Last recorded: " : ""}{assessmentProgress?.totalJobs != null ? `${assessedJobs} of ${assessmentProgress.totalJobs} jobs assessed` : `${assessedJobs} jobs assessed`}{failedJobs !== null ? ` · ${failedJobs} failed` : ""}{skippedJobs !== null && skippedJobs > 0 ? ` · ${skippedJobs} skipped` : ""}</p> : null}
+    {controller.cooldowns.map((wait) => <p key={wait.board}>{boardLabel(wait.board)} paused this search. {controller.linkedInPaused ? "You can continue in" : "JobCtrl will retry automatically in"} {Math.ceil(wait.retryAfterSeconds)} seconds{retryTime(wait.retryAtEpochSeconds)}.</p>)}
     {checkpoint && assessmentProgress?.totalJobs != null ? <p aria-label="Fit preparation progress">
       {checkpoint.postingsChecked !== null ? `${checkpoint.postingsChecked} of ${assessmentProgress.totalJobs} postings checked. ` : ""}
       {checkpoint.requirementsChecked !== null ? `Requirements checked for ${checkpoint.requirementsChecked} of ${assessmentProgress.totalJobs} jobs. ` : ""}
-      {checkpoint.phase === "qualifying" ? "Checking your evidence against the requirements before publishing Fit scores." : checkpoint.phase === "normalizing" ? "Reconciling requirements across these jobs before Fit scoring." : "Fit scoring waits for posting and requirements checks across this search."}
+      {checkpoint.phase === "checking_each_job" ? "Scoring eligible jobs as checks finish." :
+        checkpoint.phase === "qualifying" ? "Checking Profile evidence." : checkpoint.phase === "normalizing" ? "Reconciling requirements." : "Checking postings and requirements."}
     </p> : null}
-    {unsupportedLanguages > 0 ? <p>{unsupportedLanguages} {unsupportedLanguages === 1 ? "posting was" : "postings were"} skipped because only English postings are supported. No fit score was calculated.</p> : null}
-    {noRequirements > 0 ? <p>{noRequirements} {noRequirements === 1 ? "posting had" : "postings had"} no in-scope requirements to assess. No fit score was calculated.</p> : null}
     {sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
     {assessmentProgress?.unavailable && !controller.assessment ? <p role="alert">Fit assessment progress could not be checked. Recorded search status remains visible.</p> : null}
-    {status === "idle" && !controller.blockedReason ? <p>Uses your saved Search preferences. Saving preferences does not start a search.</p> : null}
-    {status === "partial" ? <p>{controller.sourceFailures.length ? "Some sources did not finish." : failedJobs !== null && failedJobs > 0 ? "Some fit assessments did not finish." : "Some search work did not finish."} Jobs already saved by the search remain available.</p> : null}
-    {displayedFailures.length > 0 ? <ul aria-label="Search source failures">{displayedFailures.map(({ key, failure, failures }) => {
-      const unitCount = failures.every((item) => item.unitId) ? new Set(failures.map((item) => item.unitId)).size : null;
-      return <li key={key}><strong>{sourceLabel(failure)}</strong>: {failure.message ?? failure.code}<span> · {unitCount === null ? `${failures.length} recorded ${failures.length === 1 ? "failure" : "failures"}` : `${unitCount} ${unitCount === 1 ? "query/location combination" : "query/location combinations"} affected`}</span></li>;
-    })}</ul> : null}
-    {disabledFailures ? <p>Recorded failures from sources no longer enabled are retained in Search details.</p> : null}
-    {unknownSources ? <p>Current source selection could not be verified. Recorded failures remain in Search details.</p> : null}
-    {accountingFailure ? <div><p>Search query preparation stopped because the selected model had no configured monetary cost tracking. Job sources were not searched. Review the exact model pricing quote in Budgets, then start again. Your saved preferences and spending cap are unchanged.</p>{spendingAction}</div> : status === "failed" ? <p>The search did not complete. Any jobs already saved remain available.</p> : null}
+    {controller.linkedInPaused ? <p>Saved jobs can still be assessed while LinkedIn is paused.</p> : null}
+    {weeklyBlock ? <div><p>A Codex weekly limit paused model work. Check the limit in Budgets, then retry the unfinished work.</p>{spendingAction}</div>
+      : accountingFailure ? <div><p>Search stopped because the selected model needs monetary cost tracking. {counts ? "" : "Job sources were not searched. "}Review the daily limit and billing mode in Budgets, then start again.</p>{spendingAction}</div> : status === "failed" ? <p>The search did not complete. Any jobs already saved remain available.</p> : null}
     </> : null}
     {status === "cancel-requested" ? <p>{action?.cancellationDelivery === "pending"
       ? "The workflow service has not confirmed receipt. Retry stop when it is available."
@@ -106,14 +123,26 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     {controller.startError ? <p role="alert">Search could not be confirmed: {controller.startError.message}</p> : null}
     {controller.startMessage ? <p role="status">{controller.startMessage}</p> : null}
     <div className="discovery-search-actions">
+      {controller.resumeFromRunId ? <Button type="button" size="sm" variant="outline" disabled={!controller.canContinue} onClick={controller.continueSearch}>Continue LinkedIn search</Button> : null}
       {feedback.canDismiss ? <Button type="button" size="sm" variant="ghost" aria-label={feedback.dismissed ? "Show last search result" : "Dismiss last search result"} onClick={feedback.dismissed ? feedback.show : feedback.dismiss}>{feedback.dismissed ? "Show last search result" : "Dismiss result"}</Button> : null}
       {controller.canStop ? <Button type="button" size="sm" variant="outline" disabled={controller.isStopping} onClick={() => controller.requestStop()}>{controller.isStopping ? "Requesting stop…" : action?.cancellationDelivery === "pending" ? "Retry stop" : "Request stop"}</Button> : null}
       {controller.statusUnavailable || controller.historyError ? <Button type="button" size="sm" variant="outline" onClick={controller.refresh}>Check search status</Button> : null}
       {action || controller.sourceFailures.length ? <details className="discovery-search-details"><summary>Search details</summary>
         {action ? <p>Run {action.runId}{action.errorCode ? ` · ${action.errorCode}` : ""}</p> : null}
-        {feedback.dismissed ? <p>{label}{counts ? ` · ${counts.newJobs} new jobs · ${counts.observedJobs} observed` : ""}</p> : null}
-        {feedback.dismissed && assessedJobs !== null ? <p>{assessedJobs} jobs assessed{failedJobs !== null ? ` · ${failedJobs} failed` : ""}{skippedJobs !== null && skippedJobs > 0 ? ` · ${skippedJobs} skipped` : ""}</p> : null}
+        {feedback.dismissed ? <p>{label}{counts ? ` · ${counts.newJobs} new jobs` : ""}</p> : null}
+        {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
         {feedback.dismissed && sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
+        {counts ? <p>{counts.observedJobs} observed</p> : null}
+        {controller.recorded ? <DiscoveryBoardCoverage run={controller.recorded} /> : null}
+        {controller.postings && controller.postings.received > 0 ? <p>{controller.postings.received} received · {controller.postings.duplicate} already saved · {controller.postings.excluded} excluded · {controller.postings.pending} pending</p> : null}
+        {unsupportedLanguages > 0 ? <p>{unsupportedLanguages} {unsupportedLanguages === 1 ? "posting was" : "postings were"} skipped because only English postings are supported.</p> : null}
+        {noRequirements > 0 ? <p>{noRequirements} {noRequirements === 1 ? "posting had" : "postings had"} no in-scope requirements to assess.</p> : null}
+        {displayedFailures.length > 0 ? <ul aria-label="Search source failures">{displayedFailures.map(({ key, failure, failures }) => {
+          const unitCount = failures.every((item) => item.unitId) ? new Set(failures.map((item) => item.unitId)).size : null;
+          return <li key={key}><strong>{sourceLabel(failure)}</strong>: {failure.message ?? failure.code}<span> · {unitCount === null ? `${failures.length} recorded ${failures.length === 1 ? "failure" : "failures"}` : `${unitCount} ${unitCount === 1 ? "query/location combination" : "query/location combinations"} affected`}</span></li>;
+        })}</ul> : null}
+        {disabledFailures ? <p>Includes recorded failures from sources no longer enabled.</p> : null}
+        {unknownSources ? <p>Current source selection could not be verified.</p> : null}
         {controller.sourceFailures.length ? <ol aria-label="Recorded source failures">{controller.sourceFailures.map((failure, index) => <li key={`${failure.unitId ?? failure.sourceId ?? "source"}:${index}`}>
           {feedback.terminal ? <p>{feedback.sourceState(failure) === "disabled" ? "Currently not selected or disabled" : feedback.sourceState(failure) === "enabled" ? "Currently enabled" : "Current source selection unknown"}</p> : null}
           <p><strong>{sourceLabel(failure)}</strong>: {failure.message ?? failure.code}</p>

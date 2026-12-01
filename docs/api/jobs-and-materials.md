@@ -72,7 +72,8 @@ alternatives remain in the source-bound definition and occurrence evidence.
 
 Education demands retain `qualification`, `subjects`, `alternative` and
 `source_note`; Languages demands retain `language`, `proficiency` and
-`source_note`. Both retain exact source metadata/spans and a job-local
+`source_note`; credential demands retain `credential`, `conditions` and
+`source_note`. All three retain exact source metadata/spans and a job-local
 `requirement_id` with `revision: 1`. They do not appear in `GET /v1/requirements`,
 the Fit requirement library or achievement-wording authoring. Their identities
 cannot authorize another job's qualification.
@@ -81,9 +82,10 @@ A source-bound English-language decision runs before extraction. An accepted
 `unsupported_language` result has empty demand arrays and retains its language
 evidence; preparation skips Fit and creates no score. Uncertainty, invalid output,
 provider refusal and stale sources cannot publish an invented empty fit result.
-Personal traits, certifications/licenses, job conditions and detailed tenure
-analysis are outside this contract. Structured certification work is tracked in
-[#1476](https://github.com/ebarti/JobCtrl/issues/1476).
+Personal traits, job conditions and detailed tenure analysis are outside
+this contract. Retained extraction generations that did not check credentials
+omit the `credentials` field. Current extractions return an empty array when
+the posting contains no credential demand.
 
 Current catalog reads return only `requirements-v2` meanings. Missing versions
 are legacy. Retained detail/history reads preserve accepted old fields and include
@@ -244,12 +246,16 @@ latest attempt for an existing job, or null before its first attempt. It also
 works before the first accepted snapshot. `failure_code` identifies a refusal.
 Where recorded, `failure_details` preserves the source-free counts, catalog
 revision, reason and model error from a complete-input refusal, or the gateway
-receipt ID for a dispatched provider failure. Historical attempts report only
-the fields that were recorded. The original Requirements read remains an
+receipt ID for a dispatched provider failure or an extraction rejected during
+source validation. For an older blocked extraction, the read can recover the ID
+when its dispatch owner, gateway input fingerprint, validation code and exact
+posting revision identify one retained receipt. The original Requirements read remains an
 optional accepted snapshot.
 
-Consolidation uses semantic policy `requirements-capability-demand-v2`. Explicit
-catalog repair and corrections use `requirements-capability-demand-partition-v6-background-v1`.
+Consolidation uses semantic policy `requirements-capability-demand-v2`. New explicit
+catalog consolidation uses
+`requirements-capability-demand-partition-v6-background-v1-bounded-segments-v1`.
+Corrections keep `requirements-capability-demand-partition-v6-background-v1`.
 New single-job refreshes and new searches on the per-job route use
 `requirements-capability-demand-partition-v11-cited-occurrences`. Every occurrence
 slot declares `cited` or `unresolved`. A demand group assigns an occurrence by
@@ -297,9 +303,13 @@ actual demand's bound occurrences and eligible postings. Supplied prior normaliz
 demand definitions are reuse context only: select `reuse_demand_fingerprint` to
 request exact reuse, without citing that definition as original evidence. Other
 citation fields retain their broader supplied-source vocabulary and existing
-required-source/witness rules. Segment IDs keep their existing format; the exact
-source/segment binder remains authoritative. No model-selected citation is dropped
-or rewritten to make an invalid response acceptable.
+required-source/witness rules. New explicit consolidations constrain segment
+IDs to the exact canonical ordinal range of the supplied catalog. The exact
+source/segment binder still rejects wrong-source and duplicate citations.
+Receipt audits can explicitly resolve a single omitted leading zero on the
+legacy manual wire if the frozen index proves the same source owns that exact
+ordinal. The audit keeps the raw selection and fingerprint, records the
+canonical join, and does not publish a reconciliation.
 
 The report's `partition_binding` is versioned `requirements-partition-binding-v2`
 and contains `raw_selection_fingerprint`, `intermediate_fingerprint`, exact
@@ -396,6 +406,16 @@ with an explicit override of a finding or timeout. The in-progress
 `features/resumes/http.py` declares `/v1/resumes` and routes for editing, review,
 rendering, acceptance, export and locales; these still need integrated proof. See
 [tailoring](../architecture/tailoring.md).
+
+A registered `renders[].pdf_audit` binds the PDF SHA-256, resume and revision
+IDs, document and HTML SHA-256, policy and extractor name/version. The
+`checks` object covers extraction, source text, reading order, sections,
+contacts, dates, Unicode and text visibility. An absent source group is
+`skipped`. A rejected candidate’s report appears in
+`render_attempts[].details.pdf_audit`, with `failed` or `unavailable` status.
+Locale audit failures are recorded in the locale’s render attempts. Legacy
+accepted files can have only `text_verified`. An export by artifact ID
+serves exactly the recorded bytes.
 
 Resume list/detail reads include
 `composition_freshness: {current,stale_reasons,revision_id}`. The pure read checks

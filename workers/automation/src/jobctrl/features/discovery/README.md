@@ -23,7 +23,11 @@ escape hatch.
 - Profile target plans, explicit Discovery query controls and one-run overrides
   are distinct authorities. Model suggestions do not change Profile preferences.
   Unknown or invalid refreshes preserve the previous accepted plan.
-- New searches with an accepted authored role plan freeze `saved-role-scope-v1`.
+- New searches with an accepted authored role plan freeze their role policy.
+  Searches with a Remote preference use the same determination to check
+  the work location against all frozen location rows. A fully remote result
+  requires affirmative posting evidence. Local results can cite the posted
+  location when the user's scope allows work there.
   Before Jobs admission, Discovery validates a typed `discovery.role_target_match`
   against the exact public posting and authored role, track, seniority, function
   and specialization sources. Only a source-supported match spends new-job
@@ -31,6 +35,9 @@ escape hatch.
   accepted job records the receipt and frozen plan identity. A listing without
   a description requires native detail or records a missing source. Explicit query
   overrides and earlier runs retain their respective acquisition contracts.
+  An exact saved LinkedIn card records an observation at the existing Jobs
+  revision before targeted detail or role qualification. It uses no new-job
+  slot and provides no role verdict for the current run.
   Gateway admission atomically records the paid receipt for the run and candidate,
   or for the exact historical review revision. Recovery resolves that receipt
   before any provider call. A matching interrupted legacy receipt also blocks
@@ -54,7 +61,8 @@ escape hatch.
   Only a committed new Jobs identity spends a slot. On restart, intake receipts
   restore each query's count and the provider checkpoint restores its position.
   Backfill can revisit a partial page, preserving its acknowledged receipts.
-  A terminal SDK rate limit defers that board's remaining units for the run.
+  On LinkedIn, a 429 pauses that board until its saved retry time. Other boards
+  can end their remaining units for the run when they supply no retry time.
   A streamed error and a directly raised detail error use the same safe
   rate-limit diagnostic. The run list explains older generic messages from
   their recorded board rate-limit code, including after an upgrade.
@@ -79,9 +87,9 @@ escape hatch.
   At that limit, existing running units become `budget_exhausted`; failed units
   remain failed and unstarted/scoped-out sources do not count as completed.
   The quota-filling admission transaction returns its committed budget state.
-  The consumer acknowledges that receipt before stopping acquisition, with
-  `termination=budget_exhaustion`. The transactional gate closes admissions at capacity. Prefetched
-  SDK emissions can remain in flight without creating extra admissions.
+  The transactional gate closes admissions at capacity with
+  `termination=budget_exhaustion`. Additional postings already received on the
+  same page remain recorded as beyond the limit.
   A completed empty source still constitutes completed acquisition. `partial`
   requires both fulfilled bounded work and a failed source; all-source failure
   remains `failed`, independently of how many jobs were accepted.
@@ -96,10 +104,20 @@ escape hatch.
   location text cannot establish eligibility. Exclusions consume no new-job
   quota; traversal follows the frozen native or legacy finite source policy.
   No lexical inference changes the authored criteria.
-- The actual pinned JobStreaming explicit-ack gateway is retained. Accepted or
-  filtered receipts commit before provider acknowledgement. Provider cursor
-  fingerprint/schema errors fail explicitly. Epoch-fenced admissions prevent an
-  abandoned activity from writing after a retry or cancellation.
+- The pinned JobStreaming explicit-ack stream saves provider cursor headers,
+  ordered seen keys and each received posting in PostgreSQL. A listing and
+  its acknowledgement commit together. The adapter drains pending postings
+  before opening the next page. During saved-role LinkedIn intake, one targeted
+  detail read may overlap the preceding card's role review within that page.
+  The read uses the same source pacing and persists to its own receipt. The
+  worker settles the current intake before acting on a later detail failure
+  and joins the read within its lease. Accepting a new job, its intake receipt, the
+  new-job count and its independent DBOS assessment enqueue share a transaction.
+  Cursor schema/fingerprint errors fail explicitly. Epoch checks fence stale writers.
+- When LinkedIn returns the same native posting ID to overlapping queries in one run,
+  Discovery reuses the first nonblank targeted description recorded in PostgreSQL,
+  including after worker replacement. Each unit retains its own intake receipt.
+  A missing description or failed request leaves the next unit free to fetch it.
 - Discovery seeds state only for boards provided by the installed JobStreaming registry. Selection limits a search to the saved board IDs. Reopening an existing database retains its job and run history. An unfinished search with a retired active source records `discovery_source_retired` and requires a fresh launch.
 - Capture prepare/supersede creates a new 64-character review lifetime. Import
   claims, input fingerprints, canonical posting writes and acknowledgement
@@ -121,6 +139,20 @@ cannot be disabled. Discovery stores no competing application-policy authority.
 Settings, board states, saved observation previews, historical capture review, quarantine, feedback, target plans and run/cancel routes live under `/v1/discovery`. `GET /v1/discovery/sources` lists SDK boards and `PATCH /v1/discovery/sources/{source_id}/state` updates an existing board with its expected revision. Durable actions include `discovery.search`, `discovery.refresh_targets` and `discovery.refresh_feedback`. Search results include committed
 `jobIds` and `newJobIds` for the preparation owner. `schedule_definition()`
 publishes an explicit `discovery.search` schedule to the foundation worker.
+Schedule edits use the same cron parser as DBOS. A refused edit preserves the
+saved revision. An older invalid definition is left editable and withdrawn from
+the worker's schedule set until corrected.
+
+The recent-runs projection joins committed unit outcomes, posting dispositions
+and rate-limit events by run and JobStreaming board. Each selected board
+remains visible even when it has no recorded unit. The run and last-unit
+timestamps describe JobCtrl's recorded work. Provider exhaustion, SDK caps and
+the shared intake quota retain distinct reasons. If the last page exhausts
+listings but later intake stops at its quota, the unit counts once with both
+its intake outcome and its independent SDK stop. Previously stored shared
+units expose a provider outcome only when the receipt identifies the board.
+Saved posting previews disclose their ten-observation bound and the observation
+time of each returned posting.
 
 The complete application composes that existing action with Preparation's
 fit-only `search` recipe, using the same public run ID for source progress,
@@ -138,6 +170,20 @@ that already saved jobs. Preparation assesses only those recorded new IDs and
 does not repeat acquisition to recover them. Source failure with no new jobs
 remains failed. Its action finalizer seals interrupted preparation, and worker
 replay preserves failed job stages until an explicit retry.
+The initial assessment can reuse a complete targeted LinkedIn detail from that
+acquisition when its accepted intake receipt matches the current posting
+revision. An initial check that needs another LinkedIn fetch during the
+cooldown records `posting_check_deferred_source_rate_limited`.
+An explicit retry or selected-job assessment can check those postings later.
+The LinkedIn transport records each observed HTTP 429 and its effective Unix
+retry timestamp together. The `DiscoverySourceRateLimited` activity event and
+the run's `cooldowns` expose the same deadline.
+An initial assessment can observe a 429 on the top-level LinkedIn posting
+itself. Its accepted intake receipt binds the response to the search, job and
+posting revision even after acquisition has finished. Discovery counts these
+responses under `assessment` and applies the shared board cooldown and spacing.
+The assessment keeps the ordinary Jobs refresh failure and explicit retry.
+SDK listing and detail retry turns continue to belong to their interrupted unit.
 Standalone Discovery remains acquisition-only and reports
 `preparationAvailable: false`. The separate explicit `assess` preparation recipe
 recovers selected saved jobs without another acquisition.
@@ -155,9 +201,44 @@ tables.
 
 `JOBCTRL_JOBSTREAMING_PROVIDER_ENDPOINT` confines registered SDK board traffic to the authenticated loopback boundary of an owned synthetic workspace. Journeys exercise native Indeed responses, LinkedIn listing and detail pages, and the SDK's missing-credential refusal. The installed SDK owns parsing, checkpointing, limits and cancellation throughout these journeys.
 
-Saved-search launch composes model accounting capability from the read-only
-settings snapshot when a fresh semantic query plan is needed. Missing native
-accounting under a finite cap opens a setup action rather than disabling Start
-search or submitting a known-to-fail action. The ModelGateway admission gate
-remains authoritative. Pricing setup preserves criteria, provider, cap and the
-originating route; saving never retries the search.
+Saved searches freeze literal role titles and location/work-arrangement filters.
+Model admission and accounting apply to source-bound role matching and Fit.
+A new saved-role search checks the selected model's monetary accounting before
+creating an acquisition run. The gateway checks the live policy again before
+dispatching each model call.
+LinkedIn listings and targeted details share a persisted four-second request
+interval across runs. A server-supplied retry time stays in PostgreSQL, including
+delays longer than the SDK's internal sleep limit. A DBOS timer releases the
+acquisition step until that deadline. Other ready boards advance before a search
+sleeps. Independent job assessment workflows and the shared provider/model
+accounting remain available. The search can be stopped during its wait.
+A LinkedIn 429 without a positive server deadline uses the same durable wait
+as other throttles. An observed HTTP 429 raises the board's ordinary request
+spacing by four seconds, capped at 16. Each HTTP 2xx returned to the search
+transport reduces it by one second, down to four. The shared reservation gate
+applies this interval to listing, detail and search-assessment requests using
+the persisted source request clock. Only the interrupted unit, phase and
+available detail receipt may resume at the saved retry deadline with the
+original minimum interval. A headerless 429 chooses its retry delay
+with exponential backoff and equal jitter. The first wait is 4–8 seconds and
+each fallback is at most 120 seconds. Search passes the absolute deadline to
+DBOS so offline time counts even when the worker exits before registering the
+timer. Each new 429 can defer another turn. The original run owns
+its unfinished work, criteria, budget and accepted postings across retries.
+The board-response record commits the interrupted unit, phase, detail receipt
+when available, and effective deadline alongside the 429. Once eligible, the
+oldest interrupted unit takes the next LinkedIn turn. A repeat throttle allows
+one different ready unit a turn. The worker records the actual retry response
+with its original deadline and request start time.
+The retry stays eligible after successful headers until the SDK page
+acknowledgement or the posting-detail write commits. That transaction records
+`DiscoverySourceRetryProgressCommitted`. A replacement worker can repeat the
+GET while the body or checkpoint is still outstanding.
+
+An explicit `discovery.search` with only `resumeFromRunId` can continue unfinished
+LinkedIn units from an older terminal rate-limit outcome. Admission verifies the
+prior outcome, source state and persisted cooldown. The new run freezes the original criteria
+and remaining budget. Each interrupted unit seeds its own SDK checkpoint with
+the acknowledged cursor and seen keys, including excluded postings. A transactional
+parent-to-child link prevents two successors from spending the same remaining
+budget. Completed jobs retain their original assessment history.

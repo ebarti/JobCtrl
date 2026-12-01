@@ -29,38 +29,22 @@ log = logging.getLogger(__name__)
 
 LayoutBox = dict[str, Any]
 RESUME_PAGE_VIEWPORT = {"width": 794, "height": 1123}
-RESUME_SECTIONS = ("summary", "experience", "education", "skills", "languages")
-GEIST_FONT_RESOURCES = (
-    (
-        "geist-latin-ext-wght-normal.woff2",
-        "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,"
-        "U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF",
-    ),
-    (
-        "geist-latin-wght-normal.woff2",
-        "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,"
-        "U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
-    ),
-)
+RESUME_SECTIONS = ("summary", "experience", "education", "skills", "languages", "certifications")
 
 
 @lru_cache(maxsize=1)
 def geist_font_face_css() -> str:
-    """Return self-contained Geist faces for offline HTML and PDF rendering."""
+    """Embed fixed Geist weights so PDFKit preserves selectable word spaces."""
 
     font_root = files("jobctrl").joinpath("assets", "fonts")
     faces: list[str] = []
-    for filename, unicode_range in GEIST_FONT_RESOURCES:
-        encoded = base64.b64encode(font_root.joinpath(filename).read_bytes()).decode("ascii")
+    for weight, extension, font_format in ((400, "ttf", "truetype"), (700, "woff2", "woff2"), (800, "woff2", "woff2")):
+        encoded = base64.b64encode(font_root.joinpath(f"geist-{weight}.{extension}").read_bytes()).decode("ascii")
         faces.append(
-            "@font-face {\n"
-            '  font-family: "Geist Variable";\n'
-            "  font-style: normal;\n"
-            "  font-display: block;\n"
-            "  font-weight: 100 900;\n"
-            f"  src: url(data:font/woff2;base64,{encoded}) format('woff2-variations');\n"
-            f"  unicode-range: {unicode_range};\n"
-            "}\n"
+            "@font-face {"
+            'font-family: "JobCtrl Geist"; font-style: normal; font-display: block;'
+            f"font-weight: {weight}; src: url(data:font/{extension};base64,{encoded}) format('{font_format}');"
+            "}"
         )
     return "".join(faces)
 
@@ -88,7 +72,8 @@ body {
 body {
   background: #ffffff;
   color: #111111;
-  font-family: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "JobCtrl Geist", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-ligatures: none;
   font-size: 10.35pt;
   line-height: 1.32;
   -webkit-print-color-adjust: exact;
@@ -317,7 +302,7 @@ FONT_STACKS = {
     "georgia": 'Georgia, "Times New Roman", Times, serif',
     "helvetica": '"Helvetica Neue", Helvetica, Arial, sans-serif',
     "inter": '"Inter", "Aptos", Arial, sans-serif',
-    "sans": '"Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    "sans": '"JobCtrl Geist", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     "serif": 'Georgia, "Times New Roman", Times, serif',
     "source_sans": '"Source Sans 3", "Source Sans Pro", "Aptos", Arial, sans-serif',
     "source_serif": '"Source Serif 4", "Source Serif Pro", Georgia, serif',
@@ -486,6 +471,22 @@ def build_resume_html_document(body: str, resume_theme: dict[str, Any] | None = 
 </html>"""
 
 
+def printed_sections(document: ResumeDocument, theme: dict | None) -> list[str]:
+    if not isinstance(theme, dict):
+        return list(RESUME_SECTIONS)
+    requested = theme.get("sectionOrder")
+    if not isinstance(requested, list):
+        requested = RESUME_SECTIONS
+    hidden = theme.get("hiddenSections")
+    if not isinstance(hidden, list):
+        hidden = []
+    order = list(dict.fromkeys(section for section in requested if section in RESUME_SECTIONS and section not in hidden))
+    for section in ("languages", "certifications"):
+        if document.get(section) and section not in order:
+            order.append(section)
+    return order or [section for section in RESUME_SECTIONS if section not in hidden]
+
+
 def build_resume_html(
     document: ResumeDocument,
     resume_theme: dict[str, Any] | None = None,
@@ -516,23 +517,6 @@ def build_resume_html(
 
     def section_title(section_id: str, label: str) -> str:
         return target(f"section:{section_id}", label, tag="h2", class_name="resume-section-title")
-
-    def resolved_section_order() -> list[str]:
-        if not isinstance(resume_theme, dict):
-            return list(RESUME_SECTIONS)
-        raw_order = resume_theme.get("sectionOrder")
-        requested = raw_order if isinstance(raw_order, list) else list(RESUME_SECTIONS)
-        hidden_raw = resume_theme.get("hiddenSections")
-        hidden = set(hidden_raw) if isinstance(hidden_raw, list) else set()
-        order: list[str] = []
-        for section in requested:
-            if section in RESUME_SECTIONS and section not in hidden and section not in order:
-                order.append(section)
-        # Saved four-section templates remain valid. New factual sections are
-        # appended during rendering without rewriting the saved presentation.
-        if document.get("languages") and "languages" not in order:
-            order.append("languages")
-        return order or [section for section in RESUME_SECTIONS if section not in hidden]
 
     personal = document.get("personal", {})
     body: list[str] = [
@@ -697,14 +681,31 @@ def build_resume_html(
         section.extend(["</ul>", "</section>"])
         return section
 
+    def render_certifications() -> list[str]:
+        if not document.get("certifications"):
+            return []
+        section = ['<section class="resume-section">',
+                   section_title("certifications", document.get("section_labels", {}).get(
+                       "certifications", "Certifications and licenses")),
+                   '<ul class="resume-skills-list">']
+        for entry in document["certifications"]:
+            fields = [
+                target(f"credential:{entry['id']}:{field}", str(entry.get(field, "")), tag="span")
+                for field in ("name", "issuer", "status", "validity")
+            ]
+            section.append("<li>" + " — ".join(text for text in fields if text) + "</li>")
+        section.extend(["</ul>", "</section>"])
+        return section
+
     section_renderers = {
+        "certifications": render_certifications,
         "summary": render_summary,
         "experience": render_experience,
         "education": render_education,
         "skills": render_skills,
         "languages": render_languages,
     }
-    for section_name in resolved_section_order():
+    for section_name in printed_sections(document, resume_theme):
         body.extend(section_renderers[section_name]())
     body.append("</main>")
 
