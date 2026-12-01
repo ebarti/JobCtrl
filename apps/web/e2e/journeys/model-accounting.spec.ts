@@ -298,3 +298,55 @@ test("unknown usage after public cancellation is informational without caps whil
     await expect(page.getByRole("link", { name: policy.label, exact: true })).toBeVisible();
   }
 });
+
+test("turning on the shared weekly reserve interrupts a running uncapped Codex call", async ({ api, app }) => {
+  const posting = await postingForAnalysis(api);
+  await settings(api, { dailyBudgetUsd: 0 });
+  const run = await startAnalysis(api, posting);
+  const inference = await modelCall(app, "jobs.role_analysis");
+  expect(app.external.calls.filter((call) => call.body?.operation === quotaOperation)).toHaveLength(0);
+  await settings(api, { codexSharedWeeklyMaxUsedPercent: 70 });
+  (await nextQuota(app)).respond(weeklyReading(71, Math.floor(Date.now() / 1000) + 3600));
+  await expect.poll(() => inference.closed).toBe(true);
+  expect(await terminal(api, run.runId)).toMatchObject({ status: "failed" });
+});
+
+test("run details show the estimated weekly share alongside attributed tokens", async ({ api, app, page }, testInfo) => {
+  const posting = await postingForAnalysis(api);
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  await settings(api, { dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: 90 });
+  const sample = async (before: number, after: number, credits: number, binding = "owned-codex-account") => {
+    const reading = (percent: number) => ({ ...weeklyReading(percent, reset), account: { type: "chatgpt", binding } });
+    const run = await startAnalysis(api, posting);
+    (await nextQuota(app)).respond(reading(before));
+    const inference = await modelCall(app, "jobs.role_analysis");
+    inference.respond({ value: assessment(inference),
+      usage: { input_tokens: 120, output_tokens: 30, estimated_credits_micros: credits } });
+    (await nextQuota(app)).respond(reading(after));
+    await completed(api, run.runId);
+    return run.runId;
+  };
+  await sample(10, 10, 500);
+  const withoutCalibration = await sample(10, 12, 500);
+  expect(await json(api, "get", `/v1/action-runs/${withoutCalibration}`)).toMatchObject({
+    modelUsage: { inputTokens: 120, outputTokens: 30, codexWeeklyEstimate: null },
+  });
+  await sample(12, 15, 1000);
+  const target = await sample(15, 16, 100);
+  expect(await json(api, "get", `/v1/action-runs/${target}`)).toMatchObject({
+    modelUsage: { inputTokens: 120, outputTokens: 30, codexWeeklyEstimate: {
+      estimatedPercent: 0.25, sampleMinPercent: 0.2, sampleMaxPercent: 0.3, sampleCount: 2,
+    } },
+  });
+  await page.goto(`/runs/${target}`);
+  const usage = page.getByRole("region", { name: "Model usage" });
+  await expect(usage.getByText("Input tokens")).toBeVisible();
+  await expect(usage.getByText("120", { exact: true })).toBeVisible();
+  await expect(usage.getByText("About 0.25%")).toBeVisible();
+  await expect(usage.getByText(/Other clients can affect the account readings/)).toBeVisible();
+  const otherAccount = await sample(1, 3, 100, "different-owned-account");
+  expect(await json(api, "get", `/v1/action-runs/${otherAccount}`)).toMatchObject({
+    modelUsage: { inputTokens: 120, outputTokens: 30, codexWeeklyEstimate: null },
+  });
+  await testInfo.attach("weekly-run-estimate", { contentType: "image/png", body: await usage.screenshot() });
+});

@@ -566,3 +566,11 @@ requires the separate `JOBCTRL_TRACE_CONTENT` opt-in above. Credentials, arbitra
 parameters, runtime paths, logs, database content and exception messages remain
 excluded; captured input/output text can itself contain private user data. See
 [Telemetry](data-and-safety.md#telemetry) for the destination and retention boundary.
+
+The **Run detail** page shows recorded input and output tokens. For Codex
+subscription calls, it can also estimate that run's share of the weekly
+allowance after JobCtrl has enough comparable account readings and
+provider-estimated thread usage. The range shows how the calibration
+samples differed. Other clients can affect the estimate. The shared
+account reserve uses the usage reported by Codex, and exact JobCtrl-only
+enforcement still requires a provider-issued weekly denominator.

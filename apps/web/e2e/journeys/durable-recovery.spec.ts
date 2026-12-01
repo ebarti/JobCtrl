@@ -73,6 +73,9 @@ test("a queued Stop preserves the next run and accepted artifacts", async ({
   const worker = async () => (await json<{ worker: { healthy: boolean; reason?: string } }>(api, "get", "/v1/health")).worker;
   const stopped = await terminal(api, first.runId);
   expect(stopped).toMatchObject({ status: "cancelled", workflowId: queued.workflowId, result: null });
+  expect(stopped).not.toHaveProperty("modelUsage");
+  const runs = await json<{ runs: { runId: string }[] }>(api, "get", "/v1/action-runs");
+  expect(runs.runs.find(run => run.runId === first.runId)).toEqual(stopped);
   await expect(page.getByText("Status: Cancelled", { exact: true })).toBeVisible();
   expect(app.external.calls).toHaveLength(1);
 
