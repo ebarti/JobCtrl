@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -22,8 +23,20 @@ from jobctrl.app.events import now
 from jobctrl.app.model_capacity import ModelCapacityBusy, admit_model_call, check_model_admission_cancelled
 from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, current_owner
 from jobctrl.app.model_shared_work import SCHEMA as SHARED_WORK_SCHEMA, active_shared_receipt, coordinate_work, share_receipt
+from jobctrl.app.provider_support.errors import ProviderCallError
 from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
 from jobctrl.app.synthetic import synthetic_boundary
+
+
+def _provider_failure(error: BaseException) -> ProviderCallError | None:
+    pending = [error]
+    while pending:
+        candidate = pending.pop()
+        if isinstance(candidate, ProviderCallError):
+            return candidate
+        if isinstance(candidate, BaseExceptionGroup):
+            pending.extend(reversed(candidate.exceptions))
+    return None
 
 
 @dataclass(frozen=True)
@@ -653,9 +666,17 @@ class ModelGateway:
             protected_cancellation = payload["provider"] == "codex" and isinstance(error, asyncio.CancelledError)
             uncertain = started is not False and (policy_error or protected_cancellation or not usage)
             self._settle(receipt_id, "uncertain" if uncertain else "failed", usage, error_code=code, provider_started=started)
+            provider_failure = _provider_failure(error)
+            if provider_failure is not None:
+                details = provider_failure.envelope
+                logging.getLogger(__name__).warning(
+                    "Model provider failure receipt=%s category=%s code=%s http_status=%s provider_started=%s",
+                    receipt_id, details.category, details.code, details.http_status,
+                    started if type(started) is bool else None,
+                )
             if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                 raise
-            if policy_error:
+            if policy_error or (isinstance(error, AppError) and code == "model_credentials_unavailable" and started is False):
                 raise AppError(code, error.message, error.status_code,
                                {**(error.details or {}), "receiptId": receipt_id}) from None
             raise AppError(code, "The model determination was not accepted; previous accepted work is preserved.", 502,

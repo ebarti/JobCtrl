@@ -459,6 +459,38 @@ included 94 occurrences and five postings. Its frozen 648,287-byte gateway
 payload passed the local schema and size checks for Codex `gpt-6.2-sol` at high
 effort in the Requirements lane. This preflight made zero provider calls.
 
+On 1 December 2026, the public consolidation action on merged candidate
+`875b5886b` made one configured-provider attempt on that complete isolated
+input with Codex `gpt-6.2-sol` at high effort. The gateway settled the receipt
+after 2.345 seconds as `uncertain` with `model_provider_failed` after provider
+execution started. The receipt reported no input tokens, output tokens or cost.
+No reconciliation, alias, certificate or cached decision was published. The
+catalog stayed at revision 408. Row equality confirmed that the copied
+Requirements records and all five postings were preserved.
+
+The original gateway retained only the generic error code, so the exact native
+failure category is unavailable for that attempt. A separate offline public
+route check used a controlled native error in a synthetic PostgreSQL workspace.
+It verified that the gateway reports a receipt-correlated category and code
+locally without exposing provider messages, while the public failure and
+uncertain receipt still preserve accepted state. The live attempt produced no
+semantic verdict for the current contract.
+
+Read-only native checks found that the saved workspace access token had
+expired before the attempt. The Codex app-server could list Sol and its High
+effort, but returned no account. An isolated copy of the active CLI login
+for the same account returned a usable account through the same app-server.
+The cached Sol metadata advertised a 500,000-token nominal context window.
+The 648,287-byte request passed the local gateway limit, but the live attempt
+reported no provider token count or specific context-limit error.
+
+Offline public-route checks covered a usable native account, an absent account
+recovered by one managed refresh, and an account that remained unavailable.
+The unavailable case opened no native thread, dispatched no generation, and
+settled its receipt as failed before provider execution. The explicit
+verification route also reused a synthetic same-account CLI login without
+starting a generation. These checks used no paid requests.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)

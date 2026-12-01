@@ -16,6 +16,7 @@ from typing import Any
 
 from agent_runtime_kit import AgentTask
 from agent_runtime_kit.adapters.codex import CodexAgentRuntime
+from jobctrl.app.errors import AppError
 from jobctrl.app.provider_support.codex_turn import CodexTurnOutcome, run_codex_turn
 from jobctrl.app.provider_support.errors import ProviderCallError, provider_exception_error
 from jobctrl.app.provider_support.task_instructions import CODEX_TASK_INSTRUCTIONS, CODEX_TASK_INSTRUCTION_PROFILE
@@ -213,6 +214,18 @@ class _Client:
         cwd: str | None = None, developer_instructions: str | None = None,
     ) -> _Thread:
         state = _call.get()
+        if self._managed_startup:
+            account = await self._client.account(refresh_token=False)
+            if account.account is None:
+                # The workspace's managed login may still have a usable refresh
+                # token. Keep this recovery inside the native provider home.
+                account = await self._client.account(refresh_token=True)
+            if account.account is None:
+                raise AppError(
+                    "model_credentials_unavailable",
+                    "Codex could not verify the saved login. Verify or sign in again in Settings.",
+                    503,
+                )
         # None must not replace the app-server's named filesystem profile.
         kwargs = dict(approval_mode=approval_mode, sandbox=sandbox, model=model, cwd=cwd,
                       developer_instructions=developer_instructions)

@@ -352,11 +352,12 @@ The explicit reuse action refreshes JobCtrl's private auth cache from valid
 local CLI credentials, including when an older cache already exists. It writes
 and validates a private temporary file before replacing the cache. Missing or
 invalid source credentials leave an existing login intact; write failures report
-failure without exposing credentials. Status checks do not import credentials,
-and ordinary generation only enrolls them when JobCtrl has no cache. Verification
-checks the Codex sign-in and clears its previous connection result. Use
-**Check connections** to check model access.
-A later provider request can still report expired or revoked credentials.
+failure without exposing credentials. Status checks do not import credentials.
+Before opening a generation thread, JobCtrl checks its saved account. If the
+account is unavailable, the native CLI can try one managed refresh. If the
+account is still unavailable, JobCtrl stops before sending the prompt. Verify
+the Codex sign-in in Settings to reuse an active CLI login, or sign in again
+if needed. Use **Check connections** to check model access.
 
 Advanced operators can set `JOBCTRL_CODEX_BIN` to override the Codex runtime.
 By default, JobCtrl uses its pinned, bundled `openai-codex-cli-bin` binary.
