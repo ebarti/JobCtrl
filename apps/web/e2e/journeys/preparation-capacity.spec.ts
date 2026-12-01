@@ -1,6 +1,6 @@
 import { indeedPage } from "./indeed-data.js";
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { action, completed, expect, getJsonAfterIdle, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { authoredPartition } from "./consolidation-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
@@ -17,7 +17,7 @@ async function capturePosting(api: APIRequestContext, index: number, description
 
 async function waitEvents(api: APIRequestContext, runId: string, stage: string, reason: string) {
   const query = new URLSearchParams({ aggregateId: runId, type: "PreparationWaitingForCapacity", stage });
-  const { events } = await json<{ events: { payload: { reason: string } }[] }>(api, "get", `/v1/events?${query}`);
+  const { events } = await getJsonAfterIdle<{ events: { payload: { reason: string } }[] }>(api, `/v1/events?${query}`);
   return events.filter((event) => event.payload.reason === reason).length;
 }
 

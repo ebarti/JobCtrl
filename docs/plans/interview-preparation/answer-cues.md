@@ -13,6 +13,8 @@ The most useful cheat sheet in these sessions answered a specific need. When ask
 5. Pick two questions the candidate genuinely wants answered. Attach each to a person or function that could answer it. Keep time to follow the first answer.
 6. Agree on the list edition, language, available time and feedback cadence. Save the current question and unresolved probe so another session can resume from the exact wording.
 
+For a recruiter call, have the reporting structure, a manager-development example, one difficult business trade-off, the definitions behind the numbers and the employment timeline in front of you. Decide what you can say accurately about working arrangements, compensation and your earliest start. Close early enough to answer a doubt the recruiter raises.
+
 ## Match the answer to the ask
 
 | What the interviewer asks | How to open and where to go next |
@@ -74,6 +76,10 @@ Keep a source link on each personal claim. Team size is different from direct re
 | Feedback on cue | Wait for the agreed cue. Quote the relevant part of the attempt, say what it answered, identify one consequential omission and offer a targeted retry. Give a sample answer when requested. |
 | Pressure practice | Ask one follow-up that tests the answer just given. Change one fact, constraint, decision owner or audience. Give the candidate time to reconsider. |
 | Short final review | Use the available time. A 20-minute pass can cover the opening, two high-consequence decisions, one personal example and two questions for the panel. A longer session can add a blind case, probes and a second attempt. |
+
+For a 90-minute technical-peer rehearsal, the source brief used 10 minutes for the opening and three résumé claims, 20 for one real incident, 15 for a cloud-identity case, 15 for a Kubernetes case and 15 for an exercise that produced no alert. Spend the next 10 minutes on whether to build or buy response automation and where an AI agent needs human approval. Use the last five to choose your questions and rehearse the close.
+
+In the ten-question technical rehearsal, take 60–90 seconds to explain each mechanism before the follow-up. Name the evidence, decision, trade-off, verification and owner. In a control case, distinguish a request being accepted, the change completing, the effective configuration and what an independent observation shows. For a real incident, add what you initially got wrong, what changed your assessment and how you knew the improvement lasted.
 
 Mark asked, attempted, skipped, retried and still open separately. If the candidate changes list edition, keep the earlier attempt attached to its original prompt. At handoff, include the edition and number, exact open question, practice mode, last unresolved fact and next expected speaker. Avoid interruptions for acknowledgments, coaching on the previous attempt after a new one begins, or a ready-made answer when the user asked to speak.
 

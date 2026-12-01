@@ -20,9 +20,10 @@ This is a source-ordered question bank and a product handoff for JobCtrl. It cov
 | [Technical security cases](technical-security.md) | 125 | 123 | Controls, cloud, operations, organizational scale, technical cases, progressive incident and pressure questions |
 | [Technical knowledge checks](technical-knowledge-checks.md) | 60 | 0 | Diagnostic, module and capstone questions from the earlier course, with enough scenario context to answer outside the course |
 | [Engineering design defense](engineering-design-defense.md) | 27 | 14 | The 15-question take-home forecast, its technical follow-ups, live demo and ownership drills |
-| **Total** | **826** | **374** | **37 source sets** |
+| [Rehearsal lists from the full briefs](worked-briefs.md) | 49 | 35 | The recruiter’s two question lists, a ten-question technical rehearsal and the technical peer’s two lists, including their closing questions |
+| **Total** | **875** | **409** | **42 source sets** |
 
-An entry is one row of a source list. Some entries are follow-ups in the original conversation and some contain a multipart question. The companion column contains separately authored probes or alternate phrasings. There are **781 distinct main-prompt strings** after the edits in this packet. The same competency appears under several wordings. These counts describe what was recovered and provide a check on the compilation. They are unsuitable as counts of new catalog cards.
+An entry is one row of a source list. Some entries are follow-ups in the original conversation and some contain a multipart question. The companion column contains separately authored probes or alternate phrasings. There are **827 distinct main-prompt strings** after the edits in this packet. The same competency appears under several wordings. These counts describe what was recovered and provide a check on the compilation. They are unsuitable as counts of new catalog cards.
 
 ## Choose a starting point
 
@@ -43,7 +44,7 @@ The inventory combines local Codex conversations and workbooks, accessible ChatG
 
 The compilation covers identifiable preparation packets and substantive interview questions recovered from the available conversations. Repeated voice attempts, administrative exchanges, generic assistant prompts for another task and repeated PDF exports are consolidated. Personal answers, recordings, email and individual metrics stay with their private sources. For the pre-existing public research, use the [121-family coverage map](../../research/interview-preparation/coverage.md) and [catalog authoring contract](../../research/interview-preparation/catalog-contract.md).
 
-Three long chat answers reached the history reader’s text limit. The companion workbooks supplied the named question banks. Additional free-form variants beyond those excerpts remain unverified.
+The [three full briefs](worked-briefs.md) were checked in their original conversations alongside the companion workbooks. For example, the spoken technical list moves from EDR selection directly to a silent SIEM rule. The longer workbook puts endpoint isolation, sensor coverage and SIEM design between those questions. The separate lists preserve the order a candidate would hear.
 
 ## Portable question bank
 

@@ -127,7 +127,8 @@ test.describe("retained board failures", () => {
     detail.raw("Private synthetic response", { status: 429 });
     const retry = await app.external.next();
     expect(retry.path).toBe(detail.path);
-    retry.raw("Too many requests", { status: 429 });
+    // Make the second cooldown longer than the ordinary outbound-call timeout on every run.
+    retry.raw("Too many requests", { status: 429, headers: { "Retry-After": "18" } });
     await page.reload();
     const progress = page.getByRole("region", { name: "Job search progress" });
     await expect(progress).toContainText("JobCtrl will retry automatically in");
@@ -140,9 +141,14 @@ test.describe("retained board failures", () => {
     expect((await terminal(api, fresh.runId)).status).toBe("cancelled");
 
     // The next search still honors the shared cooldown. Only its listing may be requested afterward.
+    const { events: limits } = await json<{ events: { payload: { retryAtEpochSeconds: number } }[] }>(
+      api, "get", `/v1/events?aggregateId=${fresh.runId}&type=DiscoverySourceRateLimited`);
+    expect(limits).toHaveLength(2);
+    const retryAtMs = Math.floor(Math.max(...limits.map(event => event.payload.retryAtEpochSeconds)) * 1000);
+    expect(retryAtMs).toBe(Math.floor(retryAt));
     const later = await action(api, "discovery.search", { ...search, boards: ["linkedin"], queries: ["After stop"] });
-    const next = await app.external.next({ timeout: Math.max(0, retryAt - Date.now()) + 15_000 });
-    expect(next.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(retryAt));
+    const next = await app.external.next({ timeout: Math.max(0, retryAtMs - Date.now()) + 15_000 });
+    expect(next.receivedAtMs).toBeGreaterThanOrEqual(retryAtMs);
     expect(new URL(next.path, "http://localhost").searchParams.get("keywords")).toBe("After stop");
     next.raw(linkedinCard(7652));
     expect((await terminal(api, later.runId)).status).toBe("succeeded");

@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 SET_ANCHOR = re.compile(r'^<a id="set-([a-z]+)"></a>$')
 ROW = re.compile(r"^\| ([A-Z]+) ([\w.:-]+) \| ")
-OUTGOING = {"AP", "EP", "IP", "LP", "RP", "SP", "VP"}
+OUTGOING = {"AP", "DA", "EP", "IP", "LP", "RA", "RP", "SP", "VP"}
 OBSERVED = {"AP", "OB"}
 # These pairings are the eight editorial examples in the proposed first workbook.
 STARTER_CARDS = {
@@ -84,7 +84,7 @@ def collect():
     }
 
 
-EDITION = "2026-11-30.1"
+EDITION = "2026-11-30.2"
 ASSET = ROOT.parents[2] / "workers/automation/src/jobctrl/assets/interview/practice.v1.json"
 METHODS_ASSET = ASSET.with_name("practice-methods.v1.json")
 

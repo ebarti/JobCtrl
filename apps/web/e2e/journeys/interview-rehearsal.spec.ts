@@ -17,7 +17,15 @@ const observation = (text: string, ...citations: { source_id: string; quote: str
 test.describe("round feedback from the first prompt edition", () => {
   test.use({ sourceRevision: "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae" });
   test("round feedback preserves accepted receipts and finishes an already admitted review through upgrade", async ({ api, app }) => {
-    const { edition } = await workbook(api);
+    const { job, edition } = await workbook(api);
+    const practice = await json<{ edition: string; set: { questions: { prompt: string; probes: string[]; sourceKey: string }[] } }>(
+      api, "get", "/v1/interviews/practice-sets/IT");
+    const originalQuestion = practice.set.questions[13]!;
+    const item = { itemId: "it-q14", label: "Q14", origin: "practice_set", prompt: originalQuestion.prompt,
+      probes: originalQuestion.probes, practiceSource: { edition: practice.edition, setId: "IT", sourceKey: originalQuestion.sourceKey } };
+    const workbookPath = `/v1/jobs/${job.job_id}/interview-rounds/earlier-library`;
+    const saved = await json<{ round: unknown }>(api, "put", workbookPath,
+      { expectedRevision: 0, title: "Earlier editorial edition", items: [item] });
     const session = edition + "/rehearsals/upgrade";
     await json(api, "put", session, { mode: "feedback_on_cue" });
     await json(api, "post", session, { expectedVersion: 1, action: "answer", text: "The sponsor owns the cost." });
@@ -42,6 +50,13 @@ test.describe("round feedback from the first prompt edition", () => {
     expect(original).toEqual(first);
     expect(resumed).toMatchObject({ runId: admitted, receipt: { prompt_version: "interview-round-review-v1" } });
     expect(latest!.receipt.prompt_version).toBe("interview-round-review-v2");
+    const installed = await json<{ edition: string }>(api, "get", "/v1/interviews/practice-sets/IT");
+    expect(installed.edition).not.toBe(practice.edition);
+    const edited = { ...item, cue: "Ask who owns the ongoing cost." };
+    const updated = await json<{ round: { items: unknown[] } }>(api, "put", workbookPath,
+      { expectedRevision: 1, title: "Rehearsed after upgrade", items: [edited] });
+    expect(updated.round.items[0]).toMatchObject(edited);
+    expect((await json<{ round: unknown }>(api, "get", workbookPath + "/revisions/1")).round).toEqual(saved.round);
     expect(app.external.calls.filter((row) => row.path === "/model")).toHaveLength(3);
   });
 });

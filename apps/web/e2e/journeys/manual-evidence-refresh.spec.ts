@@ -3,6 +3,7 @@ import {
   test,
   expect,
   json,
+  getJsonAfterIdle,
   modelCall,
   action,
   completed,
@@ -41,7 +42,7 @@ const operation = (api: APIRequestContext, runId: string) =>
   json<RefreshOperation>(api, "get", `/v1/fit/refresh/operations/${runId}`);
 
 async function saveRoleSummary(api: APIRequestContext, label: string) {
-  const current = await json<Profile>(api, "get", "/v1/profile");
+  const current = await getJsonAfterIdle<Profile>(api, "/v1/profile");
   return json<Profile>(api, "patch", "/v1/profile", {
     expectedProfileVersion: current.profileVersion,
     profile: {
