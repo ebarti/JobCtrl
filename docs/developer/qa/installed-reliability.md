@@ -50,6 +50,36 @@ behavior at their tested boundaries. Official archive acquisition and signing
 verification for the landed tree, its signed transition from public v0.5.0,
 and its public package lifecycle require a final release artifact.
 
+### Complete staged Chromium inventory
+
+The installed-mode harness attempted all 281 Chromium cases without a
+publisher archive. The source and installed Chromium case inventories were
+identical. The source workflow's 283 also include two Demo cases, which
+exercise the separate static demo project.
+
+| Shard | Observed passes |
+| --- | --- |
+| 1 | 77/78 against the exact stage |
+| 2 | 63/63 against the exact stage |
+| 3 | 69/70 initially, then 70/70 after repairing the workspace-replacement assertion |
+| 4 | 70/70 against the exact stage |
+
+The repaired Profile case verifies a delayed save and, if observed, a single
+follow-up read that the API legitimately refuses once its original database
+ID is stale. The draft stays with its original workspace, and the replacement
+Profile remains intact. A separate control forced two additional real
+conflicts and failed the one-read limit. The repair leaves the staged
+application bytes unchanged.
+
+The remaining Settings layout case received HTTP 500 because the unfinished
+stage lacked `release/capability-policy.json`. The same case passed against a
+separate staged copy after adding the byte-identical source-owned capability
+policy. The copy also returned matching CLI doctor and setup-API statuses
+with the worker absent, healthy, killed and replaced. This yields 280 passes
+on the exact stage across the original and repaired shard runs, plus the
+Settings pass on the separately identified copy. Release archive verification
+requires the final manifest and archive.
+
 ### Provider packs and credential readiness
 
 The unchanged staged interpreter refused all three managed pack activations
@@ -59,6 +89,8 @@ root containing the checked-in lock. The package installer code fetched,
 verified, extracted and activated the genuine locked wheels in disposable
 state. It reproduced the installed tree digest for each closure and found all
 three runtime entry points executable with the packs active together.
+The Claude and Codex binaries returned their versions offline. Antigravity
+emitted its native help and refused an empty input configuration.
 
 | Provider | Managed pack version | Offline verification |
 | --- | --- | --- |
@@ -79,8 +111,8 @@ checks with an owned external helper. This covered read/write boundaries,
 stale revision refusal, unknown inspection, rollback, migration replay,
 helper process custody and managed login recovery. It ended with verified
 namespace, API and database cleanup. Separate hosted jobs passed against the
-same source tree and real disposable native credential namespaces on
-[macOS](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201221),
+same source tree and real disposable native credential namespaces, with
+22 checks and cleanup on each OS. [macOS](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201221),
 [Windows](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201214)
 and [Linux](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201049).
 
