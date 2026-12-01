@@ -21,9 +21,19 @@ def practice_index():
     ]}
 
 
+@lru_cache(maxsize=1)
+def _methods():
+    asset = files("jobctrl").joinpath("assets/interview/practice-methods.v1.json")
+    return json.loads(asset.read_text(encoding="utf-8"))
+
+
+def practice_playbook():
+    return _methods()["playbook"]
+
+
 def practice_set(set_id):
     edition, sets = _installed()
     entry = sets.get(set_id)
     if entry is None:
         raise NotFoundError("This practice set is unavailable.")
-    return {"edition": edition, "set": entry}
+    return {"edition": edition, "set": {**entry, "instructions": _methods()["instructions"][set_id]}}

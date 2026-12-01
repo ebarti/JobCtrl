@@ -2,7 +2,7 @@
 
 This is a source-ordered question bank and a product handoff for JobCtrl. It covers recruiter screens, director-level IT and security panels, managing managers, technical security, engineering take-home defenses, candidate questions, voice rehearsal and post-interview review. The recurring need was to keep **the exact round question, its answer type and the candidate’s evidence together** from preparation through practice.
 
-**Implementation.** The Interviews source now exposes the complete practice-set library, revisioned round workbooks, question and situation sheets, text rehearsal, optional source-bound coaching and post-round debriefs. See the [user guide](../../user/materials-and-tailoring.md#round-workbooks) for current controls. The product recommendation below records the rationale.
+**Implementation.** The Interviews source now exposes the complete practice-set library, all six preparation playbook sections, revisioned round workbooks, question and situation sheets, text rehearsal, optional source-bound coaching and post-round debriefs. See the [user guide](../../user/materials-and-tailoring.md#round-workbooks) for current controls. The product recommendation below records the rationale.
 
 **Start with a round workbook.** JobCtrl already has question selection, answer outlines and question-specific evidence. The first product addition should let a candidate keep a supplied list in its original order, attach panel context and open a one-page sheet of answer cues. That would address the observed failure where asking for “Q14” surfaced a different question. One-question rehearsal could then resume the same version of the workbook.
 
@@ -53,4 +53,4 @@ The [exporter](export_questions.py) reads these Markdown tables and writes JSON 
 python3 docs/plans/interview-preparation/export_questions.py > interview-question-bank.json
 ```
 
-Each distinct main prompt retains all its source-set and source-key occurrences, their ordered follow-ups or variants, and the eight proposed starter-card links where applicable. The source-set index records direction, origin and a link back to the human-readable section. Grouping is by exact text. Sort occurrences within a set by `sourceOrdinal` to recover the original workbook order. This export is a research interchange format. Installing new runtime cards requires the versioned catalog workflow.
+Each distinct main prompt retains all its source-set and source-key occurrences, their ordered follow-ups or variants, and the eight proposed starter-card links where applicable. The portable export includes the six-section preparation playbook. The source-set index records instructions, direction, origin and a link back to the human-readable section. Grouping is by exact text. Sort occurrences within a set by `sourceOrdinal` to recover the original workbook order. This export is a research interchange format. Installing new runtime cards requires the versioned catalog workflow.

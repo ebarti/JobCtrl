@@ -6,6 +6,53 @@ type Row = { itemId: string; label: string; prompt: string; probes: string[]; cu
 type Read = { round: { roundId: string; revision: number; title: string; items: Row[] }; revisions: number[] };
 const editable = ({ evidence: _evidence, card: _card, ...source }: Row) => source;
 
+test("round workbooks add one staged case and preserve editorial links only for the original question", async ({ api, app, page }) => {
+  await createBaseline(api);
+  const job = await createPosting(api, "single-case");
+  await page.goto(`${app.baseURL}/interviews?job=${job.job_id}`);
+  const panel = page.getByRole("region", { name: "Round workbooks" });
+  await panel.getByRole("button", { name: "New round workbook" }).click();
+  await panel.getByLabel("Round title", { exact: true }).fill("One case and one decision");
+  await panel.getByLabel("Confirmed criteria").fill("Decision authority and operating cost");
+  const choose = async (label: string, option: RegExp) => {
+    await panel.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name: option }).click();
+  };
+  await choose("Workbook practice set", /Eighteen three-stage panel cases/);
+  await expect(panel.getByText(/Ask the opening, wait/)).toBeVisible();
+  await choose("Questions to add from this set", /^siem-1 ·/);
+  await panel.getByRole("button", { name: "Add selected practice question" }).click();
+  await choose("Workbook practice set", /Revised IT list/);
+  await choose("Questions to add from this set", /^14 ·/);
+  await panel.getByRole("button", { name: "Add selected practice question" }).click();
+  await panel.getByRole("button", { name: "Save workbook revision" }).click();
+  await expect(panel.getByRole("heading", { name: "One case and one decision" })).toBeVisible();
+  const root = `/v1/jobs/${job.job_id}/interview-rounds`;
+  const { rounds } = await json<{ rounds: { roundId: string }[] }>(api, "get", root);
+  const path = root + "/" + rounds[0]!.roundId;
+  const first = (await json<Read>(api, "get", path)).round.items;
+  expect(first).toHaveLength(2);
+  expect(first[0]).toMatchObject({ practiceSource: { setId: "DR", sourceKey: "siem-1" } });
+  expect(first[0]!.probes).toHaveLength(2);
+  expect(first[1]).toMatchObject({ cardId: "TS01", practiceSource: { setId: "IT", sourceKey: "14" } });
+  await panel.getByText("Use linked cards in preparation", { exact: true }).click();
+  await panel.getByRole("checkbox", { name: /^TS01 ·/ }).check();
+  await panel.getByRole("button", { name: "Use selected cards" }).click();
+  const preparation = page.getByRole("region", { name: "Question selection and interview context" });
+  await expect(preparation.getByRole("list", { name: "Selected question order" }).getByRole("listitem")).toHaveCount(1);
+  await expect(preparation.getByText("Evidence for TS01: 0 explicitly selected")).toBeVisible();
+  await expect(preparation.getByLabel("Known interview criteria (one per line)")).toHaveValue("Decision authority and operating cost");
+  await expect(preparation.getByLabel("Why these questions?")).toHaveValue(/One case and one decision.*revision 1/);
+  await panel.getByRole("button", { name: "Edit current revision" }).click();
+  await choose("Edit question (2)", /^14 ·/);
+  await panel.getByLabel("Question wording").fill("What service would you retire?");
+  await panel.getByRole("button", { name: "Save workbook revision" }).click();
+  await expect(panel.getByText(/What service would you retire/).first()).toBeVisible();
+  expect((await json<Read>(api, "get", path)).round.items[1]).toMatchObject({ origin: "authored", cardId: null, practiceSource: null, evidenceIds: [] });
+  expect((await json<Read>(api, "get", path + "/revisions/1")).round.items).toEqual(first);
+  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
+});
+
 test("round workbooks preserve Q14 across editions, ordered prompts, cues and reviews through the browser", async ({ api, app, page }, info) => {
   const job = await createPosting(api, "round-workbook");
   await page.goto(`${app.baseURL}/interviews?job=${job.job_id}`);

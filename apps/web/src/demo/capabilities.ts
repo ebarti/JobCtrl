@@ -8,6 +8,7 @@ export const DEMO_RESCORE_UNAVAILABLE_MESSAGE = "Rescoring is unavailable in the
 
 /** Feature-owned HTTP actions have no legacy ApiClientPort member. */
 export const DEMO_FEATURE_CAPABILITIES = {
+  interviewRoundWorkbooks: unavailable("Save private round workbooks, rehearsal answers and post-interview notes in your local JobCtrl workspace."),
   prepareBaselineResume: local("Copies and renders the complete synthetic baseline in this browser; no worker or model provider is used."),
   updateAffectedMatches: unavailable("The public demo has no model provider or local worker. Saved synthetic edits do not assess qualifications or wording coverage."),
   selectCurrentWording: unavailable("A current requirement wording needs exact approved, assessed coverage in the local app. Manual links remain unassessed."),

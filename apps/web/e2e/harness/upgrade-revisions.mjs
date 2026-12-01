@@ -19,4 +19,5 @@ export const upgradeRevisions = Object.freeze([
   "8505435bbbf11d516c4b42b83df1337643b27456",
   "9a9baa49dd5c8308879868f0d054e97c05a9e338",
   "cdc0d78160826a9ad166ec07e15a3793ad80e93b",
+  "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae",
 ]);

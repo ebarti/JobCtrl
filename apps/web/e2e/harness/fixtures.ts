@@ -54,7 +54,7 @@ export type ApplicationStack = {
   restartApi(options?: { freshWorkspace?: boolean; afterExit?: () => Promise<void> }): Promise<void>;
   waitForSearchTimerPause(runId: string): Promise<void>;
   upgradeSqliteToPostgres(): Promise<{ first: { state: string; rows: number; receipt_sha256: string }; repeated: { state: string; rows: number; receipt_sha256: string } }>;
-  upgradeSource(): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
+  upgradeSource(options?: { whileWorkerSuspended?: () => Promise<void> }): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
   armFitRecoveryPause(operation: "fit.catalog-impact" | "fit.qualification-batch"): Promise<void>;
   waitForFitRecoveryPause(): Promise<void>;
   armCohortBoundaryPause(): Promise<void>;

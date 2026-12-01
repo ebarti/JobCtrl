@@ -38,6 +38,10 @@ def collect():
                 source_sets[group] = {"location": f"{path.name}#set-{anchor[1]}"}
             elif group and line.startswith("## "):
                 source_sets[group]["title"] = line.removeprefix("## ")
+            elif group and "title" in source_sets[group] and "instructions" not in source_sets[group] and line.strip():
+                if line.startswith(("#", "[", "|", "<")):
+                    raise ValueError(f"Missing introductory instructions in set {group}")
+                source_sets[group]["instructions"] = line.strip()
             elif match := ROW.match(line):
                 source, key = match.groups()
                 if source != group or (source, key) in seen_keys:
@@ -76,11 +80,35 @@ def collect():
         },
         "sourceSets": source_sets,
         "questions": [{"prompt": prompt, "occurrences": entries} for prompt, entries in prompts.items()],
+        "playbook": playbook(),
     }
 
 
 EDITION = "2026-11-30.1"
 ASSET = ROOT.parents[2] / "workers/automation/src/jobctrl/assets/interview/practice.v1.json"
+METHODS_ASSET = ASSET.with_name("practice-methods.v1.json")
+
+
+def playbook():
+    """Package the six source sections. Tables become labeled items for small screens."""
+    source = (ROOT / "answer-cues.md").read_text(encoding="utf-8")
+    lead, *sections = source.split("\n## ")
+    result = []
+    for section in sections:
+        title, body = section.split("\n", 1)
+        lines = body.strip().splitlines()
+        readable = []
+        for index, line in enumerate(lines):
+            if line.startswith("|"):
+                if line.startswith("| ---") or (index + 1 < len(lines) and lines[index + 1].startswith("| ---")):
+                    continue
+                label, detail = (cell.strip() for cell in line.strip("|").split("|"))
+                readable.append(f"- **{label}** · {detail}")
+            else:
+                # The installed app owns navigation. Source-tree Markdown links stay in the research guide.
+                readable.append(re.sub(r"\s*\[[^\]]+\]\([\w.-]+\.md(?:#[\w-]+)?\)", "", line))
+        result.append({"title": title, "body": "\n".join(readable).strip()})
+    return {"edition": EDITION, "introduction": lead.split("\n\n")[1], "sections": result}
 
 
 def installed(collection):
@@ -117,13 +145,20 @@ if __name__ == "__main__":
     args = parser.parse_args()
     collection = collect()
     if args.install or args.check:
-        contents = json.dumps(installed(collection), ensure_ascii=False, indent=2) + "\n"
+        assets = {
+            ASSET: installed(collection),
+            METHODS_ASSET: {"playbook": collection["playbook"], "instructions": {
+                key: group["instructions"] for key, group in collection["sourceSets"].items()}},
+        }
+        for target, document in assets.items():
+            contents = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+            if args.check:
+                if target.read_text(encoding="utf-8") != contents:
+                    sys.exit(f"{target.name} differs from its editorial source.")
+            else:
+                target.write_text(contents, encoding="utf-8")
         if args.check:
-            if ASSET.read_text(encoding="utf-8") != contents:
-                sys.exit("Installed practice sets differ from the source tables.")
             print(json.dumps(collection["totals"]))
-        else:
-            ASSET.write_text(contents, encoding="utf-8")
     else:
         json.dump(collection, sys.stdout, ensure_ascii=False, indent=2)
         sys.stdout.write("\n")
