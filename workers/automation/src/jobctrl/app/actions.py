@@ -190,7 +190,9 @@ class Application:
             raise NotFoundError("The action run does not exist.")
         value = self._run_payload(row)
         if include_usage:
-            value["modelUsage"] = run_usage(connection, run_id)
+            usage = run_usage(connection, run_id)
+            if usage is not None:
+                value["modelUsage"] = usage
         return value
 
     def workflow_run(self, workflow_id: str, temporal_run_id: str | None = None) -> dict | None:

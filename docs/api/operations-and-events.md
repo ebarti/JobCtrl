@@ -124,8 +124,9 @@ is in `workers/automation/src/jobctrl/app/`. The
 [pipeline reference](../architecture/pipeline/index.md) owns operational
 invariants. Real integrated journeys are required before declaring parity.
 
-The detail read for `GET /v1/action-runs/{runId}` includes nullable
-`modelUsage` for newly recorded calls owned by that run. It includes
+The detail read for `GET /v1/action-runs/{runId}` adds `modelUsage` when the
+run owns a model attempt that may have reached the provider. Runs without
+such attempts omit the field. The detail-only expansion includes
 `inputTokens`, `outputTokens`, whether Codex subscription usage was observed,
 and optional `codexWeeklyEstimate` with `estimatedPercent`,
 `sampleMinPercent`, `sampleMaxPercent`, `sampleCount`, `resetsAt` and
