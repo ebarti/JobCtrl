@@ -21,6 +21,10 @@ null. A transport interruption can leave provider execution or spend uncertain;
 the gateway retains that uncertainty rather than inventing zero cost.
 A call known to fail before dispatch is distinct from a call with unknown
 provider execution. Unresolved accounting can block subsequent budgeted work.
+When the provider adapter supplies a sanitized failure, the local gateway log
+records the receipt ID, error category and code, HTTP status when available,
+and whether provider execution started. The log excludes raw exception text
+and does not resolve uncertain accounting.
 Consult `app/model.py` and [settings](../user/configuration.md) for current
 availability and policy; controlled-provider tests do not prove actual provider
 billing or semantic accuracy.
