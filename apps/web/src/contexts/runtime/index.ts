@@ -21,6 +21,7 @@ const healthSchema = z.object({
     accountingComplete: z.boolean(),
     costAuthority: z.enum(["reported", "includes_estimates", "incomplete"]),
     accountingBlocked: z.boolean().optional(),
+    codexWeeklyBlock: z.enum(["shared_limit_reached", "shared_usage_unavailable", "jobctrl_usage_unavailable"]).nullish(),
     monetaryAccountingBlocked: z.boolean().optional(),
     tokenAccountingBlockedLanes: z.array(z.string()).optional(),
     activeCalls: z.number().int().nonnegative().optional(),
@@ -33,11 +34,13 @@ const healthSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
+export const runtimeHealthKey = (tenant: string) => ["tenant", tenant, "runtime", "health"] as const;
+
 export function useRuntimeHealth() {
   const tenantId = useTenantId();
   const { http } = usePorts();
   return useQuery({
-    queryKey: ["tenant", tenantId, "runtime", "health"] as const,
+    queryKey: runtimeHealthKey(tenantId),
     queryFn: async () => {
       const result = healthSchema.safeParse(await http.json<unknown>("GET", "/v1/health"));
       if (!result.success) throw new Error("The application health response is invalid.");

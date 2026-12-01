@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -118,6 +119,9 @@ async def run_codex_turn(
     run_kwargs: dict[str, Any],
     record_usage: Callable[[int | None, int | None], None] | None = None,
     record_usage_details: Callable[[int | None, int | None], None] | None = None,
+    before_turn: Callable[[], None] | None = None,
+    record_turn: Callable[[str, str], None] | None = None,
+    record_estimate: Callable[[int], None] | None = None,
 ) -> CodexTurnOutcome:
     """Collect a Codex turn without the SDK's lossy ``thread.run()`` wrapper.
 
@@ -128,6 +132,8 @@ async def run_codex_turn(
     lightweight test doubles and older SDK shims.
     """
 
+    if before_turn is not None:
+        before_turn()
     turn_method = getattr(thread, "turn", None)
     if not callable(turn_method):
         result = await thread.run(prompt, **run_kwargs)
@@ -148,6 +154,8 @@ async def run_codex_turn(
     last_observed: list[tuple[int | None, int | None] | None] = [None, None]
     stream_error: BaseException | None = None
     try:
+        if record_turn is not None:
+            record_turn(handle.thread_id, handle.id)
         async for event in stream:
             payload = getattr(event, "payload", None)
             event_turn_id = getattr(payload, "turn_id", None)
@@ -167,6 +175,12 @@ async def run_codex_turn(
                 completed_turn = turn
     except BaseException as exc:
         stream_error = exc
+        if isinstance(exc, asyncio.CancelledError) and record_turn is not None:
+            try:
+                async with asyncio.timeout(5):
+                    await handle.interrupt()
+            except (Exception, asyncio.CancelledError):
+                pass
 
     close_error: BaseException | None = None
     try:
@@ -189,6 +203,13 @@ async def run_codex_turn(
                                    counts=(input_tokens, output_tokens), unresolved_reports=reports)
         except BaseException as exc:
             usage_error = exc
+
+    if record_estimate is not None and (stream_error is not None or completed_turn is not None):
+        from jobctrl.app.codex_subscription import thread_credit_estimate
+
+        estimate = await thread_credit_estimate(handle._codex, handle.thread_id)
+        if estimate is not None:
+            record_estimate(estimate)
 
     if stream_error is not None:
         if close_error is not None:

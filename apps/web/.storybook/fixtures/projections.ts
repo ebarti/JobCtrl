@@ -1770,6 +1770,8 @@ export const sampleSettingsResponse: ApplicationSettings = {
   applyConcurrency: 2,
   workerActivitySlots: 4,
   dailyBudgetUsd: 25,
+  codexSharedWeeklyMaxUsedPercent: null,
+  codexJobCtrlWeeklyMaxUsedPercent: null,
   laneTokenLimits: {},
   laneConcurrency: {},
   codexReasoningEfforts: {},

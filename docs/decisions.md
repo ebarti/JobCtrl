@@ -1482,6 +1482,13 @@ Decision: record local LLM token usage into `llm_spend` and enforce a daily
 budget before workflows that can spend tokens begin their heavy activity.
 `dailyBudgetUsd` defaults to `25`; `0` means unlimited.
 
+On 30 November 2026 the model gateway added an opt-in weekly account threshold
+for Codex subscription billing. A provider-reported weekly window can establish
+total account usage. Per-thread credit estimates cannot establish JobCtrl's
+percentage of the included allowance without a total in the same units.
+Requiring that percentage therefore pauses new subscription calls. Dollar and
+lane-token policies continue to apply independently. [Quota observation and admission](architecture/observability.md#model-receipts-and-spend).
+
 Rationale:
 
 - local automation can issue many LLM calls after a broad discovery run

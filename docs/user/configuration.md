@@ -398,6 +398,35 @@ officially loadable ADC types (including `authorized_user`) remain supported.
 
 ## LLM Spend Budgets
 
+### Codex weekly limits
+
+In **Settings → Budgets → Codex weekly limits**, select **Limit shared account
+usage** and enter the percentage **used** at which JobCtrl should pause. For
+example, entering `80` reserves roughly the final 20% of the shared weekly
+allowance for other uses. The setting starts off. The daily dollar budget and
+each lane's token limit remain independent.
+
+**Check weekly usage** asks Codex for the current account reading and shows
+when it was checked and when the provider expects the window to reset. Opening
+Budgets reads the last observation locally. During model work JobCtrl checks the
+weekly window reported by Codex before dispatch and checks again during long
+calls. When the threshold is reached, or the account or window cannot be
+verified, new Codex subscription work pauses. An in-flight call or another app
+can still consume allowance before a pause takes effect. After checking usage or
+turning the limit off, retry the task you want to continue.
+
+**JobCtrl-only allowance** requires a percentage attributable solely to this app.
+The current Codex sign-in exposes account-wide percentages and per-thread credit
+estimates, with no comparable weekly total in credits. JobCtrl displays this
+measure as unavailable. Requiring it pauses subscription work until you turn it
+off or the measurement becomes available. API-key sessions use their monetary
+and token settings. JobCtrl leaves credit purchases and fallback permissions with
+the account owner. [Manage usage in ChatGPT](https://chatgpt.com/settings/usage).
+
+OpenAI also documents provider-managed app caps on eligible plans. A separate
+JobCtrl registration would require initial user consent and an issued client ID.
+This integration uses the existing Codex sign-in. [App usage limits](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) · [Open-source client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+
 ### Daily LLM budget {#runtime-setting-daily-llm-budget}
 
 The daily LLM budget is stored in revisioned PostgreSQL settings and edited in **Settings →

@@ -384,6 +384,44 @@ The full-batch path includes the supported 120-character extraction ID and its
 untruncated 129-character incoming identity; bounded projection handles retain
 their exact recorded joins.
 
+#### Reported retained-catalog case
+
+On 15 November 2026, the public consolidation action on
+[`9b0a92d6f`](https://github.com/ebarti/JobCtrl/commit/9b0a92d6f77644dc4d2ecf33e01f82299b4063e8)
+completed a full comparison on the configured Codex `gpt-6.1-sol` model in the
+Requirements lane using `requirements-capability-demand-partition-v4`.
+Read-only verification of the paired recovery copies joined the successful
+gateway receipt, raw selection, saved reconciliation and publication
+certificate. The input accounted for all 88 retained meanings and 94 accepted
+occurrences. The publication recorded 48 capabilities (42 Skills and six
+Professional Experience), 40 aliases and 72 job demands.
+
+Each of the two reported duplicate families consolidated from two members into
+one capability. Their source-specific demands remained separately represented
+(two and three respectively), and the historical correction's witness resolved
+to a separate capability representing independently supported expertise. All
+prior Requirements meaning, snapshot and occurrence rows remained intact.
+Profile and Fit records, including 29 approved wording variants, were unchanged.
+The paired workspace had no saved resume documents or artifact files. The
+[controlled consolidation journey](../../../apps/web/e2e/journeys/requirements-consolidation.spec.ts)
+supplies accepted-PDF preservation coverage.
+
+Two earlier paid attempts failed with `non_verbatim_quote` and
+`requirements_consolidation_uncertain` respectively. Their raw responses
+remained intact and neither attempt published a reconciliation. The
+successful receipt reported 217,742 input tokens and
+27,232 output tokens. This result covers the original retained-catalog case in
+[#1488](https://github.com/ebarti/JobCtrl/issues/1488) on the v4 candidate. Later
+normalization uses a different request and response contract, whose semantic
+behavior requires its own configured-provider result.
+
+On 30 November 2026, `cdc0d7816` prepared the original retained input in an
+isolated PostgreSQL workspace. The public index read confirmed the original
+catalog revision and 88 meanings. The current `v6-background-v1` request
+included 94 occurrences and five postings. Its frozen 648,287-byte gateway
+payload passed the local schema and size checks for Codex `gpt-6.2-sol` at high
+effort in the Requirements lane. This preflight made zero provider calls.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)
@@ -1870,6 +1908,27 @@ console errors when Resumes was absent. The lifecycle proof now navigates throug
 the supported Discovery preferences route, retaining strict console assertions.
 This does not claim the optional Profile route defect is repaired, nor a new
 complete-suite or hosted qualification.
+
+### Codex weekly allowance
+
+The [model accounting journeys](../../../apps/web/e2e/journeys/model-accounting.spec.ts)
+exercise the two independent weekly limits through Budgets, the API, a worker
+and PostgreSQL. Opening Budgets makes zero provider requests. An explicit check
+displays the reported weekly percentage and reset. At the configured threshold,
+the gateway refuses new subscription work. A held worker assessment and a
+competing API assessment test the shared reservation. A higher provider reading
+during the first assessment interrupts it and retains the earlier accepted
+analysis. After both limits are deliberately disabled, a new assessment
+publishes its own receipt.
+
+The journeys also cover a weekly window in either provider slot, conflicting
+windows, an out-of-order check that finishes after a newer check, restart,
+account switch, API-key billing and a required JobCtrl-only share whose
+denominator is unavailable. The native transport check exercised the pinned
+Codex SDK and CLI 0.171.0 against an owned loopback service. A pre-turn
+refusal made zero inference requests. The CLI acknowledged a turn interruption
+after the service received a synthetic request. Neither check measured a real
+subscriber's usage or established a separately registered JobCtrl allowance.
 
 ### Unlimited monetary accounting classification
 

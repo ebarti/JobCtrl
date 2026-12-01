@@ -6,6 +6,8 @@ export const DEMO_APPLICATION_SETTINGS_SCHEMA = z
     defaultProvider: z.enum(["codex", "claude", "google"]),
     providerModels: z.record(z.string(), z.string()),
     dailyBudgetUsd: z.number().min(0),
+    codexSharedWeeklyMaxUsedPercent: z.number().int().min(1).max(100).nullable().default(null),
+    codexJobCtrlWeeklyMaxUsedPercent: z.number().int().min(1).max(100).nullable().default(null),
     laneTokenLimits: z.record(z.string(), z.number().int().min(0)),
     laneConcurrency: z.record(z.string(), z.number().int().min(1)),
     providerConfiguration: z.record(z.string(), z.string()),

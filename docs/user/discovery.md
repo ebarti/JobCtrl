@@ -209,6 +209,11 @@ reuse accepted work for the same source content, normalized demand and Profile
 evidence. Changed inputs get their own determination. The same model lanes and
 spending limits apply while other jobs run.
 
+If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
+check the account reading or change the limit. Then retry the unfinished
+assessment from the job. Saved postings and earlier accepted assessments stay
+available. [Codex weekly limits](configuration.md#codex-weekly-limits).
+
 The Jobs table and job details show when Fit is queued, when the worker is
 checking the posting and requirements, and when it is assessing Fit. These
 statuses appear while the search is still finding jobs. Select a job in **Jobs**
