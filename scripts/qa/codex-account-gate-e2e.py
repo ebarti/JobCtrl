@@ -1,15 +1,15 @@
-"""Public Requirements regression with the native Codex SDK account boundary controlled offline."""
+"""Public Requirements regression using real credential reuse and the pinned Codex SDK."""
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import sys
 import tempfile
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -17,63 +17,86 @@ import httpx
 from jobctrl.app.bootstrap import create_application
 from jobctrl.app.http import create_http_app
 from jobctrl.app.model_providers import close_provider_runtimes
-from jobctrl.app.provider_support.codex_isolation import _codex_config_overrides
-from jobctrl.app.provider_support.codex_workspace import ensure_codex_workspace_root
 from jobctrl.app.security import CapabilityToken
 
 
+_APP_SERVER = r"""
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parent
+assert Path(os.environ["CODEX_HOME"]).resolve() == root / "codex_home"
+assert (root / "codex_home" / "auth.json").read_bytes() == (root / "cli" / "auth.json").read_bytes()
+account = {"type": "chatgpt", "email": None, "planType": "plus"}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if "id" not in request:
+        assert method == "initialized"
+        continue
+    refresh = (request.get("params") or {}).get("refreshToken")
+    if method != "initialize":
+        with (root / "native-requests.jsonl").open("a") as log:
+            log.write(json.dumps([method, refresh]) + "\n")
+    response = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        response["result"] = {"userAgent": "codex/0.171.0", "serverInfo": {"name": "codex", "version": "0.171.0"}}
+    elif method == "account/read":
+        mode = (root / "account-mode").read_text()
+        available = mode == "ready" or (mode == "refresh" and refresh is True)
+        response["result"] = {"account": account if available else None, "requiresOpenaiAuth": True}
+    else:
+        response["error"] = {"code": -32000, "message": "Controlled native thread refusal"}
+    print(json.dumps(response), flush=True)
+"""
+
+
 async def check_account_gate(workspace: Path, database_url: str, *, refresh_succeeds: bool) -> None:
-    account_calls = []
-    opened_threads = []
     workspace.mkdir(mode=0o700)
+    cli_home = workspace / "cli"
+    cli_home.mkdir(mode=0o700)
+    auth = cli_home / "auth.json"
+    auth.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-only"}}))
+    auth.chmod(0o600)
+    mode = workspace / "account-mode"
+    mode.write_text("ready")
+    server = workspace / "codex-app-server.py"
+    server.write_text(_APP_SERVER)
+    cli = workspace / "codex"
+    cli.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(server))} \"$@\"\n")
+    cli.chmod(0o700)
 
-    class Client:
-        async def account(self, *, refresh_token):
-            account_calls.append(refresh_token)
-            account = SimpleNamespace(type="chatgpt") if refresh_token and refresh_succeeds else None
-            return SimpleNamespace(account=account)
-
-        async def thread_start(self, **_kwargs):
-            opened_threads.append(True)
-            raise RuntimeError("Controlled native thread failure")
-
-    def build_codex_factory(path, _environment):
-        home = path / "codex_home"
-        home.mkdir(mode=0o700)
-        cwd = home / "workspace"
-        cwd.mkdir(mode=0o700)
-        ensure_codex_workspace_root(home, cwd)
-
-        @asynccontextmanager
-        async def factory():
-            yield Client()
-
-        factory.jobctrl_managed_startup = True
-        binary = Path(sys.executable).absolute()
-        factory.jobctrl_runtime_config = {
-            "env": {"CODEX_HOME": str(home), "HOME": str(home)},
-            "cwd": str(cwd), "codex_bin": str(binary), "config_overrides": _codex_config_overrides(binary),
-        }
-        return factory
-
-    with patch.dict(os.environ, {"JOBCTRL_DATABASE_URL": database_url}, clear=True), patch(
-        "jobctrl.app.model_providers.build_codex_factory", build_codex_factory,
-    ), patch("jobctrl.app.credentials.CredentialService.execution_environment", return_value={}):
+    environment = {
+        "HOME": str(workspace), "USERPROFILE": str(workspace), "CODEX_HOME": str(cli_home),
+        "JOBCTRL_DIR": str(workspace), "JOBCTRL_DATABASE_URL": database_url, "JOBCTRL_CODEX_BIN": str(cli),
+    }
+    with patch.dict(os.environ, environment, clear=True):
         try:
             app = create_application(workspace, enabled_features={"jobs", "requirements"})
             settings = app.runtime.settings.snapshot()
             app.runtime.settings.update({"dailyBudgetUsd": 0}, expected_revision=settings["revision"])
             token = CapabilityToken(app.runtime.workspace).read_or_create()
             transport = httpx.ASGITransport(app=create_http_app(app), client=("127.0.0.1", 0))
-            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
-                response = await client.post("/v1/requirements/consolidate", json={"expected_catalog_revision": 0},
-                                             headers={"Authorization": f"Bearer {token}"})
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787",
+                                         headers={"Authorization": f"Bearer {token}"}) as client:
+                enrolled = await client.post("/v1/providers/codex/verify", json={})
+                assert enrolled.status_code == 200 and enrolled.json()["ok"], enrolled.json()
+                assert (workspace / "codex_home" / "auth.json").read_bytes() == auth.read_bytes()
+                mode.write_text("refresh" if refresh_succeeds else "unavailable")
+                response = await client.post("/v1/requirements/consolidate", json={"expected_catalog_revision": 0})
 
             code = "model_provider_failed" if refresh_succeeds else "model_credentials_unavailable"
-            assert response.status_code == (502 if refresh_succeeds else 503)
+            assert response.status_code == (502 if refresh_succeeds else 503), response.json()
             assert response.json()["error"]["code"] == code
-            assert account_calls == [False, True]
-            assert opened_threads == ([True] if refresh_succeeds else [])
+            requests = [
+                json.loads(line) for line in (workspace / "native-requests.jsonl").read_text().splitlines()
+            ]
+            expected = [["account/read", False], ["account/read", False], ["account/read", True]]
+            if refresh_succeeds:
+                expected.append(["thread/start", None])
+            assert requests == expected, requests
             with app.runtime.database.connect() as connection:
                 receipt, = connection.execute("SELECT status,provider_started,error_code FROM app_model_calls")
                 assert tuple(receipt) == ("failed", 0, code)

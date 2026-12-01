@@ -494,8 +494,10 @@ starting a generation. These checks used no paid requests.
 To repeat the pre-dispatch refusal and managed refresh checks, set
 `JOBCTRL_POSTGRES_BIN_DIR` to an installed PostgreSQL tool directory and run
 `uv --project workers/automation run --locked python scripts/qa/codex-account-gate-e2e.py`.
-The runner uses the native credential journey's disposable PostgreSQL fixture
-and controls only the Codex SDK boundary.
+The runner uses the native credential journey's disposable PostgreSQL fixture,
+reuses an owned fixture login through the public credential route, and runs
+the pinned Codex SDK against an owned app-server executable over stdio. It
+expects no generation request in either case.
 
 ### Expanded screens and Profile editing — 15 November 2026
 
