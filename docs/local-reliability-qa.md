@@ -292,6 +292,7 @@ A local source result alone does not establish any of them. See the
 
 Use the [regression catalog](developer/qa/regression-catalog.md) for concrete
 invariants and the [complete checklist](developer/qa/complete-checklist.md) for
-product review. Record gaps in the coverage ledger. Removing a historical test
+product review. Record installed runtime gaps in the
+[incident ledger](developer/qa/installed-reliability.md). Removing a historical test
 or obtaining a green build does not establish equivalent coverage, platform
 safety or production readiness.
