@@ -96,3 +96,11 @@ account and user are unchanged. Neither raw identifier nor credential
 material appears in run details or the usage ledger. A running Codex call
 checks for policy changes even when it started with the reserve disabled.
 It requests best-effort interruption if the newly enabled policy blocks it.
+
+The optional estimated weekly stop uses the same calibration intervals,
+with the highest observed conversion rather than the median used in Run
+detail. The gateway counts each eligible receipt once for the verified
+account and weekly window and serializes protected calls. Unknown receipts
+that could belong to the window, missing estimates, and missing calibration
+block admission. Conversion changes and provider reporting lag affect the
+estimate. No provider-side reservation applies to an in-flight turn.

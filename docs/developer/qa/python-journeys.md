@@ -2114,3 +2114,10 @@ two qualifying calibration intervals. Separately use the pinned native
 SDK and CLI against an owned synthetic account to verify an atomic
 credential refresh during the quota read preserves the account binding and
 that a mismatched account still fails closed.
+
+For the opt-in estimated Codex budget, exercise an uncalibrated refusal,
+admission below the threshold after two qualifying intervals, and refusal
+on the first new call after that budget is reached. Confirm that the ledger
+counts each receipt once, a missing usage receipt pauses admission, and the
+estimate leaves the shared reserve, exact setting, and API-key billing
+independent.

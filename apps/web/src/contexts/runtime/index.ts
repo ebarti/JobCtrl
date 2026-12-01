@@ -21,7 +21,7 @@ const healthSchema = z.object({
     accountingComplete: z.boolean(),
     costAuthority: z.enum(["reported", "includes_estimates", "incomplete"]),
     accountingBlocked: z.boolean().optional(),
-    codexWeeklyBlock: z.enum(["shared_limit_reached", "shared_usage_unavailable", "jobctrl_usage_unavailable"]).nullish(),
+    codexWeeklyBlock: z.enum(["shared_limit_reached", "shared_usage_unavailable", "jobctrl_usage_unavailable", "estimated_jobctrl_limit_reached", "estimated_jobctrl_usage_unavailable"]).nullish(),
     monetaryAccountingBlocked: z.boolean().optional(),
     tokenAccountingBlockedLanes: z.array(z.string()).optional(),
     activeCalls: z.number().int().nonnegative().optional(),

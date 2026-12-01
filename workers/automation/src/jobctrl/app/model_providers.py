@@ -552,7 +552,7 @@ def _safe_failure(error: BaseException, *, provider: str, model: str) -> BaseExc
 
     def sanitize(item):
         if isinstance(item, AppError):
-            details = item.details if item.code.startswith(("codex_shared_weekly_", "codex_jobctrl_weekly_")) else None
+            details = item.details if item.code.startswith(("codex_shared_weekly_", "codex_jobctrl_weekly_", "codex_estimated_jobctrl_weekly_")) else None
             return AppError(item.code, item.message, item.status_code, details)
         if isinstance(item, ProviderCallError):
             return ProviderCallError(item.envelope)

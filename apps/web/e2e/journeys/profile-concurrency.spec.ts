@@ -1,4 +1,4 @@
-import type { Request, Route } from "@playwright/test";
+import type { Response, Request, Route } from "@playwright/test";
 import { test, expect, json } from "../harness/fixtures.js";
 import { browserStorage } from "../harness/browser-storage.js";
 import {
@@ -498,10 +498,19 @@ test("a delayed save keeps an equal-version Profile draft with its original work
   const continueSave = new Promise<void>((resolve) => { release = resolve; });
   let heldSave: Route | undefined;
   let swapping = false;
+  let replacementReady = false;
+  const readRefusals: Response[] = [];
+  const captureReadRefusal = (response: Response) => {
+    if (replacementReady && response.url() === `${app.baseURL}/v1/profile`
+      && response.request().method() === "GET" && response.status() === 409) {
+      readRefusals.push(response);
+    }
+  };
   const inFlightReads = new Set<Request>();
   const finishRead = (request: Request) => { inFlightReads.delete(request); };
   page.on("requestfinished", finishRead);
   page.on("requestfailed", finishRead);
+  page.on("response", captureReadRefusal);
   const delaySave = async (route: Route) => {
     const request = route.request();
     if (request.method() === "PATCH" && profilePath(new URL(request.url()))) {
@@ -534,6 +543,7 @@ test("a delayed save keeps an equal-version Profile draft with its original work
       ...baseline, personal: { ...baseline.personal, full_name: "Synthetic replacement Profile" },
     });
     expect(replacement.profileVersion).toBe(original.profileVersion);
+    replacementReady = true;
     const delayedSave = heldSave!.request();
     const response = page.waitForResponse((value) => value.request() === delayedSave);
     swapping = false;
@@ -544,12 +554,24 @@ test("a delayed save keeps an equal-version Profile draft with its original work
     });
     await expect(name).toHaveValue(draft);
     expect(await json<Profile>(api, "get", "/v1/profile")).toEqual(replacement);
+    await expect(page.locator(".connection-pill")).toHaveText("Workspace changed");
+    await expect.poll(() => inFlightReads.size).toBe(0);
+    // Settling the refused write can invalidate the original Profile read
+    // before the workspace-change event arrives. Verify that one response if
+    // observed, alongside the deliberately delayed and refused PATCH.
+    expect(readRefusals.length).toBeLessThanOrEqual(1);
+    for (const readRefusal of readRefusals) {
+      await allowResponseError(readRefusal, {
+        method: "GET", path: "/v1/profile", status: 409, code: "workspace_changed", databaseInstanceId: originalId,
+      });
+    }
   } finally {
     swapping = false;
     release();
     await page.unroute(workspaceReads, delaySave);
     page.off("requestfinished", finishRead);
     page.off("requestfailed", finishRead);
+    page.off("response", captureReadRefusal);
   }
 
   await page.reload();

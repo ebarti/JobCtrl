@@ -19,6 +19,7 @@ from jobctrl.app.synthetic import synthetic_boundary
 
 SHARED_LIMIT = "codexSharedWeeklyMaxUsedPercent"
 JOBCTRL_LIMIT = "codexJobCtrlWeeklyMaxUsedPercent"
+ESTIMATED_LIMIT = "codexEstimatedJobCtrlWeeklyMaxUsedPercent"
 WEEK_MINUTES = 10080
 ADMISSION_AGE = 15
 DISPLAY_AGE = 60
@@ -207,7 +208,7 @@ def verify_admission(settings, observation: Observation | None, *, read_required
                        409, {"setting": JOBCTRL_LIMIT, "reason": "denominator_unavailable"})
     shared_limit = settings.get(SHARED_LIMIT)
     if shared_limit is None:
-        if read_required and (observation is None or observation.billing == "unknown"):
+        if read_required and settings.get(ESTIMATED_LIMIT) is None and (observation is None or observation.billing == "unknown"):
             raise AppError("cost_accounting_unavailable", "Verify the Codex billing mode before using a monetary cap.",
                            409, {"setting": "modelPricingQuotes", "provider": "codex"})
         return
@@ -317,17 +318,22 @@ class CodexSubscription:
         latest = self.snapshot(connection)
         if latest.observed:
             latest = latest.current(self._binding(latest), age=DISPLAY_AGE, preserve_billing=True)
-        return latest.status(settings)
+        from jobctrl.app.model_run_usage import estimated_weekly_policy
+
+        return {**latest.status(settings), "jobctrlEstimate": estimated_weekly_policy(connection, settings, latest)}
 
     def spending_block(self, connection, settings):
         if (settings["defaultProvider"] != "codex"
-                or settings.get(SHARED_LIMIT) is None and settings.get(JOBCTRL_LIMIT) is None):
+                or all(settings.get(key) is None for key in (SHARED_LIMIT, JOBCTRL_LIMIT, ESTIMATED_LIMIT))):
             return None
         status = self.status(connection)
         if settings.get(JOBCTRL_LIMIT) is not None and status["jobctrl"]["status"] == "unavailable":
             return "jobctrl_usage_unavailable"
-        return {"limit_reached": "shared_limit_reached", "unavailable": "shared_usage_unavailable"}.get(
+        shared = {"limit_reached": "shared_limit_reached", "unavailable": "shared_usage_unavailable"}.get(
             status["sharedAccount"]["status"]
+        )
+        return shared or {"limit_reached": "estimated_jobctrl_limit_reached", "unavailable": "estimated_jobctrl_usage_unavailable"}.get(
+            status["jobctrlEstimate"]["status"]
         )
 
     async def refresh(self, *, quota=True, reconcile=False):
