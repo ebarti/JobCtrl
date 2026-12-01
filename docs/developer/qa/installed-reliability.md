@@ -1,0 +1,188 @@
+---
+description: "Installed runtime incident qualification and remaining evidence for JobCtrl."
+---
+
+# Installed runtime reliability
+
+This ledger tracks [#1135](https://github.com/ebarti/JobCtrl/issues/1135) against
+the Python application and current PostgreSQL/DBOS runtime. Historical
+Fastify, SQLite runtime and Temporal paths are retired. SQLite remains a
+supported migration input for the admitted Python predecessor. Pending work
+needs its own evidence at the current owner.
+
+## Candidate boundaries
+
+- **Published v0.5.0.** The signed and notarized archive built from
+  `17f9ce5be` passed stable transition, native acquisition, Homebrew smoke and
+  publication. The release ran installed Chromium journeys before signing. It
+  predates the PostgreSQL/DBOS transition and cannot qualify it. Build ID
+  `0.5.0-17f9ce5be1de2f21735fb27d5dfe8f6d1b7c8118-darwin-arm64`.
+  Archive SHA-256 `84f617749c38d14b83470a6c673f910920538aaeb7883b1f56c71acbaa50cf3c`.
+  Manifest SHA-256 `6ba54d4169c66f215c1036641835977857f62f94119f3a6617fcc3b6b857f0cc`.
+  [Published smoke](https://github.com/ebarti/JobCtrl/releases/download/v0.5.0/published-candidate-smoke.json)
+  · [Release run](https://github.com/ebarti/JobCtrl/actions/runs/44547661945)
+- **PostgreSQL/DBOS source candidate.** Source
+  `875b5886b9d051c6e5dd2c72ec09e25f150a045c` was evaluated on macOS 27.2.1
+  (26B131), arm64, against PostgreSQL 17.12 and DBOS 3.6.0 in owned workspaces.
+  [Source](https://github.com/ebarti/JobCtrl/tree/875b5886b9d051c6e5dd2c72ec09e25f150a045c)
+- **Native lifecycle harness.** Compiled launcher and installer with a local
+  synthetic payload, owned PostgreSQL/DBOS and loopback HTTP. The harness
+  supplies its own transition inputs, so its update and rollback results do
+  not establish compatibility of two published archives.
+  [Native lifecycle harness](../../../scripts/qa/native-lifecycle-e2e.mjs)
+
+## Native lifecycle observations
+
+The compiled launcher SHA-256 was
+`7002f07a3b52863d82380f275a5035e9287f87a01cd87124a94a631d49206c93`
+and installer SHA-256 was
+`32fc30c115ae3d48f1271d2482be77599b2147219da7b80e056d034e00424795`.
+The harness script SHA-256 was
+`e7af7204b6276dc914c2c8b2e0958c5e3ac0678193ead92f76c50c2b882d436b`.
+
+| Native partition | Result | Fixture archive SHA-256, in selection order |
+| --- | --- | --- |
+| Lifecycle | 15 passed in 178.524 s. Update, coherent backup, paired rollback, legacy refusal, and current Python SQLite import passed. | `7cf6a77fc03d6376a586fa2e749a59d19d84d2e69760ce152a3bfd311b9b90c0` · `19c0a92a048bdecd582e705976f5d0c3f0efe213043b869ff257562981b8e840` |
+| Custody | 7 passed in 92.131 s. The suite verified eight tracked descendant PIDs absent after cleanup, preserved an unrelated process, and refused rollback with unresolved provider receipts. | `12f65c0fcb82848c073d7ba8cd30956c003568b559f203a5b45f6e4874b711f0` · `faf279369f1f355b904a0674b2e612ef1a2774cb1825753607c1fc70da1972c3` |
+| Credentials | 3 passed in 37.723 s. The stopped migration used a synthetic store and verified a single revision and event, idempotent retry, and cleanup. | `14143da11af8a9b0e6707bf2c2d01ef69d0852d6f898b7c437e7b5c80659a932` |
+
+All three partitions reported zero remaining execution receipts. A separate
+combined run passed 15 checks before Stop refused at the credential migration
+transition with `process census remained inconclusive`. API, DBOS worker and
+PostgreSQL shut down cleanly, and two execution receipts remained. A public
+Stop retry in the retained workspace verified ownership, recorded both
+completions and retired the receipts.
+
+The original launcher reproduced that refusal in the credential partition
+during bounded unrelated process turnover. A credential command that refused
+a running workspace returned a cleanly drained nonzero result, but the
+controller skipped the completion attestation for ordinary commands with
+nonzero status. Once its coalition was reaped, Stop had no durable completion
+for that scope and could not obtain a stable process census. The regression
+on the original launcher found the execution receipt and failed on its
+missing completion file.
+
+The follow-up launcher build records the same authenticated exit and zero-task
+proof for cleanly drained nonzero results, while preserving the original
+command exit status. The credential partition passed all three checks in
+30.472 seconds under the same turnover load and left zero live receipts.
+It verified the exact refused command's same-boot completion and receipt
+digest before Stop. The patched launcher SHA-256 was
+`1e0f29280465845397bbf118443757008662f12fb7ff77ceb87968d819c26ccf`.
+The corresponding credential fixture archive SHA-256 was
+`05f4a600c491c775d5d3d94a55e364d4d2c47769c26faecadb371ab8994a7728`.
+The custody partition on the same binaries passed all seven checks in 77.418
+seconds, verified eight tracked descendants absent, preserved the unrelated
+control, and left zero live receipts. Its fixture archive hashes were
+`f87688cf77bed83d2b441b520be7f1549c510336a007ec2bf349ee1eafd87857` and
+`7baf4b7f86cb747be654f56f8b58e8b1cf173c3e5dbfc9a92d5aedeb92cab191`.
+
+On 1 December, the separate source-backed Profile and accepted PDF journey passed its text-reader and PDFKit selection checks. The native Preview clipboard attempt reached the GUI guard and stopped with the Mac locked and the display inactive. No clipboard comparison was made. Repeat the two synthetic exports on an unlocked desktop to complete that check.
+
+## Build blocker
+
+On the exact source candidate the full distribution build stopped at
+`httpcloak: Python production dependency has no wheel license/notice file or locked fallback`.
+[JobStreaming 0.1.0](https://pypi.org/project/jobstreaming/0.1.0/) requires
+`httpcloak>=1.7.4,<1.8.0`, and [httpcloak 1.7.4](https://pypi.org/project/httpcloak/1.7.4/)
+was the only published compatible version at observation. The pinned macOS
+arm64 wheel SHA-256 is
+`8f96c06159670d5b5986b1b21a97fe7c7b68a11b50ac561fe1638de5f0dcdf82`.
+It declares MIT, omits notices, and embeds a Go dylib with SHA-256
+`103295ac4dd522387224c39f13cecba47d5c1d8476b75db97b2352a7ed306329`.
+The embedded VCS revision matches the release and its
+[MIT license](https://github.com/sardanioss/httpcloak/blob/2e5a3b03999cddfe9a9d60bef8bc4cf320d9e96d/LICENSE).
+Its native module inventory includes
+[`github.com/sardanioss/http@v1.2.0`](https://github.com/sardanioss/http/tree/v1.2.0),
+whose tagged source and checksum-matched Go module omit license and notice files.
+The wheel's MIT declaration does not supply attribution for that native closure.
+
+The httpcloak maintainer can supply authority for the fork and complete native
+notices tied to the exact wheel. The JobStreaming maintainer can release a
+compatible version with an attributable transport. Earlier JobStreaming
+releases use a different transport and do not establish parity with the
+current shared-session, pacing and system-trust integration.
+[SDK integration change](https://github.com/ebarti/JobCtrl/pull/1546)
+
+## Staged runtime observations
+
+The build assembled the packaged interpreter, application, web, PostgreSQL
+and Chromium files before attribution failed. The staged-file inventory
+contained 5,655 files and symlinks. Its SHA-256 over sorted relative paths,
+modes, file digests and symlink targets was
+`ef87f9691b3179367a30bed3aa4c7bd9bd6697b3ab9930dd4a5182557a4c3955`
+before and after the focused run. The web inventory digest was
+`88f362a3779a2592ac80d78c63f99b9f7cefc19531f8355057f427fca6f017a4`.
+The build produced no final manifest, archive or release metadata.
+
+The installed-mode harness used the staged CPython 3.12.12 interpreter
+with its packaged JobCtrl module, Chromium headless shell, PostgreSQL 17.12
+and DBOS 3.6.0 on macOS 27.2.1 arm64. The focused run passed 32 of 32 Chromium
+cases in 177.009 seconds, 182.146 seconds including preflight and teardown.
+The lockfile and web-build inventories were unchanged. A broader run was
+interrupted after 24 individual passes to focus qualification on the
+incident cases. Those results are separate from the complete focused run.
+
+| Boundary | Observed passes |
+| --- | --- |
+| Local setup and provider admission | `cli-setup` preserved authored state and saved a synthetic key. `discovery-board-access` distinguished missing credentials, a denied request and a custom CA refusal. `model-accounting` checked controlled usage and spend admission, including stale weekly results and unknown charges. |
+| Cancellation, availability and recovery | `durable-recovery` kept a queued next run intact and observed a real worker replacement after cancellation without losing accepted artifacts. `worker-readiness` exercised a real PostgreSQL outage and recovery, preserved work across worker restart, and refused replay against a logically copied database. |
+| Single external intent | `submission-uncertainty` preserved an uncertain send after a real worker restart with one durable intent and no repeat. `preparation-recovery` reconciled a lost admission, recovered a dropped selected-job retry and refused a narrowed retry of shared imported work. `extension-runtime` verified ordinary token rotation and stable capture replay. |
+| Preservation and upgrade | `profile-concurrency` refused stale conflicting edits and approvals. `tailoring` preserved exact accepted PDF bytes through model and render failure. `exported-pdf` selected expected text through macOS PDFKit for Profile and accepted exports, refused faulty prints, and carried accepted bytes through a predecessor upgrade. `sqlite-postgres-upgrade` imported a current Python SQLite workspace and accepted an identical retry. |
+
+A staged doctor probe returned `operation_failed` because the unfinished tree
+lacked the generated `release/capability-policy.json`. The
+[source doctor observations](doctor-diagnostics.md#observed-cli-and-http-behavior)
+have their own proof. Physical PDF geometry, native Preview behavior, signing,
+actual provider packs and a clean platform-floor install require separate
+evidence.
+
+## Incident map
+
+The journey names identify the current product entry points to use when
+requalifying a case. A journey reference alone does not count as a pass.
+
+| Historical case | Current owner and acceptance |
+| --- | --- |
+| REL-012 | Applications Gmail OAuth. Match state and deadline, preserve accepted credentials and verify listener cleanup. Callback failure and actual native storage remain open. |
+| REL-013 | Applications submission/handoff. `application-boundary` and `submission-uncertainty` cover exact admission and uncertain submission. Callback/send-specific cancellation ordering needs separate proof where an owned connector can send. |
+| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. `profile-concurrency` covers stale Profile editing and approval; qualify unavailable read/save and declaration-specific consumer behavior separately. |
+| REL-019 | Discovery run admission. `preparation-recovery` exercises a sibling action's lost reply. Qualify loss of the actual Search admission response and reconciliation of the same execution. |
+| REL-020 | Companion capture and credential token persistence. `extension-runtime` owns the current extension flow; partial filesystem failure during token rotation remains open. |
+| REL-021 | Discovery saved Search preferences and Fit policy. `search-preferences` and `discovery-provider-scopes` cover current scope and controlled sources; require exact Spain/work-model and unknown-state evidence across the relevant retained boards. |
+| REL-022 | Jobs visibility and Discovery re-observation. `jobs-query` and `posting-availability` cover current readers and observations; restore and re-observe with both current visibility dispositions. |
+| REL-RESOLVER | Applications posting URL/rehearsal and controlled browser. Exercise cancellation of the owned renderer/browser, preservation of unrelated tabs and rejection of late results at the surviving autonomous boundary. Retired resolver-specific commands do not apply. |
+| REL-031 | Preparation retries. The old broad CLI command is retired. `preparation-recovery` exercises the current selected-job retry and lost reply while preserving a sibling. |
+| REL-032 | Launcher custody, HTTP readiness and DBOS executor. Native custody covers the local synthetic launcher stop/start, and `durable-recovery` exercises actual worker loss and a replacement process. |
+| REL-033 | Optional telemetry. Doctor exposes configuration only. Exercise a failed actual exporter and bounded cooperative shutdown during useful work. This is the historical P4 acceptance. |
+| REL-034 | Preparation cohort receipt reader. `preparation-cohort` covers the current cohort, including selected-job outcomes. Retained-history and absent-file distinctions require matching receipt evidence. |
+| REL-PROGRESS | Discovery acquisition and per-job assessment. `discovery-live-fit-progress` and `discovery-retry-progress` cover current progress; verify controlled provider traversal units and unknown totals at the screen. |
+| REL-039 | Model settings, accounting and admission. `model-accounting` covers controlled budgets and observed usage. Current lane and spend admission cannot guarantee an external invoice cap. |
+| REL-040 | Provider readiness and feature-specific model gateway. Doctor reports metadata. Controlled catalog/journey results cannot establish real Codex, Claude or Google request compatibility at the configured model and effort. |
+| REL-041 | Codex managed CLI credential service and runtime kit. Qualify overlapping refresh/login and stale or failed publication with real isolated native credentials. |
+| REL-042 | Launcher stopped credential migration. The native harness uses a synthetic store and checks bad-marker refusal, source preservation and retry. A real interrupted native-store write and competing process remain open. |
+| REL-045 | Fit publication, Requirements inputs and Profile snapshot authority. `manual-refresh-guards` and `fit-refresh-receipt` cover current stale-work fencing; match catalog, job and Profile changes to the exact publication point. |
+| REL-046 | Interviews preparation and notes. Exercise selected-source changes during adoption and verify independent notes through the actual reader. |
+| REL-047 | Résumé publication. `tailoring` covers render/model failures and accepted export preservation. Confirm adverse ordering of competing writes if the current owner admits overlapping publication. |
+| REL-051 | Résumé exports and physical layout/clipboard. `exported-pdf` covers current source-bound export auditing. Physical page layout and native Preview clipboard behavior need their own result. |
+| REL-052 | Résumé artifact serving, launcher backup and database/files transition. Use `tailoring`, `sqlite-postgres-upgrade` and native lifecycle to verify their respective authority boundaries. Check transfer interruption and exact restored artifact readback separately where uncovered. |
+| REL-053 | Legacy resume-only migration is retired. Explicit full-Profile transfer and the admitted Python SQLite-to-PostgreSQL workspace transition have distinct scopes. |
+| REL-060 | Dashboard and selected-evidence readers. `redesign-surfaces` and `jobs-attention` identify current owners; stale and failed responses need specific truthful retained-data proof. |
+| REL-061 | React and extension browser-local state and clipboard. `extension-runtime` and application handoff exercise current entry points. Qualify storage denial and copy rejection at each retained caller. |
+| REL-062 | Extension capture queue and server dismissal. Qualify refused server dismissal and local queue-clear failure separately, preserving accepted Jobs. |
+| REL-063 | Jobs and Preparation bulk selection/receipts. `preparation-recovery` covers the selected retry. Audit a mixed result and retry only unfinished actions at each retained bulk owner. |
+| REL-READS | Core React and extension query boundaries. Route-level existing journeys do not establish failed/stale behavior for every reader. Audit each affected current reader with the real failure response. |
+| REL-VISUAL | React appearance, responsive shells and browser accessibility. `appearance`, `expanded-layout`, `operational-layout` and `auxiliary-layout` cover the installed Chromium layouts under test. Human accessibility and device checks remain separate. |
+| REL-065 | Native provider activation/rollback, [#1139](https://github.com/ebarti/JobCtrl/issues/1139). Prove the old reader's refusal or safe read after a new managed-pack activation using actual installed release versions. |
+| REL-066 | Launcher PostgreSQL/DBOS transition and paired-state recovery. Native fixtures exercise malformed/changed pairs, unresolved charges and failed-start forward recovery. Real filesystem write exhaustion/denial is a separate acceptance. |
+| REL-067 | Jobs permanent deletion and owned files. Use the actual public action and interrupt at commit/file boundaries; verify canonical readback and recoverable owned files. |
+| REL-068 | PostgreSQL backup/restore and migration. Native lifecycle owns coherent backup and explicit rollback. Qualify a complete restore using the documented supported source workflow separately. |
+| REL-069 | Jobs permanent delete and readback after ambiguous response. Confirm pre-commit preservation and post-commit canonical reconciliation without duplicate effects. |
+| REL-070 | Protected signing and release acquisition. The published v0.5.0 run qualifies that payload, within the platform exercised. The current PostgreSQL/DBOS candidate still requires a signed archive, published predecessor transition, and a clean macOS 15 arm64 run. |
+| REL-071 | Source PostgreSQL tools, Python server and DBOS executor. The native harness and standalone doctor probe demonstrate local composition with locked dependencies on 27.2.1. Clean-machine start from the documented developer workflow is a separate result. |
+
+Keep qualification open for real managed provider packs and native credentials,
+the configured provider task, and unresolved incident-specific proof above.
+Use [Reliability & QA](../../local-reliability-qa.md) and
+[Doctor diagnostic coverage](doctor-diagnostics.md) for the applicable
+entry points.
