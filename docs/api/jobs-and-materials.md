@@ -72,7 +72,8 @@ alternatives remain in the source-bound definition and occurrence evidence.
 
 Education demands retain `qualification`, `subjects`, `alternative` and
 `source_note`; Languages demands retain `language`, `proficiency` and
-`source_note`. Both retain exact source metadata/spans and a job-local
+`source_note`; credential demands retain `credential`, `conditions` and
+`source_note`. All three retain exact source metadata/spans and a job-local
 `requirement_id` with `revision: 1`. They do not appear in `GET /v1/requirements`,
 the Fit requirement library or achievement-wording authoring. Their identities
 cannot authorize another job's qualification.
@@ -81,9 +82,10 @@ A source-bound English-language decision runs before extraction. An accepted
 `unsupported_language` result has empty demand arrays and retains its language
 evidence; preparation skips Fit and creates no score. Uncertainty, invalid output,
 provider refusal and stale sources cannot publish an invented empty fit result.
-Personal traits, certifications/licenses, job conditions and detailed tenure
-analysis are outside this contract. Structured certification work is tracked in
-[#1476](https://github.com/ebarti/JobCtrl/issues/1476).
+Personal traits, job conditions and detailed tenure analysis are outside
+this contract. Retained extraction generations that did not check credentials
+omit the `credentials` field. Current extractions return an empty array when
+the posting contains no credential demand.
 
 Current catalog reads return only `requirements-v2` meanings. Missing versions
 are legacy. Retained detail/history reads preserve accepted old fields and include

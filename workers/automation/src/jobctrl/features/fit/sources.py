@@ -94,6 +94,8 @@ def evidence_category(source: dict) -> str | None:
             return "education"
         if source.get("kind") == "language" and path[1] == "language_entries":
             return "language"
+        if source.get("kind") == "credential" and path[1] == "credential_entries":
+            return "credential"
     if source.get("kind") in {"role", "authored_achievement", "evidence"} and source.get("role_id"):
         return "professional_experience"
     return None
@@ -154,7 +156,7 @@ def requirement_source(requirement: dict) -> dict:
                     "capability_definition": requirement.get("capability_definition"),
                     "demand_fingerprint": requirement.get("demand_fingerprint"),
                     "normalization_version": requirement.get("normalization_version"),
-                    **{key: requirement[key] for key in ("qualification", "subjects", "alternative", "language", "proficiency")
+                    **{key: requirement[key] for key in ("qualification", "subjects", "alternative", "language", "proficiency", "credential", "conditions")
                        if key in requirement}})
     return {"source_id": "requirement", "revision": str(requirement["requirement_revision"]), "text": text}
 

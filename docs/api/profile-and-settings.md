@@ -27,6 +27,14 @@ four-section templates remain valid and render Languages without rewriting the
 saved template. An absent/empty default does not advance an older Profile
 revision or change a prior accepted document projection.
 
+The saved document also supports `resume.credential_entries`. Older Profiles
+may omit this field. Profile forms show an empty list in that case.
+Each row has a stable `id`, a nonblank `name`, and authored `issuer`, `status`
+and `validity` text. Empty optional values mean unknown. Its source is
+`kind: credential` at `["resume", "credential_entries", id]`. The public
+baseline document projects nonempty rows as `certifications`; the renderer
+includes that section for existing templates.
+
 | Route | Contract |
 | --- | --- |
 | `GET /v1/profile` | `{ok, profileVersion, profile, style, templateText}`; initialized profiles also expose `factSemanticsVersion` and `wordingRevision`. |

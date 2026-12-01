@@ -413,10 +413,10 @@ model does not infer a missing list from the job description later, and it
 reports absent audit data as unrecorded rather than as zero coverage.
 
 Typed extraction retains the source's notes, alternatives and original
-occurrence meaning alongside its canonical binding. Personal traits,
-certifications/licenses, job conditions and detailed tenure analysis are outside
-this iteration. They cannot become achievement-coverage failures or consume
-wording retries. Structured Languages support comes only from the Profile's
+occurrence meaning alongside its canonical binding. Personal traits, job
+conditions and detailed tenure analysis are outside tailoring. Certifications
+and licenses come from saved Profile credential records and create no
+achievement-coverage work. Structured Languages support comes only from the Profile's
 Language / Proficiency entries, and an explicit equivalent-experience Education
 route never becomes a degree claim. Other safety, application and preference
 controls keep their own authority.

@@ -13,7 +13,7 @@ from .refresh_storage import RefreshStorage
 from .association_storage import AssociationStorage
 from .current_wording_storage import CurrentWordingStorage
 from .cohort_storage import InitialCohortStorage
-from .contract import CONTRACT_VERSION, current_contract, current_qualification, qualification_key, require_contract
+from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, current_contract, current_qualification, qualification_key, require_contract
 
 
 class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, InitialCohortStorage):
@@ -483,7 +483,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             connection.execute("DELETE FROM fit_refresh_operations WHERE operation_id=ANY(?::text[])", (refreshes,))
         assessments = connection.execute("SELECT assessment_id,assessment_json FROM fit_assessments")
         direct = [ident for ident, record in ((ident, json.loads(raw)) for ident, raw in assessments)
-                  if record.get("job_id") == job_id and record.get("category") in {"education", "language"}]
+                  if record.get("job_id") == job_id and record.get("category") in DIRECT_CATEGORIES]
         if direct:
             connection.execute("DELETE FROM fit_assessments WHERE assessment_id=ANY(?::text[])", (direct,))
 

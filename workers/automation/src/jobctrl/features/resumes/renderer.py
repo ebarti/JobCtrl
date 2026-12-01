@@ -48,7 +48,7 @@ class ResumeRenderer:
         required = {"summary", "experience", "education", "skills"}
         if (not isinstance(sections, list) or any(not isinstance(section, str) for section in sections)
                 or len(sections) != len(set(sections)) or not required.issubset(sections)
-                or set(sections) - required - {"languages"}):
+                or set(sections) - required - {"languages", "certifications"}):
             raise ResumeError("full_baseline_sections_required")
         if theme.get("pageSize", "a4") not in {"a4", "letter"}:
             raise ResumeError("unsupported_resume_page_size")

@@ -425,6 +425,8 @@ def baseline_document(snapshot: dict) -> dict:
     skills = [{"id": row.get("id", f"skills:{index}"), "label": str(row.get("label", "Skills")),
                "items": deepcopy(row.get("items", []))}
               for index, row in enumerate(resume.get("skill_categories", []))]
+    credentials = [{key: row.get(key, "") for key in ("id", "name", "issuer", "status", "validity")}
+                   for row in resume.get("credential_entries", [])]
     languages = [{"id": row["id"], "language": str(row.get("language", "")),
                   "proficiency": str(row.get("proficiency", ""))}
                  for row in resume.get("language_entries", [])]
@@ -435,9 +437,11 @@ def baseline_document(snapshot: dict) -> dict:
             "summary": str(summary.get("baseline_text", "")) if isinstance(summary, dict) else str(summary),
             "experience": experience, "education": education, "skills": skills,
             **({"languages": languages} if languages else {}),
+            **({"certifications": credentials} if credentials else {}),
             "section_labels": {"summary": "Executive Profile", "experience": "Experience",
                                "education": "Education", "skills": "Skills",
-                               **({"languages": "Languages"} if languages else {})}}
+                               **({"languages": "Languages"} if languages else {}),
+                               **({"certifications": "Certifications and licenses"} if credentials else {})}}
 
 
 def assemble(snapshot: dict, selected: list[dict]) -> dict:
@@ -553,6 +557,12 @@ def document_lines(document: dict, *, print_sections=None) -> list[dict]:
         add(f"skills:{identity}:label", (label or "Skills") if print_sections is not None else label)
         for item, text in enumerate(row.get("items", [])):
             add(f"skills:{identity}:{item}", text)
+    target = sections["certifications"] = []
+    if document.get("certifications"):
+        add("heading:certifications", labels.get("certifications", "Certifications and licenses"))
+        for row in document["certifications"]:
+            for field in ("name", "issuer", "status", "validity"):
+                add(f"credential:{row['id']}:{field}", row.get(field, ""))
     target = sections["languages"] = []
     if document.get("languages"):
         add("heading:languages", labels.get("languages", "Languages"))

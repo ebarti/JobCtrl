@@ -111,6 +111,13 @@ class LanguageDemand(Value):
     evidence_refs: list[StrictStr] = Field(min_length=1, max_length=8)
 
 
+class CredentialDemand(Value):
+    credential: StrictStr = Field(min_length=1, max_length=1000)
+    conditions: StrictStr | None = Field(max_length=2000)
+    source_note: StrictStr | None = Field(max_length=2000)
+    evidence_refs: list[StrictStr] = Field(min_length=1, max_length=8)
+
+
 class Unresolved(Value):
     question: StrictStr = Field(min_length=1, max_length=2000)
     reason: StrictStr = Field(min_length=1, max_length=2000)
@@ -139,6 +146,7 @@ class ExtractionSelection(ExtractionFields):
 
 
 class Extraction(ExtractionFields):
+    credentials: list[CredentialDemand] | None = None
     quotes: list[BoundQuote] = Field(min_length=1, max_length=200)
     requirements: list[ExtractedRequirement] = Field(max_length=100)
 
@@ -251,8 +259,9 @@ def _snapshot_items(snapshot: dict):
     for field, category, keys, name in (
         ("education", "education", ("qualification", "subjects", "alternative", "source_note"), "qualification"),
         ("languages", "language", ("language", "proficiency", "source_note"), "language"),
+        ("credentials", "credential", ("credential", "conditions", "source_note"), "credential"),
     ):
-        for item in snapshot[field]:
+        for item in snapshot.get(field, []):
             if not current_contract(item) or item.get("category") != category:
                 raise RequirementError("requirements_contract_changed")
             yield {**item, "occurrence_id": item["requirement_id"], "requirement_revision": item["revision"],
@@ -270,6 +279,8 @@ def job_demand_fingerprints(items):
             meaning = [item["qualification"], sorted(set(item["subjects"])), item["alternative"]]
         elif category == "language":
             meaning = [item["language"], item["proficiency"]]
+        elif category == "credential":
+            meaning = [item["credential"], item["conditions"]]
         else:
             raise RequirementError("requirements_contract_changed")
         demands[item["requirement_id"]] = fingerprint([category, meaning])
@@ -300,7 +311,7 @@ def _original_demand_partition(snapshot):
 
 def regrouped_original_demands(scored, current):
     """Compare two validated snapshots from the same original extraction."""
-    if any(scored[field] != current[field] for field in ("education", "languages")):
+    if any(scored.get(field) != current.get(field) for field in ("education", "languages", "credentials")):
         return False
     earlier_sources, earlier_groups = _original_demand_partition(scored)
     current_sources, current_groups = _original_demand_partition(current)
@@ -381,7 +392,8 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str) ->
     _nonblank(value.model_dump())
     evidence, quotes = _bind_quotes(value.quotes, source_id, text)
     used = set()
-    for row in [value.language, *value.requirements, *value.education, *value.languages, *value.unresolved]:
+    credentials = getattr(value, "credentials", [])
+    for row in [value.language, *value.requirements, *value.education, *value.languages, *credentials, *value.unresolved]:
         if len(row.evidence_refs) != len(set(row.evidence_refs)) or not set(row.evidence_refs).issubset(evidence):
             raise RequirementError("foreign_or_duplicate_evidence_id")
         used.update(row.evidence_refs)
@@ -396,7 +408,7 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str) ->
         raise RequirementError("posting_language_uncertain")
     if value.status == "unsupported_language":
         if (value.language.classification != "non_english" or value.requirements or value.education
-                or value.languages or value.unresolved):
+                or value.languages or credentials or value.unresolved):
             raise RequirementError("invalid_language_exclusion")
     elif value.language.classification != "english":
         raise RequirementError("invalid_language_exclusion")

@@ -174,7 +174,7 @@ const postingExamples: Readonly<
 > = {
   "6e2f4a10-20be-4d5f-98a4-a4bb9a877a35": {
     description:
-      "Guide reliable platform delivery. Coordinate incident response with the engineering team. Use release coordination to make delivery plans clear. Degree in engineering or equivalent professional experience. English at professional working proficiency. Spanish at professional working proficiency.",
+      "Guide reliable platform delivery. Coordinate incident response with the engineering team. Use release coordination to make delivery plans clear. Degree in engineering or equivalent professional experience. English at professional working proficiency. Spanish at professional working proficiency. Hold an active Service Recovery Practice Certification from Example Reliability Guild.",
     requirement: "Guide reliable platform delivery.",
     kind: "matched",
     requirementId: "requirement:v2:demo:platform",
@@ -1769,6 +1769,7 @@ export class DemoFeatureHttpAdapter {
       ["skill_categories", profile.resume.skill_categories],
       ["education_entries", profile.resume.education_entries],
       ["language_entries", profile.resume.language_entries],
+      ["credential_entries", profile.resume.credential_entries],
       ["experience_entries", profile.resume.experience_entries.map(({ bullets: _bullets, achievement_ids: _ids, achievement_evidence: _evidence, ...role }) => role)],
     ] as const;
     for (const [section, rows] of sections) for (const record of rows) sources.push({
@@ -1904,6 +1905,7 @@ export class DemoFeatureHttpAdapter {
       "Degree in engineering or equivalent professional experience.",
       "English at professional working proficiency.",
       "Spanish at professional working proficiency.",
+      "Hold an active Service Recovery Practice Certification from Example Reliability Guild.",
     ] : [];
     const directQuotes = directTexts.map((text, index) => quote(text, `demo:quote:${id}:direct:${index}`));
     const languageQuote = quote(posting.description, `demo:quote:${id}:posting-language`);
@@ -1943,6 +1945,9 @@ export class DemoFeatureHttpAdapter {
         { ...direct(1), requirement_id: `demand:v2:demo:${id}:english`, category: "language" as const, language: "English", proficiency: "Professional working proficiency" },
         { ...direct(2), requirement_id: `demand:v2:demo:${id}:spanish`, category: "language" as const, language: "Spanish", proficiency: "Professional working proficiency" },
       ] : [],
+      credentials: isPlatform ? [{ ...direct(3), requirement_id: `demand:v2:demo:${id}:service-recovery-credential`,
+        category: "credential" as const, credential: "Service Recovery Practice Certification",
+        conditions: "Active and issued by Example Reliability Guild" }] : [],
       unresolved: [], stale: false, stale_reasons: [], latest_attempt: null, synthetic: true,
     };
   }
@@ -2028,6 +2033,25 @@ export class DemoFeatureHttpAdapter {
         evidence_refs: sectionRef("language_entries", language), achievement_ids: [], evidence_route: null, wording_support: "none",
         determination_id: `demo:bundled-synthetic:v2:${id}`, origin: "bundled_synthetic_example", eligibility: "unknown",
         blocker_category: null, warning_category: null, contribution: { max_points: 1, awarded_points: language ? 1 : 0 }, synthetic: true,
+      });
+    }
+    for (const demand of requirements.credentials) {
+      // Only the unchanged authored sample can supply this bundled illustration.
+      const credential = assessedProfile.resume.credential_entries.find((item) =>
+        item.id === "demo:credential:service-recovery" && item.name === demand.credential &&
+        item.issuer === "Example Reliability Guild" && item.status === "Active" &&
+        item.validity === "Valid through December 2028");
+      assessments.push({
+        contract_version: "requirements-v2", assessment_id: `demo:assessment:v2:${id}:${demand.requirement_id}`,
+        requirement_id: demand.requirement_id, requirement_revision: demand.revision, category: "credential",
+        name: demand.credential, text: demand.credential,
+        definition: JSON.stringify({ credential: demand.credential, conditions: demand.conditions }),
+        kind: credential ? "matched" : "not_assessed", strength: credential ? "direct" : null, confidence: credential ? "high" : "low",
+        rationale: "Bundled illustration of how a credential demand links to a saved record. No live assessment ran.",
+        evidence_refs: sectionRef("credential_entries", credential), achievement_ids: [], evidence_route: null,
+        wording_support: credential ? "section" : "none",
+        determination_id: `demo:bundled-synthetic:v2:${id}`, origin: "bundled_synthetic_example", eligibility: "unknown",
+        blocker_category: null, warning_category: null, contribution: { max_points: 1, awarded_points: credential ? 1 : 0 }, synthetic: true,
       });
     }
     const count = assessments.length;
@@ -2842,6 +2866,7 @@ export class DemoFeatureHttpAdapter {
       })),
       skills: structuredClone(resume.skill_categories),
       languages: structuredClone(resume.language_entries),
+      certifications: structuredClone(resume.credential_entries),
     };
   }
 

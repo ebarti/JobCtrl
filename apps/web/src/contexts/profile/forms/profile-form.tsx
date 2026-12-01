@@ -838,6 +838,19 @@ function profileWithPlateChanges(
       continue;
     }
 
+    const credentialMatch = /^credential:(.+):(name|issuer|status|validity)$/.exec(change.semanticId);
+    if (credentialMatch) {
+      const target = findEntry("resume.credential_entries", credentialMatch[1]);
+      if (!target) {
+        appliedTargets.delete(change.semanticId);
+        conflictCount += 1;
+        continue;
+      }
+      const path = `resume.credential_entries.${target.index}.${credentialMatch[2]}`;
+      applySingleText(change, readText(path), (value) => setPathValue(updatedProfile, path, value));
+      continue;
+    }
+
     const skillMatch = /^skills:(.+):(label|item:([1-9]\d*))$/.exec(
       change.semanticId,
     );

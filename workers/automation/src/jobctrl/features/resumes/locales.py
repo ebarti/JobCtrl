@@ -109,7 +109,7 @@ async def generate(service, resume_id, *, expected_version, source_locale, targe
                     or not translated["text"].strip()):
                 raise ResumeError("locale_source_binding_invalid")
             identity = original["source_id"]
-            immutable = identity.startswith("personal:") or (
+            immutable = identity.startswith(("personal:", "credential:")) or (
                 identity.startswith("role:") and not identity.endswith(":summary")
             ) or (identity.startswith("education:") and not identity.endswith(":details"))
             if immutable and translated["text"] != original["text"]:

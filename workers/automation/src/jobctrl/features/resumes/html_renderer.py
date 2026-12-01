@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 LayoutBox = dict[str, Any]
 RESUME_PAGE_VIEWPORT = {"width": 794, "height": 1123}
-RESUME_SECTIONS = ("summary", "experience", "education", "skills", "languages")
+RESUME_SECTIONS = ("summary", "experience", "education", "skills", "languages", "certifications")
 
 
 @lru_cache(maxsize=1)
@@ -481,8 +481,9 @@ def printed_sections(document: ResumeDocument, theme: dict | None) -> list[str]:
     if not isinstance(hidden, list):
         hidden = []
     order = list(dict.fromkeys(section for section in requested if section in RESUME_SECTIONS and section not in hidden))
-    if document.get("languages") and "languages" not in order:
-        order.append("languages")
+    for section in ("languages", "certifications"):
+        if document.get(section) and section not in order:
+            order.append(section)
     return order or [section for section in RESUME_SECTIONS if section not in hidden]
 
 
@@ -680,7 +681,24 @@ def build_resume_html(
         section.extend(["</ul>", "</section>"])
         return section
 
+    def render_certifications() -> list[str]:
+        if not document.get("certifications"):
+            return []
+        section = ['<section class="resume-section">',
+                   section_title("certifications", document.get("section_labels", {}).get(
+                       "certifications", "Certifications and licenses")),
+                   '<ul class="resume-skills-list">']
+        for entry in document["certifications"]:
+            fields = [
+                target(f"credential:{entry['id']}:{field}", str(entry.get(field, "")), tag="span")
+                for field in ("name", "issuer", "status", "validity")
+            ]
+            section.append("<li>" + " — ".join(text for text in fields if text) + "</li>")
+        section.extend(["</ul>", "</section>"])
+        return section
+
     section_renderers = {
+        "certifications": render_certifications,
         "summary": render_summary,
         "experience": render_experience,
         "education": render_education,

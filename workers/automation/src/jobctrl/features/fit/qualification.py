@@ -212,7 +212,7 @@ class Qualification:
             **{key: requirement[key] for key in ("capability_definition", "normalization_version", "demand_provenance")
                if key in requirement},
             **({"job_id": requirement["job_id"]} if requirement.get("category") in DIRECT_CATEGORIES else {}),
-            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency") if key in requirement},
+            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency", "credential", "conditions") if key in requirement},
             "kind": result.kind, "strength": result.strength,
             "evidence_route": result.evidence_route, "wording_support": result.wording_support,
             "achievement_inventory": achievement_inventory(profile),
@@ -255,15 +255,18 @@ class Qualification:
                 or result.kind == "matched" and result.strength is None
                 or result.kind != "matched" and result.strength is not None):
             raise AppError("fit_support_binding_invalid", "The Fit verdict lacks its required factual support.", 422)
+        if category == "credential" and (result.kind == "transferable"
+                or supported and (result.strength != "direct" or len({ref["source_id"] for ref in refs}) != 1)):
+            raise AppError("fit_credential_binding_invalid", "A credential match requires one directly supporting saved credential.", 422)
         cited_sources = [row for row in facts if row["source_id"] in {ref["source_id"] for ref in refs}]
-        section_supported = any(evidence_category(row) in {"skill", "education", "language"}
+        section_supported = any(evidence_category(row) in {"skill", *DIRECT_CATEGORIES}
                                 or row.get("kind") == "role" for row in cited_sources)
         if (supported and result.wording_support == "none"
                 or not supported and result.wording_support != "none"
                 or supported and result.wording_support == "section" and category not in DIRECT_CATEGORIES and not section_supported
                 or result.wording_support == "achievement" and (category in DIRECT_CATEGORIES or not result.achievement_ids)):
             raise AppError("fit_wording_support_invalid", "The wording support route lacks its required factual source category.", 422)
-        if result.achievement_ids and (category == "language" or category == "education" and result.evidence_route != "equivalent_experience"):
+        if result.achievement_ids and (category in {"language", "credential"} or category == "education" and result.evidence_route != "equivalent_experience"):
             raise AppError("fit_achievement_binding_invalid", "This direct demand cannot be supported by achievement IDs.", 422)
         if len(set(result.achievement_ids)) != len(result.achievement_ids):
             raise AppError("fit_achievement_binding_invalid", "The Fit response duplicated an achievement ID.", 422)
