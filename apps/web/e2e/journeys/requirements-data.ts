@@ -5,6 +5,7 @@ export type ModelSource = { source_id: string; text: string };
 export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
+export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
 export const SOURCE_DICTIONARY_PROMPT_VERSION = "requirements-capability-demand-partition-v8-sources";
 export const V9_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v9-tables";
 export const V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION = V9_NORMALIZATION_PROMPT_VERSION + "-background-v1";
@@ -386,7 +387,7 @@ export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.dem
  * independent handles and verbatim citation selections are joined here. */
 export function catalogNormalization(call: ExternalCall, capabilities: CapabilityChoice[], demands: DemandChoice[]): CatalogSlots {
   const prompt = call.body["prompt_version"];
-  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION,
+  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
     V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS, SOURCE_DICTIONARY_PROMPT_VERSION,
     v7CohortPrompt, COHORT_NORMALIZATION_PROMPT_VERSION].includes(prompt)) throw new Error("Unexpected catalog partition version");
   return normalizationSlots(call, capabilities, demands, prompt);

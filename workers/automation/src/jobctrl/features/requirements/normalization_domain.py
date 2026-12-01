@@ -29,10 +29,12 @@ NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6"
 # Each active wire keeps its own provider prompt identity. A stored predecessor
 # still names the exact original schema, instructions and receipt fingerprint.
 BACKGROUND_MANUAL_PROMPT = NORMALIZATION_PROMPT_VERSION + "-background-v1"
+BOUNDED_CONSOLIDATION_PROMPT = BACKGROUND_MANUAL_PROMPT + "-bounded-segments-v1"
 BACKGROUND_COHORT_PROMPT = COHORT_PROMPT_VERSION + "-background-v1"
 BACKGROUND_REFRESH_PROMPT = TABLE_CATALOG_PROMPT_VERSION + "-background-v1"
 BACKGROUND_TRANSPORTS = {
     BACKGROUND_MANUAL_PROMPT: NORMALIZATION_PROMPT_VERSION,
+    BOUNDED_CONSOLIDATION_PROMPT: NORMALIZATION_PROMPT_VERSION,
     BACKGROUND_COHORT_PROMPT: COHORT_PROMPT_VERSION,
     BACKGROUND_REFRESH_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
     DEMAND_CHOICE_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
@@ -141,14 +143,16 @@ class CatalogNormalizationSelection(Value):
     unresolved: list[UnresolvedSelection]
 
 
-def bind_normalization_selection(value: CatalogNormalizationSelection, *, context, sources):
-    derived, binding = bind_citation_selections(value.model_dump(), context=context, sources=sources)
+def bind_normalization_selection(value: CatalogNormalizationSelection, *, context, sources, allow_ordinal_alias=False):
+    derived, binding = bind_citation_selections(value.model_dump(), context=context, sources=sources,
+                                               allow_ordinal_alias=allow_ordinal_alias)
     result = CatalogNormalization.model_validate(derived)
     validate_normalization(result, context=context, sources=sources)
     return result, binding
 
 
-def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZATION_PROMPT_VERSION):
+def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZATION_PROMPT_VERSION,
+                             allow_ordinal_alias=False):
     transport = BACKGROUND_TRANSPORTS.get(prompt_version, prompt_version)
     if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
         selection = value.model_dump()
@@ -168,7 +172,8 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
     else:
         raise RequirementError("requirements_citation_wire_changed")
     projected = CatalogNormalizationSelection.model_validate(intermediate)
-    result, citation_binding = bind_normalization_selection(projected, context=context, sources=sources)
+    result, citation_binding = bind_normalization_selection(projected, context=context, sources=sources,
+                                                           allow_ordinal_alias=allow_ordinal_alias)
     return result, projected, partition_binding, citation_binding
 
 

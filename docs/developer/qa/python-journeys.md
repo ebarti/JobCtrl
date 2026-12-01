@@ -499,6 +499,36 @@ reuses an owned fixture login through the public credential route, and runs
 the pinned Codex SDK against an owned app-server executable over stdio. It
 expects no generation request in either case.
 
+On the authenticated retry, Codex `gpt-6.2-sol` High returned a full selection
+in 703.161 seconds. The sole gateway receipt reported 227,694 input tokens and
+25,016 output tokens. Requirements refused publication with
+`foreign_citation_segment_id`. Of 403 selected citations, one used a
+three-digit spelling of an offered four-digit ordinal on the same source.
+The exact frozen request reproduced the receipt fingerprint. A detached audit
+enabled the versioned one-zero compatibility mode and ran the complete owner
+validator against the unchanged receipt and input. The binder recorded one
+raw-to-canonical association without changing the model output or its
+fingerprint. The original validator also reproduced its refusal. Duplicate
+canonical-plus-alias citations and aliases on another source were refused.
+
+The validated projection covered all 88 meanings and 94 occurrences in 54
+capabilities and 72 demands. Each reported family consolidated into one
+capability with two source-specific demands. The families stayed distinct
+from each other, and the historical correction retained its independent
+expertise witness. One family has two fewer occurrences than in the earlier
+v4 result. For the occurrences shared with v4, both families retained the same
+source-demand partitions. The original dispatch remains refused and unpublished.
+The isolated catalog stayed at revision 408 with all accepted records intact.
+The earlier published proof preserved recorded Profile and Fit authority,
+including 29 approved variants. The retry contained no Profile or resume
+artifacts, and it did not write to the original workspace.
+
+New explicit consolidation requests use a versioned schema bounded to the
+canonical selectors in their frozen catalog. Its pinned SDK schema accepted
+all 3,601 canonical selectors from this request and refused the short spelling
+and tested out-of-range values locally. Source ownership, duplicate and
+occurrence checks still run before publication.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)
