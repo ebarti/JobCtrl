@@ -476,6 +476,21 @@ locally without exposing provider messages, while the public failure and
 uncertain receipt still preserve accepted state. The live attempt produced no
 semantic verdict for the current contract.
 
+Read-only native checks found that the saved workspace access token had
+expired before the attempt. The Codex app-server could list Sol and its High
+effort, but returned no account. An isolated copy of the active CLI login
+for the same account returned a usable account through the same app-server.
+The cached Sol metadata advertised a 500,000-token nominal context window.
+The 648,287-byte request passed the local gateway limit, but the live attempt
+reported no provider token count or specific context-limit error.
+
+Offline public-route checks covered a usable native account, an absent account
+recovered by one managed refresh, and an account that remained unavailable.
+The unavailable case opened no native thread, dispatched no generation, and
+settled its receipt as failed before provider execution. The explicit
+verification route also reused a synthetic same-account CLI login without
+starting a generation. These checks used no paid requests.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)

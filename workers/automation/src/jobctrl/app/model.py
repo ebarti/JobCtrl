@@ -676,7 +676,7 @@ class ModelGateway:
                 )
             if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                 raise
-            if policy_error:
+            if policy_error or (isinstance(error, AppError) and code == "model_credentials_unavailable" and started is False):
                 raise AppError(code, error.message, error.status_code,
                                {**(error.details or {}), "receiptId": receipt_id}) from None
             raise AppError(code, "The model determination was not accepted; previous accepted work is preserved.", 502,
