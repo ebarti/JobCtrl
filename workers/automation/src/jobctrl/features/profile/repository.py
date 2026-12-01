@@ -196,8 +196,7 @@ class ProfileRepository:
                 return {"ok": True, "profileVersion": None, "profile": empty_profile(),
                         "style": deepcopy(DEFAULT_STYLE), "templateText": DEFAULT_TEMPLATE}
             document = json.loads(row["document_json"])
-            for section in ("language_entries", "credential_entries"):
-                document["resume"].setdefault(section, [])
+            document["resume"].setdefault("language_entries", [])
             # Confirmation is derived from saved decisions. Client flags cannot
             # invent authority or clear an unresolved imported confirmation.
             for role in document.get("resume", {}).get("experience_entries", []):
@@ -261,11 +260,9 @@ class ProfileRepository:
             # Raw historical cells remain in owned storage/transfer archives;
             # the public document exposes current recorded authority only.
             document = self.config(profile_id, conn)["profile"]
-            stored_resume = json.loads(row["document_json"])["resume"]
-            for section in ("language_entries", "credential_entries"):
-                if section not in stored_resume:
-                    # Keep historical bindings byte-for-byte when optional sections were absent.
-                    document["resume"].pop(section, None)
+            if "language_entries" not in json.loads(row["document_json"])["resume"]:
+                # Preserve the snapshot's original field inventory and fingerprint.
+                document["resume"].pop("language_entries", None)
             achievements = [dict(item) for item in conn.execute(
                 "SELECT * FROM profile_achievements WHERE profile_id=? AND active=1 ORDER BY position,achievement_id", (profile_id,))]
             roles = []
