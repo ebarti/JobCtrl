@@ -77,7 +77,7 @@ control, and left zero live receipts. Its fixture archive hashes were
 `f87688cf77bed83d2b441b520be7f1549c510336a007ec2bf349ee1eafd87857` and
 `7baf4b7f86cb747be654f56f8b58e8b1cf173c3e5dbfc9a92d5aedeb92cab191`.
 
-On 1 December, the separate source-backed Profile and accepted PDF journey passed its text-reader and PDFKit selection checks. The native Preview clipboard attempt reached the GUI guard and stopped with the Mac locked and the display inactive. No clipboard comparison was made. Repeat the two synthetic exports on an unlocked desktop to complete that check.
+On 1 December the source-backed journey on `200f54fc9` exported the Profile PDF through the UI and downloaded the accepted job PDF. On an unlocked Mac, a separate Preview instance opened each synthetic document, selected its text with Command-A, and copied it with Command-C. A native text view pasted the result. Both paste results, both PDFKit selections and both `pypdf` outputs contained the expected multilingual paragraph with its word boundaries intact across the line break. The browser invocation passed in 18.7 seconds. Both files rendered as one A4 page in Poppler. Visual inspection found the profile, both roles, dates, education and skills inside the page without clipping or overlap. These observations cover the two stated fixture documents. Multi-page layout and other templates need their own specimens.
 
 ## Build blocker
 
@@ -133,9 +133,8 @@ incident cases. Those results are separate from the complete focused run.
 A staged doctor probe returned `operation_failed` because the unfinished tree
 lacked the generated `release/capability-policy.json`. The
 [source doctor observations](doctor-diagnostics.md#observed-cli-and-http-behavior)
-have their own proof. Physical PDF geometry, native Preview behavior, signing,
-actual provider packs and a clean platform-floor install require separate
-evidence.
+have their own proof. The separate desktop check above covers the two PDFs.
+Signing, actual provider packs and a clean platform-floor install require their own evidence.
 
 ## Incident map
 
@@ -164,7 +163,7 @@ requalifying a case. A journey reference alone does not count as a pass.
 | REL-045 | Fit publication, Requirements inputs and Profile snapshot authority. `manual-refresh-guards` and `fit-refresh-receipt` cover current stale-work fencing; match catalog, job and Profile changes to the exact publication point. |
 | REL-046 | Interviews preparation and notes. Exercise selected-source changes during adoption and verify independent notes through the actual reader. |
 | REL-047 | Résumé publication. `tailoring` covers render/model failures and accepted export preservation. Confirm adverse ordering of competing writes if the current owner admits overlapping publication. |
-| REL-051 | Résumé exports and physical layout/clipboard. `exported-pdf` covers current source-bound export auditing. Physical page layout and native Preview clipboard behavior need their own result. |
+| REL-051 | Résumé exports and physical layout/clipboard. `exported-pdf` covers current source-bound export auditing. The separate desktop run above covers native Preview copy/paste, text-reader extraction, and the single-page A4 layout for both synthetic exports. |
 | REL-052 | Résumé artifact serving, launcher backup and database/files transition. Use `tailoring`, `sqlite-postgres-upgrade` and native lifecycle to verify their respective authority boundaries. Check transfer interruption and exact restored artifact readback separately where uncovered. |
 | REL-053 | Legacy resume-only migration is retired. Explicit full-Profile transfer and the admitted Python SQLite-to-PostgreSQL workspace transition have distinct scopes. |
 | REL-060 | Dashboard and selected-evidence readers. `redesign-surfaces` and `jobs-attention` identify current owners; stale and failed responses need specific truthful retained-data proof. |
