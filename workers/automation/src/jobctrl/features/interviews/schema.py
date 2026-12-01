@@ -21,3 +21,12 @@ CREATE TABLE interview_generation_runs (
   selection_json TEXT NOT NULL
 );
 """
+
+
+ROUND_SCHEMA = """
+CREATE TABLE interview_rounds (
+  job_id TEXT NOT NULL, round_id TEXT NOT NULL, revision INTEGER NOT NULL,
+  title TEXT NOT NULL, updated_at TEXT NOT NULL, item_count INTEGER NOT NULL, document TEXT NOT NULL,
+  PRIMARY KEY(job_id, round_id, revision)
+);
+"""

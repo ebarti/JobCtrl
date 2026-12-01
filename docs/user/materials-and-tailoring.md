@@ -254,6 +254,12 @@ A deliberate user-chosen exception is a choice, not a competency failure. C08
 is retired and reserved: availability, location, travel, and authorization
 remain declared checklist facts.
 
+### Round Workbooks
+
+Open a job in Interviews and choose **New round workbook**. Record the panel, language, time, confirmed criteria and the source and date of the brief. Paste a numbered list, add an installed practice set with its probes, or add a catalog question. Select **Edit question** to change the wording, direction, answer cue, situation or confirmed achievement evidence. Each item keeps its original label when moved.
+
+**Save workbook revision** retains the complete list. Reopen a previous revision from **Workbook revision** to recover the wording that belonged to that edition. **Workbook view** switches between the ordered list, answer cues and situation-first examples. **Download this sheet** exports the selected view as local text. Up to 250 questions fit in a workbook. **Use linked cards in preparation** transfers up to 16 explicitly chosen cards and their own evidence selections into the existing generation form. Review and start generation separately.
+
 ### Prepare For A Job
 
 Choose a canonical job from Interviews or follow the **Interview prep** link

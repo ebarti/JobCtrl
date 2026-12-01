@@ -258,6 +258,10 @@ same transaction, including recovery without re-entering the feature handler.
 It never settles model accounting. Completed failed/blocked stages retain their
 original outcome on same-run replay; an explicit new retry admits further work.
 
+### Interview round workbooks
+
+`GET /v1/jobs/{jobId}/interview-rounds` lists saved rounds. Append an immutable workbook revision with `PUT /v1/jobs/{jobId}/interview-rounds/{roundId}`, including `expectedRevision` (zero for creation), title, ordered stable item IDs, source labels and optional round context. A selection of confirmed evidence binds to the submitted Profile version. Changed source bindings and concurrent saves return 409. The detail GET returns the latest round and its revision numbers. Append `/revisions/{revision}` to read a historical snapshot. The `InterviewRoundSaved` event carries only job, round and revision identity.
+
 ## Action and error semantics
 
 Synchronous operations return 200/201. A durable command returns, for example:

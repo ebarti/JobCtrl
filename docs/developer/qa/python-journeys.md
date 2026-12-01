@@ -2155,3 +2155,5 @@ independent.
 ## Interview practice sets
 
 The editorial interview journey reads the full installed index, checks all source occurrences and companions, and opens a manager workbook and candidate-to-panel set through the Interviews page without provider calls.
+
+Workbook journeys save two editions of Q14 through the browser, reopen the original after reload and inspect the downloaded cue sheet. The API journey covers a 31-question import, question-scoped evidence, a two-writer race, invalid bindings and isolation between jobs.

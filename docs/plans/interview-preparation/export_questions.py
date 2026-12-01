@@ -84,11 +84,22 @@ ASSET = ROOT.parents[2] / "workers/automation/src/jobctrl/assets/interview/pract
 
 
 def installed(collection):
+    cues = {}
+    for line in (ROOT / "answer-cues.md").read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"\| ([0-9]+(?:, [0-9]+)*) \| (.+) \|", line)
+        if match:
+            for number in match[1].split(", "):
+                if number in cues:
+                    raise ValueError("Repeated IT cue")
+                cues[number] = match[2]
+    if set(cues) != {str(number) for number in range(1, 32)}:
+        raise ValueError("Each revised IT question needs exactly one editorial cue")
     rows = {key: [] for key in collection["sourceSets"]}
     for question in collection["questions"]:
         for entry in question["occurrences"]:
             rows[entry["sourceSet"]].append((entry["sourceOrdinal"], {
                 "sourceKey": entry["sourceKey"], "prompt": question["prompt"],
+                **({"cue": cues[entry["sourceKey"]]} if entry["sourceSet"] == "IT" else {}),
                 "probes": entry["companions"], "cardId": entry.get("proposedStarterCard"),
             }))
     return {"edition": EDITION, "sets": [

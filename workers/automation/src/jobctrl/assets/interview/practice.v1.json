@@ -219,186 +219,217 @@
         {
           "sourceKey": "1",
           "prompt": "Which decisions should you own as director, and which belong with managers, specialists or business stakeholders?",
+          "cue": "Keep decisions at the lowest authorized level. Managers and specialists own decisions in their remit. Intervene when risk or dependencies exceed it, and explain how control returns to them.",
           "probes": [],
           "cardId": "G03"
         },
         {
           "sourceKey": "2",
           "prompt": "What would you bring together across IT and Security to build cohesion, and what should each discipline continue to own?",
+          "cue": "Build trust before asking for support. Give different disciplines a shared outcome, name what each still owns, hear the other party’s constraint and explain how it changed the decision.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "3",
           "prompt": "What should the wider organization expect of its IT director, and how would you turn those expectations into commitments?",
+          "cue": "Describe the outcome employees should experience. Trace one actual journey and its waiting time. Explain how a director would establish a baseline and choose an early improvement with the team.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "4",
           "prompt": "How do you allocate scarce capacity across running services, urgent requests and longer-term improvements?",
+          "cue": "Protect essential service, compare value and time to benefit, identify dependencies and name the existing commitment that a new priority would move.",
           "probes": [],
           "cardId": "E03"
         },
         {
           "sourceKey": "5",
           "prompt": "When do you step into a decision a manager is leading, and what tells you it is time to hand it back?",
+          "cue": "Keep decisions at the lowest authorized level. Managers and specialists own decisions in their remit. Intervene when risk or dependencies exceed it, and explain how control returns to them.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "6",
           "prompt": "IT wants to simplify an employee workflow and Security sees additional risk. How do you resolve the disagreement, and who decides?",
+          "cue": "Keep decisions at the lowest authorized level. Managers and specialists own decisions in their remit. Intervene when risk or dependencies exceed it, and explain how control returns to them.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "7",
           "prompt": "How do you build trust with a stakeholder whose priorities differ from yours before you need their support?",
+          "cue": "Build trust before asking for support. Give different disciplines a shared outcome, name what each still owns, hear the other party’s constraint and explain how it changed the decision.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "8",
           "prompt": "How do you influence a decision another leader owns when they understand your proposal and still disagree?",
+          "cue": "Build trust before asking for support. Give different disciplines a shared outcome, name what each still owns, hear the other party’s constraint and explain how it changed the decision.",
           "probes": [],
           "cardId": "B07"
         },
         {
           "sourceKey": "9",
           "prompt": "Beyond service targets and spend, how do you know employees and the business are better off because of IT?",
+          "cue": "Describe the outcome employees should experience. Trace one actual journey and its waiting time. Explain how a director would establish a baseline and choose an early improvement with the team.",
           "probes": [],
           "cardId": "E05"
         },
         {
           "sourceKey": "10",
           "prompt": "When many teams oppose a major change, what do you adapt, what do you hold firm on, and when do you proceed?",
+          "cue": "Understand the business need behind resistance or an exception. Name what can change, who sponsors the cost, who can accept risk, who supplies capacity and when the decision expires.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "11",
           "prompt": "How would you set a shared IT and Security goal while keeping each manager’s contribution clear?",
+          "cue": "Build trust before asking for support. Give different disciplines a shared outcome, name what each still owns, hear the other party’s constraint and explain how it changed the decision.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "12",
           "prompt": "How do you translate company priorities into an IT investment plan and decide what to fund, simplify, defer or stop?",
+          "cue": "Protect essential service, compare value and time to benefit, identify dependencies and name the existing commitment that a new priority would move.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "13",
           "prompt": "What evidence would make an urgent request worth delaying work you have already committed to?",
+          "cue": "Protect essential service, compare value and time to benefit, identify dependencies and name the existing commitment that a new priority would move.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "14",
           "prompt": "When is an exception to a company-wide IT standard justified, and who owns its ongoing cost and risk?",
+          "cue": "Understand the business need behind resistance or an exception. Name what can change, who sponsors the cost, who can accept risk, who supplies capacity and when the decision expires.",
           "probes": [],
           "cardId": "TS01"
         },
         {
           "sourceKey": "15",
           "prompt": "How would you explain a technical constraint to a business leader who wants a different outcome? What would employees need to hear?",
+          "cue": "Tell the sponsor what is at risk, the options and the decision needed while there is time to act. Tell delivery teams what changes in their work and when the next update is due.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "16",
           "prompt": "A cross-functional project is slipping. What do you tell the sponsor and the delivery teams while they can still act?",
+          "cue": "Tell the sponsor what is at risk, the options and the decision needed while there is time to act. Tell delivery teams what changes in their work and when the next update is due.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "17",
           "prompt": "Your managers report that service targets are green, but employees say IT slows them down. What do you investigate first?",
+          "cue": "Describe the outcome employees should experience. Trace one actual journey and its waiting time. Explain how a director would establish a baseline and choose an early improvement with the team.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "18",
           "prompt": "Which decisions would you make in your first 90 days, and which would you deliberately leave open?",
+          "cue": "Describe the outcome employees should experience. Trace one actual journey and its waiting time. Explain how a director would establish a baseline and choose an early improvement with the team.",
           "probes": [],
           "cardId": "E02"
         },
         {
           "sourceKey": "19",
           "prompt": "Tell me about an IT service you built with Finance, Legal or another function. What did you personally contribute?",
+          "cue": "Use a genuine cross-functional service or spending decision. Specify who held authority, what alternative you put forward and why the decision mattered to that person.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "20",
           "prompt": "Tell me about a change people resisted. What did you learn from their objections, and what did you do about them?",
+          "cue": "In a resisted migration, distinguish the objection that changed the plan from the dependency that determined its sequence. Early discovery can justify a late cutover.",
           "probes": [],
           "cardId": "G08"
         },
         {
           "sourceKey": "21",
           "prompt": "Tell me about a complex IT program where sequencing mattered. Which dependency or risk of disruption shaped a decision you made?",
+          "cue": "In a resisted migration, distinguish the objection that changed the plan from the dependency that determined its sequence. Early discovery can justify a late cutover.",
           "probes": [],
           "cardId": "DL04"
         },
         {
           "sourceKey": "22",
           "prompt": "Tell me about an IT investment you chose to pursue. What made it worthwhile, and how did you verify the value it delivered?",
+          "cue": "State the investment case and its alternatives. Distinguish verified savings, a seat released for reuse, a forecast and a cost avoided.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "23",
           "prompt": "What service improvement did you lead, and what evidence convinced you that the service had improved?",
+          "cue": "Show what changed for the user of a service, how it was measured, over what period and which changes could also explain the result.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "24",
           "prompt": "Tell me about a struggling IT manager. What did you change in their working conditions, what did you expect of them, and what happened at review?",
+          "cue": "Explain the working conditions that made delivery hard, what you changed, what the manager owned, the commitment reset with stakeholders and the evidence at review.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "25",
           "prompt": "Which IT activities would you automate, and what would justify letting an automation act without human approval?",
+          "cue": "Identify the bounded action, consequences of error, required authority, verification and recovery before increasing autonomy.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "26",
           "prompt": "How would you reclaim unused SaaS licences without disrupting employees and verify that the company actually saved money?",
+          "cue": "Reconcile active use, business need and commercial commitments. Verify the actual financial effect with the budget owner.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "27",
           "prompt": "What evidence would justify a migration cutover? If you had to roll back, how would you recover work created after the move?",
+          "cue": "Name go/no-go criteria, affected workflows, who can halt the cutover and how data created after the move would be recovered.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "28",
           "prompt": "How would HR, IT, Security and application owners keep access correct when someone joins, changes roles or leaves? How would you verify it?",
+          "cue": "Follow one joiner, mover or leaver across HR, IT, Security and application owners. Verify effective access at the destination.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "29",
           "prompt": "Tell me about a decision another function owned. What did you recommend, what alternative did you consider, and what did the owner choose?",
+          "cue": "Use a genuine cross-functional service or spending decision. Specify who held authority, what alternative you put forward and why the decision mattered to that person.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "30",
           "prompt": "Tell me about planned IT work you deliberately reduced or deferred. What took priority, who was affected, and what happened?",
+          "cue": "Explain the working conditions that made delivery hard, what you changed, what the manager owned, the commitment reset with stakeholders and the evidence at review.",
           "probes": [],
           "cardId": null
         },
         {
           "sourceKey": "31",
           "prompt": "Tell me about a technical choice you explained to a nontechnical decision maker. How did you put it in their terms, and what did they decide?",
+          "cue": "Use a genuine cross-functional service or spending decision. Specify who held authority, what alternative you put forward and why the decision mattered to that person.",
           "probes": [],
           "cardId": null
         }

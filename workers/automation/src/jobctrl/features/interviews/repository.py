@@ -91,7 +91,37 @@ class PostgresInterviewSession:
         self.source_context.execute("INSERT INTO interview_notes VALUES(?,?,?,?)", (value["jobId"], value["questionId"], value["revision"], _json(value)))
         self.events.append(self.source_context, "InterviewQuestionNoteSaved", {"jobId": value["jobId"], "questionId": value["questionId"], "revision": value["revision"]}, feature="interviews", aggregate_id=value["jobId"])
 
+    def round_summaries(self, job_id):
+        rows = self.source_context.execute("""
+            SELECT round_id,revision,title,updated_at,item_count FROM (
+                SELECT DISTINCT ON (round_id) round_id,revision,title,updated_at,item_count
+                FROM interview_rounds WHERE job_id=? ORDER BY round_id,revision DESC
+            ) latest ORDER BY updated_at DESC,round_id""", (job_id,))
+        return [{"roundId": row[0], "revision": row[1], "title": row[2], "updatedAt": row[3], "itemCount": row[4]}
+                for row in rows]
+
+    def round_history(self, job_id, round_id):
+        rows = self.source_context.execute("SELECT revision FROM interview_rounds WHERE job_id=? AND round_id=? ORDER BY revision DESC",
+                                           (job_id, round_id))
+        return [row[0] for row in rows]
+
+    def round_document(self, job_id, round_id, revision=None):
+        sql = "SELECT document FROM interview_rounds WHERE job_id=? AND round_id=?"
+        if revision is None:
+            row = self.source_context.execute(sql + " ORDER BY revision DESC LIMIT 1", (job_id, round_id)).fetchone()
+        else:
+            row = self.source_context.execute(sql + " AND revision=?", (job_id, round_id, revision)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_round(self, document):
+        job, identity, revision = document["jobId"], document["roundId"], document["revision"]
+        self.source_context.execute("INSERT INTO interview_rounds VALUES(?,?,?,?,?,?,?)",
+                                    (job, identity, revision, document["title"], document["updatedAt"], len(document["items"]), _json(document)))
+        self.events.append(self.source_context, "InterviewRoundSaved", {"jobId": job, "roundId": identity, "revision": revision},
+                           feature="interviews", aggregate_id=job)
+
     def delete_job_data(self, job_id):
+        self.source_context.execute("DELETE FROM interview_rounds WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_notes WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_preparations WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_generation_runs WHERE job_id=?", (job_id,))

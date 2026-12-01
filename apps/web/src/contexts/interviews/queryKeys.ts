@@ -7,6 +7,7 @@ export const interviewKeys = {
   question: (tenantId: TenantId, questionId: string) => [...interviewKeys.questions(tenantId), questionId] as const,
   jobs: (tenantId: TenantId) => [...interviewKeys.all(tenantId), "job"] as const,
   job: (tenantId: TenantId, jobId: string) => [...interviewKeys.jobs(tenantId), jobId] as const,
+  rounds: (tenantId: TenantId, jobId: string) => [...interviewKeys.job(tenantId, jobId), "rounds"] as const,
   history: (tenantId: TenantId, jobId: string) => [...interviewKeys.job(tenantId, jobId), "history"] as const,
   accepted: (tenantId: TenantId, jobId: string) => [...interviewKeys.job(tenantId, jobId), "accepted"] as const,
   notes: (tenantId: TenantId, jobId: string) => [...interviewKeys.job(tenantId, jobId), "notes"] as const,
