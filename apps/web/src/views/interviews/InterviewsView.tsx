@@ -8,6 +8,7 @@ import { useId, useMemo, type ReactNode } from "react";
 import { InterviewQuestionDetail } from "../../contexts/interviews/components/InterviewQuestionDetail.js";
 import { InterviewQuestionConnections } from "../../contexts/interviews/components/InterviewQuestionConnections.js";
 import { InterviewJobPreparation } from "../../contexts/interviews/components/InterviewJobPreparation.js";
+import { PracticeLibrary } from "../../contexts/interviews/components/PracticeLibrary.js";
 import { InterviewLibraryGraph } from "../../contexts/interviews/components/InterviewLibraryGraph.js";
 import { useInterviewCatalogQuery, useInterviewQuestionQuery } from "../../contexts/interviews/hooks/useInterviewQueries.js";
 import { useJob } from "../../contexts/jobs/index.js";
@@ -62,6 +63,7 @@ export function InterviewsView({ companyBriefing }: { readonly companyBriefing?:
     <>
       <PageHead eyebrow="Library" title="Interviews" subtitle={catalog ? `${questions.length} of ${query.data?.total ?? catalog.questions.length} research questions · catalog ${catalog.catalogRevision}` : "Question guidance and grounded preparation before an interview."}
         actions={search.job ? <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/interviews" search={{ ...search, job: "" }}>Browse without job</Link> : <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/jobs">Choose a job to prepare</Link>} />
+      <PracticeLibrary />
       <section className="card full interview-library" aria-label="Interview library">
         {query.error ? <p role="alert">Could not load the public interview catalog: {query.error.message}</p> : null}
         <div className="interview-library__toolbar"><div className="interview-library__filters">

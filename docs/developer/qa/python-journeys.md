@@ -2151,3 +2151,7 @@ on the first new call after that budget is reached. Confirm that the ledger
 counts each receipt once, a missing usage receipt pauses admission, and the
 estimate leaves the shared reserve, exact setting, and API-key billing
 independent.
+
+## Interview practice sets
+
+The editorial interview journey reads the full installed index, checks all source occurrences and companions, and opens a manager workbook and candidate-to-panel set through the Interviews page without provider calls.

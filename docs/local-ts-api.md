@@ -7,6 +7,8 @@ there is no Fastify business authority or TypeScript/Python JSON-RPC hop.
 
 ## Shared routes
 
+Interviews exposes its installed editorial collections through `GET /v1/interviews/practice-sets` and `GET /v1/interviews/practice-sets/{setId}`. The index contains metadata and counts. A set detail retains ordered source keys, prompt wording, direction, probes and any explicit catalog-card link. Both are provider-free reads.
+
 | Route | Contract |
 | --- | --- |
 | `GET /v1/health` | Application/schema/workspace identity, selected features, live dispatch readiness and model accounting. |

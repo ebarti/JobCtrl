@@ -209,6 +209,8 @@ and switch between graph and list. The selected card and filters live in the
 URL, so you can bookmark the same view. The list provides the same card content
 and preparation actions as the graph.
 
+Open **Browse practice sets** for 37 ordered collections covering recruiter screens, IT leadership, managing managers, security cases, technical design defenses and questions to ask the panel. Choose a set to read the original numbering, question direction and available follow-ups. Each set identifies its editorial edition. These practice prompts complement the catalog's sourced answer guidance.
+
 The library contains 121 active question families across 15 topics, with 57
 sources and 20 author groups. In **Graph**, **Questions** shows all matching
 questions grouped by topic, with editorial connections between topics. Choose a

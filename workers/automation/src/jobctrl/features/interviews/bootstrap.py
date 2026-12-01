@@ -5,6 +5,7 @@ from starlette.routing import Route
 
 from jobctrl.app.contracts import Feature
 from jobctrl.app.http import json_object
+from jobctrl.features.interviews.domain.practice_sets import practice_index, practice_set
 from jobctrl.features.interviews.schema import RUN_SCHEMA, SCHEMA
 from jobctrl.features.interviews.repository import PostgresInterviewRepository
 from jobctrl.features.interviews.service import InterviewService
@@ -15,6 +16,12 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
     runtime.database.initialize_feature("interviews_runs", RUN_SCHEMA)
     service = InterviewService(PostgresInterviewRepository(runtime.database, runtime.events, runtime.workspace),
                                model=runtime.model, profile=profile, jobs=jobs, requirements=requirements, fit=fit, resumes=resumes)
+
+    async def practice_sets(request):
+        return JSONResponse(practice_index())
+
+    async def read_practice_set(request):
+        return JSONResponse(practice_set(request.path_params["setId"]))
 
     async def catalog(request):
         return JSONResponse(service.catalog(dict(request.query_params)))
@@ -44,7 +51,9 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
                     idempotency_key=request.headers.get("idempotency-key"), request_id=request.state.request_id)
         return JSONResponse(receipt, status_code=202)
 
-    routes = (Route("/v1/interviews/catalog", catalog, methods=["GET"]),
+    routes = (Route("/v1/interviews/practice-sets", practice_sets, methods=["GET"]),
+              Route("/v1/interviews/practice-sets/{setId}", read_practice_set, methods=["GET"]),
+              Route("/v1/interviews/catalog", catalog, methods=["GET"]),
               Route("/v1/interviews/questions/{questionId}", question, methods=["GET"]),
               Route("/v1/jobs/{jobId}/interview-prep", latest, methods=["GET"]),
               Route("/v1/jobs/{jobId}/interview-prep/history", history, methods=["GET"]),
