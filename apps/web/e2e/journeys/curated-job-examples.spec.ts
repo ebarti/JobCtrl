@@ -24,11 +24,12 @@ test("saved job review records reversible choices against the posting version th
   await expect(example.getByRole("link", { name: "Workflow Recovery Engineer" })).toHaveAttribute("href", new RegExp(first.job_id));
   await expect(example.getByText(new RegExp(`Source ${first.source_id}.*Posting version ${first.revision}`))).toBeVisible();
   await expect(example.locator("time")).toHaveAttribute("datetime", first.observed_at);
-  await example.getByRole("button", { name: "Save as example" }).press("Enter");
+  await example.getByRole("button", { name: "Save as example", disabled: false }).press("Enter");
   await expect(queue.getByRole("heading", { name: "Job review queue" })).toBeFocused();
   await expect(example).toHaveCount(0);
 
-  await queue.getByRole("article", { name: "Observability Engineer" }).getByRole("button", { name: "Skip", exact: true }).press("Enter");
+  await queue.getByRole("article", { name: "Observability Engineer" })
+    .getByRole("button", { name: "Skip", exact: true, disabled: false }).press("Enter");
   await expect(queue.getByText("No jobs to review on this page.")).toBeVisible();
   const staleDecision = await api.put(`/v1/jobs/${second.job_id}/review-decision`, {
     data: { decision: "saved", postingRevision: second.revision, jobStateRevision: second.state_revision, reviewVersion: 0 },
@@ -48,11 +49,12 @@ test("saved job review records reversible choices against the posting version th
   await expect(example.getByText(/posting has changed since this decision/)).toBeVisible();
   await expect(example.locator("time").last()).toHaveAttribute("datetime", pinned!.decidedAt);
   await testInfo.attach("reviewed-posting-version", { body: await queue.screenshot(), contentType: "image/png" });
-  await example.getByRole("button", { name: "Return to review" }).press("Enter");
+  await example.getByRole("button", { name: "Return to review", disabled: false }).press("Enter");
   await expect(queue.getByText("No saved examples on this page.")).toBeVisible();
 
   await queue.getByLabel("Show").selectOption("skipped");
-  await queue.getByRole("article", { name: "Observability Engineer" }).getByRole("button", { name: "Return to review" }).press("Enter");
+  await queue.getByRole("article", { name: "Observability Engineer" })
+    .getByRole("button", { name: "Return to review", disabled: false }).press("Enter");
   await expect(queue.getByText("No skipped jobs on this page.")).toBeVisible();
   await queue.getByLabel("Show").selectOption("pending");
   await expect(queue.getByRole("article", { name: "Updated Workflow Engineering Role" })).toBeVisible();
@@ -91,7 +93,7 @@ test("job review compares exact example versions only on request", async ({ api,
   await page.goto("/jobs");
   await page.getByText("Review saved jobs", { exact: true }).press("Enter");
   await page.getByRole("article", { name: "Reliability Candidate" })
-    .getByRole("button", { name: "Compare with saved example" }).press("Enter");
+    .getByRole("button", { name: "Compare with saved example", disabled: false }).press("Enter");
   const panel = page.getByRole("region", { name: "Compare Reliability Candidate" });
   await expect(panel.getByRole("heading", { name: "Compare Reliability Candidate" })).toBeFocused();
   await panel.getByLabel("Saved example").selectOption(example.job_id);
