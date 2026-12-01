@@ -40,15 +40,18 @@ Each Playwright worker owns a private PostgreSQL cluster and each journey owns
 its database. `JOBCTRL_POSTGRES_BIN_DIR` selects the PostgreSQL tools. A configured
 journey or historical result does not prove the candidate passed it.
 
-Hosted Ubuntu transport recovery may prefer only the fixed Ubuntu-listed,
-operator-verified HTTPS candidate after all three completed original mirror
-HTTP probes fail and a bounded candidate GET exits zero with HTTP 200.
-An exit-zero original HTTP 200–399 response or an indeterminate original result
-retains the originals. Incomplete/unknown results cannot authorize fallback.
-If any required original mirror URL is absent, the optional priority rewrite is
-skipped with a sanitized diagnostic and the mirror file stays byte-for-byte
-unchanged. This does not admit fallback; normal verified APT installation must
-still succeed before the actual documentation or browser checks run.
+Hosted Ubuntu CI uses bounded metadata probes to order its three existing
+Ubuntu mirrors. When all three outcomes are known and at least one mirror is
+usable, usable mirrors precede confirmed failures. The usual HTTPS-first
+order breaks ties. If both HTTPS mirrors time out and Azure responds, Azure
+gets first priority without changing the configured mirror set. An
+indeterminate probe leaves the list as supplied by the runner.
+
+Only when all three original probes report failure may CI add the fixed
+Ubuntu-listed, operator-verified HTTPS fallback. A separate bounded GET to that
+candidate must exit zero with HTTP 200. If any required original mirror URL is
+absent, CI leaves the list byte-for-byte unchanged and reports the refused
+update. The actual verified APT install must still succeed before the checks run.
 Original mirrors, suites,
 `Signed-By`, archive keys and signature/hash/freshness verification remain, as
 do setup/test caps and required cases. HTTP reachability does not qualify archive

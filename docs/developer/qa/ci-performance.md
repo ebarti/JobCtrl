@@ -233,6 +233,23 @@ cases passed in 318.7 seconds. Adding the full 220-second schedule-case time
 budget serially would leave about 181 seconds under the shard cap, before
 runner variation. Hosted results for the new assignment remain pending.
 
+### Healthy Ubuntu mirror priority
+
+The old script assigned HTTPS priority before looking at reachability. In the
+[Linux credentials setup](https://github.com/ebarti/JobCtrl/actions/runs/46660527021/job/142688961398)
+and a [browser tools setup](https://github.com/ebarti/JobCtrl/actions/runs/46659885617/job/142686690678)
+on a separate candidate, Azure responded while both HTTPS Ubuntu probes timed
+out. APT then attempted the unreachable HTTPS mirrors first and exhausted the
+independent five- and eight-minute setup windows. Neither job reached the suite.
+
+The shared preflight now orders the three existing mirrors after the same
+concurrent probes. Usable mirrors come first, with HTTPS first among mirrors
+with the same outcome. Indeterminate input leaves the image list alone.
+The fixed fallback still requires three confirmed failures and its own HTTP
+200. Local controls verified the priority decisions and refusal paths. A
+metadata response cannot guarantee a successful package fetch, so hosted
+package installation on the revised ordering remains to be observed.
+
 ## Release publication
 
 The latest published release as of this audit is [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
