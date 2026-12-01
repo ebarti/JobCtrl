@@ -87,7 +87,7 @@ def validate_profile(value: dict) -> dict:
     result = deepcopy(value)
     resume = result["resume"]
     achievement_ids = set()
-    for section in ("experience_entries", "education_entries", "skill_categories", "language_entries"):
+    for section in ("experience_entries", "education_entries", "skill_categories", "language_entries", "credential_entries"):
         items = resume.get(section, [])
         if not isinstance(items, list):
             raise AppError("invalid_profile", f"{section} must be a list.")
@@ -103,6 +103,12 @@ def validate_profile(value: dict) -> dict:
             if section == "language_entries":
                 item.setdefault("language", "")
                 item.setdefault("proficiency", "")
+            if section == "credential_entries":
+                if not isinstance(item.get("name"), str) or not item["name"].strip():
+                    raise AppError("invalid_profile", "A certification or license requires a name.")
+                for field in ("issuer", "status", "validity"):
+                    if not isinstance(item.setdefault(field, ""), str):
+                        raise AppError("invalid_profile", "Credential details must contain authored text.")
             if section == "experience_entries":
                 if any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("title", "company")):
                     raise AppError("invalid_profile", "Experience requires a title and company.")

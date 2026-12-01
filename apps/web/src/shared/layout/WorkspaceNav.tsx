@@ -10,6 +10,7 @@ const profileTabs = [
   ["skills", "Skills"],
   ["education", "Education"],
   ["languages", "Languages"],
+  ["credentials", "Certifications and licenses"],
   ["personal", "Personal details"],
   ["resume", "Resume"],
 ] as const;

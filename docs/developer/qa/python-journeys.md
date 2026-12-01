@@ -17,8 +17,7 @@ Dependency installation belongs to runner setup and is included separately
 in the hosted job's total. A listed scenario is not verified until its observed
 result is recorded on the exact candidate.
 
-The suite starts the actual Python HTTP server and worker, real Temporal,
-SQLite, file storage and resume renderer. Browser requests reach the Python
+The suite starts the actual Python HTTP server and worker, real PostgreSQL, DBOS, file storage and resume renderer. Browser requests reach the Python
 application. Only external models, job sources, mail and other external APIs
 are controlled. Model responses are explicit source-bound choices made for each
 journey. They test authority, validation, persistence and failures; they do not
@@ -48,25 +47,35 @@ digest `5f6548760dfc40fe06073b504e4f56b2da9f58de5a9b88fd4c3b97a2a933e006`
 matched the hosted job; build / journeys / total were 7.593 / 29.710 / 38.886
 seconds, with unchanged lock and web bytes. Hosted Linux verification remains
 separate.
-One Temporal server serves bounded, independent per-journey Python workspaces.
+Each Playwright worker owns a PostgreSQL cluster; each journey owns an independent workspace database.
 Processes and state are owned by the run; caller-selected application paths and
 real credentials are never adopted. The IPC-connected process-group leader
 reserves its group identity until cleanup and cleans its group if the harness
 disconnects. Test evidence lives in an owned temporary run directory. Failed
 synthetic state stays local for diagnosis; CI uploads selected logs, timings,
-traces and reports and excludes databases, native HOME and provider state.
+traces and reports and excludes databases, native HOME and provider state. After a
+fully passing source browser run with no skips, flakes or interruptions, the runner
+releases only that run’s generated `source-checkout` and `web-build` directories.
+Their hashes remain in `timings.json`; reports, screenshots, traces and logs remain.
+Failed, skipped, flaky, interrupted, list-only and installed runs retain their
+generated artifacts for diagnosis.
+
+The observed results and dated execution records below predate the PostgreSQL
+and DBOS migration unless explicitly labeled otherwise. They describe historical
+evidence, not candidate qualification. Run the applicable journeys again and
+record exact candidate and observed outcomes.
 
 ## Coverage ledger
 
-The current configured inventory is **224 journeys in 63 project-file groups**.
-It includes **223 Chromium cases in 62 spec files** and **one demo case in one file**.
+The configured inventory at `f704ac2b23e3` is **240 journeys in 69 project-file groups**.
+It includes **238 Chromium cases in 68 spec files** and **two demo cases in one file**.
 The all-project listing has no inventory errors. It includes the QA workspaces
 and requirement deletion lifecycle, shared event-stream recovery, expanded
 screen layouts, keyboard-driven Profile saves, posting-fetch refusals and the
 actual terminal-root v4 and terminal-group v5 predecessor upgrades, demand-citation
 role refusals, Fit schema refusals, rediscovery recovery and accepted-score
-currentness. The six hosted shard listings contain 50 / 26 / 37 / 43 / 41 / 27
-cases and match the unsharded inventory exactly once.
+currentness. A historical six-shard listing contained 50 / 26 / 37 / 43 / 41 / 27
+cases and matched its then-current unsharded inventory exactly once.
 Listing these scenarios is not evidence that the complete current candidate passed.
 
 ### Accepted postings and Fit currentness
@@ -74,8 +83,9 @@ Listing these scenarios is not evidence that the complete current candidate pass
 The [predecessor Fit journey](../../../apps/web/e2e/journeys/legacy-fit-reasons.spec.ts)
 checks the Jobs grid before and after a matching Fit skip is recorded. It uses
 an exact posting revision and hash from the search. A fresh language decision
-on the unchanged posting updates the Fit tab. The grid links the earlier search’s
-skip until a posting refresh changes the source. The grid uses bulk reads.
+on the unchanged posting updates the Fit tab. After English reassessment, the
+grid shows Not assessed while preserving the earlier search’s skip in run
+history. The grid uses bulk reads.
 
 The [URL import journeys](../../../apps/web/e2e/journeys/posting-fetch-failures.spec.ts)
 hold the enrichment lane with a separate request and submit a posting through
@@ -303,6 +313,43 @@ dependency locks also stayed unchanged. Ruff, TypeScript and web boundary checks
 passed. These are affected-path local proofs, not a completed 152-case hosted
 run or a claim that a real provider has accepted the pending v6 recovery.
 
+### Exported résumé PDF text audit
+
+The [exported PDF journeys](../../../apps/web/e2e/journeys/exported-pdf.spec.ts)
+pass a synthetic résumé through the public render, accept and download actions.
+They compare selectable text from a multi-page Letter PDF with the approved
+source, inspect the recorded audit in Artifact details, and bind the result to
+the downloaded bytes. The [baseline copy journey](../../../apps/web/e2e/journeys/baseline-copy.spec.ts)
+also checks spacing in a justified A4 PDF. Both retain rendered page images for
+inspection.
+
+The Profile editor download and the accepted job PDF must each preserve the
+synthetic source paragraph, including wrapped lines, spaces, hyphens, and
+accented letters. The journey reads each file with pypdf. On macOS it also
+selects the same lines with PDFKit. Run the native clipboard qualification on
+an interactive Mac with Accessibility permission:
+
+```sh
+JOBCTRL_E2E_PREVIEW_CLIPBOARD=1 corepack pnpm e2e -- exported-pdf.spec.ts -g "Profile and accepted" --workers=1
+```
+
+This opens the same PDFs in macOS Preview, selects and copies the text, pastes
+it into a native plain-text view, and compares the pasted paragraph with the
+source. The clipboard qualification requires its own successful result.
+
+Fault controls replace the external browser’s print response only. The worker
+reads those bytes through the production PDF parser. Controls cover changed
+reading order, missing or repeated fields, changed dates and Unicode, lost word
+boundaries, extra text, invisible text, misleading alternate text, corrupt
+output and unavailable extraction. After each refusal, the previous acceptance
+and the SHA-256 of its downloadable PDF must still match.
+
+The upgrade journey starts the real `cdc0d7816` predecessor. Its renderer
+verified a PDF with two achievement bullets out of order. The current worker
+refuses a new acceptance of those bytes and continues serving the original
+accepted download. A valid older draft can qualify for a new acceptance using
+the file already on disk.
+
 ### Capability consolidation — 15 November 2026
 
 Five [consolidation journeys](../../../apps/web/e2e/journeys/requirements-consolidation.spec.ts)
@@ -373,6 +420,114 @@ compares raw slots, the separately bound grouping and exact-quote projections.
 The full-batch path includes the supported 120-character extraction ID and its
 untruncated 129-character incoming identity; bounded projection handles retain
 their exact recorded joins.
+
+#### Reported retained-catalog case
+
+On 15 November 2026, the public consolidation action on
+[`9b0a92d6f`](https://github.com/ebarti/JobCtrl/commit/9b0a92d6f77644dc4d2ecf33e01f82299b4063e8)
+completed a full comparison on the configured Codex `gpt-6.1-sol` model in the
+Requirements lane using `requirements-capability-demand-partition-v4`.
+Read-only verification of the paired recovery copies joined the successful
+gateway receipt, raw selection, saved reconciliation and publication
+certificate. The input accounted for all 88 retained meanings and 94 accepted
+occurrences. The publication recorded 48 capabilities (42 Skills and six
+Professional Experience), 40 aliases and 72 job demands.
+
+Each of the two reported duplicate families consolidated from two members into
+one capability. Their source-specific demands remained separately represented
+(two and three respectively), and the historical correction's witness resolved
+to a separate capability representing independently supported expertise. All
+prior Requirements meaning, snapshot and occurrence rows remained intact.
+Profile and Fit records, including 29 approved wording variants, were unchanged.
+The paired workspace had no saved resume documents or artifact files. The
+[controlled consolidation journey](../../../apps/web/e2e/journeys/requirements-consolidation.spec.ts)
+supplies accepted-PDF preservation coverage.
+
+Two earlier paid attempts failed with `non_verbatim_quote` and
+`requirements_consolidation_uncertain` respectively. Their raw responses
+remained intact and neither attempt published a reconciliation. The
+successful receipt reported 217,742 input tokens and
+27,232 output tokens. This result covers the original retained-catalog case in
+[#1488](https://github.com/ebarti/JobCtrl/issues/1488) on the v4 candidate. Later
+normalization uses a different request and response contract, whose semantic
+behavior requires its own configured-provider result.
+
+On 30 November 2026, `cdc0d7816` prepared the original retained input in an
+isolated PostgreSQL workspace. The public index read confirmed the original
+catalog revision and 88 meanings. The current `v6-background-v1` request
+included 94 occurrences and five postings. Its frozen 648,287-byte gateway
+payload passed the local schema and size checks for Codex `gpt-6.2-sol` at high
+effort in the Requirements lane. This preflight made zero provider calls.
+
+On 1 December 2026, the public consolidation action on merged candidate
+`875b5886b` made one configured-provider attempt on that complete isolated
+input with Codex `gpt-6.2-sol` at high effort. The gateway settled the receipt
+after 2.345 seconds as `uncertain` with `model_provider_failed` after provider
+execution started. The receipt reported no input tokens, output tokens or cost.
+No reconciliation, alias, certificate or cached decision was published. The
+catalog stayed at revision 408. Row equality confirmed that the copied
+Requirements records and all five postings were preserved.
+
+The original gateway retained only the generic error code, so the exact native
+failure category is unavailable for that attempt. A separate offline public
+route check used a controlled native error in a synthetic PostgreSQL workspace.
+It verified that the gateway reports a receipt-correlated category and code
+locally without exposing provider messages, while the public failure and
+uncertain receipt still preserve accepted state. The live attempt produced no
+semantic verdict for the current contract.
+
+Read-only native checks found that the saved workspace access token had
+expired before the attempt. The Codex app-server could list Sol and its High
+effort, but returned no account. An isolated copy of the active CLI login
+for the same account returned a usable account through the same app-server.
+The cached Sol metadata advertised a 500,000-token nominal context window.
+The 648,287-byte request passed the local gateway limit, but the live attempt
+reported no provider token count or specific context-limit error.
+
+Offline public-route checks covered a usable native account, an absent account
+recovered by one managed refresh, and an account that remained unavailable.
+The unavailable case opened no native thread, dispatched no generation, and
+settled its receipt as failed before provider execution. The explicit
+verification route also reused a synthetic same-account CLI login without
+starting a generation. These checks used no paid requests.
+
+To repeat the pre-dispatch refusal and managed refresh checks, set
+`JOBCTRL_POSTGRES_BIN_DIR` to an installed PostgreSQL tool directory and run
+`uv --project workers/automation run --locked python scripts/qa/codex-account-gate-e2e.py`.
+The runner uses the native credential journey's disposable PostgreSQL fixture,
+reuses an owned fixture login through the public credential route, and runs
+the pinned Codex SDK against an owned app-server executable over stdio. It
+expects no generation request in either case.
+
+On the authenticated retry, Codex `gpt-6.2-sol` High returned a full selection
+in 703.161 seconds. The sole gateway receipt reported 227,694 input tokens and
+25,016 output tokens. Requirements refused publication with
+`foreign_citation_segment_id`. Of 403 selected citations, one used a
+three-digit spelling of an offered four-digit ordinal on the same source.
+The exact frozen request reproduced the receipt fingerprint. A detached audit
+enabled the versioned one-zero compatibility mode and ran the complete owner
+validator against the unchanged receipt and input. The binder recorded one
+raw-to-canonical association without changing the model output or its
+fingerprint. The original validator also reproduced its refusal. Duplicate
+canonical-plus-alias citations and aliases on another source were refused.
+
+The validated projection covered all 88 meanings and 94 occurrences in 54
+capabilities and 72 demands. Each reported family consolidated into one
+capability with two source-specific demands. The families stayed distinct
+from each other, and the historical correction retained its independent
+expertise witness. One family has two fewer occurrences than in the earlier
+v4 result. For the occurrences shared with v4, both families retained the same
+source-demand partitions. The original dispatch remains refused and unpublished.
+The isolated catalog stayed at revision 408 with all accepted records intact.
+The earlier published proof preserved recorded Profile and Fit authority,
+including 29 approved variants. The retry contained no Profile or resume
+artifacts, and it did not write to the original workspace.
+
+New explicit consolidation requests use a versioned schema bounded to the
+canonical selectors in their frozen catalog. Its pinned SDK schema accepted
+all 3,601 canonical selectors from this request and refused the short spelling
+and tested out-of-range values locally. Source ownership, duplicate and
+occurrence checks still run before publication.
 
 ### Expanded screens and Profile editing — 15 November 2026
 
@@ -1861,14 +2016,35 @@ the supported Discovery preferences route, retaining strict console assertions.
 This does not claim the optional Profile route defect is repaired, nor a new
 complete-suite or hosted qualification.
 
+### Codex weekly allowance
+
+The [model accounting journeys](../../../apps/web/e2e/journeys/model-accounting.spec.ts)
+exercise the two independent weekly limits through Budgets, the API, a worker
+and PostgreSQL. Opening Budgets makes zero provider requests. An explicit check
+displays the reported weekly percentage and reset. At the configured threshold,
+the gateway refuses new subscription work. A held worker assessment and a
+competing API assessment test the shared reservation. A higher provider reading
+during the first assessment interrupts it and retains the earlier accepted
+analysis. After both limits are deliberately disabled, a new assessment
+publishes its own receipt.
+
+The journeys also cover a weekly window in either provider slot, conflicting
+windows, an out-of-order check that finishes after a newer check, restart,
+account switch, API-key billing and a required JobCtrl-only share whose
+denominator is unavailable. The native transport check exercised the pinned
+Codex SDK and CLI 0.171.0 against an owned loopback service. A pre-turn
+refusal made zero inference requests. The CLI acknowledged a turn interruption
+after the service received a synthetic request. Neither check measured a real
+subscriber's usage or established a separately registered JobCtrl allowance.
+
 ### Unlimited monetary accounting classification
 
-`model-accounting.spec.ts` completes two real source-bound query-plan actions
+`model-accounting.spec.ts` completes two real source-bound job role analyses
 through the worker and controlled external model with known tokens but no dollar
 receipt. Unlimited mode accepts repeated work, retains accepted provenance,
 shows no reconciliation task, and keeps aggregate dollars null. Restoring a
 finite monetary cap refuses another action before external dispatch and preserves
-the accepted plan. The opposing case supplies reported cost but no token counts:
+the accepted analysis. The opposing case supplies reported cost but no token counts:
 monetary completeness remains intact, while enabling a token-lane limit refuses
 further work. The actual worker-kill recovery journey independently asserts
 `costStatus=unresolved`, a retained unresolved call and null monetary total.
@@ -1958,3 +2134,20 @@ complete-suite claim.
 ### JobStreaming-only discovery and concurrent URL import
 
 The [source upgrade journeys](../../../apps/web/e2e/journeys/discovery-sdk-upgrade.spec.ts) upgrade an owned workspace containing an active employer feed and saved jobs. They verify the SDK board catalog, existing job identity, disabled board state and source revision fences. An interrupted run with a retired source must end with its recorded reason before further acquisition. The [concurrent URL import journey](../../../apps/web/e2e/journeys/search-import-capacity.spec.ts) clicks **Start search** for 100 synthetic jobs and imports a separate posting URL while the model lane is occupied. It checks exactly one imported job and the search's own cohort.
+
+For the live Codex reserve setting, hold an initially uncapped synthetic
+model request across a settings change and prove the policy interrupts the
+running request. Confirm the disabled policy sends no quota request in that
+journey before it is enabled. Exercise the run detail estimate through the
+worker and browser with insufficient calibration, flat account readings and
+two qualifying calibration intervals. Separately use the pinned native
+SDK and CLI against an owned synthetic account to verify an atomic
+credential refresh during the quota read preserves the account binding and
+that a mismatched account still fails closed.
+
+For the opt-in estimated Codex budget, exercise an uncalibrated refusal,
+admission below the threshold after two qualifying intervals, and refusal
+on the first new call after that budget is reached. Confirm that the ledger
+counts each receipt once, a missing usage receipt pauses admission, and the
+estimate leaves the shared reserve, exact setting, and API-key billing
+independent.

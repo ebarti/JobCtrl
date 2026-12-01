@@ -29,13 +29,14 @@ posting detail to use it.” The current decision path is:
    failures, lost posting identity, invalid deadlines and conflicting current
    signals remain unknown. A nonempty body alone cannot prove availability.
 3. **Determine content quality from the captured sources.** A model records
-   whether the description is usable and trustworthy, citing verbatim captured text
-   and explaining its confidence. Code validates those citations and the posting
-   identity. Description length and extraction tier do not set a trust verdict.
-   An absent provider, denied budget or invalid response blocks this determination
-   and preserves the last accepted snapshot.
-4. **Quarantine low-confidence content.** Low content confidence without an
-   override is held for review. An explicit operator
+   whether the description is sufficient, insufficient or uncertain. It cites
+   verbatim captured text and gives its confidence in that verdict. A verdict of
+   insufficient stops the capture and preserves the last accepted snapshot,
+   including when the model has high confidence. Code validates the citations and
+   posting identity. An absent provider, denied budget or invalid response also
+   blocks acceptance.
+4. **Quarantine uncertain or low-confidence content.** Uncertain descriptions
+   and low-confidence positive verdicts are held for review. An explicit operator
    override can admit a low-confidence snapshot and is persisted with the audit
    trail. Availability-only uncertainty does not create a content-review entry
    or claim a tailoring quarantine; readable, trusted content can feed preparation. Application-target readiness
@@ -75,7 +76,7 @@ An uncertain, unavailable or invalid decision records a blocked attempt and
 preserves accepted content, requirements, scores and materials. This gate does
 not erase the captured posting or infer language from a keyword list. See
 [typed requirements and evidence](scoring-and-employer-analysis.md#shared-requirement-meanings)
-for reusable Skills/Professional Experience and direct Education/Languages.
+for reusable Skills/Professional Experience and direct education, language and credential demands.
 
 An explicit enrichment retry from the web app or CLI keeps the last accepted
 description, application URL and attempt history while reopening extraction.
@@ -374,7 +375,7 @@ retriggered, and another Discover run is not required. Job-scoped and bulk
 Enrich runs/retries remain available offline. Each site batch prefers the live
 extension after a bounded availability check, or selects anonymous Playwright
 before acquisition. Site and access failures never cause a transport switch.
-The outer Temporal Enrich entry retains its workflow/run identity on both
+The outer durable Enrich entry retains its workflow/run identity on both
 paths, preserving leases, job ownership, and broker authorization. Integrated
 anonymous fallback never adopts a system executable, runs the legacy
 copied-profile pre-pass, or creates a browser-profile snapshot. Anonymous
@@ -420,7 +421,7 @@ Several records participate, but they do not own the same fact:
   application URL, content snapshots, extraction provenance, confidence, and
   active-state verification.
 - **Requirements owns typed demands:** reusable Skills/Professional Experience
-  meanings and direct Education/Languages demands come from the accepted posting
+  meanings and direct education, language and credential demands come from the accepted posting
   snapshot. Fit owns their evidence assessments and score. These are later
   decisions, not enrichment facts.
 - **Operations owns the read projection:** list/detail pages read projection
@@ -491,3 +492,15 @@ See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determ
 ### Importing a known posting URL
 
 **Jobs → Import job → Import posting URL** fetches the supplied public posting, extracts its job facts and preserves the source snapshot. Importing during an active search queues the request if model capacity is occupied. A retry uses the same receipt. JobStreaming owns the separate board search path. [Discovery](discovery.md#capture-a-known-posting).
+
+## When a recruiter posts for a client
+
+The **Company** column and its filter currently use the company supplied with the posting. A staffing agency may appear there even when the description names a separate hiring employer. The discovery source identifies the board or capture channel. A posting from a recruiting agency on a board does not establish who ultimately employs the candidate. Treat an undisclosed client as unknown.
+
+### Agency-posting investigation
+
+On source revision `875b5886b`, a controlled Indeed response handed the installed JobStreaming adapter two distinct openings advertised by Synthetic North Staffing. The first description named Synthetic Atlas Manufacturing as its client. The second explicitly withheld the client's name. Both descriptions survived Discovery intact under separate Job IDs. Both rows displayed Synthetic North Staffing in the Jobs table. Filtering Company by that agency returned two jobs. Filtering it by the named hiring employer returned zero. This exercised the board adapter, durable search, saved projection, query API and Chromium Jobs table without contacting an actual board.
+
+The capture path has a related limitation. `posting_sources.py` supplies the JSON-LD `hiringOrganization` as one candidate source. The extraction contract in `domain/page_interpretation.py` records a single `employer` field with a quote and source ID. `adapters/acquisition.py` copies that value to `company`. It cannot preserve two different organization roles even when the posting names both. The Jobs read model and Company column read the resulting string. Stable URL and board-native identities are independent of these semantic roles. The full-content identity fallback also uses the original company string.
+
+The minimal proposed change for [#953](https://github.com/ebarti/JobCtrl/issues/953) is to keep the listed company and its existing identity keys, and attach two optional, source-cited roles to a posting snapshot. One identifies the recruiting intermediary and the other identifies the hiring employer. Each known role needs a verbatim name and a citation that establishes the relationship. An unnamed client leaves the hiring employer empty. Existing snapshots without a role determination remain unchecked. A board hostname, advertiser label or URL slug cannot establish either relationship on its own. Show available roles alongside the listed company, name filters by the field they query, and use only a supported hiring-employer claim when preparing an employer-specific briefing. This proposal needs no organization registry or rewrite of saved job identities.

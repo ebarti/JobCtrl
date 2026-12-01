@@ -94,6 +94,24 @@ composition readiness. Historical accepted artifacts retain their original
 bindings and bytes while a successful explicit refresh establishes current
 authority; an ordinary read cannot refresh or replace them.
 
+The renderer audits its own final PDF bytes before writing a registered file.
+The expected text comes from the bound document in the selected template’s
+section and field order. It allows the renderer’s explicit date and heading
+formatting, print decorations, line wrapping and Unicode canonical equivalence.
+Every source span must remain in sequence with its word boundaries intact.
+The default print font embeds one complete fixed Geist face per weight so a
+word can mix basic and extended Latin letters without switching PDF fonts.
+These faces use weights 400, 700 and 800 of the OFL-licensed Geist from
+[Google Fonts at the pinned revision](https://github.com/google/fonts/tree/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist).
+The browser editor uses the same regular face for its selectable layer and
+encodes each visual line with its source spaces.
+
+The audit also inspects PDF text-paint commands on the generated white page,
+including invisible rendering modes, zero opacity, white ink and Form XObjects.
+An unsupported paint state or an extraction limit makes verification unavailable.
+Page geometry, occlusion and assistive-technology reading order have separate
+qualification. The text audit does not certify third-party ATS behavior.
+
 Baseline-copy/off mode remains available and makes zero resume model calls.
 Rendering, editing, review, acceptance and locale export belong to Resumes.
 The [materials reference](materials.md) covers provenance and other material

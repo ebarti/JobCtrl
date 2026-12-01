@@ -184,6 +184,15 @@ pages, for both A4 and Letter, and keep section headings with their content.
 Text flows to another page when needed; the
 renderer does not shrink the font or remove accepted content to force a fit.
 
+Before a generated PDF can be accepted, JobCtrl opens the finished file and
+checks its selectable text against the saved résumé in the selected template’s
+reading order. This covers repeated lines, word spacing, headings, contact
+details, dates, Unicode characters and invisible text drawing. Open the file’s
+**Artifact details → Recorded layout and file audit** to
+inspect the result. If the new file fails a check or cannot be read, you can
+still download the last accepted PDF. Older accepted files retain the
+verification that was actually performed when they were created.
+
 Generating materials, choosing a default template, revising a resume in Apply
 Review, and approving a live submission are separate decisions. Materials
 hands accepted generations to Apply; it does not own submission approval.
@@ -404,10 +413,10 @@ model does not infer a missing list from the job description later, and it
 reports absent audit data as unrecorded rather than as zero coverage.
 
 Typed extraction retains the source's notes, alternatives and original
-occurrence meaning alongside its canonical binding. Personal traits,
-certifications/licenses, job conditions and detailed tenure analysis are outside
-this iteration. They cannot become achievement-coverage failures or consume
-wording retries. Structured Languages support comes only from the Profile's
+occurrence meaning alongside its canonical binding. Personal traits, job
+conditions and detailed tenure analysis are outside tailoring. Certifications
+and licenses come from saved Profile credential records and create no
+achievement-coverage work. Structured Languages support comes only from the Profile's
 Language / Proficiency entries, and an explicit equivalent-experience Education
 route never becomes a degree claim. Other safety, application and preference
 controls keep their own authority.

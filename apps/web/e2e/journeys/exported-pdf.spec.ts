@@ -1,0 +1,235 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { jsPDF } from "jspdf";
+import { test, expect, json } from "../harness/fixtures.js";
+import { acceptBaseline, baseline, composeBaseline, createBaseline, createPosting, current, getResume, type Resume } from "./core-data.js";
+
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+test("Profile and accepted PDF exports preserve whole lines for extraction and selection", async ({ page, api, app }, testInfo) => {
+  const paragraph = [
+    "Led platform engineers in Łódź and Barcelona.",
+    "Café teams prepared step-by-step handover guides for long-running projects.",
+    "Reviewed milestones and documented the recovery process.",
+  ].join(" ");
+  const { profile } = await createBaseline(api, {
+    ...baseline,
+    resume: { ...baseline.resume, executive_profile: { baseline_text: paragraph } },
+  });
+  await page.goto("/profile?section=resume");
+  const editor = page.getByRole("region", { name: "Baseline resume editor", exact: true });
+  await expect(editor.getByText(paragraph, { exact: true }).first()).toBeVisible();
+  const downloaded = page.waitForEvent("download");
+  await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const profileBytes = await readFile((await (await downloaded).path())!);
+  const job = await createPosting(api, "clipboard");
+  const accepted = await acceptBaseline(api, job.job_id, profile.profileVersion);
+  const response = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);
+  expect(response.status()).toBe(200);
+  for (const [name, bytes] of [["profile", profileBytes], ["accepted", await response.body()]] as const) {
+    await testInfo.attach(name, { body: bytes, contentType: "application/pdf" });
+    const pasteFromPreview = process.env.JOBCTRL_E2E_PREVIEW_CLIPBOARD === "1";
+    const result = await app.inspectPdf(bytes, { selectWithPdfKit: true, pasteFromPreview });
+    const texts = [result.text];
+    if (process.platform === "darwin") texts.push(result.pdfKitSelection!);
+    if (pasteFromPreview) texts.push(result.previewPaste!);
+    for (const text of texts) {
+      const normalized = text.normalize("NFC").replace(/\s+/gu, " ");
+      expect(normalized, name).toContain(paragraph);
+      expect(normalized, name).toContain("Synthetic Candidate");
+    }
+  }
+});
+
+test("the exported PDF audit binds ordered Unicode source text and refuses faulty prints without replacing the accepted file", async ({
+  app, api, browser, page,
+}, testInfo) => {
+  const { profile } = await createBaseline(api, {
+    ...baseline,
+    personal: { ...baseline.personal, city: "Málaga", phone: "+34 555 000 123" },
+    resume: {
+      ...baseline.resume,
+      executive_profile: { baseline_text: "Cafe\u0301 systems keep word boundaries intact." },
+      education_entries: [...baseline.resume.education_entries, {
+        id: "prior-course", institution: "Synthetic College", degree: "Systems course", date: "2018–2019",
+      }],
+      experience_entries: [...baseline.resume.experience_entries, ...Array.from({ length: 9 }, (_, index) => ({
+        ...baseline.resume.experience_entries[1]!, id: `history-${index}`, company: `Synthetic team ${index}`,
+        date_range: "2000–2001", bullets: ["Documented the same source wording for this role."],
+      }))],
+    },
+  });
+  const job = await createPosting(api, "pdf-audit");
+  const theme = { sectionOrder: ["education", "skills", "summary", "experience"], pageSize: "letter" };
+  let resume = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
+    job_id: job.job_id, expected_profile_revision: profile.profileVersion, mode: "baseline_copy", theme,
+  })).resume;
+  const path = `/v1/resumes/${resume.resume_id}`;
+  async function action(name: string) {
+    resume = (await json<{ resume: Resume }>(api, "post", `${path}/${name}`, { expected_version: resume.version })).resume;
+    return current(resume);
+  }
+  const good = (await action("render")).renders.at(-1)!;
+  expect(good, JSON.stringify(current(resume).render_attempts)).toBeDefined();
+  await action("accept");
+  const download = async () => {
+    const response = await api.get(`${path}/export?format=pdf&accepted=true`);
+    expect(response.status()).toBe(200);
+    return response.body();
+  };
+  const accepted = await download();
+  const html = await (await api.get(`${path}/export?format=html&accepted=true`)).text();
+  const inspected = await app.inspectPdf(accepted);
+  expect(inspected.pages).toBeGreaterThan(1);
+  expect(inspected.text.normalize("NFC")).toContain("Café systems keep word boundaries intact.");
+  expect(inspected.text.indexOf("EDUCATION")).toBeLessThan(inspected.text.indexOf("EXECUTIVE PROFILE"));
+  expect(good.pdf_audit).toMatchObject({
+    status: "checked", resume_id: resume.resume_id, revision_id: resume.current_revision,
+    sha256: sha(accepted), html_sha256: sha(Buffer.from(html)),
+    document_sha256: resume.acceptances.at(-1)!.document_sha256,
+    extractor: { name: "pypdf", version: expect.stringMatching(/^\d+\./) },
+    checks: { extraction: "checked", source_text: "checked", reading_order: "checked", unicode: "checked",
+      sections: "checked", contacts: "checked", dates: "checked", text_visibility: "checked" },
+  });
+  const priorAcceptance = resume.acceptances.at(-1);
+  for (const [index, image] of inspected.images.entries())
+    await testInfo.attach(`approved-audit-letter-${index + 1}`, { body: image, contentType: "image/png" });
+  await page.goto(`/artifacts/${good.artifact_id}`);
+  await expect(page.getByText(/Source text and reading order verified/)).toBeVisible();
+  await page.getByText("Recorded layout and file audit", { exact: true }).click();
+  await expect(page.locator("details").filter({ has: page.getByText("Recorded layout and file audit", { exact: true }) }).locator("pre"))
+    .toContainText(good.sha256!);
+
+  const printer = await browser.newPage();
+  try {
+    const cases = [
+      ["order", "resume_pdf_reading_order_changed", "reading_order"],
+      ["columns", "resume_pdf_reading_order_changed", "reading_order"],
+      ["repeated", "resume_pdf_source_text_missing", "source_text"],
+      ["heading", "resume_pdf_source_text_missing", "sections"],
+      ["contact", "resume_pdf_source_text_missing", "contacts"],
+      ["date", "resume_pdf_source_text_missing", "dates"],
+      ["unicode", "resume_pdf_source_text_missing", "unicode"],
+      ["year", "resume_pdf_source_text_missing", "unicode"],
+      ["spacing", "resume_pdf_source_text_missing", "source_text"],
+      ["extra", "resume_pdf_unexpected_text", "source_text"],
+      ["white", "resume_pdf_hidden_text", "text_visibility"],
+      ["invisible", "resume_pdf_hidden_text", "text_visibility"],
+      ["alternate", "resume_pdf_unicode_text_changed", "unicode"],
+      ["corrupt", "resume_renderer_invalid_pdf", "extraction"],
+      ["encrypted", "resume_pdf_audit_unavailable", "extraction"],
+    ] as const;
+    for (const [fault, code, check] of cases) {
+      let bytes: Buffer;
+      if (fault === "corrupt") {
+        bytes = Buffer.from("%PDF-1.7\nmissing cross-reference and trailer");
+      } else if (fault === "invisible" || fault === "alternate" || fault === "encrypted") {
+        const fixture = new jsPDF(fault === "encrypted" ? { encryption: { userPassword: "synthetic-fixture" } } : {});
+        if (fault === "alternate") {
+          const stream = fixture.internal;
+          if (!("write" in stream) || typeof stream.write !== "function") throw new Error("PDF fixture cannot write marked content");
+          stream.write("/Span << /ActualText (different) >> BDC");
+          fixture.text("Synthetic text", 20, 20);
+          stream.write("EMC");
+        } else {
+          fixture.text("Synthetic text", 20, 20, { renderingMode: fault === "invisible" ? "invisible" : "fill" });
+        }
+        bytes = Buffer.from(fixture.output("arraybuffer"));
+      } else {
+        await printer.setContent(html);
+        await printer.evaluate(async (kind) => {
+          await document.fonts.ready;
+          const summary = document.querySelector<HTMLElement>(".resume-summary")!;
+          if (kind === "order") {
+            const list = document.querySelector(".resume-bullets")!;
+            list.append(list.firstElementChild!);
+          } else if (kind === "columns") {
+            const row = document.querySelector(".resume-entry-company-row")!;
+            row.prepend(row.lastElementChild!);
+          } else if (kind === "repeated") document.querySelectorAll(".resume-bullets")[2]!.firstElementChild!.remove();
+          else if (kind === "heading") document.querySelector(".resume-section-title")!.remove();
+          else if (kind === "contact") document.querySelector(".resume-contact-email")!.remove();
+          else if (kind === "date") document.querySelector(".resume-entry-date")!.remove();
+          else if (kind === "unicode") summary.textContent = summary.textContent.normalize("NFC").replace("Café", "Cafe");
+          else if (kind === "year") document.querySelectorAll(".resume-entry-education-row .resume-entry-date")[1]!.textContent = "2018-2019";
+          else if (kind === "spacing") summary.textContent = summary.textContent.replace("word boundaries", "wordboundaries");
+          else if (kind === "extra") document.body.append("An unapproved extra line.");
+          else if (kind === "white") summary.style.color = "white";
+        }, fault);
+        bytes = await printer.pdf({ preferCSSPageSize: true, printBackground: true });
+      }
+      await app.supplyPrintedPdf(bytes);
+      try {
+        const attempt = (await action("render")).render_attempts.at(-1)!;
+        const status = fault === "encrypted" ? "unavailable" : "failed";
+        expect(attempt, fault).toMatchObject({
+          status: "failed", failure_code: code, details: { pdf_audit: {
+            sha256: sha(bytes), revision_id: resume.current_revision, status, checks: { [check]: status },
+          } },
+        });
+        expect(current(resume).renders).toEqual([good]);
+        expect(resume.acceptances.at(-1)).toEqual(priorAcceptance);
+        expect(sha(await download())).toBe(sha(accepted));
+      } finally {
+        await app.supplyPrintedPdf(null);
+      }
+    }
+    expect((await action("render")).render_attempts.at(-1)?.status).toBe("rendered");
+  } finally {
+    await printer.close();
+  }
+});
+
+test.describe("existing PDF history", () => {
+  test.use({ sourceRevision: "cdc0d78160826a9ad166ec07e15a3793ad80e93b" });
+
+  test("an upgrade preserves the original accepted export and catches previously accepted reordered PDF text", async ({ api, app, browser }) => {
+    const { profile } = await createBaseline(api);
+    const job = await createPosting(api, "legacy-pdf");
+    const original = await acceptBaseline(api, job.job_id, profile.profileVersion);
+    const otherJob = await createPosting(api, "legacy-valid-pdf");
+    const draft = await composeBaseline(api, otherJob.job_id, profile.profileVersion);
+    const draftPath = `/v1/resumes/${draft.resume_id}`;
+    const renderedDraft = (await json<{ resume: Resume }>(api, "post", `${draftPath}/render`, { expected_version: draft.version })).resume;
+    const oldFile = current(renderedDraft).renders.at(-1)!;
+    expect(oldFile.pdf_audit).toBeUndefined();
+    const path = `/v1/resumes/${original.resume_id}`;
+    const accepted = await (await api.get(`${path}/export?format=pdf&accepted=true`)).body();
+    const html = await (await api.get(`${path}/export?format=html&accepted=true`)).text();
+    const printer = await browser.newPage();
+    let reordered: Buffer;
+    try {
+      await printer.setContent(html);
+      await printer.evaluate(async () => {
+        await document.fonts.ready;
+        const list = document.querySelector(".resume-bullets")!;
+        list.append(list.firstElementChild!);
+      });
+      reordered = await printer.pdf({ preferCSSPageSize: true, printBackground: true });
+    } finally {
+      await printer.close();
+    }
+    await app.supplyPrintedPdf(reordered);
+    let legacy: Resume;
+    try {
+      legacy = (await json<{ resume: Resume }>(api, "post", `${path}/render`, { expected_version: original.version })).resume;
+      expect(current(legacy).renders.at(-1)).toMatchObject({ sha256: sha(reordered), text_verified: true });
+    } finally {
+      await app.supplyPrintedPdf(null);
+    }
+    const { previous, current: worker } = await app.upgradeSource();
+    expect(worker).not.toBe(previous);
+    expect(await (await api.get(`${path}/export?format=pdf&accepted=true`)).body()).toEqual(accepted);
+    expect((await getResume(api, original.resume_id)).acceptances).toEqual(original.acceptances);
+    const qualified = (await json<{ resume: Resume }>(api, "post", `${draftPath}/accept`, { expected_version: renderedDraft.version })).resume;
+    expect(current(qualified).renders.at(-1)).toMatchObject({
+      artifact_id: oldFile.artifact_id, pdf_audit: { status: "checked", sha256: oldFile.sha256, revision_id: draft.current_revision },
+    });
+    expect(sha(await (await api.get(`${draftPath}/export?format=pdf&accepted=true`)).body())).toBe(oldFile.sha256);
+    const refusal = await api.post(`${path}/accept`, { data: { expected_version: legacy.version } });
+    expect(refusal.ok()).toBe(false);
+    expect(await refusal.text()).toContain("resume_pdf_reading_order_changed");
+    expect(await (await api.get(`${path}/export?format=pdf&accepted=true`)).body()).toEqual(accepted);
+    expect((await getResume(api, original.resume_id)).acceptances).toEqual(original.acceptances);
+  });
+});

@@ -131,9 +131,9 @@ export function ArtifactDetailPanel({ artifactId }: ArtifactDetailPanelProps) {
               <div>
                 <dt>Text preservation</dt>
                 <dd>
-                  {artifact.render.text_verified
-                    ? "Renderer recorded text verification"
-                    : "Text verification not recorded"}
+                  {artifact.render.pdf_audit
+                    ? `Source text and reading order verified · ${artifact.render.pdf_audit.extractor.name} ${artifact.render.pdf_audit.extractor.version}`
+                    : artifact.render.text_verified ? "Source text checked by the earlier renderer" : "Text verification not recorded"}
                 </dd>
               </div>
             </dl>
@@ -228,6 +228,7 @@ export function ArtifactDetailPanel({ artifactId }: ArtifactDetailPanelProps) {
                   sizeBytes: artifact.render.size_bytes,
                   pageCount: artifact.render.page_count,
                   textVerified: artifact.render.text_verified,
+                  pdfTextAudit: artifact.render.pdf_audit,
                   layoutMetadata: artifact.render.layout_metadata,
                   layoutBoxes: artifact.render.layout_boxes,
                   layoutConflicts: artifact.render.layout_conflicts,

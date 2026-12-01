@@ -2,7 +2,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import {
   BrowserPdfExportAdapter,
-  pdfInvisibleTextOptions,
+  createPdfDocument,
   type PdfDocumentFactory,
 } from "../shared/adapters/local/BrowserPdfExportAdapter.js";
 
@@ -56,11 +56,18 @@ function documentLines(document: Data, theme: Data = {}): Line[] {
   for (const entry of languages) for (const field of ["language", "proficiency"] as const) {
     line(`language:${string(entry.id)}:${field}`, entry[field]);
   }
+  const credentials = rows(document.certifications);
+  section = "certifications";
+  if (credentials.length) line("section:certifications", "Certifications and licenses", "h2", "resume-section-title");
+  for (const entry of credentials) for (const field of ["name", "issuer", "status", "validity"] as const) {
+    line(`credential:${string(entry.id)}:${field}`, entry[field]);
+  }
   if (new Set(lines.map((item) => item.id)).size !== lines.length) throw new Error("The saved document contains duplicate field IDs.");
   const order = Array.isArray(theme.sectionOrder) ? [...theme.sectionOrder] : ["summary", "experience", "education", "skills"];
   const required = ["summary", "experience", "education", "skills"];
-  if (new Set(order).size !== order.length || required.some((value) => !order.includes(value)) || order.some((value) => ![...required, "languages"].includes(String(value))) || Array.isArray(theme.hiddenSections) && theme.hiddenSections.length) throw new Error("A baseline resume must retain every authored section.");
+  if (new Set(order).size !== order.length || required.some((value) => !order.includes(value)) || order.some((value) => ![...required, "languages", "certifications"].includes(String(value))) || Array.isArray(theme.hiddenSections) && theme.hiddenSections.length) throw new Error("A baseline resume must retain every authored section.");
   if (languages.length && !order.includes("languages")) order.push("languages");
+  if (credentials.length && !order.includes("certifications")) order.push("certifications");
   return [...lines.filter((line) => line.section === "personal"), ...order.flatMap((value) => lines.filter((line) => line.section === value))];
 }
 
@@ -177,20 +184,10 @@ export async function renderDemoResume(documentValue: Data, plate?: unknown, the
     const source = frame.contentDocument?.querySelector<HTMLElement>(".resume-page");
     if (!source) throw new Error("The browser resume surface is unavailable.");
     const layoutConflicts = [...source.querySelectorAll<HTMLElement>("[data-resume-layout-target]")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => ({ kind: "horizontal_overflow", source_id: node.dataset.resumeLayoutTarget }));
-    const factory: PdfDocumentFactory = async (page) => {
-      const { jsPDF } = await import("jspdf");
-      const pdf = new jsPDF({ compress: true, format: page.format, orientation: "portrait", putOnlyUsedFonts: true, unit: "mm" });
-      return {
-        addPage: () => { pdf.addPage(page.format, "portrait"); },
-        addPageImage: (image, alias) => { pdf.addImage(image, "PNG", 0, 0, page.widthMm, page.heightMm, alias, "FAST"); },
-        addSearchableText: (fragment) => {
-          pdf.setFont("helvetica", "normal"); pdf.setFontSize(fragment.fontSizePt);
-          pdf.text(fragment.text, fragment.xMm, fragment.yMm, pdfInvisibleTextOptions(pdf.getTextWidth(fragment.text), fragment.widthMm));
-        },
-        setPage: (number) => { pdf.setPage(number); },
-        save: () => { blob = pdf.output("blob"); pages = pdf.getNumberOfPages(); },
-      };
-    };
+    const factory: PdfDocumentFactory = (page) => createPdfDocument(page, (result, count) => {
+      blob = result;
+      pages = count;
+    });
     await new BrowserPdfExportAdapter(factory).downloadPdf({ source, filename: "synthetic-resume.pdf" });
     if (!blob) throw new Error("The browser did not produce PDF bytes.");
     const result: Blob = blob;

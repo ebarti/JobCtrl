@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Literal
 
 from pydantic import Field, StrictInt, StrictStr, create_model
@@ -14,6 +15,9 @@ from .normalization_partitions_v4 import SlotValue, UnresolvedSlot, _id_type
 
 PARTITION_BINDER_VERSION = "requirements-partition-binding-v2"
 NORMALIZATION_BINDING_VERSION = "requirements-normalization-binding-v3"
+BOUND_CAPABILITY_REUSE_PROMPT = "requirements-capability-demand-partition-v14-bound-capability-reuse"
+SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
+BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT)
 
 
 class CapabilityGroup(QualifiedMeaning):
@@ -36,12 +40,45 @@ def partition_group_handles(context):
             "demands": [f"demand:{index + 1}" for index in range(len(context["occurrences"]))]}
 
 
-def _citation_type(name, source_ids, context):
+def _ordinal_pattern(low: str, high: str) -> str:
+    """Cover an inclusive decimal interval without an enum of every ID."""
+    if low == high:
+        return low
+    places = len(low)
+    if low == "0" * places and high == "9" * places:
+        return "[0-9]" * places
+    if low[0] == high[0]:
+        return low[0] + _ordinal_pattern(low[1:], high[1:])
+    first, last = int(low[0]), int(high[0])
+    lower = str(first) + _ordinal_pattern(low[1:], "9" * (places - 1))
+    upper = str(last) + _ordinal_pattern("0" * (places - 1), high[1:])
+    middle = [f"[{first + 1}-{last - 1}]" + "[0-9]" * (places - 1)] if last - first > 1 else []
+    return "(?:" + "|".join([lower, *middle, upper]) + ")"
+
+
+def _segment_field(catalog):
+    # The citation generator allocates contiguous ordinals. Check that premise
+    # before using an interval to describe an exact set of offered references.
+    offered = {segment for segments in catalog.values() for segment in segments}
+    maximum = len(offered)
+    if not maximum or offered != {f"c{i:04d}" for i in range(1, maximum + 1)}:
+        raise RequirementError("citation_segment_catalog_invalid")
+    patterns = []
+    for width in range(4, max(4, len(str(maximum))) + 1):
+        first = 1 if width == 4 else 10 ** (width - 1)
+        last = min(maximum, 10 ** width - 1)
+        patterns.append(_ordinal_pattern(str(first).zfill(width), str(last).zfill(width)))
+    return Field(pattern="^c(?:" + "|".join(patterns) + ")$", max_length=max(5, 1 + len(str(maximum))))
+
+
+def _citation_type(name, source_ids, context, *, segment_field=None):
     catalog = context["citation_segments"]
     if not source_ids or not set(source_ids).issubset(catalog):
         raise RequirementError("citation_segment_catalog_invalid")
-    return create_model(name + "Citation", __base__=(CitationSelection, SlotValue),
-        source_id=(_id_type(name + "SourceId", source_ids), ...))
+    fields = {"source_id": (_id_type(name + "SourceId", source_ids), ...)}
+    if segment_field is not None:
+        fields["segment_id"] = (StrictStr, segment_field)
+    return create_model(name + "Citation", __base__=(CitationSelection, SlotValue), **fields)
 
 
 def _demand_evidence_sources(context):
@@ -59,6 +96,11 @@ def _demand_evidence_sources(context):
 
 def partition_selection_schema(context):
     return _partition_selection_schema(context, offered_citations=True)
+
+
+def bounded_consolidation_schema(context):
+    return _partition_selection_schema(context, offered_citations=True,
+        segment_field=_segment_field(context["citation_segments"]))
 
 
 def refresh_partition_schema(context):
@@ -93,6 +135,28 @@ def _demand_choice_schema(context, citation):
     return authored | keep | select
 
 
+def bound_capability_reuse_schema(context):
+    return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
+                                       demand_choices=True, cited_occurrences=True, member_reuse=True)
+
+
+def source_slot_partition_schema(context):
+    return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
+                                       demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True)
+
+
+def _capability_choice_schema(citation, *, has_retained):
+    provenance = {"reason": (StrictStr, Field(min_length=1, max_length=6000)),
+                  "citations": (list[citation], Field(min_length=1))}
+    authored = create_model("AuthoredCapability", __base__=(QualifiedMeaning, SlotValue),
+                            kind=(Literal["author"], ...), **provenance)
+    if not has_retained:
+        return authored
+    retained = create_model("RetainedCapability", __base__=SlotValue,
+                            kind=(Literal["reuse"], ...), **provenance)
+    return authored | retained
+
+
 def cohort_partition_schema(context):
     return _partition_selection_schema(context, offered_citations=True, cohort=True)
 
@@ -102,32 +166,34 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
         raise RequirementError("catalog_snapshot_invalid")
+    member_keys = _source_slot_keys(context["members"]) if source_slots else member_ids
+    occurrence_keys = _source_slot_keys(context["occurrences"]) if source_slots else occurrence_ids
     handles = partition_group_handles(context)
     member_id = _id_type("MemberId", member_ids)
     capability_id = _id_type("CapabilityGroupId", handles["capabilities"])
     demand_id = _id_type("DemandGroupId", handles["demands"])
     citation, demand, unresolved = CitationSelection, DemandGroup, UnresolvedSlot
-    if cohort or retained_reuse_only:
-        retained = tuple(row["requirement_id"] for row in context["members"] if row["requirement_id"] is not None)
+    retained = tuple(row["requirement_id"] for row in context["members"] if row["requirement_id"] is not None)
     reuse_id = member_id | None
     if retained_reuse_only:
         # Incoming IDs can be assigned, but do not identify an accepted meaning.
         reuse_id = _id_type("RetainedCapabilityId", retained) | None if retained else type(None)
     capability_fields = {"reuse_requirement_id": (reuse_id, ...)}
     if offered_citations:
-        citation = _citation_type("Offered", tuple(context["citation_segments"]), context)
-        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context)
+        citation = _citation_type("Offered", tuple(context["citation_segments"]), context, segment_field=segment_field)
+        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context, segment_field=segment_field)
         capability_fields["citations"] = (list[citation], Field(min_length=1))
         demand = (_demand_choice_schema(context, demand_citation) if demand_choices else
                   create_model("DemandGroup", __base__=(DemandGroup, SlotValue), citations=(list[demand_citation], Field(min_length=1))))
         unresolved = create_model("UnresolvedSlot", __base__=(UnresolvedSlot, SlotValue),
                                   citations=(list[citation], Field(min_length=1)))
-    capability = create_model("CapabilityGroup", __base__=(CapabilityGroup, SlotValue), **capability_fields)
+    capability = (_capability_choice_schema(citation, has_retained=bool(retained))
+                  if member_reuse else create_model("CapabilityGroup", __base__=(CapabilityGroup, SlotValue), **capability_fields))
     if cohort:
         if retained:
             capability = capability | create_model("RetainedCapability", __base__=SlotValue,
@@ -148,8 +214,18 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
             definition = TypeAliasType(name + "Value", definition)
         return create_model(name, __base__=SlotValue, **{ident: (definition, ...) for ident in entries})
 
-    members = slots("MemberSlots", member_ids, member_assignment | unresolved)
-    occurrences = slots("OccurrenceSlots", occurrence_ids, occurrence_assignment | unresolved)
+    if member_reuse and retained:
+        reuse_assignment = create_model("ReuseMemberAssignment", __base__=SlotValue,
+            kind=(Literal["reuse"], ...), capability_group_id=(capability_id, ...))
+        retained_slot = TypeAliasType("RetainedMemberSlotValue", member_assignment | reuse_assignment | unresolved)
+        incoming_slot = TypeAliasType("MemberSlotsValue", member_assignment | unresolved)
+        members = create_model("MemberSlots", __base__=SlotValue, **{
+            key: (retained_slot if row["requirement_id"] is not None else incoming_slot, ...)
+            for key, row in zip(member_keys, context["members"], strict=True)
+        })
+    else:
+        members = slots("MemberSlots", member_keys, member_assignment | unresolved)
+    occurrences = slots("OccurrenceSlots", occurrence_keys, occurrence_assignment | unresolved)
     capabilities = slots("CapabilityGroups", handles["capabilities"], capability | None)
     demands = slots("DemandGroups", handles["demands"], demand | None)
     correction = create_model("PartitionCorrection", __base__=SlotValue,
@@ -161,6 +237,51 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
         status=(Literal["complete", "needs_review"], ...), catalog_revision=(StrictInt, Field(ge=0)),
         member_slots=(members, ...), occurrence_slots=(occurrences, ...),
         capability_groups=(capabilities, ...), demand_groups=(demands, ...), corrections=(list[correction], ...))
+
+
+def _source_slot_keys(rows):
+    keys = tuple(row["source_id"] for row in rows)
+    if len(keys) != len(set(keys)):
+        raise RequirementError("catalog_snapshot_invalid")
+    return keys
+
+
+def expand_source_slots(raw, context):
+    """Resolve short slot keys through the exact source inventory before binding."""
+    for collection, canonical_key, slot_map in (
+        ("members", "member_id", "member_slots"),
+        ("occurrences", "occurrence_id", "occurrence_slots"),
+    ):
+        rows = context[collection]
+        keyed = raw[slot_map]
+        if keyed.keys() != set(_source_slot_keys(rows)):
+            raise RequirementError("requirements_consolidation_partition_invalid")
+        raw[slot_map] = {row[canonical_key]: keyed[row["source_id"]] for row in rows}
+
+
+def bind_capability_reuse(raw, context, sources):
+    """Expand the retained core named by the model on that member's own slot."""
+    selected = {}
+    for member in context["members"]:
+        slot = raw["member_slots"][member["member_id"]]
+        if slot["kind"] == "reuse":
+            handle = slot["capability_group_id"]
+            if member["requirement_id"] is None or handle in selected:
+                raise RequirementError("requirements_consolidation_reuse_invalid")
+            selected[handle] = member
+    groups = raw["capability_groups"]
+    if selected.keys() != {handle for handle, group in groups.items() if group and group["kind"] == "reuse"}:
+        raise RequirementError("requirements_consolidation_reuse_invalid")
+    for handle, group in groups.items():
+        if group is None:
+            continue
+        member = selected.get(handle)
+        if member is None:
+            group.update(kind="group", reuse_requirement_id=None)
+            continue
+        canonical = json.loads(sources[member["source_id"]])["canonical"]
+        group.update(kind="group", reuse_requirement_id=member["requirement_id"],
+                     **{field: canonical[field] for field in ("category", "name", "definition")})
 
 
 def bind_partition_selection(selection, *, context, expanded=None):

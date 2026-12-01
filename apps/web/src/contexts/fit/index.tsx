@@ -8,6 +8,8 @@ import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 import { Button } from "../../shared/ui/button.js";
+import { ContextHelp } from "../../shared/ui/context-help.js";
+import { StatusBadge } from "../../shared/ui/status-badge.js";
 import { createUnconfirmedWriteError } from "../../shared/lib/unconfirmed-write.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import "../../styles/redesign-fit.css";
@@ -23,7 +25,7 @@ export type { RequirementLibrary, RequirementLibraryEntry, RequirementAssociatio
 const evidenceSchema = z.object({ source_id: z.string(), revision: z.union([z.number(), z.string()]), quote: z.string() }).passthrough();
 const assessmentSchema = z.object({
   assessment_id: z.string(), requirement_id: z.string(), requirement_revision: z.number(), text: z.string(),
-  definition: z.string(), contract_version: z.string().optional(), category: z.enum(["skill", "professional_experience", "education", "language"]).optional(), name: z.string().optional(),
+  definition: z.string(), contract_version: z.string().optional(), category: z.enum(["skill", "professional_experience", "education", "language", "credential"]).optional(), name: z.string().optional(),
   scope: z.string().optional(), tier: z.string().optional(), weight: z.number().optional(),
   evidence_route: z.enum(["education", "equivalent_experience"]).nullable().optional(),
   wording_support: z.enum(["section", "achievement", "none"]).optional(), source_note: z.string().nullable().optional(),
@@ -144,7 +146,7 @@ function useFitActions(jobId: string) {
 
 function fitStatusLabel(value: string): string {
   const labels: Record<string, string> = { must_have: "Must-have", nice_to_have: "Nice-to-have", skill: "Skill", professional_experience: "Professional experience",
-    language: "Language", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed" };
+    language: "Language", credential: "Certification or license", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed" };
   const words = value.replaceAll("_", " ");
   return labels[value] ?? (words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words);
 }
@@ -152,9 +154,13 @@ function fitStatusLabel(value: string): string {
 const educationDefinitionSchema = z.object({ qualification: z.string(), subjects: z.array(z.string()), alternative: z.string().nullable(), source_note: z.string().nullable() });
 const languageDefinitionSchema = z.object({ language: z.string(), proficiency: z.string().nullable(), source_note: z.string().nullable() });
 function requirementDefinitionText(assessment: z.infer<typeof assessmentSchema>): string {
-  if (assessment.category !== "education" && assessment.category !== "language") return assessment.definition;
+  if (assessment.category !== "education" && assessment.category !== "language" && assessment.category !== "credential") return assessment.definition;
   let value: unknown;
   try { value = JSON.parse(assessment.definition); } catch { return assessment.definition; }
+  if (assessment.category === "credential") {
+    const credential = z.object({ credential: z.string(), conditions: z.string().nullable() }).safeParse(value);
+    return credential.success ? [credential.data.credential, credential.data.conditions].filter(Boolean).join(" · ") : assessment.definition;
+  }
   const parsed = assessment.category === "education" ? educationDefinitionSchema.safeParse(value) : languageDefinitionSchema.safeParse(value);
   if (!parsed.success) return assessment.definition;
   const demand = parsed.data;
@@ -278,6 +284,7 @@ function evidenceSection(source: EvidenceOption | undefined) {
     if (path[1] === "skill_categories") return "Profile · Skills";
     if (path[1] === "education_entries") return "Profile · Education";
     if (path[1] === "language_entries") return "Profile · Languages / Proficiency";
+    if (path[1] === "credential_entries") return "Profile · Certifications and licenses";
     if (path[1] === "experience_entries") return "Profile · Professional experience";
   }
   if (source?.kind === "authored_achievement") return "Profile · Experience achievement";
@@ -285,6 +292,9 @@ function evidenceSection(source: EvidenceOption | undefined) {
   if (source?.kind === "evidence") return "Profile · Experience evidence";
   return source ? fitStatusLabel(source.kind) : "Recorded source";
 }
+
+// The website follows the public release. This guide documents the policy in this build.
+const FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/46f134c84fa4cd73798916f4816cb0809dd59c74/docs/user/scoring-and-employer-analysis.md#how-the-score-is-calculated";
 
 export function PersonFitPanel({ jobId, sources = [], achievements = [], defaultMode = null, managedPreparation = false, requirementsStatus, preparationNotice }: {
   jobId: string; sources?: readonly EvidenceOption[]; achievements?: readonly AchievementOption[]; defaultMode?: "baseline" | "tailored" | null;
@@ -306,8 +316,10 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {ref.quote}<footer>{evidenceSection(sourcesById.get(ref.source_id))} · {ref.source_id}, revision {ref.revision}</footer>
   </blockquote>) : <p>No supporting source evidence was recorded. This remains unknown or unsupported as shown in the determination.</p>;
   return <section className="section person-fit-panel" aria-labelledby="person-fit-title">
-    <h3 id="person-fit-title">Person fit</h3>
-    <p>This assessment compares saved Profile evidence with the role. Approved achievement wording is assessed separately.</p>
+    <div className="fit-inline-help"><h3 id="person-fit-title">Person fit</h3>
+      <ContextHelp openOnHover label="Person fit"
+        description="Compares saved Profile evidence with the role. Approved achievement wording has its own coverage assessment." />
+    </div>
     {fit?.synthetic ? <p role="note">Synthetic illustration: these bundled examples show categories, source sections and equal-item arithmetic. No model assessment ran, and edits do not create new judgments.</p> : null}
     {query.isPending ? <p>Loading person fit…</p> : null}
     {query.error ? <p role="alert">{query.error.message} {fit?.score ? "The last accepted assessment remains below." : ""}</p> : null}
@@ -318,7 +330,11 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {fit?.score ? <>
       <div className="fit-score-summary" aria-label={historical || unsupportedLanguage ? "Historical person-fit result" : "Saved person-fit result"}>
         <div className="fit-score-summary__score">{historical || unsupportedLanguage ? <span>Historical assessment</span> : null}
-          {fit.score.score === null ? <strong data-typography="section-title">No score</strong> : <strong data-typography="page-title"><span>Score </span>{fit.score.score}<span>/10</span></strong>}
+          <div className="fit-inline-help">{fit.score.score === null ? <strong data-typography="section-title">No score</strong> : <strong data-typography="page-title"><span>Score </span>{fit.score.score}<span>/10</span></strong>}
+            <ContextHelp openOnHover label="Fit score"
+              description={historical ? `This assessment used ${fit.score.formula_version ?? "an earlier scoring policy"}.` : "Each distinct role requirement contributes its recorded support credit to the score."}
+              documentation={{ href: FIT_SCORE_GUIDE, label: "How JobCtrl calculates Fit" }} />
+          </div>
         </div>
         <dl className="fit-score-summary__facts">
           <div><dt>Fit</dt><dd>{fit.score.fit_band ? fitStatusLabel(fit.score.fit_band) : "Not calculated"}</dd></div>
@@ -329,30 +345,36 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
         </dl>
       </div>
       {fit.score.score === null ? <p>No eligible demands were extracted, so no person-fit score was calculated. This does not indicate zero qualification.</p> : null}
-      <details className="fit-audit"><summary>{historical ? "Historical scoring policy" : "How this score is calculated"}</summary>
-        {historical ? <p>This result used {fit.score.formula_version ?? "an earlier scoring policy"}. Its stored contributions are retained below for inspection.</p>
-          : <p>Every distinct skill, professional-experience requirement, education demand and language demand counts once. An alternatives group is one demand. Direct support earns 1, strong support 0.85, transferable support 0.6 and missing or blocked support 0. The average maps to 1–10; no demands means no score.</p>}
-        <p className="muted">Formula: {fit.score.formula_version ?? "Not recorded"}.</p>
-      </details>
       {historical && (fit.score.eligibility.blockers.length || fit.score.eligibility.warnings.length) ? <details className="fit-audit"><summary>Eligibility reasons</summary>
         {[...fit.score.eligibility.blockers, ...fit.score.eligibility.warnings].map((item, index) => <div key={`${item.requirement_id}:${index}`}><p>{item.rationale}</p>{evidence(item.evidence_refs)}</div>)}
       </details> : null}
-      <details className="fit-audit"><summary>Assessment source versions</summary><p className="muted">Profile revision {fit.score.source_binding.profile_revision} · requirements revision {fit.score.source_binding.requirements_revision} · posting revision {fit.score.source_binding.posting_revision}</p></details>
+      <details className="fit-audit"><summary>Assessment source versions</summary><p className="muted">Profile revision {fit.score.source_binding.profile_revision} · requirements revision {fit.score.source_binding.requirements_revision} · posting revision {fit.score.source_binding.posting_revision} · scoring policy {fit.score.formula_version ?? "unrecorded"}</p></details>
       <ul className="fit-requirements" aria-label="Requirement assessments">{fit.score.assessments.map((assessment, index) => {
-        const direct = assessment.category === "education" || assessment.category === "language";
+        const direct = assessment.category === "education" || assessment.category === "language" || assessment.category === "credential";
         const definition = requirementDefinitionText(assessment);
         return <li key={assessment.assessment_id}>
           <article className="fit-requirement" aria-label={`Requirement ${index + 1}`}>
-            <div className="fit-requirement__heading"><h4 className="fit-requirement__text">{assessment.name ?? assessment.text}</h4><span className="fit-requirement__status" data-kind={assessment.kind}>{fitStatusLabel(assessment.kind)}</span></div>
-            <p className="fit-requirement__contribution">{assessment.category ? fitStatusLabel(assessment.category) : "Historical requirement"} · {historical ? "Stored contribution: " : "Support credit: "}{assessment.contribution.awarded_points}/{assessment.contribution.max_points}{direct ? " · job-local demand" : ""}</p>
-            {definition !== (assessment.name ?? assessment.text) ? <p>{definition}</p> : null}
-            {assessment.source_note ? <p>Posting context: {assessment.source_note}</p> : null}
-            {assessment.evidence_route === "equivalent_experience" ? <p>Matched through the posting’s equivalent-experience alternative. This does not assert a degree.</p>
-              : assessment.evidence_route === "education" ? <p>Evidence route: Profile Education.</p>
-              : assessment.category === "language" ? <p>Evidence section: Profile Languages / Proficiency. Other Profile sections do not establish language proficiency.</p> : null}
-            {assessment.wording_support === "section" && !direct ? <p>Supported from a Profile section. Achievement wording is not needed for this support.</p> : null}
-            <p className="fit-requirement__rationale">{assessment.rationale}</p>
+            <div className="fit-requirement__demand">
+              <p className="fit-requirement__label">Requirement</p>
+              <h4 className="fit-requirement__text">{assessment.name ?? assessment.text}</h4>
+              {definition !== (assessment.name ?? assessment.text) ? <p>{definition}</p> : null}
+              {assessment.source_note ? <p><strong>Posting context</strong> {assessment.source_note}</p> : null}
+              <p className="fit-requirement__contribution">{assessment.category ? fitStatusLabel(assessment.category) : "Historical requirement"}</p>
+            </div>
+            <div className="fit-requirement__assessment">
+              <div className="fit-requirement__heading">
+                <h5 className="fit-requirement__label">Assessment</h5>
+                <StatusBadge tone={assessment.kind === "matched" ? "ok" : assessment.kind === "transferable" ? "info" : assessment.kind === "blocked" ? "danger" : assessment.kind === "missing" ? "warn" : "muted"}>{fitStatusLabel(assessment.kind)}</StatusBadge>
+                <span className="fit-requirement__contribution">{historical ? "Stored credit" : "Support credit"} {assessment.contribution.awarded_points}/{assessment.contribution.max_points}</span>
+              </div>
+              <p className="fit-requirement__rationale">{assessment.rationale}</p>
+            </div>
             <details className="fit-requirement__details"><summary>Evidence and assessment details</summary>
+              {assessment.evidence_route === "equivalent_experience" ? <p>Matched through the posting’s equivalent-experience alternative. This does not assert a degree.</p>
+              : assessment.evidence_route === "education" ? <p>Evidence route: Profile Education.</p>
+              : assessment.category === "language" ? <p>Evidence section: Profile Languages / Proficiency. Other Profile sections do not establish language proficiency.</p>
+              : assessment.category === "credential" ? <p>Evidence section: Profile Certifications and licenses.</p> : null}
+              {assessment.wording_support === "section" && !direct ? <p>Supported from a Profile section. Achievement wording is not needed for this support.</p> : null}
               {evidence(assessment.evidence_refs)}
               <p>Requirement {assessment.requirement_id}, revision {assessment.requirement_revision}; determination {assessment.determination_id}; {fitStatusLabel(assessment.origin)}; confidence {fitStatusLabel(assessment.confidence)}.</p>
               {direct ? <p>This demand belongs to this job. Update saved evidence in the matching Profile section, then start Update affected matches manually.</p>
@@ -370,8 +392,10 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {assess.error || correct.error || correctRequirement.error ? <p role="alert">{(assess.error ?? correct.error ?? correctRequirement.error)?.message} {fit?.score ? "The previously loaded assessment remains available above." : "No assessment is shown."}</p> : null}
     {correctRequirement.isSuccess ? <p role="status">Requirement correction recorded. Use Update affected matches to recalculate this job's score.</p> : null}
     <section className="fit-wording-coverage" aria-labelledby="fit-wording-title">
-      <h4 id="fit-wording-title">Approved wording coverage</h4>
-      <p>Skills supported from Profile sections, education and languages do not need achievement rewrites. Existing approved wording is reused wherever its recorded coverage applies.</p>
+      <div className="fit-inline-help"><h4 id="fit-wording-title">Approved wording coverage</h4>
+        <ContextHelp openOnHover label="Approved wording coverage"
+          description="Shows where approved achievement wording covers a requirement. Support from Profile sections, education and languages is recorded separately." />
+      </div>
       {fit?.coverage && !unsupportedLanguage ? <>
         <p className="fit-wording-coverage__status">{historical ? "Historical coverage" : "Status"}: {fitStatusLabel(fit.coverage.status)}</p>
         {sections.length ? <details className="fit-audit"><summary>Profile section support ({sections.length})</summary><ul>{sections.map((item) => <li key={item.requirement_id}><strong>{fit.score?.assessments.find((assessment) => assessment.requirement_id === item.requirement_id)?.name ?? fit.score?.assessments.find((assessment) => assessment.requirement_id === item.requirement_id)?.text ?? item.requirement_id}</strong><p>Supported without achievement wording.</p>{evidence(item.evidence_refs)}</li>)}</ul></details> : null}

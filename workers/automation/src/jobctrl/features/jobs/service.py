@@ -7,6 +7,7 @@ from typing import Protocol
 
 from jobctrl.app.errors import AppError
 from jobctrl.semantic import DeterminationFailure
+from jobctrl.features.jobs.domain.capture import navigation_observer
 from jobctrl.features.jobs.domain.postings import digest, posting_url
 
 
@@ -14,6 +15,7 @@ class PostingRepository(Protocol):
     def register_deletion_port(self, callback): ...
     def register_post_commit_deletion_port(self, callback, feature=None): ...
     def snapshot(self, job_id, *, connection=None, include_deleted=False): ...
+    def posting_text_at_revision(self, job_id, revision, connection): ...
     def snapshots(self, job_ids, *, connection=None, include_deleted=False): ...
     def capture(self, data, **options): ...
     def resolve_url(self, url, *, connection=None): ...
@@ -135,6 +137,9 @@ class JobsService:
     def get_posting_snapshot(self, job_id: str, connection=None, *, include_deleted=False) -> dict:
         return self.repository.snapshot(job_id, connection=connection, include_deleted=include_deleted)
 
+    def posting_text_at_revision(self, job_id: str, revision: int, connection) -> str | None:
+        return self.repository.posting_text_at_revision(job_id, revision, connection)
+
     def get_job(self, job_id: str, connection=None) -> dict:
         return self.get_posting_snapshot(job_id, connection=connection)
 
@@ -205,7 +210,10 @@ class JobsService:
         return self.repository.resolve_url(url, connection=connection)
 
     def resolve_posting(self, data: dict, connection=None) -> dict | None:
-        return self.repository.resolve_posting(data, connection=connection)
+        try:
+            return self.repository.resolve_posting(data, connection=connection)
+        except ValueError:
+            raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
     def read_capture_receipt(self, receipt_key: str, expected_fingerprint=None) -> dict | None:
         return self.repository.capture_receipt(receipt_key, expected_fingerprint=expected_fingerprint)
@@ -247,6 +255,7 @@ class JobsService:
         on_accepted=None,
         connection=None,
         discovery_observation=False,
+        existing_only=False,
     ) -> dict:
         # Authored fields are an explicit user source. This path does not invent
         # availability, employer identity, quality or semantic equivalence.
@@ -267,17 +276,19 @@ class JobsService:
                 on_accepted=on_accepted,
                 connection=connection,
                 discovery_observation=discovery_observation,
+                existing_only=existing_only,
             )
-            if result.get("deleted") and not discovery_observation:
+            if result and result.get("deleted") and not discovery_observation:
                 raise AppError("job_deleted", "Restore the saved job before capturing or refreshing this locator.", 409)
             return result
         except ValueError:
             raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
-    def ingest(self, data: dict, *, receipt_key=None, guard=None, connection=None) -> dict:
+    def ingest(self, data: dict, *, receipt_key=None, guard=None, connection=None, existing_only=False) -> dict | None:
         """Public Discovery adapter port; all canonical writes still belong here."""
         return self.capture(
-            data, receipt_key=receipt_key, guard=guard, connection=connection, discovery_observation=True
+            data, receipt_key=receipt_key, guard=guard, connection=connection, discovery_observation=True,
+            existing_only=existing_only,
         )
 
     async def capture_external(
@@ -343,7 +354,7 @@ class JobsService:
             raise
 
     async def refresh(
-        self, job_id: str, *, expected_revision=None, receipt_key=None, cancelled=None, guard=None
+        self, job_id: str, *, expected_revision=None, receipt_key=None, cancelled=None, guard=None, observe_navigation=None
     ) -> dict:
         receipt_fingerprint = digest({"operation": "refresh", "job_id": job_id, "expected_revision": expected_revision})
         if receipt_key:
@@ -357,18 +368,22 @@ class JobsService:
         current = self.get_job(job_id)
         if expected_revision is not None:
             self.assert_posting_current(job_id, expected_revision)
-        return await self.capture_external(
-            {
-                "url": current["url"],
-                "source_id": current["source_id"],
-                "source_native_id": current.get("source_native_id") or "",
-                "expectedRevision": current["revision"],
-                "receipt_key": receipt_key,
-            },
-            cancelled=cancelled,
-            guard=guard,
-            receipt_fingerprint=receipt_fingerprint,
-        )
+        token = navigation_observer.set(observe_navigation)
+        try:
+            return await self.capture_external(
+                {
+                    "url": current["url"],
+                    "source_id": current["source_id"],
+                    "source_native_id": current.get("source_native_id") or "",
+                    "expectedRevision": current["revision"],
+                    "receipt_key": receipt_key,
+                },
+                cancelled=cancelled,
+                guard=guard,
+                receipt_fingerprint=receipt_fingerprint,
+            )
+        finally:
+            navigation_observer.reset(token)
 
     async def check_availability(self, job_id, *, expected_revision=None, receipt_key=None, cancelled=None):
         fingerprint = digest({"operation": "availability", "job_id": job_id, "expected_revision": expected_revision})

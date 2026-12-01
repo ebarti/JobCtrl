@@ -1,20 +1,22 @@
 import { indeedPage } from "./indeed-data.js";
 import type { Request, Response } from "@playwright/test";
-import { completed, expect, json, modelCall, test } from "../harness/fixtures.js";
+import { completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyRoleTarget } from "./discovery-role-scope-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { modelSources, typedExtraction } from "./requirements-data.js";
 
 test("Start search for 100 keeps Jobs current while a URL import waits for enrichment", async ({ api, app, page }, info) => {
-  test.setTimeout(180_000);
+  // Exercise all 100 independently durable assessments at ordinary worker and
+  // model limits, including their posting, extraction and qualification calls.
+  test.setTimeout(360_000);
   const { profile } = await createBaseline(api, {
     ...baseline, experience: { target_role: "Reliability Engineer", target_locations: "Madrid", target_work_models: "remote" },
   });
   const { sources } = await json<{ sources: { path?: string[]; source_id: string }[] }>(api, "get", "/v1/profile/sources");
   const educationId = sources.find((row) => row.path?.[1] === "education_entries")!.source_id;
-  const userSettings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  const userSettings = await json<{ revision: number; workerActivitySlots: number; laneConcurrency: Record<string, number> }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0 });
   const discoverySettings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
@@ -26,7 +28,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     const id = String(index + 1).padStart(3, "0");
     return { job_key: "search-stress-" + id, url: "https://www.indeed.com/viewjob?jk=search-stress-" + id,
       title: "Reliability Engineer, Team " + id, company: "Example Systems " + id, location: "Madrid",
-      description: "This is the reliability engineering position for Team " + id + ". " + requirement };
+      description: "Fully remote from Madrid, Spain. This is the reliability engineering position for Team " + id + ". " + requirement };
   });
   const importedPosition = { job_key: "separate-import", url: "https://example.com/jobs/reliability-lead-import",
     title: "Reliability Lead, Platform Operations", location: "Madrid", company: "Example Platform Operations",
@@ -67,6 +69,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
   await expect(start).toBeEnabled();
   const admitted = page.waitForResponse(response => response.request().method() === "POST" &&
     new URL(response.url()).pathname === "/v1/actions/discovery.search");
+  const searchStartedAt = Date.now();
   await start.click();
   const response = await admitted;
   expect(response.ok()).toBe(true);
@@ -75,22 +78,33 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
   const board = await app.external.next();
   expect(board.path).toBe("/jobstreaming/indeed");
   board.respond(indeedPage({ jobs: positions, cursor: null, complete: true }));
-  for (let index = 0; index < positions.length; index++) await serveRoleTarget(app, "match");
-  const firstPage = await app.external.next();
-  expect(firstPage.path).toBe("/posting-page");
-  expect(firstPage.body["url"]).toBe(positions[0]!.url);
-  respondProducer(firstPage, postings);
-  const searchLane = await modelCall(app, "page_interpretation");
+  let roleCount = 0;
+  let searchLane: ExternalCall | undefined;
+  while (roleCount < positions.length || !searchLane) {
+    const call = await app.external.next();
+    if (call.path === "/posting-page") {
+      respondProducer(call, positions);
+    } else if (call.body["operation"] === "discovery.role_target_match") {
+      replyRoleTarget(call, "match");
+      roleCount++;
+    } else {
+      expect(call.path).toBe("/model");
+      expect(call.body["operation"]).toBe("page_interpretation");
+      expect(searchLane).toBeUndefined();
+      searchLane = call;
+    }
+  }
   expect(searchLane.body["lane"]).toBe("enrichment");
   try {
     await expect(progress).toContainText(/100 new jobs/i);
     const checkpoint = progress.getByLabel("Fit preparation progress", { exact: true });
-    await expect(checkpoint).toHaveText("0 of 100 postings checked. Fit scoring waits for posting and requirements checks across this search.");
+    await expect(checkpoint).toContainText("0 of 100 postings checked.");
+    await expect(checkpoint).toContainText("Scoring eligible jobs as checks finish.");
     await expect(start).toBeDisabled();
     const frozen = await json<{ targetRoute: string; jobIds: string[] }>(api, "get", "/v1/preparation/runs/" + runId);
     expect(frozen.targetRoute).toBe("per_job");
     expect(new Set(frozen.jobIds).size).toBe(100);
-    await expect(page.getByRole("row").filter({ hasText: positions.at(-1)!.title }).getByRole("link", { name: "Waiting for search checks" }))
+    await expect(page.getByRole("row").filter({ hasText: positions.at(-1)!.title }).getByRole("link", { name: "Fit queued", exact: true }))
       .toHaveAttribute("href", `/runs/${runId}`);
     await page.getByText("Add a job by URL or text", { exact: true }).click();
     await page.getByText("Import posting URL", { exact: true }).click();
@@ -98,12 +112,13 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     await form.locator("input").fill(importedPosition.url);
     const importAdmission = page.waitForResponse(response => response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/v1/actions/jobs.capture_url");
+    const importStartedAt = Date.now();
     await form.getByRole("button", { name: "Import job", exact: true }).click();
     const importResponse = await importAdmission;
     expect(importResponse.ok()).toBe(true);
     expect(importResponse.request().postDataJSON()).toEqual({ url: importedPosition.url });
     const importId = (await importResponse.json()).runId;
-    const importPage = await app.external.next();
+    const importPage = await app.external.next({ match: (call) => call.path === "/posting-page" && call.body["url"] === importedPosition.url });
     expect(importPage.path).toBe("/posting-page");
     expect(importPage.body["url"]).toBe(importedPosition.url);
     respondProducer(importPage, [importedPosition]);
@@ -116,8 +131,9 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
       expect.objectContaining({ runId: importId, url: importedPosition.url, status: "waiting_for_capacity" }));
     expect(app.external.calls.filter(call => call.body?.["operation"] === "page_interpretation")).toHaveLength(1);
     await info.attach("queued-url-and-search", { contentType: "image/png", body: await page.screenshot({ animations: "disabled" }) });
-    respondProducer(searchLane, [positions[0]!]);
+    respondProducer(searchLane, postings);
     const importModelCalls: string[] = [];
+    let importElapsedMs: number | undefined;
     let qualificationCalls = 0;
     while (qualificationCalls < positions.length || importModelCalls.length < 3) {
       const call = await app.external.next();
@@ -142,6 +158,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
           importModelCalls.push(String(operation));
           if (operation === "description_quality") {
             await completed(api, importId);
+            importElapsedMs = Date.now() - importStartedAt;
             expect((await json(api, "get", "/v1/action-runs/" + runId))["status"]).toBe("running");
           }
         }
@@ -149,6 +166,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     }
     expect(importModelCalls).toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
     const search = await completed(api, runId);
+    const searchElapsedMs = Date.now() - searchStartedAt;
     const result = search["result"] as { newJobIds: string[] };
     expect(result).toMatchObject({ newJobs: 100, preparation: { assessedJobs: 100, failedJobs: 0, skippedJobs: 0 } });
     expect(new Set(result.newJobIds)).toEqual(new Set(frozen.jobIds));
@@ -159,11 +177,21 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     expect(history.observations).toHaveLength(1);
     const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs?limit=150");
     expect(new Set(jobs.jobs.map((row) => row.job_id)).size).toBe(101);
+    const ranked = await json<{ rows: { job: { job_id: string }; scalars: { fit_score: number | null } }[] }>(
+      api, "get", "/v1/jobs/query?limit=100&sort=fit_score&direction=desc");
+    expect(new Set(ranked.rows.filter(row => row.scalars.fit_score === 10).map(row => row.job.job_id))).toEqual(new Set(frozen.jobIds));
+    const { llmSpend } = await json<{ llmSpend: { costUsd: number; activeCalls: number; unresolvedCalls: number } }>(api, "get", "/v1/health");
+    expect(llmSpend).toMatchObject({ activeCalls: 0, unresolvedCalls: 0 });
+    await info.attach("scale-result", { contentType: "application/json", body: JSON.stringify({
+      searchElapsedMs, importElapsedMs, workerActivitySlots: userSettings.workerActivitySlots, laneConcurrency: userSettings.laneConcurrency,
+      scoredJobs: ranked.rows.length, manualImports: 1, controlledModelCalls: app.external.calls.filter(call => call.path === "/model").length,
+      controlledCostUsd: llmSpend.costUsd, unresolvedCalls: llmSpend.unresolvedCalls,
+    }) });
     expect(browserWrites.filter((path) => path === "/v1/actions/discovery.search")).toHaveLength(1);
     expect(browserWrites.filter((path) => path === "/v1/actions/jobs.capture_url")).toHaveLength(1);
     expect(browserWrites).not.toContain("/v1/jobs/capture");
     await expect(imports.getByRole("link", { name: "Open job" })).toHaveAttribute("href", new RegExp(imported.job_id));
-    await expect(progress).toContainText(/100(?: of 100)? jobs assessed · 0 failed/);
+    await expect(progress.getByText(/^100(?: of 100)? jobs assessed$/)).toBeVisible();
     await expect(checkpoint).toHaveCount(0);
     await expect(page.getByText("50 shown / 101 total", { exact: true })).toBeVisible();
     await expect(page.locator(".connection-pill")).toHaveText("Live");

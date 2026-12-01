@@ -126,7 +126,10 @@ missing/blocked judgments with contrary Education evidence. A supported verdict
 always requires a route; unsupported Education with no citations may leave it
 null. The model supplies this route explicitly; readers never infer it.
 
-Personal traits, certifications/licenses, job conditions and detailed years of
+Certifications and licenses bind to one directly supporting saved Profile credential
+record. Other Profile sections cannot supply evidence for these demands.
+
+Personal traits, job conditions and detailed years of
 experience are outside this iteration. The retained compatibility fields are
 strictly `eligibility: unknown`, `blocker_category: null` and
 `warning_category: null`. They cannot adjudicate authorization, citizenship,
@@ -149,7 +152,18 @@ publication fences score revision zero and both current and historical heads.
 A previously scored job with changed inputs requires manual refresh. Force never
 bypasses accepted authority or refresh admission.
 
-## Initial Search cohort
+## Initial Search
+
+New searches enqueue a separate assessment for each eligible posting. Fit
+uses `resolve_many` for that job's normalized demands and its permitted Profile
+evidence. The score retains the original Requirements and qualification IDs.
+Missing bindings coordinate through PostgreSQL while other demands can be
+assessed independently. An interrupted provider call keeps its immutable
+receipt. A known validation refusal is shared with equivalent waiting jobs
+without another charge. An explicit retry from Jobs may request a fresh result
+for that job once the earlier charge is settled.
+
+### Retained cohort operations
 
 Durable Fit assessment and Preparation wait for model capacity. Initial
 qualification records its attempt together with the gateway receipt in the

@@ -3,14 +3,89 @@
 from __future__ import annotations
 
 import asyncio
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import threading
+from urllib.parse import urlsplit
 
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
-from jobctrl.features.discovery.domain import fingerprint
-from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICY
+from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds
+from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
+from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointStore
+
+
+@dataclass
+class _Listing:
+    key: str
+    posting: dict
+    excluded_by_age: bool
+    needs_role_check: bool
+    fetch_detail: Callable[[], Awaitable[str | None]]
+
+
+class _BoardRequests:
+    def __init__(self, repository, lease, unit_id, board, stop, cancelled):
+        self.repository = repository
+        self.lease = lease
+        self.unit_id = unit_id
+        self.board = board
+        self.stop = stop
+        self.cancelled = cancelled
+        self.interval = LINKEDIN_REQUEST_INTERVAL_SECONDS if board == "linkedin" else 0
+        self.limited = False
+        self.advertised = False
+        self.transient_delay = None
+
+    def _coordinates(self, url):
+        from jobctrl.features.discovery.adapters.jobstreaming import detail_job_key
+
+        if self.board != "linkedin":
+            return "listing", None
+        path = urlsplit(url or "").path
+        if path.endswith("/jobs-guest/jobs/api/seeMoreJobPostings/search"):
+            return "listing", None
+        if "/jobs/view/" in path:
+            key = detail_job_key.get()
+            receipt = posting_receipt_key(self.lease["run_id"], self.unit_id, self.board, key) if key else None
+            return "detail", receipt
+        return "other", None
+
+    def request(self, send_request, method, url, **kwargs):
+        from jobstreaming.exception import RateLimitError, StreamCancelledError
+
+        phase, receipt = self._coordinates(url)
+        while not self.stop.is_set() and not self.cancelled():
+            slot = self.repository.reserve_board_request(self.lease, self.board, self.interval,
+                                                         unit_id=self.unit_id, phase=phase, receipt_key=receipt)
+            if slot["cooldown"] > 0:
+                self.limited = self.advertised = True
+                raise RateLimitError("The source is cooling down.", retry_after=slot["cooldown"])
+            if not slot["pace"]:
+                if self.stop.is_set() or self.cancelled():
+                    break
+                requested = datetime.now(timezone.utc)
+                response = send_request(method, url, **kwargs)
+                self.observe(response, requested)
+                return response
+            self.stop.wait(slot["pace"])
+        raise StreamCancelledError("Discovery stopped.")
+
+    def observe(self, response, requested):
+        phase, receipt = self._coordinates(getattr(response, "url", None))
+        observed = datetime.now(timezone.utc)
+        delay = retry_after_seconds(response.headers.get("Retry-After"), observed)
+        if response.status_code == 429:
+            self.limited = True
+            self.advertised = delay is not None and delay > 0
+        elif response.status_code in {408, 425} or 500 <= response.status_code < 600:
+            self.transient_delay = delay
+        self.repository.provider_response(self.lease, self.board, self.unit_id, phase,
+                                          response.status_code, observed, delay, self.interval, requested, receipt)
 
 
 class DiscoveryExecutionAdapter:
@@ -33,224 +108,232 @@ class DiscoveryExecutionAdapter:
         if signal is not None:
             signal.set()
 
-    def _exhaust_budget(self, lease):
-        key = (lease["run_id"], lease["epoch"])
-        self._signals[key].set()
-
-    def _budget_unit(self, lease, unit, *, cursor=None):
-        recorded = self.repository.unit(lease["run_id"], unit["unit_id"])
-        self.repository.save_unit(
-            lease, unit, status="budget_exhausted", cursor=cursor,
-            result={**((recorded or {}).get("result") or {}), "termination": "budget_exhaustion"},
-        )
-
     async def run_board_unit(self, context, lease, unit, settings, previous, turn=None):
-        # Validate unsupported scope per board before touching its provider.
-        for site in unit["sites"]:
-            provider_scope(site, location=unit["location"], remote_only=unit["remote_only"], hours_old=unit["hours_old"])
-        stop = self._signals[(lease["run_id"], lease["epoch"])]
-        from jobstreaming import ErrorEvent, JobEvent, SearchCompleteEvent, SiteCompleteEvent
-        from jobstreaming.checkpoint import SqliteCheckpointStore
+        """Receive at most one SDK page and drain its saved listings before advancing."""
+        from jobstreaming.exception import JobStreamingError
         from jobctrl.features.discovery.adapters.jobstreaming import JobStreamingGateway, JobStreamingSearchSpec
+        from jobctrl.features.discovery.adapters.synthetic_jobstreaming import controlled_registry
 
-        spec = JobStreamingSearchSpec(
-            **{
-                k: tuple(v) if k == "sites" else v
-                for k, v in unit.items()
-                if k not in {"unit_id", "cursor", "source_family", "source_id"}
-            }
-        )
-        validate_remote_search_scope(
-            spec.sites, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old
-        )
-        if not settings.get("_criteriaAsOf") and any(
-            provider_scope(site, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)["localAgeCheck"]
-            for site in spec.sites
-        ):
-            raise AppError("discovery_criteria_reference_missing", "Restart this older search to bind its posting-age reference.", 409)
-        directory = self.workspace / "discovery-checkpoints" / fingerprint(lease["run_id"])
-        if (
-            (self.workspace / "discovery-checkpoints").is_symlink()
-            or directory.is_symlink()
-            or not directory.resolve().is_relative_to(self.workspace.resolve())
-        ):
-            raise AppError(
-                "discovery_checkpoint_path_unsafe", "The provider checkpoint path is not owned by this workspace.", 409
-            )
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        checkpoint_path = directory / (unit["unit_id"] + ".sqlite3")
-        if checkpoint_path.is_symlink():
-            raise AppError(
-                "discovery_checkpoint_path_unsafe", "The provider checkpoint file is not owned by this workspace.", 409
-            )
-        store = SqliteCheckpointStore(checkpoint_path)
-        recorded = (previous or {}).get("result") or {}
-        if spec.results_per_site is None:
-            for reason in recorded.get("sourceTerminations", {}).values():
-                if reason != "source_exhausted":
-                    raise AppError("discovery_provider_" + reason, "The source stopped before confirmed exhaustion; start a new search to retry.", 502)
-        self.repository.save_unit(lease, unit, status="running", result=recorded)
-        loop = asyncio.get_running_loop()
-
-        def consume():
-            from jobctrl.features.discovery.adapters.synthetic_jobstreaming import controlled_registry
-
-            gateway = JobStreamingGateway()
-            registry = controlled_registry(self.workspace)
-            terminations = dict(recorded.get("sourceTerminations", {}))
-            with gateway.open_stream(spec, checkpoint_store=store, cancel_event=stop, registry=registry) as stream:
-                completed = False
-                for event in stream:
-                    self.repository.heartbeat(lease)
-                    if context.cancelled():
-                        stop.set()
-                        raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-                    if isinstance(event, JobEvent):
-                        row = gateway.frame_for_job_event(event, spec).iloc[0].to_dict()
-
-                        def text(key):
-                            value = row.get(key)
-                            return (
-                                str(value)
-                                if value is not None and str(value).lower() not in {"nan", "none", "<na>"}
-                                else ""
-                            )
-
-                        posting = {
-                            "url": text("job_url"),
-                            "title": text("title"),
-                            "company": text("company"),
-                            "description": text("description"),
-                            "location": text("location"),
-                            "salary": " ".join(
-                                filter(
-                                    None, (text("min_amount"), text("max_amount"), text("currency"), text("interval"))
-                                )
-                            ),
-                            "application_url": text("job_url_direct"),
-                            "source_id": "jobstreaming:" + event.site.value,
-                            "source_native_id": event.job_key,
-                            "observed_at": event.emitted_at.isoformat(),
-                            "provenance": {
-                                "authority": "provider",
-                                "provider": "jobstreaming",
-                                "sourceKind": "search_result",
-                                "jobKey": event.job_key,
-                            },
-                        }
-                        scope = provider_scope(event.site.value, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
-                        age = None
-                        if scope["localAgeCheck"]:
-                            if not settings.get("_criteriaAsOf"):
-                                raise AppError("discovery_criteria_reference_missing", "Restart this older search to bind its posting-age reference.", 409)
-                            age = posting_age_evidence(event.site.value, event.job.date_posted, hours_old=spec.hours_old, reference=settings["_criteriaAsOf"])
-                            posting["provenance"]["postingAge"] = age
-                            posting["provenance"]["providerHoursOld"] = scope["hours_old"]
-                        # A saved-role check obtains missing LinkedIn detail after
-                        # its receipt and exclusion fences, before Jobs identity.
-                        needs_role_detail = event.site.value == "linkedin" and settings.get("_roleTargetPolicy") == ROLE_TARGET_POLICY
-                        if not needs_role_detail and (age is None or age["accepted"]) and not posting["description"] and self._needs_detail(posting):
-                            detail = gateway.fetch_detail_for_job_event(event, registry=registry)
-                            if detail is not None:
-                                detail_row = gateway.frame_for_job_event(event, spec, job=detail).iloc[0].to_dict()
-                                posting["description"] = str(detail_row.get("description") or "")
-                        async def fetch_role_detail():
-                            detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
-                            if detail is not None and detail.job_url == event.job.job_url:
-                                return detail.description
-                            return None
-
-                        check = self._admit(
-                            context,
-                            lease,
-                            unit,
-                            settings,
-                            posting,
-                            "jobstreaming:"
-                            + fingerprint([lease["run_id"], unit["unit_id"], event.site.value, event.job_key]),
-                            forced_exclusion=age is not None and not age["accepted"],
-                            fetch_detail=fetch_role_detail if needs_role_detail else None,
-                        )
-                        outcome = asyncio.run_coroutine_threadsafe(check, loop).result()
-                        if outcome["budget_reached"]:
-                            # A rejected extra emission has no receipt and must
-                            # not be acknowledged. The quota-filling event does.
-                            if outcome["outcome"] != "budget_exhausted":
-                                stream.ack(event)
-                            self._budget_unit(lease, unit)
-                            self._exhaust_budget(lease)
-                            return
-                        if turn is not None and turn.record(outcome):
-                            stream.ack(event)
-                            self.repository.save_unit(lease, unit, status="waiting_for_query_turn", result=recorded)
-                            return True
-                    elif isinstance(event, ErrorEvent):
-                        if event.code.value in {"authentication_configuration", "rate_limited"} and not event.reset_checkpoint:
-                            error = board_rate_limit_error() if event.code.value == "rate_limited" else board_access_error(event)
-                            self.repository.record_board_failure(lease, unit, error, board=event.site.value)
-                            stream.ack(event)
-                            raise error
-                        self.repository.source_result(
-                            lease, "jobstreaming:" + event.site.value, "failed", error_code=event.code.value
-                        )
-                        if event.reset_checkpoint:
-                            raise AppError(
-                                "discovery_checkpoint_incompatible",
-                                "The provider checkpoint requires explicit reset.",
-                                409,
-                            )
-                        # The SDK emits ErrorEvent after its bounded retries are
-                        # exhausted. Persist/ack this board's failure, then allow
-                        # the owner to continue the other independently keyed units.
-                        stream.ack(event)
-                        raise AppError("discovery_provider_" + event.code.value,
-                                       "The source could not complete its search; review its connection before retrying.", 502)
-                    elif isinstance(event, SiteCompleteEvent):
-                        reason = getattr(event, "reason", None)
-                        value = reason.value if reason is not None else None
-                        if spec.results_per_site is None:
-                            from jobstreaming import SiteTerminationReason
-
-                            if not isinstance(reason, SiteTerminationReason):
-                                raise AppError("discovery_source_policy_unsupported", "The provider did not report a typed source termination.", 502)
-                        terminations[event.site.value] = value or "legacy_completion"
-                        self.repository.save_unit(
-                            lease, unit, status="running", result={"sourceTerminations": terminations, "termination": value or "legacy_completion"},
-                        )
-                        # Completion metadata is durable before its checkpoint.
-                        stream.ack(event)
-                        if spec.results_per_site is None and value != "source_exhausted":
-                            raise AppError("discovery_provider_" + value, "The source stopped at its safety limit or without confirmed exhaustion; accepted jobs are retained.", 502)
-                        continue
-                    elif isinstance(event, SearchCompleteEvent):
-                        completed = event.completed
-                    # Jobs/filtered receipts committed before provider ack.
-                    stream.ack(event)
-                if not completed:
-                    raise AppError("discovery_provider_incomplete", "The provider search has not completed.", 502)
-                if spec.results_per_site is None and any(terminations.get(site) != "source_exhausted" for site in spec.sites):
-                    raise AppError("discovery_provider_termination_missing", "The source completion has no recorded exhaustion reason.", 502)
-                self.repository.save_unit(lease, unit, status="completed", result={"sourceTerminations": terminations, "termination": "source_exhausted" if spec.results_per_site is None else "legacy_completion"})
-                for site in spec.sites:
-                    self.repository.source_result(lease, "jobstreaming:" + site, "completed")
-
+        spec = JobStreamingSearchSpec(**{k: tuple(v) if k == "sites" else v for k, v in unit.items()
+                                         if k not in {"unit_id", "cursor", "source_family", "source_id"}})
+        validate_remote_search_scope(spec.sites, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
+        scopes = [provider_scope(site, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
+                  for site in spec.sites]
+        if not settings.get("_criteriaAsOf") and any(scope["localAgeCheck"] for scope in scopes):
+            raise AppError("discovery_criteria_reference_missing", "Restart this search to bind its posting-age reference.", 409)
+        key = lease["run_id"], lease["epoch"]
+        stop = self._signals[key]
+        gateway = JobStreamingGateway()
+        registry = controlled_registry(self.workspace)
+        transports = {}
+        for site in spec.sites:
+            observer = _BoardRequests(self.repository, lease, unit["unit_id"], site, stop, context.cancelled)
+            transports[site] = observer
+            registry = gateway.configure_transport(registry, site, observer)
+        recorded = dict((previous or {}).get("result") or {})
+        pending = self.repository.pending_postings(lease, unit)
         try:
-            return await asyncio.to_thread(consume)
-        except Exception as error:
-            from jobstreaming.exception import JobStreamingError, StreamCancelledError
+            if not pending and not recorded.get("sourceTerminations"):
+                self.repository.save_unit(lease, unit, status="running", result=recorded)
+                await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded)
+                pending = self.repository.pending_postings(lease, unit)
+            def restore(receipt):
+                return self._restore_listing(lease, settings, spec, gateway, registry, *receipt)
 
-            if context.cancelled():
+            disposition = await self._drain_page(context, lease, unit, settings, pending, restore, turn, stop)
+            if disposition == "budget_exhausted":
+                self.repository.save_unit(lease, unit, status=disposition, result={**recorded, "termination": "budget_exhaustion"})
+                return
+            if disposition == "waiting_for_query_turn":
+                self.repository.save_unit(lease, unit, status=disposition, result=recorded)
+                return True
+        except JobStreamingError as error:
+            if context.cancelled() or stop.is_set():
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409) from None
-            if isinstance(error, StreamCancelledError):
-                if not self.repository.budget_remaining(lease, settings["newJobLimit"]):
-                    self._budget_unit(lease, unit)
+            board = getattr(error, "board", unit["sites"][0])
+            transport = transports[board]
+            if error.code.value == "transient_network" and recorded.get("networkRetries", 0) < 2:
+                count = recorded.get("networkRetries", 0) + 1
+                recorded["networkRetries"] = count
+                delay = max(5 * 2 ** (count - 1), transport.transient_delay or 0, error.retry_after or 0)
+                self.repository.defer_transient(lease, unit, recorded, board, delay)
+                return True
+            if error.code.value != "rate_limited":
+                raise AppError("discovery_provider_" + error.code.value, "The search source could not complete the request.", 502) from None
+            if transport.limited:
+                advertised = transport.advertised
+            else:
+                advertised = bool(error.retry_after)
+                self.repository.record_rate_limit_response(lease, {"board": board, "unitId": unit["unit_id"],
+                    "phase": "acquisition", "retryAfterSeconds": error.retry_after, "leaseEpoch": lease["epoch"]})
+            # LinkedIn's cooldown is persisted even when the response omits a retry time.
+            if board == "linkedin" or advertised:
+                self.repository.save_unit(lease, unit, status="waiting_for_source", result=recorded)
+                return True
+            raise board_rate_limit_error() from None
+        recorded.pop("networkRetries", None)
+        reasons = recorded.get("sourceTerminations", {})
+        if reasons:
+            for site, reason in reasons.items():
+                if spec.results_per_site is None and reason != "source_exhausted":
+                    raise AppError("discovery_provider_" + reason, "The source stopped before confirmed exhaustion.", 502)
+                self.repository.source_result(lease, "jobstreaming:" + site, "completed")
+                self.repository.source_recovered(lease, site)
+            self.repository.save_unit(lease, unit, status="completed", result=recorded)
+            return
+        self.repository.save_unit(lease, unit, status="page_received", result=recorded)
+        return True
+
+    def _receive_page(self, context, lease, unit, spec, registry, gateway, stop, recorded):
+        from jobstreaming import ErrorEvent, JobEvent, ProgressEvent, SearchCompleteEvent, SiteCompleteEvent
+        from jobstreaming.exception import RateLimitError, TransientNetworkError
+
+        store = ProviderCheckpointStore(self.repository, lease, unit["unit_id"])
+        page_reviewed = threading.Event()
+        with gateway.open_stream(spec, checkpoint_store=store, cancel_event=stop, registry=registry,
+                                 page_accepted=page_reviewed, max_retries=0) as stream:
+            def acknowledge(connection):
+                with store.writing(connection):
+                    stream.ack(event)
+                if isinstance(event, (ProgressEvent, SiteCompleteEvent)) and event.site.value == "linkedin":
+                    self.repository.commit_linkedin_retry_progress(connection, lease, unit["unit_id"], "listing", "page_acknowledged")
+
+            for event in stream:
+                if context.cancelled():
+                    raise AppError("action_cancelled", "Discovery was cancelled.", 409)
+                self.repository.heartbeat(lease)
+                if isinstance(event, JobEvent):
+                    site = event.site.value
+                    receipt = posting_receipt_key(lease["run_id"], unit["unit_id"], site, event.job_key)
+                    listing = {"job": event.job.model_dump(mode="json"), "site": site, "key": event.job_key,
+                               "emittedAt": event.emitted_at.isoformat()}
+                    self.repository.record_listing(lease, unit, receipt, site, event.job_key, listing, acknowledge)
+                    continue
+                if isinstance(event, ErrorEvent):
+                    if event.reset_checkpoint:
+                        raise AppError("discovery_checkpoint_incompatible", "The provider requires an explicit cursor reset.", 409)
+                    if event.code.value in {"rate_limited", "transient_network"}:
+                        # Keep the last acknowledged page and its pending jobs.
+                        kind = RateLimitError if event.code.value == "rate_limited" else TransientNetworkError
+                        error = kind("A search source could not complete this page.", retry_after=event.retry_after)
+                        error.board = event.site.value
+                        raise error
+                    if event.code.value == "authentication_configuration":
+                        raise board_access_error(event)
+                    raise AppError("discovery_provider_" + event.code.value, "The source could not complete its search.", 502)
+                if isinstance(event, SiteCompleteEvent):
+                    reason = event.reason.value if event.reason else "unknown"
+                    recorded.setdefault("sourceTerminations", {})[event.site.value] = reason
+                    recorded["termination"] = reason
+                    with self.repository.database.transaction() as conn:
+                        self.repository.save_unit(lease, unit, status="page_received", result=recorded, connection=conn)
+                        acknowledge(conn)
+                    continue
+                if isinstance(event, ProgressEvent):
+                    with self.repository.database.transaction() as conn:
+                        self.repository.save_unit(lease, unit, status="page_received", result=recorded, connection=conn)
+                        acknowledge(conn)
+                    progress = event.progress
+                    if (progress.has_more is not False and progress.completed_units < gateway.build_request(spec).max_pages
+                            and (spec.results_per_site is None or progress.jobs_emitted < spec.results_per_site)):
+                        return
+                    page_reviewed.set()
+                    continue
+                stream.ack(event)
+                if isinstance(event, SearchCompleteEvent) and event.completed:
                     return
-                raise AppError("action_cancelled", "Discovery was cancelled.", 409) from None
-            if isinstance(error, JobStreamingError):
-                if error.code.value == "rate_limited":
-                    raise board_rate_limit_error() from None
-                raise AppError("discovery_provider_" + error.code.value, "A search provider could not complete its request.", 502) from None
-            raise
+            raise AppError("discovery_provider_incomplete", "The provider search has not completed.", 502)
+
+    async def _drain_page(self, context, lease, unit, settings, pending, restore, turn, stop):
+        upcoming = None
+        for index, receipt in enumerate(pending):
+            if context.cancelled():
+                raise AppError("action_cancelled", "Discovery was cancelled.", 409)
+            current = upcoming or restore(receipt)
+            upcoming = None
+            reading = None
+
+            async def read_next_detail():
+                nonlocal upcoming
+                if context.cancelled() or self.repository.budget_remaining(lease, settings["newJobLimit"]) < 2:
+                    return
+                upcoming = restore(pending[index + 1])
+                if (upcoming.needs_role_check and not upcoming.excluded_by_age
+                        and not upcoming.posting["description"].strip()
+                        and not excluded_title(settings, upcoming.posting["title"])
+                        and self.jobs.resolve_posting(upcoming.posting) is None):
+                    await upcoming.fetch_detail()
+
+            def start_read():
+                nonlocal reading
+                if index + 1 < len(pending) and (turn is None or turn.allowance - turn.created >= 2):
+                    reading = asyncio.create_task(read_next_detail())
+
+            try:
+                result = await self._process_listing(
+                    context, lease, unit, settings, current, start_read if current.needs_role_check else None,
+                )
+                # Admission of the reviewed posting commits before a later detail error can defer the unit.
+                if reading is not None:
+                    await asyncio.shield(reading)
+            except BaseException:
+                if reading is not None:
+                    if not reading.done():
+                        stop.set()
+                    await asyncio.gather(reading, return_exceptions=True)
+                raise
+            if result["budget_reached"]:
+                return "budget_exhausted"
+            if turn and turn.record(result):
+                return "waiting_for_query_turn"
+        return None
+
+    def _restore_listing(self, lease, settings, spec, gateway, registry, key, listing, cached):
+        from jobstreaming import JobEvent, Site
+
+        event = JobEvent(sequence=0, emitted_at=datetime.fromisoformat(listing["emittedAt"]), site=Site(listing["site"]),
+                         job=gateway.restore_posting(listing["job"]), job_key=listing["key"], resume_state={})
+        row = gateway.frame_for_job_event(event, spec).iloc[0].to_dict()
+        def text(field):
+            value = row.get(field)
+            return str(value) if value is not None and str(value).lower() not in {"nan","none","<na>"} else ""
+        posting = {"url": text("job_url"), "title": text("title"), "company": text("company"),
+                   "description": text("description"), "location": text("location"),
+                   "salary": " ".join(filter(None, (text("min_amount"), text("max_amount"), text("currency"), text("interval")))),
+                   "application_url": text("job_url_direct"), "source_id": "jobstreaming:" + listing["site"],
+                   "source_native_id": event.job_key, "observed_at": listing["emittedAt"],
+                   "provenance": {"authority": "provider", "provider": "jobstreaming", "sourceKind": "search_result", "jobKey": event.job_key}}
+        scope = provider_scope(listing["site"], location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
+        age = None
+        if scope["localAgeCheck"]:
+            age = posting_age_evidence(listing["site"], event.job.date_posted, hours_old=spec.hours_old, reference=settings["_criteriaAsOf"])
+            posting["provenance"].update(postingAge=age, providerHoursOld=scope["hours_old"])
+
+        async def fetch_detail():
+            nonlocal cached
+            if cached is None:
+                if event.site == Site.LINKEDIN and event.job.id:
+                    cached = self.repository.reusable_linkedin_detail(lease, event.job_key)
+                if cached is None:
+                    detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
+                    if detail and detail.job_url == event.job.job_url:
+                        cached = {"description": detail.description, "application_url": detail.job_url_direct}
+                    else:
+                        cached = {"description": None}
+                self.repository.save_posting_detail(lease, key, cached)
+            if cached.get("application_url"):
+                posting["application_url"] = cached["application_url"]
+            return cached.get("description")
+
+        check_role = listing["site"] == "linkedin" and settings.get("_roleTargetPolicy") in ROLE_TARGET_POLICIES
+        return _Listing(key, posting, age is not None and not age["accepted"], check_role, fetch_detail)
+
+    async def _process_listing(self, context, lease, unit, settings, item, on_role_review):
+        posting = item.posting
+        if not item.needs_role_check and not item.excluded_by_age and not posting["description"] and self._needs_detail(posting):
+            posting["description"] = await item.fetch_detail() or ""
+        return await self._admit(context, lease, unit, settings, posting, item.key, forced_exclusion=item.excluded_by_age,
+                                 fetch_detail=item.fetch_detail if item.needs_role_check else None, on_role_review=on_role_review)
 
     def _needs_detail(self, posting):
         return any(

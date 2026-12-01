@@ -82,7 +82,7 @@ export function demoFitProfile(snapshot: DemoWorkspaceSnapshot) {
   const saved = snapshot.state.features?.fitProfileSourceSignature;
   const assessed = saved ? ProfileSchema.parse(JSON.parse(saved)) : null;
   const profile = ProfileSchema.parse(snapshot.state.readModel.profile.config.profile);
-  const sections = ["experience_entries", "skill_categories", "education_entries", "language_entries"] as const;
+  const sections = ["experience_entries", "skill_categories", "education_entries", "language_entries", "credential_entries"] as const;
   const current = assessed !== null && !snapshot.state.features?.profileSourcesChanged
     && sections.every((section) => stableDemoStringify(assessed.resume[section]) === stableDemoStringify(profile.resume[section]));
   return { assessed, current, evidenceProfile: assessed ?? profile };
