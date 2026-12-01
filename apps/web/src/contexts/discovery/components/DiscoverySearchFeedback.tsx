@@ -5,6 +5,7 @@ import { Button } from "../../../shared/ui/button.js";
 import { Progress } from "../../../shared/ui/progress.js";
 import { StatusBadge } from "../../../shared/ui/status-badge.js";
 import type { DiscoverySearchController } from "../hooks/useDiscoverySearchController.js";
+import { DiscoveryBoardCoverage } from "./DiscoveryBoardCoverage.js";
 import { useDiscoverySearchFeedback } from "../hooks/useDiscoverySearchFeedback.js";
 
 import "./discovery-search-feedback.css";
@@ -131,6 +132,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
         {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
         {feedback.dismissed && sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
         {counts ? <p>{counts.observedJobs} observed</p> : null}
+        {controller.recorded ? <DiscoveryBoardCoverage run={controller.recorded} /> : null}
         {controller.postings && controller.postings.received > 0 ? <p>{controller.postings.received} received · {controller.postings.duplicate} already saved · {controller.postings.excluded} excluded · {controller.postings.pending} pending</p> : null}
         {unsupportedLanguages > 0 ? <p>{unsupportedLanguages} {unsupportedLanguages === 1 ? "posting was" : "postings were"} skipped because only English postings are supported.</p> : null}
         {noRequirements > 0 ? <p>{noRequirements} {noRequirements === 1 ? "posting had" : "postings had"} no in-scope requirements to assess.</p> : null}

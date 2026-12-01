@@ -208,10 +208,9 @@ counts are 39, 40, 32, 32, 36, 34, 38, and 32. Main
 (`875b5886b`, 275 cases) and the later Profile head (`161abab5f`, 277 cases)
 also keep complete and unique inventories. On both, the same three cases
 move from shard 2 (43 to 40 cases) to shard 4 (30 to 33).
-The two-tick opt-in schedule
-journey remains in shard 1. Its real scheduler observations and all assertions
-are retained. A ten-shard listing of the original full stack kept both heavy
-retry files together.
+The two-tick opt-in schedule journey was still in shard 1 at that point.
+A ten-shard listing of the original full stack kept both heavy retry files
+together.
 
 The fixed-source benchmark recorded 390.2 seconds of Playwright execution
 for shard 4 before the regrouping. Adding the 224.1-second observed retry
@@ -220,6 +219,36 @@ before differences in candidate content, setup or runner conditions. This
 supports placement on shard 4 and still requires hosted requalification of
 the regrouped candidate. Full-stack shard 4 changes two Models cases and
 three title-pay cases relative to the main benchmark.
+
+[The final Discovery candidate's shard 1](https://github.com/ebarti/JobCtrl/actions/runs/46652788248/job/142668614247)
+at `200f54fc9` hit the 720-second deadline with 36 passes, three incomplete
+cases and zero unexpected assertions. The opt-in schedule case started 616
+seconds into the run, leaving 104 seconds for two real UTC tick boundaries.
+The [standalone schedule journey](../../../apps/web/e2e/journeys/jobstreaming-scheduler.spec.ts)
+keeps the original test body, provider fixtures and both UTC boundaries. Its
+extraction moves only that case from shard 1 to shard 3. All 283 case identities
+appear exactly once after normalizing the one changed file path. The eight
+counts are 38, 40, 33, 32, 36, 34, 38, and 32. The destination shard's original
+cases passed in 318.7 seconds. Adding the full 220-second schedule-case time
+budget serially would leave about 181 seconds under the shard cap, before
+runner variation. Hosted results for the new assignment remain pending.
+
+### Healthy Ubuntu mirror priority
+
+The old script assigned HTTPS priority before looking at reachability. In the
+[Linux credentials setup](https://github.com/ebarti/JobCtrl/actions/runs/46660527021/job/142688961398)
+and a [browser tools setup](https://github.com/ebarti/JobCtrl/actions/runs/46659885617/job/142686690678)
+on a separate candidate, Azure responded while both HTTPS Ubuntu probes timed
+out. APT then attempted the unreachable HTTPS mirrors first and exhausted the
+independent five- and eight-minute setup windows. Neither job reached the suite.
+
+The shared preflight now orders the three existing mirrors after the same
+concurrent probes. Usable mirrors come first, with HTTPS first among mirrors
+with the same outcome. Indeterminate input leaves the image list alone.
+The fixed fallback still requires three confirmed failures and its own HTTP
+200. Local controls verified the priority decisions and refusal paths. A
+metadata response cannot guarantee a successful package fetch, so hosted
+package installation on the revised ordering remains to be observed.
 
 ## Release publication
 
