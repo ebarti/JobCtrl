@@ -1,6 +1,6 @@
 import { DiscoverySettingsResponseSchema } from "@jobctrl/contracts";
 import { test, expect, json, completed, terminal, action, type ApplicationStack } from "../harness/fixtures.js";
-import { baseline, createBaseline } from "./core-data.js";
+import { indeedRequest, pageOf, posting, preferences, settings } from "./discovery-indeed-fixtures.js";
 import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { APIRequestContext } from "@playwright/test";
 
@@ -10,31 +10,6 @@ test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery
 
 type SearchResult = { status: string; newJobs: number; observedJobs: number; jobIds: string[]; failures: { boards: string[]; code: string; message: string; sourceFamily?: string; unitId?: string; sourceId?: string }[] };
 
-async function settings(api: APIRequestContext, boards: string[], overrides: Record<string, unknown> = {}) {
-  const before = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
-  return json(api, "patch", "/v1/discovery/settings", { expectedRevision: before.revision, boards, hoursOld: 73, newJobLimit: 5, resultsPerSite: 5, ...overrides });
-}
-async function preferences(api: APIRequestContext) {
-  return createBaseline(api, { ...baseline, experience: { target_role: "Synthetic Reliability Engineer", target_locations: "Madrid", target_work_models: "remote" } });
-}
-function posting(key: string, datePublished: number | null) {
-  return { job: { key, title: `Synthetic ${key} Engineer`, description: { html: "<p>Maintain durable services.</p>" },
-    employer: { name: "Synthetic Hiring Company" }, location: { city: "Madrid", countryCode: "ES" },
-    ...(datePublished === null ? {} : { datePublished }), attributes: [{ key: "DSQF7", label: "Remote" }] } };
-}
-function pageOf(results: ReturnType<typeof posting>[], nextCursor: string | null = null) {
-  return { data: { jobSearch: { results, pageInfo: { nextCursor } } } };
-}
-async function indeedRequest(app: ApplicationStack, timeout?: number) {
-  const call = await app.external.next(timeout ? { timeout } : undefined);
-  expect(call.path).toBe("/jobstreaming/indeed");
-  const query = String(call.body["query"]);
-  expect(query).toContain('what: "Synthetic Reliability Engineer"');
-  expect(query).toContain('where: "Madrid"');
-  expect(query).toContain('keys: ["DSQF7"]');
-  expect(query).not.toContain('field: "dateOnIndeed"');
-  return call;
-}
 async function runResult(api: APIRequestContext, runId: string) {
   const done = await completed(api, runId);
   return done.result as SearchResult;
@@ -449,46 +424,6 @@ test("pinned SDK quota completion preserves earlier source failures without awai
   await expect(coverage).toContainText("New-job limit reached");
   await expect(coverage).toContainText("ZipRecruiter");
   await expect(coverage).toContainText("Board authentication unavailable");
-});
-
-
-test("the saved opt-in schedule rejects an invalid edit and runs a new-job search on the next UTC tick", async ({ api, app, page, allowResponseError }) => {
-  test.setTimeout(220_000);
-  await preferences(api);
-  await settings(api, ["indeed"], { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
-  await page.goto("/preferences");
-  await page.getByText("Search plans, schedules and source behavior", { exact: true }).click();
-  const runtime = page.locator(".discovery-runtime-settings");
-  await runtime.getByRole("button", { name: /Source behavior and schedules/ }).click();
-  const cron = runtime.getByRole("textbox", { name: "Schedule cron" });
-  const enable = runtime.getByRole("checkbox", { name: "Enable scheduled discovery" });
-  await expect(enable).not.toBeChecked();
-  const before = await json<{ revision: number; settings: { scheduleCron: string } }>(api, "get", "/v1/discovery/settings");
-  await cron.fill("99 25 * * *");
-  await enable.check();
-  const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && new URL(response.url()).pathname === "/v1/discovery/settings");
-  await runtime.getByRole("button", { name: "Save changes" }).click();
-  await allowResponseError(await refused, { method: "PATCH", status: 400, code: "invalid_discovery_schedule" });
-  await expect(runtime).toContainText("Enter a valid five-field cron");
-  expect(await json(api, "get", "/v1/discovery/settings")).toMatchObject({ revision: before.revision, settings: { schedulingEnabled: false, scheduleCron: before.settings.scheduleCron } });
-  await cron.fill("* * * * *");
-  await runtime.getByRole("button", { name: "Save changes" }).click();
-  await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ settings: { schedulingEnabled: true, scheduleCron: "* * * * *" } });
-  const scheduled = await indeedRequest(app, 95_000);
-  scheduled.respond(pageOf([]));
-  await expect.poll(async () => await json(api, "get", "/v1/discovery/runs"), { timeout: 15_000 }).toMatchObject({ runs: [{ status: "completed", newJobs: 0 }] });
-  await enable.uncheck();
-  await runtime.getByRole("button", { name: "Save changes" }).click();
-  await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ settings: { schedulingEnabled: false } });
-  await page.goto("/jobs");
-  await page.getByRole("button", { name: "Start search", exact: true }).click();
-  (await indeedRequest(app)).respond(pageOf([]));
-  await expect.poll(async () => await json(api, "get", "/v1/discovery/runs")).toMatchObject({ runs: [{ status: "completed" }, { status: "completed" }] });
-  // Observe the next scheduled boundary after disabling. The explicit manual search above
-  // also proves this worker can still execute a search from the saved criteria.
-  const nextTick = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
-  await expect(app.external.next({ timeout: nextTick - Date.now() + 12_000 })).rejects.toThrow("No external request arrived");
-  expect(await json(api, "get", "/v1/discovery/runs")).toMatchObject({ runs: [{ status: "completed" }, { status: "completed" }] });
 });
 
 test("board preview shows the saved observation times and the ten-posting sample limit", async ({ api, app, page }) => {
