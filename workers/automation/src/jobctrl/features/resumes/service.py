@@ -575,7 +575,7 @@ class ResumesService:
             artifact = revision["renders"][-1]
             if artifact.get("layout_conflicts"):
                 raise ResumeError("resume_layout_conflict")
-            self.renderer.read_pdf(artifact)
+            self.renderer.verify_for_acceptance(artifact, revision)
             status = revision["review"]["status"]
             if status == "running":
                 raise ResumeError("resume_review_running")

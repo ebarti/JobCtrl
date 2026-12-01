@@ -399,6 +399,16 @@ with an explicit override of a finding or timeout. The in-progress
 rendering, acceptance, export and locales; these still need integrated proof. See
 [tailoring](../architecture/tailoring.md).
 
+A registered `renders[].pdf_audit` binds the PDF SHA-256, resume and revision
+IDs, document and HTML SHA-256, policy and extractor name/version. The
+`checks` object covers extraction, source text, reading order, sections,
+contacts, dates, Unicode and text visibility. An absent source group is
+`skipped`. A rejected candidate’s report appears in
+`render_attempts[].details.pdf_audit`, with `failed` or `unavailable` status.
+Locale audit failures are recorded in the locale’s render attempts. Legacy
+accepted files can have only `text_verified`. An export by artifact ID
+serves exactly the recorded bytes.
+
 Resume list/detail reads include
 `composition_freshness: {current,stale_reasons,revision_id}`. The pure read checks
 recorded Profile, Requirements and Fit pins; it does not move the current draft

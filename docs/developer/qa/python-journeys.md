@@ -313,6 +313,43 @@ dependency locks also stayed unchanged. Ruff, TypeScript and web boundary checks
 passed. These are affected-path local proofs, not a completed 152-case hosted
 run or a claim that a real provider has accepted the pending v6 recovery.
 
+### Exported résumé PDF text audit
+
+The [exported PDF journeys](../../../apps/web/e2e/journeys/exported-pdf.spec.ts)
+pass a synthetic résumé through the public render, accept and download actions.
+They compare selectable text from a multi-page Letter PDF with the approved
+source, inspect the recorded audit in Artifact details, and bind the result to
+the downloaded bytes. The [baseline copy journey](../../../apps/web/e2e/journeys/baseline-copy.spec.ts)
+also checks spacing in a justified A4 PDF. Both retain rendered page images for
+inspection.
+
+The Profile editor download and the accepted job PDF must each preserve the
+synthetic source paragraph, including wrapped lines, spaces, hyphens, and
+accented letters. The journey reads each file with pypdf. On macOS it also
+selects the same lines with PDFKit. Run the native clipboard qualification on
+an interactive Mac with Accessibility permission:
+
+```sh
+JOBCTRL_E2E_PREVIEW_CLIPBOARD=1 corepack pnpm e2e -- exported-pdf.spec.ts -g "Profile and accepted" --workers=1
+```
+
+This opens the same PDFs in macOS Preview, selects and copies the text, pastes
+it into a native plain-text view, and compares the pasted paragraph with the
+source. The clipboard qualification requires its own successful result.
+
+Fault controls replace the external browser’s print response only. The worker
+reads those bytes through the production PDF parser. Controls cover changed
+reading order, missing or repeated fields, changed dates and Unicode, lost word
+boundaries, extra text, invisible text, misleading alternate text, corrupt
+output and unavailable extraction. After each refusal, the previous acceptance
+and the SHA-256 of its downloadable PDF must still match.
+
+The upgrade journey starts the real `cdc0d7816` predecessor. Its renderer
+verified a PDF with two achievement bullets out of order. The current worker
+refuses a new acceptance of those bytes and continues serving the original
+accepted download. A valid older draft can qualify for a new acceptance using
+the file already on disk.
+
 ### Capability consolidation — 15 November 2026
 
 Five [consolidation journeys](../../../apps/web/e2e/journeys/requirements-consolidation.spec.ts)
