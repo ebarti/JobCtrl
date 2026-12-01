@@ -491,6 +491,12 @@ settled its receipt as failed before provider execution. The explicit
 verification route also reused a synthetic same-account CLI login without
 starting a generation. These checks used no paid requests.
 
+To repeat the pre-dispatch refusal and managed refresh checks, set
+`JOBCTRL_POSTGRES_BIN_DIR` to an installed PostgreSQL tool directory and run
+`uv --project workers/automation run --locked python scripts/qa/codex-account-gate-e2e.py`.
+The runner uses the native credential journey's disposable PostgreSQL fixture
+and controls only the Codex SDK boundary.
+
 ### Expanded screens and Profile editing — 15 November 2026
 
 The primary [surface inventory](../../../apps/web/e2e/journeys/redesign-surfaces.spec.ts)
