@@ -149,9 +149,24 @@ when a posting is returned.
 `GET /v1/discovery/settings` defaults to `boards: ["linkedin"]` when a workspace
 has no saved board selection. Saved selections and explicit per-run overrides
 can include Indeed and ZipRecruiter.
+A cron change or a request to enable the new-job schedule requires a valid
+five-field UTC cron expression. An invalid expression returns HTTP 400 with
+`invalid_discovery_schedule` and preserves the saved revision. A previously
+saved invalid expression is identified by `scheduleIssue: "invalid_cron"` and
+can be corrected through the same settings route.
 
 `GET /v1/discovery/runs` includes the canonical run's `failures` list alongside
-its counts and status. Board failures identify `sourceFamily`, `unitId`, `boards`, `code` and a safe actionable `message`. Historical records retain their original source identifiers. The action result carries the same recorded failures.
+its counts and status. The latest 100 runs include `createdAt`, `updatedAt`,
+the frozen `newJobLimit` when available and `boardCoverage` for selected or
+recorded JobStreaming boards. Each row has a `sourceId`, unit counts by
+`outcomes`, the run's recorded `rateLimitCount` and, when available,
+`lastUnitUpdatedAt`, `sourceStateAtStart` and `postings` by disposition.
+An empty outcomes object means no unit was recorded for that board. Count
+keys preserve SDK stop reasons such as `source_exhausted`, `page_limit` and
+`provider_limit`, the shared `budget_exhaustion` and typed board failures.
+A historical shared unit without an attributable board result uses
+`unattributed`. Source previews return their `sampleLimit` and a saved
+`observedAt` per posting. Board failures identify `sourceFamily`, `unitId`, `boards`, `code` and a safe actionable `message`. Historical records retain their original source identifiers. The action result carries the same recorded failures.
 New SDK board access failures keep the code `discovery_provider_authentication_configuration`.
 Their optional `diagnostic` is `missing_credential`, `provider_access_denied`,
 `tls_configuration`, `proxy_configuration`, or `authentication_or_configuration`.

@@ -9,6 +9,8 @@ import hashlib
 import json
 from math import ceil
 
+from croniter import croniter
+
 
 LINKEDIN_REQUEST_INTERVAL_SECONDS = 4.0
 LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS = 16.0
@@ -81,6 +83,12 @@ def posting_receipt_key(run_id, unit_id, site, job_key):
     return "jobstreaming:" + fingerprint([run_id, unit_id, site, job_key])
 
 
+def valid_schedule_cron(cron):
+    # DBOS runs its schedules with the same parser and second-field convention.
+    return (isinstance(cron, str) and len(cron) <= 200 and len(cron.split()) == 5
+            and croniter.is_valid(cron, second_at_beginning=True))
+
+
 def validate_settings(value):
     result = deepcopy(value)
     for key, minimum, maximum in (
@@ -143,9 +151,6 @@ def validate_settings(value):
             raise ValueError(f"Invalid {key}")
     if not result["crawlUserAgentProduct"].strip():
         raise ValueError("Invalid crawler product")
-    cron = result.get("scheduleCron")
-    if not isinstance(cron, str) or len(cron.split()) != 5 or len(cron) > 200:
-        raise ValueError("Invalid scheduleCron")
     return result
 
 

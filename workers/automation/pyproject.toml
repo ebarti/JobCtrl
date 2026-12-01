@@ -38,6 +38,7 @@ dependencies = [
     "pandas>=2.0",
     # The application and its durable work share the workspace's PostgreSQL database.
     "dbos==3.6.0",
+    "croniter>=6,<8",
     "psycopg[binary]>=3.2,<4",
     "sqlalchemy>=2.0,<3",
     "opentelemetry-api>=1.27",

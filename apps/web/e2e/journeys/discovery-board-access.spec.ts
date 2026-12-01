@@ -99,11 +99,18 @@ test.describe("retained board failures", () => {
     expect(runs.find((run) => run.runId === previous.runId)?.failures).toEqual([
       expect.objectContaining({ boards: ["indeed"], code, diagnostic: "rate_limited", message }),
     ]);
+    expect(runs.find((run) => run.runId === previous.runId)).toMatchObject({ boardCoverage: [{
+      sourceId: "jobstreaming:indeed", outcomes: { source_exhausted: 1, discovery_provider_rate_limited: 1 }, rateLimitCount: 1,
+    }] });
     expect((await terminal(api, previous.runId)).result).toEqual(receipt.result);
     await page.goto("/jobs");
     await page.getByRole("region", { name: "Job search progress" }).getByText("Search details", { exact: true }).click();
     const notice = page.getByRole("list", { name: "Search source failures" });
     await expect(notice).toContainText(`Indeed: ${message}`);
+    const coverage = page.getByRole("region", { name: "Board coverage" });
+    await expect(coverage).toContainText("Provider confirmed exhaustion");
+    await expect(coverage).toContainText("Board rate-limited the search");
+    await expect(coverage).toContainText("1 recorded rate-limit event");
     const { sources } = await json<{ sources: { sourceId: string; politeness: { rateLimitedCount: number } }[] }>(api, "get", "/v1/discovery/sources");
     expect(sources.find(source => source.sourceId === "jobstreaming:indeed")?.politeness.rateLimitedCount).toBe(1);
 
@@ -125,13 +132,17 @@ test.describe("retained board failures", () => {
     const progress = page.getByRole("region", { name: "Job search progress" });
     await expect(progress).toContainText("JobCtrl will retry automatically in");
     await expect(progress.getByRole("button", { name: "Continue LinkedIn search" })).toHaveCount(0);
+    const getRun = async () => (await json<{ runs: { runId: string; boardCoverage: unknown; cooldowns: { board: string; retryAtEpochSeconds: number }[] }[] }>(api, "get", "/v1/discovery/runs")).runs.find(row => row.runId === fresh.runId)!;
+    await expect.poll(getRun).toMatchObject({ boardCoverage: [{ sourceId: "jobstreaming:linkedin", outcomes: { waiting_for_source: 1 }, rateLimitCount: 2 }] });
+    const retryAt = (await getRun()).cooldowns.find(wait => wait.board === "linkedin")!.retryAtEpochSeconds * 1000;
     await info.attach("automatic-linkedin-retry", { contentType: "image/png", body: await progress.screenshot() });
     await progress.getByRole("button", { name: "Request stop" }).click();
     expect((await terminal(api, fresh.runId)).status).toBe("cancelled");
 
     // The next search still honors the shared cooldown. Only its listing may be requested afterward.
     const later = await action(api, "discovery.search", { ...search, boards: ["linkedin"], queries: ["After stop"] });
-    const next = await app.external.next();
+    const next = await app.external.next({ timeout: Math.max(0, retryAt - Date.now()) + 15_000 });
+    expect(next.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(retryAt));
     expect(new URL(next.path, "http://localhost").searchParams.get("keywords")).toBe("After stop");
     next.raw(linkedinCard(7652));
     expect((await terminal(api, later.runId)).status).toBe("succeeded");

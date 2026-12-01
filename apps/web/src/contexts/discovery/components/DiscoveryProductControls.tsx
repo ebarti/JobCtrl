@@ -87,7 +87,7 @@ import {
 type QuarantineEntry = QuarantineListResponse["entries"][number];
 type ManualCaptureItem = ManualCaptureListResponse["items"][number];
 type RoleMatchSuggestion = import("../contracts.js").RoleFeedback["suggestions"][number];
-type PreviewLead = import("../contracts.js").DiscoveryPreview["leads"][number];
+type DiscoveryPreview = import("../contracts.js").DiscoveryPreview;
 function sourceRevision(source: SourceRegistryEntrySummary): number | null {
   const revision = (source as SourceRegistryEntrySummary & { revision?: unknown }).revision;
   return typeof revision === "number" && Number.isInteger(revision) && revision > 0 ? revision : null;
@@ -735,6 +735,7 @@ function SourceRegistryPanel({
           {sources.length} total
         </span>
       </div>
+      <p className="meta">Lead counts cover up to the 100 most recent recorded searches for each board.</p>
       {patchState.error ? <p role="alert">The source change could not be confirmed. Review the current registry before retrying.</p> : null}
       <div
         className="discovery-source-summary"
@@ -799,8 +800,9 @@ function SourceRegistryPanel({
       {previewSourceId ? (
         <SourcePreview
           sourceId={previewSourceId}
-          leads={preview.data?.leads ?? []}
+          preview={preview.data}
           loading={preview.isLoading || preview.isFetching}
+          failed={preview.isError}
         />
       ) : null}
     </div>
@@ -809,13 +811,16 @@ function SourceRegistryPanel({
 
 function SourcePreview({
   sourceId,
-  leads,
+  preview,
   loading,
+  failed,
 }: {
   sourceId: string;
-  leads: PreviewLead[];
+  preview: DiscoveryPreview | undefined;
   loading: boolean;
+  failed: boolean;
 }) {
+  const leads = preview?.leads ?? [];
   return (
     <div className="discovery-source-preview">
       <div className="discovery-panel-head compact">
@@ -824,6 +829,8 @@ function SourcePreview({
           {sourceId}
         </span>
       </div>
+      {preview?.sampleLimit ? <p>Showing {leads.length} saved postings from this board (limit {preview.sampleLimit}).</p> : null}
+      {failed ? <p role="alert">Saved postings could not be refreshed.</p> : null}
       <div className="rows compact">
         {leads.map((lead) => (
           <div className="discovery-preview-row" key={lead.candidateUrl}>
@@ -839,10 +846,11 @@ function SourcePreview({
               <span className="mono" data-typography="code">
                 {lead.candidateUrl}
               </span>
+              {lead.observedAt ? <span>Observed <time dateTime={lead.observedAt}>{new Date(lead.observedAt).toLocaleString()}</time></span> : null}
             </span>
           </div>
         ))}
-        {!leads.length ? (
+        {!leads.length && !failed ? (
           <Empty
             title={
               loading

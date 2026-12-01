@@ -40,6 +40,11 @@ async function runResult(api: APIRequestContext, runId: string) {
   return done.result as SearchResult;
 }
 
+async function recordedRun(api: APIRequestContext, runId: string) {
+  const { runs } = await json<{ runs: { runId: string; createdAt: string; updatedAt: string; boardCoverage: unknown }[] }>(api, "get", "/v1/discovery/runs");
+  return runs.find((row) => row.runId === runId)!;
+}
+
 function expectAcknowledgedReceipts(checkpoint: Awaited<ReturnType<ApplicationStack["discoveryCheckpoint"]>>) {
   for (const adapter of checkpoint.adapters) {
     const unit = checkpoint.units.find((row) => row.unitId === adapter.unitId)!;
@@ -99,19 +104,40 @@ for (const legacyCap of [1, 100]) {
     expect(checkpoint.units).toEqual([expect.objectContaining({ status: "budget_exhausted", result: { termination: "budget_exhaustion" } })]);
     expectAcknowledgedReceipts(checkpoint);
     expect(checkpoint.adapters[0]!.completed).toBe(false);
+    expect(await recordedRun(api, started.runId)).toMatchObject({ newJobLimit: 5, boardCoverage: [{
+      sourceId: "jobstreaming:indeed", outcomes: { budget_exhaustion: 1 },
+      postings: { received: 106, saved: 5, duplicate: 1, excluded: 99, pending: 0, beyond_limit: 1 },
+    }] });
     expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
     await testInfo.attach("native-pagination-budget-receipts", { contentType: "application/json", body: JSON.stringify(checkpoint) });
   });
 }
 
-test("native source pagination distinguishes confirmed exhaustion from the SDK page safety limit", async ({ api, app }) => {
+test("native source pagination distinguishes confirmed exhaustion from the SDK page safety limit", async ({ api, app, page }) => {
   await preferences(api);
-  await settings(api, ["indeed"], { resultsPerSite: 1 });
+  await settings(api, ["indeed", "linkedin"], { resultsPerSite: 1 });
+  const { sources } = await json<{ sources: { sourceId: string; revision: number }[] }>(api, "get", "/v1/discovery/sources");
+  const linkedin = sources.find((source) => source.sourceId === "jobstreaming:linkedin")!;
+  await json(api, "patch", "/v1/discovery/sources/jobstreaming:linkedin/state", { expectedRevision: linkedin.revision, state: "disabled" });
   const body = { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] };
   const empty = await action(api, "discovery.search", body);
   (await indeedRequest(app)).respond(pageOf([]));
   expect(await runResult(api, empty.runId)).toMatchObject({ status: "completed", newJobs: 0 });
   expect((await app.discoveryCheckpoint(empty.runId)).units).toEqual([expect.objectContaining({ status: "completed", result: { termination: "source_exhausted", sourceTerminations: { indeed: "source_exhausted" } } })]);
+
+  const emptyRun = await recordedRun(api, empty.runId);
+  expect(emptyRun).toMatchObject({ boardCoverage: [{
+    sourceId: "jobstreaming:indeed", outcomes: { source_exhausted: 1 }, postings: { received: 0 },
+  }, { sourceId: "jobstreaming:linkedin", outcomes: {}, sourceStateAtStart: "disabled" }] });
+  await page.goto("/jobs");
+  await page.getByText("Search details", { exact: true }).click();
+  const coverage = page.getByRole("region", { name: "Board coverage" });
+  await expect(coverage).toContainText("Indeed");
+  await expect(coverage).toContainText("Provider confirmed exhaustion");
+  await expect(coverage).toContainText("0 received");
+  await expect(coverage).toContainText("No search unit recorded · Board was disabled at run start");
+  expect(await coverage.locator("time").evaluateAll((times) => times.map((item) => item.getAttribute("datetime"))))
+    .toEqual(expect.arrayContaining([emptyRun.createdAt, emptyRun.updatedAt]));
 
   const bounded = await action(api, "discovery.search", body);
   for (let index = 0; index < 50; index++) {
@@ -126,6 +152,13 @@ test("native source pagination distinguishes confirmed exhaustion from the SDK p
     result: expect.objectContaining({ termination: "page_limit", sourceTerminations: { indeed: "page_limit" }, failure: expect.objectContaining({ code: "discovery_provider_page_limit" }) }) })]);
   expectAcknowledgedReceipts(checkpoint);
   expect(app.external.calls.filter((call) => call.path === "/jobstreaming/indeed")).toHaveLength(51);
+  expect(await recordedRun(api, bounded.runId)).toMatchObject({ boardCoverage: [{
+    sourceId: "jobstreaming:indeed", outcomes: { page_limit: 1 }, postings: { received: 50, excluded: 50 },
+  }, { sourceId: "jobstreaming:linkedin", outcomes: {} }] });
+  await page.reload();
+  await page.getByText("Search details", { exact: true }).click();
+  await expect(coverage).toContainText("SDK page limit reached");
+  await expect(coverage).toContainText("50 excluded");
 });
 
 test("a current source search resumes its exact cursor and fingerprint after worker replacement", async ({ api, app }) => {
@@ -387,4 +420,98 @@ test("pinned SDK quota completion preserves earlier source failures without awai
   await expect(progress).toContainText("Search completed · some sources unavailable");
   await expect(progress).toContainText("ZipRecruiter");
   await expect(page.getByRole("link", { name: "Synthetic FillsBudget Engineer", exact: true })).toBeVisible();
+  expect(await recordedRun(api, started.runId)).toMatchObject({ boardCoverage: expect.arrayContaining([
+    expect.objectContaining({ sourceId: "jobstreaming:zip_recruiter", outcomes: { discovery_provider_authentication_configuration: 1 } }),
+    expect.objectContaining({ sourceId: "jobstreaming:indeed", outcomes: { budget_exhaustion: 1 }, postings: expect.objectContaining({ saved: 1 }) }),
+  ]) });
+  await progress.getByText("Search details", { exact: true }).click();
+  const coverage = progress.getByRole("region", { name: "Board coverage" });
+  await expect(coverage).toContainText("Indeed");
+  await expect(coverage).toContainText("New-job limit reached");
+  await expect(coverage).toContainText("ZipRecruiter");
+  await expect(coverage).toContainText("Board authentication unavailable");
+});
+
+
+test("the saved opt-in schedule rejects an invalid edit and runs a new-job search on the next UTC tick", async ({ api, app, page, allowResponseError }) => {
+  test.setTimeout(220_000);
+  await preferences(api);
+  await settings(api, ["indeed"], { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
+  await page.goto("/preferences");
+  await page.getByText("Search plans, schedules and source behavior", { exact: true }).click();
+  const runtime = page.locator(".discovery-runtime-settings");
+  await runtime.getByRole("button", { name: /Source behavior and schedules/ }).click();
+  const cron = runtime.getByRole("textbox", { name: "Schedule cron" });
+  const enable = runtime.getByRole("checkbox", { name: "Enable scheduled discovery" });
+  await expect(enable).not.toBeChecked();
+  const before = await json<{ revision: number; settings: { scheduleCron: string } }>(api, "get", "/v1/discovery/settings");
+  await cron.fill("99 25 * * *");
+  await enable.check();
+  const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && new URL(response.url()).pathname === "/v1/discovery/settings");
+  await runtime.getByRole("button", { name: "Save changes" }).click();
+  await allowResponseError(await refused, { method: "PATCH", status: 400, code: "invalid_discovery_schedule" });
+  await expect(runtime).toContainText("Enter a valid five-field cron");
+  expect(await json(api, "get", "/v1/discovery/settings")).toMatchObject({ revision: before.revision, settings: { schedulingEnabled: false, scheduleCron: before.settings.scheduleCron } });
+  await cron.fill("* * * * *");
+  await runtime.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ settings: { schedulingEnabled: true, scheduleCron: "* * * * *" } });
+  const scheduled = await indeedRequest(app, 95_000);
+  scheduled.respond(pageOf([]));
+  await expect.poll(async () => await json(api, "get", "/v1/discovery/runs"), { timeout: 15_000 }).toMatchObject({ runs: [{ status: "completed", newJobs: 0 }] });
+  await enable.uncheck();
+  await runtime.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ settings: { schedulingEnabled: false } });
+  await page.goto("/jobs");
+  await page.getByRole("button", { name: "Start search", exact: true }).click();
+  (await indeedRequest(app)).respond(pageOf([]));
+  await expect.poll(async () => await json(api, "get", "/v1/discovery/runs")).toMatchObject({ runs: [{ status: "completed" }, { status: "completed" }] });
+  // Observe the next scheduled boundary after disabling. The explicit manual search above
+  // also proves this worker can still execute a search from the saved criteria.
+  const nextTick = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+  await expect(app.external.next({ timeout: nextTick - Date.now() + 12_000 })).rejects.toThrow("No external request arrived");
+  expect(await json(api, "get", "/v1/discovery/runs")).toMatchObject({ runs: [{ status: "completed" }, { status: "completed" }] });
+});
+
+test("board preview shows the saved observation times and the ten-posting sample limit", async ({ api, app, page }) => {
+  await preferences(api);
+  await settings(api, ["indeed"], { newJobLimit: 20 });
+  const run = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
+  (await indeedRequest(app)).respond(pageOf(Array.from({ length: 11 }, (_, index) => posting(`Sample${index}`, Date.now()))));
+  expect(await runResult(api, run.runId)).toMatchObject({ status: "completed", newJobs: 11 });
+  await page.goto("/preferences");
+  await page.getByRole("button", { name: "Manage search sources" }).click();
+  await page.getByRole("button", { name: "Preview indeed", exact: true }).click();
+  const preview = page.locator(".discovery-source-preview");
+  await expect(preview).toContainText("Showing 10 saved postings from this board (limit 10)");
+  const receipt = await json<{ sampleLimit: number; leads: { observedAt: string }[] }>(api, "post", "/v1/discovery/sources/jobstreaming:indeed/preview", {});
+  expect(receipt.sampleLimit).toBe(10);
+  expect(await preview.locator("time").evaluateAll((times) => times.map((item) => item.getAttribute("datetime")))).toEqual(receipt.leads.map((lead) => lead.observedAt));
+  expect(app.external.calls.filter((call) => call.path === "/jobstreaming/indeed")).toHaveLength(1);
+});
+
+test.describe("previously saved invalid new-job schedules", () => {
+  test.use({ sourceRevision: "cdc0d78160826a9ad166ec07e15a3793ad80e93b" });
+
+  test("an actual predecessor's invalid cron stays correctable and permits manual searches", async ({ api, app, page }) => {
+    await preferences(api);
+    const old = await settings(api, ["indeed"], { scheduleCron: "99 25 * * *", schedulingEnabled: true });
+    expect(old).toMatchObject({ settings: { schedulingEnabled: true, scheduleCron: "99 25 * * *" } });
+    await app.upgradeSource();
+    expect(await json(api, "get", "/v1/discovery/settings")).toMatchObject({ scheduleIssue: "invalid_cron", settings: { schedulingEnabled: true } });
+    const manual = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
+    (await indeedRequest(app)).respond(pageOf([]));
+    expect(await runResult(api, manual.runId)).toMatchObject({ status: "completed", newJobs: 0 });
+    await page.goto("/preferences");
+    await page.getByText("Search plans, schedules and source behavior", { exact: true }).click();
+    const runtime = page.locator(".discovery-runtime-settings");
+    await runtime.getByRole("button", { name: /Source behavior and schedules/ }).click();
+    await expect(runtime).toContainText("The saved cron expression cannot run");
+    await runtime.getByRole("checkbox", { name: "Enable scheduled discovery" }).uncheck();
+    await runtime.getByRole("button", { name: "Save changes" }).click();
+    await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ scheduleIssue: "invalid_cron", settings: { schedulingEnabled: false } });
+    await runtime.getByRole("textbox", { name: "Schedule cron" }).fill("0 7 * * MON-FRI");
+    await runtime.getByRole("button", { name: "Save changes" }).click();
+    await expect.poll(async () => await json(api, "get", "/v1/discovery/settings")).toMatchObject({ settings: { schedulingEnabled: false, scheduleCron: "0 7 * * MON-FRI" } });
+    await expect(runtime).not.toContainText("The saved cron expression cannot run");
+  });
 });
