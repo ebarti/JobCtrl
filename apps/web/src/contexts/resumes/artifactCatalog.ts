@@ -27,7 +27,21 @@ const renderSchema = z.object({
   layout_conflicts: z.array(metadata),
   layout_metadata: metadata,
   text_verified: z.boolean(),
-});
+  pdf_audit: z.object({
+    status: z.literal("checked"),
+    policy: identity,
+    sha256: z.string().length(64),
+    resume_id: identity,
+    revision_id: identity,
+    document_sha256: z.string().length(64),
+    html_sha256: z.string().length(64),
+    extractor: z.object({ name: identity, version: identity }),
+    checks: z.record(z.string(), z.enum(["checked", "skipped"])),
+    unicode_comparison: z.enum(["exact_codepoints", "canonically_equivalent"]),
+  }).optional(),
+}).refine(({ pdf_audit, sha256, revision_id, resume_id }) => !pdf_audit || (
+  pdf_audit.sha256 === sha256 && pdf_audit.revision_id === revision_id && pdf_audit.resume_id === resume_id
+));
 const reviewSchema = z
   .object({ status: z.string(), findings: z.array(metadata) })
   .passthrough();

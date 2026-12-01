@@ -4,12 +4,33 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
+from math import ceil
+
+from croniter import croniter
 
 
+LINKEDIN_REQUEST_INTERVAL_SECONDS = 4.0
+LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS = 16.0
 BOARD_RATE_LIMIT_CODE = "discovery_provider_rate_limited"
 BOARD_RATE_LIMIT_MESSAGE = "The board rate-limited this search. Wait before running another search on this board."
+
+
+def retry_after_seconds(value, received_at):
+    if not value or len(value) > 128:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return int(value)
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is not None:
+            return max(0, ceil((retry_at - received_at).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
 
 
 def public_board_failure(failure):
@@ -27,7 +48,7 @@ DEFAULT_SETTINGS = {
     "minFitScore": 7,
     "autoApply": False,
     "applyApprovalRequired": True,
-    "boards": ["indeed", "linkedin", "zip_recruiter"],
+    "boards": ["linkedin"],
     "resultsPerSite": 50,
     "hoursOld": 72,
     "schedulingEnabled": False,
@@ -48,10 +69,24 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def excluded_title(settings, title):
+    return (title or "").strip().casefold() in {str(item).strip().casefold() for item in settings["exactTitleExclusions"]}
+
+
 def fingerprint(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def posting_receipt_key(run_id, unit_id, site, job_key):
+    return "jobstreaming:" + fingerprint([run_id, unit_id, site, job_key])
+
+
+def valid_schedule_cron(cron):
+    # DBOS runs its schedules with the same parser and second-field convention.
+    return (isinstance(cron, str) and len(cron) <= 200 and len(cron.split()) == 5
+            and croniter.is_valid(cron, second_at_beginning=True))
 
 
 def validate_settings(value):
@@ -116,9 +151,6 @@ def validate_settings(value):
             raise ValueError(f"Invalid {key}")
     if not result["crawlUserAgentProduct"].strip():
         raise ValueError("Invalid crawler product")
-    cron = result.get("scheduleCron")
-    if not isinstance(cron, str) or len(cron.split()) != 5 or len(cron) > 200:
-        raise ValueError("Invalid scheduleCron")
     return result
 
 

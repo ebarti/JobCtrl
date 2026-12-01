@@ -201,10 +201,10 @@
         },
         {
           "package": "google-auth",
-          "version": "2.62.0",
-          "url": "https://files.pythonhosted.org/packages/eb/a3/87fe9b7203ec2e56ea6a57c75e6d632eaf9487c7f7978cdad1d801bee0af/google_auth-2.62.0-py3-none-any.whl",
-          "sha256": "4ff4319aeb4ad128409759d397a9fcafad126d0031d241cc0dd6b9a00b43e3f3",
-          "sizeBytes": 267911
+          "version": "2.62.2",
+          "url": "https://files.pythonhosted.org/packages/a0/d4/0f8481baa50f75db3bb19a0df79fe19615e66eccfc3afb0b946dcb8791b3/google_auth-2.62.2-py3-none-any.whl",
+          "sha256": "e9bcdb0679b6a4369ac327c5c59f06d92f7b4cd2624e7100294c14632f55a36b",
+          "sizeBytes": 270150
         },
         {
           "package": "google-genai",

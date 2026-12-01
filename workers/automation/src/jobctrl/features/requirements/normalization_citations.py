@@ -159,7 +159,7 @@ def _selected_text(segment, sources, context):
     return quote
 
 
-def bind_citation_selections(selection, *, context, sources):
+def bind_citation_selections(selection, *, context, sources, allow_ordinal_alias=False):
     """Derive exact quote fields without modifying the raw model selection."""
     catalog = context.get("citation_segments")
     if not isinstance(catalog, dict) or fingerprint(catalog) != context.get("citation_catalog_fingerprint"):
@@ -188,8 +188,14 @@ def bind_citation_selections(selection, *, context, sources):
             citations = []
             seen = set()
             for citation_index, ref in enumerate(item["citations"]):
-                segment_id = ref["segment_id"]
+                raw_segment_id = segment_id = ref["segment_id"]
                 segment = index.get(segment_id)
+                if (segment is None and allow_ordinal_alias and len(segment_id) == 4 and segment_id[0] == "c"
+                        and segment_id[1:].isascii() and segment_id[1:].isdigit()):
+                    canonical_id = "c0" + segment_id[1:]
+                    candidate = index.get(canonical_id)
+                    if candidate is not None and candidate["source_id"] == ref["source_id"]:
+                        segment_id, segment = canonical_id, candidate
                 if segment is None:
                     raise RequirementError("foreign_citation_segment_id")
                 if ref["source_id"] not in sources or segment["source_id"] != ref["source_id"]:
@@ -201,8 +207,11 @@ def bind_citation_selections(selection, *, context, sources):
                 citations.append({"source_id": ref["source_id"], "quote": quote})
                 used.append({"collection": collection, "item_index": item_index, "citation_index": citation_index,
                              "segment_id": segment_id, "source_id": ref["source_id"], "quote_fingerprint": fingerprint(quote)})
+                if segment_id != raw_segment_id:
+                    used[-1]["raw_segment_id"] = raw_segment_id
             item["citations"] = citations
-    binding = {"binder_version": CITATION_BINDER_VERSION, "selection_fingerprint": fingerprint(selection),
+    version = CITATION_BINDER_VERSION + "-ordinal-alias-v1" if allow_ordinal_alias else CITATION_BINDER_VERSION
+    binding = {"binder_version": version, "selection_fingerprint": fingerprint(selection),
                "derived_fingerprint": fingerprint(derived), "segment_catalog_fingerprint": fingerprint(catalog),
                "source_fingerprint": fingerprint(sources), "source_fingerprints": source_fingerprints,
                "source_context_fingerprint": fingerprint(source_context), "source_context": source_context,

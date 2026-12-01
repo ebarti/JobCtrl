@@ -6,16 +6,15 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import time
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -63,28 +62,29 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
     runtime = application.runtime
     capabilities = sorted({name for feature in application.features.values() for name in feature.capabilities})
 
-    def temporal_metadata():
-        configured = os.environ.get("JOBCTRL_TEMPORAL_UI_URL", "")
-        try:
-            parsed = urlsplit(configured)
-            valid = (parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username
-                     and not parsed.password and not parsed.query and not parsed.fragment)
-            parsed.port  # Reject malformed ports before exposing a link.
-        except ValueError:
-            valid = False
-        return {"namespace": os.environ.get("JOBCTRL_TEMPORAL_NAMESPACE", "default"),
-                "uiBaseUrl": configured.rstrip("/") if valid else None}
-
-    async def health(request):
+    def storage_and_spend():
         with runtime.database.connect() as connection:
             connection.execute("SELECT 1").fetchone()
+        return runtime.model.spend()
+
+    async def health(request):
+        spend = await run_in_threadpool(storage_and_spend)
+        dbos, worker = await asyncio.gather(
+            run_in_threadpool(application.dbos_status), application.dispatch_readiness(),
+        )
         return JSONResponse({
-            "ok": True, "application": "jobctrl-python", "schemaVersion": SCHEMA_VERSION,
+            "ok": True,
+            "application": "jobctrl-python",
+            "schemaVersion": SCHEMA_VERSION,
             "workspaceId": hashlib.sha256(str(runtime.workspace).encode()).hexdigest(),
-            "databaseInstanceId": runtime.database.instance_id, "runtimeIdentity": application.identity,
-            "features": list(application.features), "capabilities": capabilities, "worker": await application.dispatch_readiness(),
-            "llmSpend": runtime.model.spend(),
-            "temporal": temporal_metadata(),
+            "databaseInstanceId": runtime.database.instance_id,
+            "runtimeIdentity": application.identity,
+            "features": list(application.features),
+            "capabilities": capabilities,
+            "storage": {"engine": "postgresql", "status": "ready"},
+            "dbos": dbos,
+            "worker": worker,
+            "llmSpend": spend,
         })
 
     def settings_response(saved):
@@ -186,7 +186,7 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
         return JSONResponse(runtime.events.get(int(identifier)))
 
     async def run_detail(request):
-        return JSONResponse(application.action_run(request.path_params["run_id"]))
+        return JSONResponse(application.action_run(request.path_params["run_id"], include_usage=True))
 
     async def run_lookup(request):
         return JSONResponse(application.run_for_idempotency_key(request.query_params.get("action"), request.headers.get("idempotency-key")))
@@ -202,21 +202,48 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
         return JSONResponse(run, status_code=202 if run.get("cancellationDelivery") == "pending" else 200)
 
     async def stream(request):
+        scoped = request.query_params.get("cursor") == "workspace"
+        database_id = runtime.database.instance_id
         cursor = request.headers.get("last-event-id", request.query_params.get("after", "0"))
-        if cursor == "latest" and "last-event-id" not in request.headers:
-            cursor = str(runtime.events.latest_id())
-        if not cursor.isdecimal() or len(cursor) > 19:
+        expected_database = None
+        if scoped and ":" in cursor:
+            expected_database, cursor = cursor.split(":", 1)
+            if len(expected_database) != 64 or any(char not in "0123456789abcdef" for char in expected_database):
+                raise AppError("invalid_event_cursor", "The event cursor has an invalid database identity.")
+        latest = cursor == "latest" and expected_database is None and "last-event-id" not in request.headers
+        if not latest and (not cursor.isdecimal() or len(cursor) > 19):
             raise AppError("invalid_event_cursor", "The event cursor must be a nonnegative event ID.")
-        after = int(cursor)
-        if after > runtime.events.latest_id():
-            raise AppError("event_cursor_unavailable", "The event cursor belongs to another workspace state.", 409)
+        changed = expected_database is not None and expected_database != database_id
+        after = 0
+        if not changed:
+            try:
+                latest_id = runtime.events.latest_id()
+            except AppError as error:
+                if not scoped or error.code != "workspace_changed":
+                    raise
+                changed = True
+            else:
+                after = latest_id if latest else int(cursor)
+                if after > latest_id:
+                    if not scoped:
+                        raise AppError("event_cursor_unavailable", "The event cursor belongs to another workspace state.", 409)
+                    changed = True
         envelope = request.query_params.get("envelope") == "1"
         if getattr(request.state, "original_method", None) == "HEAD":
             return Response(media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
+        workspace_changed = 'event: workspace_changed\ndata: {"code":"workspace_changed"}\n\n'
+        cursor_prefix = f"{database_id}:" if scoped else ""
+
         async def frames():
             nonlocal after
+            if changed:
+                yield workspace_changed
+                return
             yield ": connected\n\n"
+            if scoped:
+                # Establish the native resume cursor even if this workspace is idle.
+                yield f"id: {cursor_prefix}{after}\nevent: stream_cursor\ndata: {{}}\n\n"
             heartbeat_at = time.monotonic()
             while not await request.is_disconnected():
                 try:
@@ -224,12 +251,12 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
                 except AppError as error:
                     if error.code != "workspace_changed":
                         raise
-                    yield "event: workspace_changed\ndata: {\"code\":\"workspace_changed\"}\n\n"
+                    yield workspace_changed
                     return
                 for event in rows:
                     after = int(event["eventId"])
                     kind = "message" if envelope else event["type"]
-                    yield f"id: {after}\nevent: {kind}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n"
+                    yield f"id: {cursor_prefix}{after}\nevent: {kind}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n"
                 if time.monotonic() - heartbeat_at >= 15:
                     yield ": heartbeat\n\n"
                     heartbeat_at = time.monotonic()
@@ -305,9 +332,15 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
 
     @asynccontextmanager
     async def lifespan(app):
-        yield
         from jobctrl.app.model_providers import close_provider_runtimes
-        await asyncio.to_thread(close_provider_runtimes)
+
+        try:
+            yield
+        finally:
+            try:
+                await run_in_threadpool(close_provider_runtimes)
+            finally:
+                await run_in_threadpool(application.close)
 
     app = Starlette(routes=routes, middleware=[Middleware(LocalSecurity, workspace=runtime.workspace, port=port,
                                                          database_instance_id=runtime.database.instance_id,

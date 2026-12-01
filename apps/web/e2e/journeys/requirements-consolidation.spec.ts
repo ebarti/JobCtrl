@@ -1,13 +1,13 @@
-import type { Page, TestInfo } from "@playwright/test";
-import { test, expect, json, modelCall, action, completed, terminal, type ExternalCall } from "../harness/fixtures.js";
+import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
+import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline, acceptBaseline, getResume } from "./core-data.js";
 import { catalogMatching, catalogOccurrenceEvidence, citationSelections, CITATION_BINDER_VERSION, memberRoots, occurrenceRoots,
-  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, NORMALIZATION_PROMPT_VERSION,
-  typedExtraction, type CatalogContext } from "./requirements-data.js";
-import { qualificationBatchDecision, legacyQualificationBatchDecision } from "./qualification-data.js";
-import { createScoredFit, legacyGroupedCoverageDecision, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
-import { acceptReuseRequirements, captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
-import { CONSOLIDATION_PREDECESSOR, NORMALIZATION_VERSION, acceptLegacyRequirements, acceptedPdf,
+  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
+  typedExtraction, type CatalogChoice, type CatalogContext, type ReusableDemand } from "./requirements-data.js";
+import { qualificationBatchDecision } from "./qualification-data.js";
+import { createScoredFit, groupedCoverageDecision, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
+import { acceptReuseRequirements, captureReusePosting, type CapturedPosting, type RequirementSnapshot } from "./reuse-data.js";
+import { NORMALIZATION_VERSION, acceptedPdf,
   authoredPartition, retainedCapability, readCatalog, requirementsPath, fitPath,
   type NormalizedSnapshot, type ReconciliationReport } from "./consolidation-data.js";
 
@@ -17,6 +17,12 @@ type Fit = { current: boolean; reused_qualifications?: number; selection: { read
     kind: string; provenance: { receipt_id: string; prompt_version: string };
     contribution: { max_points: number; awarded_points: number };
   }[] } | null };
+
+async function acceptNormalizedRequirements(api: APIRequestContext, app: ApplicationStack, posting: CapturedPosting,
+  definitions: ReusableDemand[], choices: Record<string, CatalogChoice>, options?: { expectedRevision: number; force: boolean }) {
+  const { snapshot } = await acceptReuseRequirements(api, app, posting, definitions, choices, options);
+  return snapshot as NormalizedSnapshot;
+}
 
 async function captureDetailTop(page: Page, testInfo: TestInfo, name: string) {
   const detail = page.getByRole("region", { name: "Requirement details", exact: true });
@@ -191,8 +197,7 @@ test("catalog epoch and durable cancellation fences preserve accepted job snapsh
   expect(await acceptedPdf(api, resume.resume_id)).toEqual(pdf);
 });
 
-test.describe("retained public predecessor capability authority", () => {
-  test.use({ sourceRevision: CONSOLIDATION_PREDECESSOR });
+test.describe("retained capability authority", () => {
 
   test("existing-only consolidation includes hidden retained meanings, merges ordinary facets and preserves independent technology and aliases", async ({ api, app, page }, testInfo) => {
     const { profile } = await createBaseline(api);
@@ -202,31 +207,25 @@ test.describe("retained public predecessor capability authority", () => {
       { localId: "temporal", text: "Orchestrate production workflows using Temporal.", name: "Temporal workflow orchestration", definition: "Orchestrate workflows using Temporal.", category: "professional_experience" as const },
     ];
     const saved: { posting: Awaited<ReturnType<typeof captureReusePosting>>;
-      snapshot: Awaited<ReturnType<typeof acceptLegacyRequirements>>; id: string }[] = [];
+      snapshot: NormalizedSnapshot; id: string }[] = [];
     for (const row of authored) {
-      const posting = await captureReusePosting(api, `legacy-${row.localId}`, row.text);
-      const snapshot = await acceptLegacyRequirements(api, app, posting, [row], { [row.localId]: { verdict: "new" } });
+      const posting = await captureReusePosting(api, `retained-${row.localId}`, row.text);
+      const snapshot = await acceptNormalizedRequirements(api, app, posting, [row], { [row.localId]: { verdict: "new" } });
       saved.push({ posting, snapshot, id: snapshot.requirements[0]!.requirement_id });
     }
     const originalTechnology = await json<Record<string, unknown>>(api, "get", `/v1/requirements/${saved[2]!.id}?revision=1`);
     expect(originalTechnology["category"]).toBe("professional_experience");
     await json(api, "post", `/v1/jobs/${saved[1]!.posting.job_id}/delete`, {});
-    const beforeUpgrade = app.external.calls.length;
-    await app.upgradeSource();
-    expect(app.external.calls).toHaveLength(beforeUpgrade);
-    const legacy = await readCatalog(api);
-    expect(legacy.normalization.ready).toBe(false);
-    expect(legacy.requirements.map((row) => row.requirement_id).sort()).toEqual([saved[0]!.id, saved[2]!.id].sort());
-    await page.goto("/requirements");
-    const control = page.getByRole("region", { name: "Skill consolidation", exact: true });
-    await expect(control.getByRole("button", { name: "Consolidate skills", exact: true })).toBeVisible();
-    await control.getByRole("button", { name: "Consolidate skills", exact: true }).click();
+    const beforeConsolidation = app.external.calls.length;
+    const before = await readCatalog(api);
+    expect(before.normalization.ready).toBe(true);
+    expect(before.requirements.map((row) => row.requirement_id).sort()).toEqual([saved[0]!.id, saved[2]!.id].sort());
+    const run = await action(api, "requirements.consolidate", { expected_catalog_revision: before.catalog_revision });
     const call = await modelCall(app, "requirements.match_catalog");
     const context = call.body["context"] as CatalogContext;
     expect(context.incoming).toEqual([]);
     expect(context.members.map((row) => row.member_id).sort()).toEqual(saved.map((row) => row.id).sort());
     expect(context.occurrences.map((row) => row.job_id).sort()).toEqual(saved.map((row) => row.posting.job_id).sort());
-    await expect(control.getByRole("button", { name: "Request cancellation", exact: true })).toBeVisible();
     const processDefinition = "Improve engineering processes.";
     call.reply(authoredPartition(call, [
       { groupId: "process", memberIds: [saved[0]!.id, saved[1]!.id], category: "skill", name: "Engineering process improvement", definition: processDefinition },
@@ -237,10 +236,10 @@ test.describe("retained public predecessor capability authority", () => {
       { groupId: "temporal", definition: authored[2]!.definition, jobIds: [saved[2]!.posting.job_id] },
     ]));
     const runs = await json<{ runs: { runId: string }[] }>(api, "get", "/v1/action-runs?action=requirements.consolidate");
-    expect(runs.runs).toHaveLength(1);
-    const completedRun = await completed(api, runs.runs[0]!.runId);
+    expect(runs.runs.map((row) => row.runId)).toEqual([run.runId]);
+    const completedRun = await completed(api, run.runId);
     const report = completedRun["result"] as ReconciliationReport;
-    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: NORMALIZATION_PROMPT_VERSION, lane: "requirements" } });
+    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, lane: "requirements" } });
     const root = [saved[0]!.id, saved[1]!.id].sort()[0]!;
     const alias = [saved[0]!.id, saved[1]!.id].find((id) => id !== root)!;
     expect(report.mapping).toMatchObject({ [saved[0]!.id]: root, [saved[1]!.id]: root, [saved[2]!.id]: saved[2]!.id });
@@ -300,7 +299,7 @@ test.describe("retained public predecessor capability authority", () => {
     await json(api, "get", "/v1/fit/requirement-library");
     await json(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: profile.profile });
     expect(app.external.calls).toHaveLength(callsBeforeReads);
-    expect(app.external.calls.slice(beforeUpgrade).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog"]);
+    expect(app.external.calls.slice(beforeConsolidation).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog"]);
   });
 
   test("a historical correction witness publishes complete source-bound capabilities without losing current independent demands", async ({ api, app }) => {
@@ -308,19 +307,19 @@ test.describe("retained public predecessor capability authority", () => {
     const accessDefinition = "Operate access controls.";
     const compositeDefinition = "Prepare release notes and operate access controls.";
     const notesJob = await captureReusePosting(api, "historical-witness-notes", notesDefinition);
-    const obsolete = await acceptLegacyRequirements(api, app, notesJob, [{ localId: "obsolete", text: notesDefinition,
+    const obsolete = await acceptNormalizedRequirements(api, app, notesJob, [{ localId: "obsolete", text: notesDefinition,
       category: "skill", name: "Release notes and access operation", definition: compositeDefinition }], { obsolete: { verdict: "new" } });
     const obsoleteId = obsolete.requirements[0]!.requirement_id;
-    // The real predecessor refresh supersedes its unsupported composite head.
+    // An explicit refresh supersedes the unsupported composite head.
     // Its original record remains retained; only the corrected source meaning
     // owns the current accepted occurrence for this Job.
-    const notes = await acceptLegacyRequirements(api, app, notesJob, [{ localId: "notes", text: notesDefinition,
+    const notes = await acceptNormalizedRequirements(api, app, notesJob, [{ localId: "notes", text: notesDefinition,
       category: "skill", name: "Release note preparation", definition: notesDefinition }], { notes: { verdict: "new" } },
     { expectedRevision: obsolete.revision, force: true });
     const notesId = notes.requirements[0]!.requirement_id;
     expect(notesId).not.toBe(obsoleteId);
     const accessJob = await captureReusePosting(api, "historical-witness-access", accessDefinition);
-    const access = await acceptLegacyRequirements(api, app, accessJob, [{ localId: "access", text: accessDefinition,
+    const access = await acceptNormalizedRequirements(api, app, accessJob, [{ localId: "access", text: accessDefinition,
       category: "skill", name: "Access control operation", definition: accessDefinition }], { access: { verdict: "new" } });
     const accessId = access.requirements[0]!.requirement_id;
     const oldMeaning = await json<Record<string, unknown>>(api, "get", `/v1/requirements/${obsoleteId}?revision=1`);
@@ -340,9 +339,7 @@ test.describe("retained public predecessor capability authority", () => {
         citations: citationSelections(request, [{ sourceId: input.catalog_inventory_source_id }, ...primaryCitations]) }];
       return result;
     };
-    const callsBeforeUpgrade = app.external.calls.length;
-    await app.upgradeSource();
-    expect(app.external.calls).toHaveLength(callsBeforeUpgrade);
+    const callsBeforeConsolidation = app.external.calls.length;
     const catalog = await readCatalog(api);
     const payload = { expected_catalog_revision: catalog.catalog_revision, operation_id: "synthetic-historical-correction-witness" };
     const invalidPublishing = api.post("/v1/requirements/consolidate", { data: { ...payload, operation_id: "synthetic-uncorrected-historical-witness" } });
@@ -401,38 +398,35 @@ test.describe("retained public predecessor capability authority", () => {
     const historical = await json<{ rows: { occurrence_id: string; definition: string; accepted: boolean }[] }>(api, "get", `/v1/requirements/${obsoleteId}/history?kind=occurrences`);
     expect(historical.rows).toEqual(expect.arrayContaining([expect.objectContaining({ occurrence_id: obsolete.requirements[0]!.occurrence_id,
       definition: compositeDefinition, accepted: false })]));
-    for (const [posting, original, requirementId, definition] of [
-      [notesJob, notes, notesRoot, notesDefinition], [accessJob, access, accessId, accessDefinition],
-    ] as const) {
-      const current = await json<NormalizedSnapshot>(api, "get", requirementsPath(posting.job_id));
-      expect(current.requirements).toHaveLength(1);
-      expect(current.requirements[0]).toMatchObject({ requirement_id: requirementId, definition,
-        job_id: posting.job_id, posting_revision: posting.revision, source_id: posting.source_id,
-        source_revision: posting.source_revision, source_hash: posting.source_hash,
-        previous_occurrence_id: original.requirements[0]!.occurrence_id,
-        normalized_demand: { definition, normalization_version: NORMALIZATION_VERSION } });
-      expect(current.requirements[0]!.spans).toEqual(original.requirements[0]!.spans);
-    }
+    const correctedNotes = await json<NormalizedSnapshot>(api, "get", requirementsPath(notesJob.job_id));
+    expect(correctedNotes.requirements).toHaveLength(1);
+    expect(correctedNotes.requirements[0]).toMatchObject({ requirement_id: notesRoot, definition: notesDefinition,
+      job_id: notesJob.job_id, posting_revision: notesJob.revision, source_id: notesJob.source_id,
+      source_revision: notesJob.source_revision, source_hash: notesJob.source_hash,
+      previous_occurrence_id: notes.requirements[0]!.occurrence_id,
+      normalized_demand: { definition: notesDefinition, normalization_version: NORMALIZATION_VERSION } });
+    expect(correctedNotes.requirements[0]!.spans).toEqual(notes.requirements[0]!.spans);
+    expect(await json<NormalizedSnapshot>(api, "get", requirementsPath(accessJob.job_id))).toEqual(access);
     const currentCatalog = await readCatalog(api);
     expect(currentCatalog).toMatchObject({ total: 2, normalization: { ready: true } });
     const callsBeforeReplay = app.external.calls.length;
     expect(await json(api, "post", "/v1/requirements/consolidate", payload)).toEqual({ ...report, reused_action: true });
     expect(app.external.calls).toHaveLength(callsBeforeReplay);
-    expect(app.external.calls.slice(callsBeforeUpgrade).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog", "requirements.match_catalog"]);
+    expect(app.external.calls.slice(callsBeforeConsolidation).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog", "requirements.match_catalog"]);
   });
 
-  test("redirects never inherit legacy approved coverage or scores and refused partitions preserve accepted snapshots and PDF bytes", async ({ api, app, page }, testInfo) => {
+  test("redirects preserve earlier coverage and scores without inheriting their authority, and refused partitions preserve accepted snapshots and PDF bytes", async ({ api, app, page }, testInfo) => {
     const { profile, library } = await createBaseline(api);
     const clauses = ["Improve engineering processes through \"delivery\\review\"\nand assess delivery outcomes.", "Assess engineering process outcomes."];
     const core = "Improve engineering processes.";
     const completeDemand = "Improve engineering processes through \"delivery\\review\" and assess delivery outcomes.";
-    const posting = await captureReusePosting(api, "legacy-approved-split", clauses.join("\n"));
-    const accepted = await acceptLegacyRequirements(api, app, posting, clauses.map((text, index) => ({
+    const posting = await captureReusePosting(api, "approved-before-consolidation", clauses.join("\n"));
+    const accepted = await acceptNormalizedRequirements(api, app, posting, clauses.map((text, index) => ({
       localId: ["delivery", "outcomes"][index]!, text, category: "skill", name: "Engineering process improvement", definition: core,
     })), { delivery: { verdict: "new" }, outcomes: { verdict: "new" } });
     const achievement = library.roles[0]!.achievements[0]!;
     const aliasId = accepted.requirements.map((row) => row.requirement_id).sort()[1]!;
-    const oldAssociationRequest = { association_id: "consolidation-legacy-alias-link", profile_id: "default",
+    const oldAssociationRequest = { association_id: "consolidation-original-alias-link", profile_id: "default",
       expected_profile_revision: profile.profileVersion, requirement_id: aliasId, requirement_revision: 1,
       achievement_id: achievement.achievement_id, achievement_source_refs: achievement.source_refs, wording: null };
     const oldAssociation = await json<{ association_id: string; revision: number; current: boolean }>(api, "post", "/v1/fit/associations", oldAssociationRequest);
@@ -450,11 +444,11 @@ test.describe("retained public predecessor capability authority", () => {
     const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
     const assessing = api.post(`${fitPath(posting.job_id)}/assess`, { data: { expected_revision: 0, prepare_wording: false, prepare_coverage: false } });
     const oldQualification = await modelCall(app, "fit.qualification-batch");
-    oldQualification.reply(legacyQualificationBatchDecision(oldQualification, () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [evidenceSourceId] })));
+    oldQualification.reply(qualificationBatchDecision(oldQualification, () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [evidenceSourceId] })));
     expect((await assessing).status()).toBe(200);
     const covering = api.post(`${fitPath(posting.job_id)}/coverage/refresh`, { data: { prepare_wording: false } });
     const oldCoverage = await modelCall(app, "fit.wording-coverage-grouped");
-    oldCoverage.reply(legacyGroupedCoverageDecision(oldCoverage, { evidenceSourceId, status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id }));
+    oldCoverage.reply(groupedCoverageDecision(oldCoverage, { evidenceSourceId, status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id }));
     expect((await covering).status()).toBe(200);
     const oldFit = await json<Fit>(api, "get", fitPath(posting.job_id));
     expect(oldFit).toMatchObject({ current: true, score: { score: 10 }, selection: { ready_for_materials: true } });
@@ -464,9 +458,6 @@ test.describe("retained public predecessor capability authority", () => {
     const oldWording = await json(api, "get", "/v1/profile/wording");
     const resume = await acceptBaseline(api, posting.job_id, profile.profileVersion);
     const pdf = await acceptedPdf(api, resume.resume_id);
-    const callsBeforeUpgrade = app.external.calls.length;
-    await app.upgradeSource();
-    expect(app.external.calls).toHaveLength(callsBeforeUpgrade);
     const before = await json<RequirementSnapshot>(api, "get", requirementsPath(posting.job_id));
     const catalogBefore = await readCatalog(api);
     const multilineSource = (request: ExternalCall) => {
@@ -484,7 +475,8 @@ test.describe("retained public predecessor capability authority", () => {
     };
     const faults = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "member alias", "occurrence alias", "group alias", "missing capability definition", "missing demand definition", "unused capability definition", "unused demand definition",
       "wrong capability assignment", "foreign capability handle", "foreign demand handle", "schema", "uncertain", "uncertain occurrence", "blank normalized definition", "active correction",
-      "foreign occurrence segment", "wrong-source occurrence segment", "legacy quote field", "stale catalogue"] as const;
+      "foreign occurrence segment", "short occurrence segment", "past-end occurrence segment", "duplicate occurrence segment",
+      "wrong-source occurrence segment", "legacy quote field", "stale catalogue"] as const;
     for (const fault of faults) {
       const attempt = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalogBefore.catalog_revision } });
       const call = await modelCall(app, "requirements.match_catalog");
@@ -512,18 +504,31 @@ test.describe("retained public predecessor capability authority", () => {
       }
       if (fault === "foreign capability handle") invalid.member_slots[members[0]!] = { kind: "assigned", capability_group_id: "capability:foreign" };
       if (fault === "foreign demand handle") invalid.occurrence_slots[occurrences[0]!] = { kind: "assigned", demand_group_id: "demand:foreign" };
-      if (fault === "foreign occurrence segment" || fault === "wrong-source occurrence segment") {
+      if (fault === "foreign occurrence segment" || fault === "short occurrence segment" ||
+          fault === "past-end occurrence segment" || fault === "duplicate occurrence segment" || fault === "wrong-source occurrence segment") {
         const source = multilineSource(call);
-        const citation = occurrenceRoots(invalid).flatMap(({ slot }) => slot.citations).find((row) => row.source_id === source.sourceId)!;
+        const slot = occurrenceRoots(invalid).find(({ slot }) => slot.citations.some((row) => row.source_id === source.sourceId))!.slot;
+        const citation = slot.citations.find((row) => row.source_id === source.sourceId)!;
         expect(citation).toBeTruthy();
         if (fault === "foreign occurrence segment") citation.segment_id = "unowned:occurrence-segment";
+        else if (fault === "short occurrence segment") citation.segment_id = "c001";
+        else if (fault === "past-end occurrence segment") {
+          const context = call.body["context"] as CatalogContext;
+          const all = Object.values(context.citation_segments).flatMap(Object.keys);
+          citation.segment_id = "c" + String(all.length + 1).padStart(4, "0");
+        }
+        else if (fault === "duplicate occurrence segment") slot.citations.push({ ...citation });
         else {
           const other = (call.body["context"] as CatalogContext).occurrences.find((row) => row.occurrence_id !== accepted.requirements[0]!.occurrence_id)!;
           citation.segment_id = citationSelections(call, [{ sourceId: other.source_id, valuePath: ["original", "spans", 0, "quote"] }])[0]!.segment_id;
         }
       }
       if (fault === "stale catalogue") invalid.catalog_revision -= 1;
-      if (fault === "blank normalized definition") memberRoots(invalid)[0]!.slot.definition = " \n\t ";
+      if (fault === "blank normalized definition") {
+        const slot = memberRoots(invalid)[0]!.slot;
+        if (slot.kind !== "group") throw new Error("This historical transport carries the complete capability definition");
+        slot.definition = " \n\t ";
+      }
       if (fault === "active correction") {
         const context = call.body["context"] as CatalogContext;
         const retained = memberRoots(invalid)[0]!;
@@ -560,7 +565,8 @@ test.describe("retained public predecessor capability authority", () => {
       }
       else call.reply(invalid);
       const response = await attempt;
-      const schemaFault = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "foreign capability handle", "foreign demand handle", "member alias", "occurrence alias", "group alias", "schema", "legacy quote field"].some((value) => value === fault);
+      const schemaFault = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "foreign capability handle", "foreign demand handle", "member alias", "occurrence alias", "group alias", "schema", "legacy quote field",
+        "foreign occurrence segment", "short occurrence segment", "past-end occurrence segment"].some((value) => value === fault);
       expect(response.status(), `${fault}: ${await response.text()}`).toBe(schemaFault ? 502 : fault === "stale catalogue" ? 409 : 422);
       expect(await response.json()).toMatchObject({ error: { code: {
         "omitted member": "model_schema_violation", "foreign member": "model_schema_violation",
@@ -572,7 +578,9 @@ test.describe("retained public predecessor capability authority", () => {
         "wrong capability assignment": "requirements_demand_partition_invalid",
         schema: "model_schema_violation", uncertain: "requirements_consolidation_uncertain", "uncertain occurrence": "requirements_consolidation_uncertain",
         "blank normalized definition": "blank_requirement_field", "active correction": "requirements_correction_witness_invalid",
-        "foreign occurrence segment": "foreign_citation_segment_id", "wrong-source occurrence segment": "foreign_source_id",
+        "foreign occurrence segment": "model_schema_violation", "short occurrence segment": "model_schema_violation",
+        "past-end occurrence segment": "model_schema_violation", "duplicate occurrence segment": "duplicate_citation_segment_id",
+        "wrong-source occurrence segment": "foreign_source_id",
         "legacy quote field": "model_schema_violation", "stale catalogue": "stale_catalog_revision",
       }[fault] } });
       const retained = await json<RequirementSnapshot>(api, "get", requirementsPath(posting.job_id));
@@ -617,7 +625,7 @@ test.describe("retained public predecessor capability authority", () => {
         }))),
       ] }],
     };
-    expect(report.receipt).toMatchObject({ prompt_version: NORMALIZATION_PROMPT_VERSION,
+    expect(report.receipt).toMatchObject({ prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION,
       accepted_result_fingerprint: normalizationFingerprint(normalized) });
     expect(report.partition_binding).toMatchObject({ binder_version: PARTITION_BINDER_VERSION,
       raw_selection_fingerprint: normalizationFingerprint(normalized), intermediate_fingerprint: normalizationFingerprint(expectedIntermediate),
@@ -671,8 +679,9 @@ test.describe("retained public predecessor capability authority", () => {
         { source_id: source.sourceId, quote: clauses[0] },
       ]));
     }
-    const stale = await json<Fit>(api, "get", fitPath(posting.job_id));
-    expect(stale).toMatchObject({ current: false, score: oldFit.score, selection: { ready_for_materials: false } });
+    const regrouped = await json<Fit>(api, "get", fitPath(posting.job_id));
+    expect(regrouped).toMatchObject({ current: true, qualifications_current: false, stale_reasons: [],
+      score: oldFit.score, selection: { ready_for_materials: false } });
     type EarlierRecords = { requirement_id: string; root_requirement_id: string; current: false; stale_reasons: string[];
       assessments: { assessment_id: string; requirement_id: string; determination_id: string }[];
       coverage: { relation_id: string; requirement_id: string }[]; wording_assignments: { assignment_id: string; requirement_id: string }[] };

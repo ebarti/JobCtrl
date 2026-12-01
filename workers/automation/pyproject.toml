@@ -36,16 +36,18 @@ dependencies = [
     "pypdf>=6.14.2",
     "pyyaml>=6.0",
     "pandas>=2.0",
-    # 1.31 includes the cancellation/shield fix, while retaining activity
-    # cancellation details and run IDs used by enrichment ownership fencing.
-    "temporalio>=1.31",
+    # The application and its durable work share the workspace's PostgreSQL database.
+    "dbos==3.6.0",
+    "croniter>=6,<8",
+    "psycopg[binary]>=3.2,<4",
+    "sqlalchemy>=2.0,<3",
     "opentelemetry-api>=1.27",
     "opentelemetry-sdk>=1.27",
     "opentelemetry-exporter-otlp-proto-http>=1.27",
     "opentelemetry-instrumentation-httpx>=0.48b0",
     # Typed, concurrent job-board events plus resumable checkpoints. Pin the
     # integration contract so JobCtrl's durable adapter changes deliberately.
-    "jobstreaming==0.0.6",
+    "jobstreaming==0.1.0",
     # Feature domain schemas and strict structured-model requests use Pydantic
     # directly, independently of the SDKs that also depend on it.
     "pydantic>=2.10",
@@ -133,4 +135,4 @@ default-groups = ["provider-runtime"]
 # as a relative timestamp would make an unchanged lockfile fail `uv --locked`
 # as time passes. Provider runtimes and the audited JobStreaming integration
 # retain their explicit reviewed cutoffs.
-exclude-newer-package = { "google-antigravity" = "2026-11-19T15:45:00Z", "claude-agent-sdk" = "2026-11-19T23:02:00Z", "jobstreaming" = "2026-11-18T08:43:00Z" }
+exclude-newer-package = { "google-antigravity" = "2026-11-19T15:45:00Z", "claude-agent-sdk" = "2026-11-19T23:02:00Z", "jobstreaming" = "2026-11-27T21:35:00Z" }

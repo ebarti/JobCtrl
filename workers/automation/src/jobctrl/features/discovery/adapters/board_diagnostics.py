@@ -20,13 +20,18 @@ def board_access_error(event):
     kind = "authentication_or_configuration"
     message = "The board reported an authentication or connection configuration error. Review its access and the worker connection."
     details = {}
-    if event.error_type in {"ProxyError", "InvalidProxyURL"}:
+    if event.error_type in {"ProxyError", "InvalidProxyURL"} or (
+            event.error_type == "AuthenticationConfigurationError" and event.message == "Invalid HTTP proxy"):
         kind = "proxy_configuration"
         message = "The worker could not connect to the board through its proxy. Check the worker’s proxy configuration."
     elif event.error_type == "SSLError" or (event.error_type == "AuthenticationConfigurationError"
-            and event.message == "Custom CA files are not supported by tls-client adapters"):
+            and event.message in {"Custom CA files are not supported by tls-client adapters",
+                                  "Built-in adapters use the system trust store. Add the CA to that store and omit ca_cert."}):
         kind = "tls_configuration"
         message = "The worker could not establish a secure connection to the board. Check its TLS configuration and certificate trust."
+    elif event.error_type == "AuthenticationConfigurationError" and event.message == "HTTP certificate or proxy failure":
+        kind = "tls_or_proxy_configuration"
+        message = "The worker could not establish a secure connection to the board. Check certificate trust and proxy configuration."
     elif event.error_type == "AuthenticationConfigurationError" and credential:
         if event.message == f"{name} requires {credential}":
             kind = "missing_credential"

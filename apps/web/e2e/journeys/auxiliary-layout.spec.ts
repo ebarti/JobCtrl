@@ -22,13 +22,19 @@ test("auxiliary saved evidence contact artifact source tools and import review s
   const profileBefore = await json(api, "get", "/v1/profile");
   const callsBefore = app.external.calls.filter((item) => item.path === "/model").length;
   const actionsBefore = await actionIdentitySnapshot(api);
+  const source = page.locator('iframe[title="Recorded resume source HTML"]');
   for (const [name, path, heading] of [
     ["evidence-map", `/evidence-map?job=${encodeURIComponent(job.job_id)}`, "Career evidence map"],
     ["learning", "/learning", "Learning"],
     ["contact-detail", `/outreach/${contact.contactId}`, "Synthetic Auxiliary Recruiter"],
     ["artifact-detail", `/artifacts/${encodeURIComponent(artifactId)}`, "Synthetic Reliability Engineer"],
   ] as const) {
-    await visitExpanded(page, testInfo, name, path, heading);
+    await visitExpanded(page, testInfo, name, path, heading, name === "artifact-detail" ? async () => {
+      // The lazy iframe grows this disclosure after it opens. Wait until it
+      // occupies its layout box before clicking the audit and history below it.
+      await page.locator("summary").filter({ hasText: /^Source HTML preview$/ }).click();
+      await expect(source).toBeVisible();
+    } : undefined);
     if (name === "evidence-map") {
       const insets = await page.locator(".evidence-map-view > :is(.profile-evidence-panel, .evidence-map-panel)").evaluateAll((panels) => panels.map((panel) => {
         const outer = panel.getBoundingClientRect();
@@ -44,7 +50,6 @@ test("auxiliary saved evidence contact artifact source tools and import review s
     if (name === "artifact-detail") {
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1000 });
-        const source = page.locator('iframe[title="Recorded resume source HTML"]');
         await source.scrollIntoViewIfNeeded();
         await expect(source).toBeVisible();
         const sourceElement = await source.elementHandle();

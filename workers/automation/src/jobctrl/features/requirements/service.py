@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.app.model_custody import current_owner, model_call_scope
 
 from .domain import (
     CONTRACT_VERSION, EXTRACTION_INSTRUCTION, MEANING_KEYS,
@@ -20,8 +22,11 @@ from .normalization import CatalogNormalizationService
 from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
-from .normalization_demand_choices import CITED_OCCURRENCE_PROMPT, DEMAND_CHOICE_PROMPT
-from .extraction_wire import EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, extraction_wire
+from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
+from .normalization_partitions import SOURCE_SLOT_PROMPT
+from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION,
+                              V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
+                              V9_EXTRACTION_VERSION, extraction_wire)
 from .normalization_domain import (BACKGROUND_COHORT_PROMPT, BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT,
                                    NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION)
 
@@ -35,7 +40,7 @@ def _never_cancelled() -> bool:
 
 
 class RequirementsService(RequirementsCohortService, CatalogNormalizationService):
-    refresh_catalog_prompt_version = CITED_OCCURRENCE_PROMPT
+    refresh_catalog_prompt_version = SOURCE_SLOT_PROMPT
     cohort_catalog_prompt_version = BACKGROUND_COHORT_PROMPT
 
     def admit_manual_catalog_prompt(self, operation_id, connection):
@@ -74,15 +79,28 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         if isinstance(failure, RequirementError) and code == "requirements_catalog_unavailable":
             # The Requirements owner provides only accounting and catalog-shape metadata.
             details = failure.details
-        elif isinstance(failure, AppError) and failure.details and failure.details.get("receiptId"):
-            # Preserve the exact gateway refusal reference, never provider messages.
+        elif isinstance(failure, (AppError, RequirementError)) and failure.details and failure.details.get("receiptId"):
+            # The receipt identifies the rejected call without exposing its content.
             details = {"receiptId": failure.details["receiptId"]}
         self.store.finish_attempt(attempt_id, "cancelled" if code == "cancelled" else "blocked", code, details=details)
 
     def latest_job_attempt(self, job_id: str) -> dict | None:
         with self.store.read_session() as connection:
             self.jobs.get_posting_snapshot(job_id, connection=connection)
-            return self.store.latest_attempt(job_id, connection)
+            return self._latest_attempt(job_id, connection)
+
+    def _latest_attempt(self, job_id, connection):
+        attempt = self.store.latest_attempt(job_id, connection)
+        if not attempt or attempt["state"] != "blocked" or "failure_details" in attempt:
+            return attempt
+        text = self.jobs.posting_text_at_revision(job_id, attempt["posting_revision"], connection)
+        if text:
+            receipt_id = self.model.refused_extraction_receipt(
+                attempt["attempt_id"], self._content_source(text)["source_id"], attempt["failure_code"], connection,
+            )
+            if receipt_id:
+                attempt["failure_details"] = {"receiptId": receipt_id}
+        return attempt
 
     def get_job_requirements(self, job_id: str, connection=None) -> dict:
         if connection is None:
@@ -100,7 +118,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         if current_contract(snapshot) and snapshot.get("normalization_version") != NORMALIZATION_VERSION:
             stale = True
             reasons = ["consolidation_required"]
-        return {**snapshot, "stale": stale, "stale_reasons": reasons, "latest_attempt": self.store.latest_attempt(job_id, connection)}
+        return {**snapshot, "stale": stale, "stale_reasons": reasons, "latest_attempt": self._latest_attempt(job_id, connection)}
 
     def job_bindings(self, job_ids, connection=None, *, postings=None, scored=None) -> dict:
         """Bounded list-query authority without per-job feature/private reads.
@@ -569,13 +587,13 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         except (ConflictError, NotFoundError):
             stale = True
         return {**accepted, "stale": stale, "stale_reasons": ["source_or_requirement_changed"] if stale else [],
-                "latest_attempt": self.store.latest_attempt(accepted["job_id"]), "reused_action": True}
+                "latest_attempt": self.latest_job_attempt(accepted["job_id"]), "reused_action": True}
 
     async def refresh(
         self, job_id: str, *, expected_posting_revision: int, expected_revision: int,
         force: bool = False, cancelled: Callable[[], bool] = _never_cancelled,
         heartbeat: Callable[[dict], object] | None = None,
-        operation_id: str | None = None, catalog_prompt_version: str | None = CITED_OCCURRENCE_PROMPT,
+        operation_id: str | None = None, catalog_prompt_version: str | None = SOURCE_SLOT_PROMPT,
     ) -> dict:
         self._validate_versions(expected_posting_revision, expected_revision)
         if type(force) is not bool:
@@ -585,7 +603,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         if catalog_prompt_version is None:
             catalog_prompt_version = NORMALIZATION_PROMPT_VERSION
         if catalog_prompt_version not in (NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION,
-                                          BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT, DEMAND_CHOICE_PROMPT, CITED_OCCURRENCE_PROMPT):
+                                          BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT, DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
             raise RequirementError("requirements_citation_wire_changed")
         request = {
             "contract_version": CONTRACT_VERSION, "normalization_version": NORMALIZATION_VERSION, "normalization_prompt_version": catalog_prompt_version, "operation": "refresh", "job_id": job_id, "expected_posting_revision": expected_posting_revision,
@@ -593,9 +611,21 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         }
         # v5 refresh attempts predate an explicit extraction version in their fingerprint.
         legacy_fingerprint = fingerprint(request)
+        v6_fingerprint = fingerprint({**request, "extraction_version": V6_EXTRACTION_VERSION})
+        v7_fingerprint = fingerprint({**request, "extraction_version": V7_EXTRACTION_VERSION})
+        v8_fingerprint = fingerprint({**request, "extraction_version": V8_EXTRACTION_VERSION})
+        v9_fingerprint = fingerprint({**request, "extraction_version": V9_EXTRACTION_VERSION})
         retained = self.store.attempt_fingerprint(operation_id) if operation_id else None
         if retained == legacy_fingerprint:
             version, action_fingerprint = LEGACY_EXTRACTION_VERSION, legacy_fingerprint
+        elif retained == v6_fingerprint:
+            version, action_fingerprint = V6_EXTRACTION_VERSION, v6_fingerprint
+        elif retained == v7_fingerprint:
+            version, action_fingerprint = V7_EXTRACTION_VERSION, v7_fingerprint
+        elif retained == v8_fingerprint:
+            version, action_fingerprint = V8_EXTRACTION_VERSION, v8_fingerprint
+        elif retained == v9_fingerprint:
+            version, action_fingerprint = V9_EXTRACTION_VERSION, v9_fingerprint
         else:
             version = EXTRACTION_VERSION
             action_fingerprint = fingerprint({**request, "extraction_version": version})
@@ -609,7 +639,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             raise ConflictError("The accepted requirement snapshot changed.")
         if previous is not None and not force:
             current = self.get_job_requirements(job_id)
-            if not current["stale"]:
+            if not current["stale"] and (version != EXTRACTION_VERSION or "credentials" in current):
                 return current
         source_text = posting.get("text") or posting.get("description") or ""
         source_binding = self._content_source(source_text)
@@ -632,18 +662,28 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             self._check_cancel(cancelled)
             budget = ModelCallBudget(fingerprint({"action": action_fingerprint, "posting": self._posting_identity(posting)}),
                                      MAX_NEW_MODEL_CALLS_PER_REFRESH)
-            selection, extraction_receipt = await self.model.determine(
-                kind="requirements.extract", schema=schema, prompt_version=version,
-                instruction=instruction, sources=sources,
-                context={"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}, entity_id=None,
-                validate=lambda result: validate_extraction_selection(result, source_id=source_id, text=source_text),
-                budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
-            )
+            extraction_keys = [f"requirements.extract:{version}:{source_id}"] if not force else []
+            async with AsyncExitStack() as stack:
+                if extraction_keys and current_owner() is None:
+                    stack.enter_context(model_call_scope(f"requirements.extract:{attempt_id}", allow_settled_replacement=True))
+                await stack.enter_async_context(self.model.coordinate_work(extraction_keys, cancelled))
+                work = stack.enter_context(self.model.share_receipt(extraction_keys))
+                selection, extraction_receipt = await self.model.determine(
+                    kind="requirements.extract", schema=schema, prompt_version=version,
+                    instruction=instruction, sources=sources,
+                    context={"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}, entity_id=None,
+                    validate=lambda result: validate_extraction_selection(result, source_id=source_id, text=source_text),
+                    budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
+                )
+                if work is not None:
+                    work.used(extraction_receipt["receipt_id"])
             extraction = bind_extraction(selection, source_id=source_id, text=source_text)
-            await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,
-                extraction_receipt=extraction_receipt, source_binding=source_binding, operation_id=attempt_id,
-                action_fingerprint=action_fingerprint, budget=budget, cancelled=cancelled, heartbeat=heartbeat,
-                prompt_version=catalog_prompt_version)
+            catalog_keys = ["requirements.catalog"] if extraction.requirements else []
+            async with self.model.coordinate_work(catalog_keys, cancelled):
+                await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,
+                    extraction_receipt=extraction_receipt, source_binding=source_binding, operation_id=attempt_id,
+                    action_fingerprint=action_fingerprint, budget=budget, cancelled=cancelled, heartbeat=heartbeat,
+                    prompt_version=catalog_prompt_version)
             return self.get_job_requirements(job_id)
         except asyncio.CancelledError:
             self.store.finish_attempt(attempt_id, "cancelled", "cancelled")
@@ -660,9 +700,12 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             "quotes": [quote.model_dump() for quote in extraction.quotes], "unresolved": [],
             "extraction_provenance": receipt,
         }
-        for field, category in (("education", "education"), ("languages", "language")):
+        for field, category in (("education", "education"), ("languages", "language"), ("credentials", "credential")):
+            items = getattr(extraction, field)
+            if items is None:  # Older extraction generations did not assess credential demands.
+                continue
             direct = []
-            for index, item in enumerate(getattr(extraction, field)):
+            for index, item in enumerate(items):
                 value = item.model_dump()
                 identity = fingerprint({
                     "contract_version": CONTRACT_VERSION, "posting": cls._publication_identity(posting),

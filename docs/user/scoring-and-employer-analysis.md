@@ -8,7 +8,7 @@ Fit compares typed, evidence-linked posting demands with a versioned Candidate
 Profile. It produces an applicant-side fit score, confidence, blockers, gaps,
 and requirement-level evidence for your own triage.
 Requirements owns reusable Skills/Professional Experience meanings, direct
-Education/Languages demands and posting occurrences; Fit owns how those demands
+Education, language and credential demands and posting occurrences; Fit owns how those demands
 and saved candidate evidence become a fit decision. Discovery's
 employer analysis supplies separate role and company context.
 For a shorter conceptual introduction, read
@@ -41,12 +41,10 @@ availability and work ownership are still checked.
 The reusable catalog contains **Skills** and **Professional Experience**.
 Requirements preserves each occurrence's extracted meaning, source excerpts and
 source-bound notes while linking it to a reusable qualified meaning.
-**Education** and **Languages** stay direct job-local demands with their own
-posting and source revisions; they never enter catalog matching or achievement
-wording generation. Personal traits, certifications and licenses, job conditions
-and detailed years-of-experience analysis are excluded from this iteration.
-Structured certification support is tracked in
-[#1476](https://github.com/ebarti/JobCtrl/issues/1476).
+**Education**, **Languages**, and **Certifications and licenses** stay direct
+job-local demands with their own posting and source revisions. They never enter
+catalog matching or achievement wording generation. Personal traits, job
+conditions and detailed years-of-experience analysis are excluded.
 
 Before extraction, a source-bound model decision identifies non-English
 postings. They are skipped rather than translated or assigned zero fit. An
@@ -139,25 +137,25 @@ policy are also current. One skill can serve jobs with different genuine demands
 those assessments remain separate. Similar text alone does not establish shared
 identity. Consolidation groups ordinary facets before acceptance and counts a
 capability once per job; it does not select the most favorable earlier assessment.
-Direct Education/Languages assessments remain bound to their own job
+Direct education, language and credential assessments remain bound to their own job
 and posting revision.
 
-Before requesting qualification, Fit checks all four categories for current
+Before requesting qualification, Fit checks every category for current
 accepted support and sends the entire missing set in one model request, with
 the complete permitted factual inventory supplied once. Each item keeps its
 own citations and assessment identity. A missing, duplicate, foreign or invalid
 result refuses the batch without replacing accepted assessments or scores. An
 all-current set needs no qualification call.
 
-For a newly admitted search with up to ten new jobs, the fixed set shares this
-missing-set request after all of its Requirements producers have finished.
-Sharing requires the exact capability revision, normalized demand and factual
-source binding; different demands remain separate decisions. Accepted
-qualifications publish together under every included job's source guards.
-Individual scores then publish from those frozen qualifications without another
-model call. If sources change, the affected score fails stale instead of
-silently widening the batch or starting another assessment. Partial publication
-remains visible, and accepted scores stay available.
+Each new eligible job can reach Fit as soon as its accepted Requirements are
+ready, including while the search waits for another page. Fit reuses a saved
+qualification when the capability revision, normalized demand and permitted
+Profile facts agree. The job's own posting and Requirements are checked again
+before publishing its score. A source change or a refused decision appears on
+that job. If two jobs need the same determination at once, they share the
+result, including a validation refusal. A fresh result for a failed job can be
+requested from Jobs after the earlier provider charge is settled. Other jobs
+can finish, and previously accepted scores stay available.
 
 Evidence stays within the category's permitted sources:
 
@@ -167,6 +165,14 @@ Evidence stays within the category's permitted sources:
 | Professional Experience | Factual roles and achievements |
 | Education | Education records; professional experience only if the posting explicitly offers that alternative |
 | Languages | Structured Language / Proficiency records only |
+| Certifications and licenses | One directly supporting saved credential record with the facts required by the posting |
+
+A direct credential match links to its saved Profile record and exact source
+revision. Related skills, roles and achievements cannot establish possession.
+Unknown facts required by the posting remain unknown. JobCtrl uses the facts
+you record and performs no issuer verification. Requirements extracted before
+credential support show that this check was omitted. Refresh requirements to
+include explicitly stated credential demands.
 
 An accepted equivalent-experience route records that route without claiming a
 degree. A language named in a Skills group or achievement does not prove
@@ -189,7 +195,7 @@ wording or resumes.
 
 The current formula is **`requirement-fit-v3-equal`**. Each distinct canonical
 Skills/Professional Experience requirement and each distinct job-local
-Education/Languages demand counts as one item. Repeated occurrences of one
+education, language, or credential demand counts as one item. Repeated occurrences of one
 canonical meaning do not increase its points. A meaningful alternatives group
 counts as one demand.
 
@@ -301,18 +307,13 @@ continues to describe the last analyzed requirements.
 Review the recorded results on the current product surfaces:
 
 - `/jobs` exposes fit-score filters, sorting, bands, and stage state.
-- `/jobs/:jobId` shows the employer analysis, score breakdown, confidence,
-  hard blockers, matched/missing/transferable signals, requirement-fit report,
-  policy metadata, correction history, and stale state when recorded. Profile
-  evidence attached to a requirement resolves through the Evidence map into its
-  title and a useful source excerpt; unresolved references are labeled
-  unavailable, with the raw storage key kept under **Technical details**.
-  Each requirement's **Show evidence / Hide evidence** control operates
-  independently. Every requirement starts expanded, including matched,
-  transferable, missing, blocked, and unassessed requirements. The title, tier,
-  importance, and match status remain visible when collapsed.
-  A new analysis generation resets these defaults; ordinary page updates preserve
-  your open cards. Fit evidence must match the current analysis and requirement.
+- `/jobs/:jobId` shows the saved score, confidence, and the outcome for each
+  demand. The question mark next to the score links to the calculation guide.
+  Each card labels the posting’s **Requirement** separately from the
+  **Assessment**, which shows its outcome, support credit, and rationale.
+  Open **Evidence and assessment details** to see the evidence excerpts and
+  recorded source identities for that card. **Assessment source versions**
+  shows the version used for the score.
   Resume coverage must separately match the requirement recorded when that
   resume was generated. If that source identity is unavailable or changed,
   coverage is marked **not recorded** while the accepted resume remains available.
@@ -396,7 +397,7 @@ completed but wording preparation did not, the result reports that boundary.
 - **The Candidate Profile owns candidate claims.** Scoring receives an immutable
   profile snapshot; neither analysis nor scoring can add experience or skills.
 - **Requirements owns typed posting demands.** It records reusable
-  Skills/Professional Experience meanings, job-local Education/Languages demands,
+  Skills/Professional Experience meanings, job-local Education, language and credential demands,
   occurrences and generation identity. Discovery supplies separate role and
   employer analysis; [its perspectives](discovery.md#employer-analysis-perspectives)
   do not create source importance weights or candidate facts.
@@ -406,7 +407,7 @@ completed but wording preparation did not, the result reports that boundary.
   stale markers record when an older score awaits deliberate adoption of a
   newer policy.
 - **Resumes owns document composition.** It consumes current recorded canonical
-  coverage for approved achievement wording. Direct Education/Languages demands
+  coverage for approved achievement wording. Direct Education, language and credential demands
   do not enter wording generation, and current section-backed support creates
   no achievement-wording gap. Other baseline sections remain intact.
 - **Operations owns display projections.** Jobs reads expose persisted analysis

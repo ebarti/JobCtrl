@@ -65,9 +65,13 @@ cannot be accepted by overriding an advisory review.
 An explicit review request runs one advisory coherence determination on the
 assembled document. Its claim is committed before model admission, with input
 fingerprint and source/version provenance.
-Repeated requests do not call the model again. A durable retry can recover an
-exact settled gateway receipt or report an interrupted/uncertain review honestly.
-Review findings/failure/timeout and explicit user acceptance are separate records.
+Repeated requests do not call the model again. **Check coherence review** and
+a durable retry can reconcile the claimed review from its exact gateway receipt.
+An interrupted review stays unresolved while its owner can still complete it.
+A review and PDF render can finish on the same current revision from different
+tabs. Settlement checks the exact review attempt and current Profile,
+Requirements and Fit sources before recording findings or a passing result.
+Review findings, failures, timeouts and user acceptance are separate records.
 No automatic rewrite, qualification rescore or recursive repair is performed.
 
 Acceptance requires a complete, exact approved/source-bound document and
@@ -105,7 +109,12 @@ rewriting the saved template. An empty Languages default changes neither the
 baseline document projection nor earlier accepted artifacts. Selected language
 sources participate in accepted-source freshness alongside Education and Skills.
 
-Physical PDF source-text preservation is checked after rendering. Exact literal
+The final-byte audit compares the PDF’s selectable text to the exact document
+and print order and checks visible paint operations. Registered artifacts
+carry the PDF, document and source HTML digests, resume and revision IDs,
+extractor version and per-check results. A failed render attempt retains the
+candidate report separately from previously accepted bytes. Historical draft
+files qualify their original bytes on a new acceptance. Exact literal
 per-page text binds page identities where unambiguous. Retained DOM coordinates
 are explicitly labelled `continuous_dom`, with
 `geometry_physical_verified: false`; they are not physical PDF glyph geometry.

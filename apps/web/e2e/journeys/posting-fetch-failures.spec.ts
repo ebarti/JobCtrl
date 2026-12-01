@@ -4,59 +4,6 @@ import { citeSources } from "./requirements-data.js";
 
 test.use({ features: "jobs" });
 
-test.describe("URL import action before capacity queues", () => {
-  test.use({ sourceRevision: "17f9ce5be1de2f21735fb27d5dfe8f6d1b7c8118" });
-  test("Jobs uses native URL import receipts on the predecessor and never requests the missing queue", async ({ api, app, page }) => {
-    const [holder, refused, available] = [911, 912, 913].map(posting);
-    let historyReads = 0;
-    page.on("request", (request) => { if (new URL(request.url()).pathname === "/v1/jobs/url-imports") historyReads++; });
-    const submit = async (url: string) => {
-      await page.goto("/jobs");
-      await page.getByText("Add a job by URL or text", { exact: true }).click();
-      await page.getByText("Import posting URL", { exact: true }).click();
-      const form = page.locator("form.jobs-capture__url");
-      await expect(form).toContainText("A busy model lane can fail the import without waiting");
-      await expect(form.getByRole("link", { name: "View URL import runs" })).toHaveAttribute("href", /workflowType=jobs.capture_url/);
-      await expect(page.getByRole("region", { name: "Recent URL imports" })).toHaveCount(0);
-      await form.locator("input").fill(url);
-      const submitted = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/v1/actions/jobs.capture_url");
-      await form.getByRole("button", { name: "Import job", exact: true }).click();
-      const response = await submitted;
-      expect(response.status()).toBe(202);
-      const { runId } = await response.json() as { runId: string };
-      await expect(page.getByRole("link", { name: "View import run", exact: true })).toHaveAttribute("href", `/runs/${runId}`);
-      return runId;
-    };
-    const heldRequest = api.post("/v1/jobs/import-url", { data: { url: holder!.url } });
-    respondProducer(await app.external.next(), [holder!]);
-    const held = await modelCall(app, "page_interpretation");
-    try {
-      const refusedId = await submit(refused!.url);
-      respondProducer(await app.external.next(), [refused!]);
-      expect(await terminal(api, refusedId)).toMatchObject({ status: "failed", errorCode: "model_lane_busy" });
-      await page.getByRole("link", { name: "View import run", exact: true }).click();
-      await expect(page.getByText("model_lane_busy", { exact: true })).toBeVisible();
-      expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(1);
-      respondProducer(held, [holder!]);
-      for (const operation of ["posting_extraction", "description_quality"]) respondProducer(await modelCall(app, operation), [holder!]);
-      expect((await heldRequest).status()).toBe(201);
-      const acceptedId = await submit(available!.url);
-      respondProducer(await app.external.next(), [available!]);
-      for (const operation of ["page_interpretation", "posting_extraction", "description_quality"]) respondProducer(await modelCall(app, operation), [available!]);
-      expect(await terminal(api, acceptedId)).toMatchObject({ status: "succeeded", result: { url: available!.url } });
-      await page.reload();
-      await page.getByText("Add a job by URL or text", { exact: true }).click();
-      await page.getByText("Import posting URL", { exact: true }).click();
-      await page.getByRole("link", { name: "View URL import runs" }).click();
-      for (const id of [acceptedId, refusedId]) await expect(page.locator(`a[href="/runs/${id}"]`)).toHaveText("jobs.capture_url");
-      expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(6);
-      expect(historyReads).toBe(0);
-    } finally {
-      if (!held.closed) held.disconnect();
-    }
-  });
-});
-
 test("URL imports wait for occupied model capacity and survive closing Jobs and restarting its worker", async ({ api, app, page }, testInfo) => {
   test.setTimeout(120_000);
   const [holder, target, abandoned] = [901, 902, 903].map(posting);
@@ -183,4 +130,54 @@ test("posting fetch refusals retain safe typed evidence and accepted sources wit
   expect(app.external.calls).toHaveLength(beforeReads);
   await testInfo.attach("posting-fetch-failure-evidence", { contentType: "application/json",
     body: Buffer.from(JSON.stringify({ jobId: posting.job_id, modelCalls: 0, attempts: evidence }, null, 2)) });
+});
+
+test("a high-confidence incomplete description cannot replace the saved posting", async ({ api, app }) => {
+  const url = "https://example.com/jobs/source-heading-only";
+  const title = "Synthetic Workshop Coordinator";
+  const description = "Coordinate equipment inspections and document maintenance handovers.";
+  const saved = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url, title, company: "Synthetic Workshop", description,
+  });
+  const historyPath = `/v1/jobs/${saved.job_id}/snapshots`;
+  type History = { snapshots: unknown[]; observations: unknown[]; attempts: unknown[] };
+  const before = await json<History>(api, "get", historyPath);
+  const submitted = await action(api, "jobs.refresh", { job_id: saved.job_id, expectedRevision: saved.revision });
+  const page = await app.external.next();
+  expect(page.path).toBe("/posting-page");
+  expect(page.body).toEqual({ url });
+  page.respond({ finalUrl: url, html: `<html><body><h1>${title}</h1></body></html>`, statusCode: 200,
+    evidenceComplete: true, visibilityVerified: true });
+
+  const interpreting = await modelCall(app, "page_interpretation");
+  const field = (value: string) => ({ value, citations: citeSources(interpreting, ["rendered_page"]),
+    rationale: "The heading identifies one opening. The captured page does not establish its current availability." });
+  interpreting.reply({ availability: field("unknown"), page_kind: field("posting"),
+    access_state: field("unknown"), apply_control: field("unknown") });
+  const extracting = await modelCall(app, "posting_extraction");
+  const { line_inventory } = extracting.body["context"] as {
+    line_inventory: { source_id: string; lines: { line_id: string; text: string }[] }[];
+  };
+  const rendered = line_inventory.find(item => item.source_id === "rendered_page")!;
+  const heading = rendered.lines.find(line => line.text.trim() === title)!;
+  expect(heading).toBeTruthy();
+  const absent = { value: "", citations: [], rationale: "This field was absent from the capture." };
+  extracting.reply({
+    title: { value: title, citations: citeSources(extracting, ["rendered_page"]), rationale: "Copy the heading." },
+    employer: absent, location: absent, salary: absent, application_url: absent,
+    description: { source_id: rendered.source_id, first_line_id: heading.line_id,
+      last_line_id: heading.line_id, rationale: "The capture includes only the heading.", value: null, citations: [] },
+    source_origins: [],
+  });
+  const quality = await modelCall(app, "description_quality");
+  quality.reply({ verdict: "insufficient", confidence: "high", citations: citeSources(quality, ["description"]),
+    rationale: "The captured heading establishes the job title. It omits responsibilities and qualifications." });
+
+  expect(await terminal(api, submitted.runId)).toMatchObject({ status: "failed", errorCode: "posting_description_incomplete" });
+  const after = await json<History>(api, "get", historyPath);
+  expect(after.snapshots).toEqual(before.snapshots);
+  expect(after.observations).toEqual(before.observations);
+  expect(after.attempts[0]).toMatchObject({ failure_code: "posting_description_incomplete",
+    data: { captureEvidence: { quality: { verdict: "insufficient", confidence: "high" },
+      provenance: { receipt_id: expect.any(String) } } } });
 });

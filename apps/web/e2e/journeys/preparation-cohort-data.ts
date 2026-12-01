@@ -47,9 +47,13 @@ export function respondProducer(call: ExternalCall, postings: CohortPosting[]) {
         application_url: copied("link:0:url", `${row.url}/apply`), source_origins: [] });
       break;
     }
-    case "description_quality":
-      call.reply({ confidence: "high", citations: citeSources(call, ["description"]), rationale: "This authored source describes one complete role." });
+    case "description_quality": {
+      const version = call.body["prompt_version"];
+      expect(["description-quality-v1", "description-quality-v2-verdict"]).toContain(version);
+      call.reply({ ...(version === "description-quality-v2-verdict" ? { verdict: "sufficient" } : {}),
+        confidence: "high", citations: citeSources(call, ["description"]), rationale: "This authored source describes one complete role." });
       break;
+    }
     case "jobs.role_analysis": {
       const source = sources[0]!;
       const statement = { text: source.text, citations: citeSources(call, [source.source_id]), uncertainty: "Only this current authored posting is considered." };

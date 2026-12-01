@@ -1,5 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
 import { action, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
+import { linkedinCard } from "./linkedin-data.js";
 
 test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery" });
 
@@ -59,10 +60,10 @@ test.describe("Indeed without a key", () => {
   });
 });
 
-test.describe("local TLS failure", () => {
+test.describe("SDK TLS configuration", () => {
   test.use({ discoveryTransport: "jobstreaming-tls-failure" });
 
-  test("board access diagnostics distinguish a TLS failure from a board credential failure", async ({ api, app }) => {
+  test("board access diagnostics distinguish a custom CA refusal from a board credential failure", async ({ api, app }) => {
     const started = await action(api, "discovery.search", { ...search, boards: ["indeed"] });
     expect(await failuresFor(api, app, started.runId)).toEqual([
       expect.objectContaining({ boards: ["indeed"], diagnostic: "tls_configuration", message: expect.stringContaining("TLS configuration") }),
@@ -71,36 +72,47 @@ test.describe("local TLS failure", () => {
   });
 });
 
-test.describe("historical board failures", () => {
-  test.use({ sourceRevision: "17f9ce5be1de2f21735fb27d5dfe8f6d1b7c8118" });
+test.describe("retained board failures", () => {
 
-  test("board rate limits explain historical partial searches and current LinkedIn detail failures", async ({ api, app, page }) => {
+  test("retained board failures survive restart and a LinkedIn cooldown can be stopped from Jobs", async ({ api, app, page }, info) => {
     const code = "discovery_provider_rate_limited";
     const message = "The board rate-limited this search. Wait before running another search on this board.";
-    const legacyMessage = "The source could not complete its search; review its connection before retrying.";
-    const legacy = await action(api, "discovery.search", { ...search, queries: ["Completed query", "Limited query"], boards: ["indeed"] });
+    const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+    await json(api, "patch", "/v1/discovery/settings", {
+      expectedRevision: settings.revision, boards: ["indeed", "linkedin"],
+    });
+    const previous = await action(api, "discovery.search", { ...search, queries: ["Completed query", "Limited query"], boards: ["indeed"] });
     const empty = await app.external.next();
     expect(empty.path).toBe("/jobstreaming/indeed");
     expect(empty.body["query"]).toContain('what: "Completed query"');
     empty.respond({ data: { jobSearch: { pageInfo: { nextCursor: null }, results: [] } } });
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const call = await app.external.next({ timeout: 20_000 });
-      expect(call.path).toBe("/jobstreaming/indeed");
-      expect(call.body["query"]).toContain('what: "Limited query"');
-      call.respond({ errors: [{ message: "Too many requests" }] });
-    }
-    const receipt = await terminal(api, legacy.runId);
-    expect(receipt).toMatchObject({ status: "succeeded", result: { status: "partial", failures: [{ code, message: legacyMessage }] } });
+    const limited = await app.external.next({ timeout: 20_000 });
+    expect(limited.path).toBe("/jobstreaming/indeed");
+    expect(limited.body["query"]).toContain('what: "Limited query"');
+    limited.respond({ errors: [{ message: "Too many requests" }] });
+    const receipt = await terminal(api, previous.runId);
+    expect(receipt).toMatchObject({ status: "succeeded", result: { status: "partial", failures: [{ code, message }] } });
 
-    await app.upgradeSource();
+    await app.restartWorker();
+    await app.restartApi();
     const { runs } = await json<{ runs: { runId: string; failures: BoardFailure[] }[] }>(api, "get", "/v1/discovery/runs");
-    expect(runs.find((run) => run.runId === legacy.runId)?.failures).toEqual([
+    expect(runs.find((run) => run.runId === previous.runId)?.failures).toEqual([
       expect.objectContaining({ boards: ["indeed"], code, diagnostic: "rate_limited", message }),
     ]);
-    expect((await terminal(api, legacy.runId)).result).toEqual(receipt.result);
+    expect(runs.find((run) => run.runId === previous.runId)).toMatchObject({ boardCoverage: [{
+      sourceId: "jobstreaming:indeed", outcomes: { source_exhausted: 1, discovery_provider_rate_limited: 1 }, rateLimitCount: 1,
+    }] });
+    expect((await terminal(api, previous.runId)).result).toEqual(receipt.result);
     await page.goto("/jobs");
+    await page.getByRole("region", { name: "Job search progress" }).getByText("Search details", { exact: true }).click();
     const notice = page.getByRole("list", { name: "Search source failures" });
     await expect(notice).toContainText(`Indeed: ${message}`);
+    const coverage = page.getByRole("region", { name: "Board coverage" });
+    await expect(coverage).toContainText("Provider confirmed exhaustion");
+    await expect(coverage).toContainText("Board rate-limited the search");
+    await expect(coverage).toContainText("1 recorded rate-limit event");
+    const { sources } = await json<{ sources: { sourceId: string; politeness: { rateLimitedCount: number } }[] }>(api, "get", "/v1/discovery/sources");
+    expect(sources.find(source => source.sourceId === "jobstreaming:indeed")?.politeness.rateLimitedCount).toBe(1);
 
     // A known vacancy with a description requests targeted detail before intake.
     // LinkedIn's SDK raises its typed HTTP 429 directly on this path.
@@ -113,14 +125,27 @@ test.describe("historical board failures", () => {
     const detail = await app.external.next();
     expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1234");
     detail.raw("Private synthetic response", { status: 429 });
-    expect(await failuresFor(api, app, fresh.runId, code)).toEqual([
-      expect.objectContaining({ boards: ["linkedin"], code, diagnostic: "rate_limited", message }),
-    ]);
-    const { sources } = await json<{ sources: { sourceId: string; politeness: { rateLimitedCount: number } }[] }>(api, "get", "/v1/discovery/sources");
-    expect(sources.find((source) => source.sourceId === "jobstreaming:linkedin")?.politeness.rateLimitedCount).toBe(1);
-    await expect(notice).toContainText(`LinkedIn: ${message}`);
-    await page.getByText("Search details", { exact: true }).click();
-    await expect(page.getByRole("list", { name: "Recorded source failures" })).toContainText(`LinkedIn: ${message}`);
-    expect(app.external.calls.filter((call) => call.path.startsWith("/jobstreaming/linkedin"))).toHaveLength(2);
+    const retry = await app.external.next();
+    expect(retry.path).toBe(detail.path);
+    retry.raw("Too many requests", { status: 429 });
+    await page.reload();
+    const progress = page.getByRole("region", { name: "Job search progress" });
+    await expect(progress).toContainText("JobCtrl will retry automatically in");
+    await expect(progress.getByRole("button", { name: "Continue LinkedIn search" })).toHaveCount(0);
+    const getRun = async () => (await json<{ runs: { runId: string; boardCoverage: unknown; cooldowns: { board: string; retryAtEpochSeconds: number }[] }[] }>(api, "get", "/v1/discovery/runs")).runs.find(row => row.runId === fresh.runId)!;
+    await expect.poll(getRun).toMatchObject({ boardCoverage: [{ sourceId: "jobstreaming:linkedin", outcomes: { waiting_for_source: 1 }, rateLimitCount: 2 }] });
+    const retryAt = (await getRun()).cooldowns.find(wait => wait.board === "linkedin")!.retryAtEpochSeconds * 1000;
+    await info.attach("automatic-linkedin-retry", { contentType: "image/png", body: await progress.screenshot() });
+    await progress.getByRole("button", { name: "Request stop" }).click();
+    expect((await terminal(api, fresh.runId)).status).toBe("cancelled");
+
+    // The next search still honors the shared cooldown. Only its listing may be requested afterward.
+    const later = await action(api, "discovery.search", { ...search, boards: ["linkedin"], queries: ["After stop"] });
+    const next = await app.external.next({ timeout: Math.max(0, retryAt - Date.now()) + 15_000 });
+    expect(next.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(retryAt));
+    expect(new URL(next.path, "http://localhost").searchParams.get("keywords")).toBe("After stop");
+    next.raw(linkedinCard(7652));
+    expect((await terminal(api, later.runId)).status).toBe("succeeded");
+    expect(app.external.calls.filter(call => call.path === detail.path)).toHaveLength(2);
   });
 });

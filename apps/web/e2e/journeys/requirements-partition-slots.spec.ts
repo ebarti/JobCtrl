@@ -27,18 +27,24 @@ for (const partition of ["separate", "merged"] as const) {
     ];
     const raw = authoredPartition(normalization, groups, groups.map((group) => ({ groupId: group.groupId,
       definition: group.definition, jobIds: [posting.job_id] })));
-    expect(Object.keys(raw.member_slots).sort()).toEqual(context.members.map((row) => row.member_id).sort());
-    expect(Object.keys(raw.occurrence_slots).sort()).toEqual(context.occurrences.map((row) => row.occurrence_id).sort());
+    expect(Object.keys(raw.member_slots).sort()).toEqual(context.members.map((row) => row.source_id).sort());
+    expect(Object.keys(raw.occurrence_slots).sort()).toEqual(context.occurrences.map((row) => row.source_id).sort());
     const schema = normalization.body["response_schema"] as { $defs: Record<string, { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean; enum?: string[] }> };
-    for (const [name, inventory] of [["MemberSlots", context.members.map((row) => row.member_id)],
-      ["OccurrenceSlots", context.occurrences.map((row) => row.occurrence_id)],
+    for (const [name, inventory] of [["MemberSlots", context.members.map((row) => row.source_id)],
+      ["OccurrenceSlots", context.occurrences.map((row) => row.source_id)],
       ["CapabilityGroups", context.partition_group_handles.capabilities], ["DemandGroups", context.partition_group_handles.demands]] as const) {
       expect(schema.$defs[name]!.required!.slice().sort()).toEqual(inventory.slice().sort());
       expect(Object.keys(schema.$defs[name]!.properties!).sort()).toEqual(inventory.slice().sort());
       expect(schema.$defs[name]!.additionalProperties).toBe(false);
     }
     expect(schema.$defs["CapabilityGroupId"]!.enum).toEqual(context.partition_group_handles.capabilities);
-    expect(schema.$defs["CapabilityGroup"]!.properties!["reuse_requirement_id"]).toMatchObject({ type: "null" });
+    const authored = schema.$defs["AuthoredCapability"]!;
+    expect(authored.properties).toMatchObject({ kind: { const: "author" } });
+    expect(authored.required?.slice().sort()).toEqual(["category", "citations", "definition", "kind", "name", "reason"]);
+    expect(authored.additionalProperties).toBe(false);
+    expect(authored.properties).not.toHaveProperty("reuse_requirement_id");
+    expect(schema.$defs).not.toHaveProperty("RetainedCapability");
+    expect(schema.$defs).not.toHaveProperty("ReuseMemberAssignment");
     expect(schema.$defs["CitedOccurrence"]!.required).toEqual(["kind"]);
     expect(schema.$defs["CitedOccurrence"]!.additionalProperties).toBe(false);
     expect(Object.values(raw.occurrence_slots)).toEqual(context.occurrences.map(() => ({ kind: "cited" })));

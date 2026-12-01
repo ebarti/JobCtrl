@@ -59,35 +59,52 @@ class Qualification:
                            initial_assessment=False, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
-        current = {}
-        missing = []
-        prior_heads = {}
-        with self.store.read_snapshot() as read:
-            read.validate_sources(profile_snapshot, requirements_snapshot)
-            for requirement in requirements:
-                require_demand(requirement)
-                ident = qualification_key(requirement)
-                source_hash = qualification_fingerprint(profile, requirement, facts)
-                accepted = read.latest_assessment(profile["profile_id"], requirement["requirement_id"], requirement["requirement_revision"],
-                                                  source_fingerprint=source_hash)
-                if current_qualification(accepted) and not force:
-                    current[ident] = accepted
-                    continue
-                previous = read.latest_requirement_assessment(profile["profile_id"], requirement["requirement_id"],
-                                                               demand_fingerprint=requirement.get("demand_fingerprint"))
-                if previous is not None and (not initial_assessment or force):
-                    raise AppError("fit_refresh_required", "Saved inputs changed. Start a manual Fit refresh to update existing assessments.", 409)
-                prior_heads[ident] = previous["assessment_id"] if previous else None
-                missing.append(requirement)
-        reused = len(current)
-        if missing:
-            if cancelled():
-                raise asyncio.CancelledError()
-            candidates = await self.candidates(profile_snapshot, missing)
-            published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
-                {qualification_key(row): None for row in missing}, expected_prior_assessment_ids=prior_heads,
-                initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None, cancelled=cancelled)
-            current.update({qualification_key(row): row for row in published})
+        hashes = {}
+        for requirement in requirements:
+            require_demand(requirement)
+            hashes[qualification_key(requirement)] = qualification_fingerprint(profile, requirement, facts)
+
+        def pending():
+            current, missing, heads = {}, [], {}
+            with self.store.read_snapshot() as read:
+                read.validate_sources(profile_snapshot, requirements_snapshot)
+                for requirement in requirements:
+                    ident = qualification_key(requirement)
+                    accepted = read.latest_assessment(profile["profile_id"], requirement["requirement_id"], requirement["requirement_revision"],
+                                                      source_fingerprint=hashes[ident])
+                    if current_qualification(accepted) and not force:
+                        current[ident] = accepted
+                        continue
+                    previous = read.latest_requirement_assessment(profile["profile_id"], requirement["requirement_id"],
+                                                                   demand_fingerprint=requirement.get("demand_fingerprint"))
+                    if previous is not None and (not initial_assessment or force):
+                        raise AppError("fit_refresh_required", "Saved inputs changed. Start a manual Fit refresh to update existing assessments.", 409)
+                    heads[ident] = previous["assessment_id"] if previous else None
+                    missing.append(requirement)
+            return current, missing, heads
+
+        def keys(missing):
+            return [f"fit:{profile['profile_id']}:{hashes[qualification_key(row)]}" for row in missing]
+
+        current, missing, prior_heads = pending()
+        async with self.model.coordinate_work(keys(missing), cancelled) as locked:
+            if locked:
+                current, missing, prior_heads = pending()
+            reused = len(current)
+            if missing:
+                if cancelled():
+                    raise asyncio.CancelledError()
+                with self.model.share_receipt(keys(missing)) as work:
+                    try:
+                        candidates = await self.candidates(profile_snapshot, missing)
+                    except AppError as failure:
+                        if work is not None:
+                            work.reject(failure.code)
+                        raise
+                    published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
+                        {qualification_key(row): None for row in missing}, expected_prior_assessment_ids=prior_heads,
+                        initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None, cancelled=cancelled)
+                current.update({qualification_key(row): row for row in published})
         return [current[qualification_key(row)] for row in requirements], reused
 
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
@@ -195,7 +212,7 @@ class Qualification:
             **{key: requirement[key] for key in ("capability_definition", "normalization_version", "demand_provenance")
                if key in requirement},
             **({"job_id": requirement["job_id"]} if requirement.get("category") in DIRECT_CATEGORIES else {}),
-            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency") if key in requirement},
+            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency", "credential", "conditions") if key in requirement},
             "kind": result.kind, "strength": result.strength,
             "evidence_route": result.evidence_route, "wording_support": result.wording_support,
             "achievement_inventory": achievement_inventory(profile),
@@ -238,15 +255,18 @@ class Qualification:
                 or result.kind == "matched" and result.strength is None
                 or result.kind != "matched" and result.strength is not None):
             raise AppError("fit_support_binding_invalid", "The Fit verdict lacks its required factual support.", 422)
+        if category == "credential" and (result.kind == "transferable"
+                or supported and (result.strength != "direct" or len({ref["source_id"] for ref in refs}) != 1)):
+            raise AppError("fit_credential_binding_invalid", "A credential match requires one directly supporting saved credential.", 422)
         cited_sources = [row for row in facts if row["source_id"] in {ref["source_id"] for ref in refs}]
-        section_supported = any(evidence_category(row) in {"skill", "education", "language"}
+        section_supported = any(evidence_category(row) in {"skill", *DIRECT_CATEGORIES}
                                 or row.get("kind") == "role" for row in cited_sources)
         if (supported and result.wording_support == "none"
                 or not supported and result.wording_support != "none"
                 or supported and result.wording_support == "section" and category not in DIRECT_CATEGORIES and not section_supported
                 or result.wording_support == "achievement" and (category in DIRECT_CATEGORIES or not result.achievement_ids)):
             raise AppError("fit_wording_support_invalid", "The wording support route lacks its required factual source category.", 422)
-        if result.achievement_ids and (category == "language" or category == "education" and result.evidence_route != "equivalent_experience"):
+        if result.achievement_ids and (category in {"language", "credential"} or category == "education" and result.evidence_route != "equivalent_experience"):
             raise AppError("fit_achievement_binding_invalid", "This direct demand cannot be supported by achievement IDs.", 422)
         if len(set(result.achievement_ids)) != len(result.achievement_ids):
             raise AppError("fit_achievement_binding_invalid", "The Fit response duplicated an achievement ID.", 422)

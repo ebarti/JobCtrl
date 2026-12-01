@@ -44,7 +44,10 @@ over `after`; `after=latest` starts after the current latest event when no
 header is supplied. A future cursor is rejected. `envelope=1` uses `message`
 as the SSE event name while retaining the typed DTO. The stream sends
 connection and heartbeat comments and emits `workspace_changed` before closing
-if its workspace changes. Check the implementation for exact error codes.
+if its workspace changes. The browser opts into database-scoped resume IDs
+with `cursor=workspace`. This mode sends a `stream_cursor` control frame on
+open and emits `workspace_changed` before replay if the database identity or
+cursor is unavailable. The JSON envelope's numeric event position is unchanged.
 
 The shell owns one connection; feature handlers invalidate or refresh their own
 queries. SSE carries bounded invalidations, not source truth or permission to
@@ -63,12 +66,12 @@ the actions through `POST /v1/actions/preparation.run` or
 Fit and Resumes services and persist per-job step checkpoints; business state
 stays with each feature. Preparation does not imply Apply or approve a submission. The shared
 `/v1/actions/{action}` and action-run APIs submit, inspect and cancel durable
-work. A 202 receipt indicates Temporal accepted the action, not that every step
+work. A 202 receipt indicates the action and DBOS dispatch were committed, not that every step
 finished. See [pipeline](pipeline/index.md).
 
 ## Verification
 
-Use the real Python application, SQLite, worker, event stream and browser to
+Use the real Python application, PostgreSQL, DBOS worker, event stream and browser to
 exercise commit/rollback, stale saves, reconnect, source ownership and recovery.
 The [journey ledger](../developer/qa/python-journeys.md) separates planned
 coverage from observed results. Source code alone does not prove integrated
