@@ -2,6 +2,7 @@ import { errors, type Dialog, type Locator } from "@playwright/test";
 import { test, expect, json } from "../harness/fixtures.js";
 import { browserStorage } from "../harness/browser-storage.js";
 import { createBaseline, type Library, type Profile } from "./core-data.js";
+import { expectPanelInsets } from "./expanded-layout-data.js";
 
 type IdentityProfile = Omit<Profile, "profile"> & {
   profile: Omit<Profile["profile"], "resume"> & {
@@ -861,11 +862,7 @@ test("expanded Profile transfer import coaching and source tools keep readable i
       && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) writes.push(`${request.method()} ${url.pathname}`);
   });
   const expectInsets = async (panel: Locator, title: Locator) => {
-    const outer = (await panel.boundingBox())!;
-    const heading = (await title.boundingBox())!;
-    expect(heading.x - outer.x).toBeGreaterThanOrEqual(16);
-    expect(outer.x + outer.width - heading.x - heading.width).toBeGreaterThanOrEqual(16);
-    expect(heading.y - outer.y).toBeGreaterThanOrEqual(16);
+    await expectPanelInsets(panel, title, 16);
     expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   };
 
