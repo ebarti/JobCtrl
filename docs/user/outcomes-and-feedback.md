@@ -10,6 +10,8 @@ feature contracts. Integrated web, worker and installed-runtime verification is
 still pending; see [Getting Started](getting-started.md) for the published version.
 :::
 
+[Round debriefs](materials-and-tailoring.md#debrief-after-the-interview) keep supplied source turns and competing interpretations with the relevant workbook edition. Record the confirmed hiring outcome in Applications. A coaching review never changes an application outcome.
+
 ## Retrying A Manual Record
 
 Record the outcome, its time and an optional local note. A retry using the same

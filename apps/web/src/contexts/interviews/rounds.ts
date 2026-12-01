@@ -61,6 +61,9 @@ export function useSaveRound(job: string, id: string) {
   });
 }
 
+export type RoundLocation = { round?: string | undefined; edition?: number | undefined;
+  activity?: "workbook" | "rehearsal" | "debrief" | undefined; session?: string | undefined };
+
 export const emptyRound = (): RoundDraft => ({ title: "", audience: "", language: "", durationMinutes: null, criteria: "", briefSource: "", items: [] });
 export const newItem = (itemId: string, label: string, prompt: string): ItemDraft => ({
   itemId, label, prompt, direction: "to_candidate", origin: "authored", practiceSource: null, cardId: null,

@@ -260,6 +260,20 @@ Open a job in Interviews and choose **New round workbook**. Record the panel, la
 
 **Save workbook revision** retains the complete list. Reopen a previous revision from **Workbook revision** to recover the wording that belonged to that edition. **Workbook view** switches between the ordered list, answer cues and situation-first examples. **Download this sheet** exports the selected view as local text. Up to 250 questions fit in a workbook. **Use linked cards in preparation** transfers up to 16 explicitly chosen cards and their own evidence selections into the existing generation form. Review and start generation separately.
 
+### Rehearse a saved revision
+
+In the workbook, open **Rehearsal**, choose a starting question and select **Start rehearsal**. **Questions only** presents one exact question at a time. Type an answer, practice aloud at your own pace, or move on. **Pressure practice** exposes the supplied follow-ups individually. The history records attempts, skips, retries and the precise question or follow-up that was active.
+
+Use **Pause and save draft** to retain unfinished wording. Reopen the rehearsal URL and choose **Resume rehearsal**. The URL contains identifiers for the job, round, edition and session. **Download rehearsal handoff** writes the current prompt, next speaker, saved draft and attempt history to a local text file.
+
+In **Feedback on cue** or **Pressure practice**, save the answer and choose **Request feedback** to send that question and answer to the configured provider. Feedback includes evidence from the actual words, one refinement and a retry question. Expand the receipt to inspect the provider, model and prompt revision. A later failed request leaves the previous accepted feedback accessible with that attempt.
+
+### Debrief after the interview
+
+Open **Debrief** on the relevant workbook edition. Create a debrief and paste one speaker turn per line in the format `08:12 | Speaker | Words spoken`, or add individual notes, recollections and panel feedback. Keep times, mark uncertain text or speaker attribution, and optionally link a turn to its workbook question. Save the feedback claim, each interpretation with its own supporting turns, anything unresolved and a concrete change for a later round. A newer debrief revision preserves its predecessor, including its turn references.
+
+Choose **Request feedback** on a saved claim to send the claim and its supplied turns to the configured provider. The result gives a panel reading, candidate reading, uncertainty and next change with exact source quotations. The review uses the recorded interview lane and spend settings. Deleting the job permanently removes its workbook, attempts, debriefs and review links. Provider calls have a separate model audit history. The local workbook, typed rehearsal and manual debrief remain available with model execution off. Record the actual hiring outcome in [Applications](outcomes-and-feedback.md).
+
 ### Prepare For A Job
 
 Choose a canonical job from Interviews or follow the **Interview prep** link
@@ -365,10 +379,7 @@ resumes, or Apply state. Review and save a true new fact through
 manual Apply outcomes linked to a prep generation; they are separate from
 preparation notes. See [Outcomes & Feedback](outcomes-and-feedback.md).
 
-Reusable preparation across jobs or without a job, typed rehearsal, calibrated
-assessment, and live assistance are future phases. This release has no answer
-grading, readiness score, transcript upload, microphone, or in-session answer
-surface.
+Round practice uses typed answers before an interview and explicitly supplied text after it. The feedback describes particular answers and exchanges. Validated assessment and hiring predictions are outside this capability.
 
 ## Policy History And Rollback
 

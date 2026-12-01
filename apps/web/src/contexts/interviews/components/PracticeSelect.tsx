@@ -6,7 +6,7 @@ export function PracticeSelect({ label, value, options, onChange, placeholder = 
 }) {
   return <div className="grid gap-1"><span data-typography="label">{label}</span>
     <Select value={value} onValueChange={(next) => onChange(next ?? "")}>
-      <SelectTrigger aria-label={label} className="w-full"><SelectValue>{options.find((item) => item.value === value)?.label ?? placeholder}</SelectValue></SelectTrigger>
+      <SelectTrigger aria-label={label} className="h-auto min-h-9 w-full min-w-0 whitespace-normal"><SelectValue className="min-w-0 break-words whitespace-normal">{options.find((item) => item.value === value)?.label ?? placeholder}</SelectValue></SelectTrigger>
       <SelectContent>{options.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
     </Select>
   </div>;

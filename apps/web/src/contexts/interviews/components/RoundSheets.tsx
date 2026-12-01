@@ -52,7 +52,7 @@ export function RoundSheets({ round }: { round: SavedRound }) {
     <PracticeSelect label="Workbook view" value={view} onChange={setView} options={[
       { value: "questions", label: "Ordered questions" }, { value: "cues", label: "Answer cues" }, { value: "situations", label: "Situations and examples" },
     ]} />
-    <Button type="button" size="sm" variant="outline" onClick={download}>Download this sheet</Button>
+    <Button type="button" size="sm" variant="outline" className="justify-self-start" onClick={download}>Download this sheet</Button>
     {[...groups].map(([name, items]) => <section key={name}><h4>{name}</h4>
       <ul className="grid gap-3">{items.map((item) => <li key={item.itemId}>
         <p>{view === "situations" ? null : <strong>{item.label} </strong>}{item.prompt}</p>

@@ -1777,6 +1777,12 @@ Consequences:
 
 Cites: `docs/plans/implemented/2026-07-05-evidence-map-interview-prep-plan.md` (Phase 0).
 
+### 2026-11-30 extension for practice and post-round evidence
+
+A candidate can rehearse before a real interview and manually supply speaker turns after it. The original boundary against in-interview answer assistance still applies. Every attempt references one stable item, exact prompt or staged probe, and immutable workbook revision. A saved debrief owns its source turns and comparative readings. Applications owns the actual outcome.
+
+Provider feedback requires a separate deliberate request. Interviews admits the exact saved subject through a durable action, checks source, execution and receipt identities, and refuses stale, uncited or invalid responses while retaining prior accepted feedback. User recollections, transcripts and coaching are independent of confirmed Profile evidence.
+
 ### 2026-11-30 extension for private round workbooks
 
 The Interviews owner retains each job's ordered workbook revision and explicit source labels, independently of versioned model-generated preparation. Editorial sets can seed many questions. Only the explicitly selected catalog cards and their individual evidence selections enter a generation.

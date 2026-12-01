@@ -2,6 +2,8 @@
 
 This is a source-ordered question bank and a product handoff for JobCtrl. It covers recruiter screens, director-level IT and security panels, managing managers, technical security, engineering take-home defenses, candidate questions, voice rehearsal and post-interview review. The recurring need was to keep **the exact round question, its answer type and the candidate’s evidence together** from preparation through practice.
 
+**Implementation.** The Interviews source now exposes the complete practice-set library, revisioned round workbooks, question and situation sheets, text rehearsal, optional source-bound coaching and post-round debriefs. See the [user guide](../../user/materials-and-tailoring.md#round-workbooks) for current controls. The product recommendation below records the rationale.
+
 **Start with a round workbook.** JobCtrl already has question selection, answer outlines and question-specific evidence. The first product addition should let a candidate keep a supplied list in its original order, attach panel context and open a one-page sheet of answer cues. That would address the observed failure where asking for “Q14” surfaced a different question. One-question rehearsal could then resume the same version of the workbook.
 
 - [Answer cues and rehearsal methods](answer-cues.md) reconstructs the working process, the cue map for all 31 IT questions, the seven situation types, and the transcript-based feedback method.
