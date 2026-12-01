@@ -10,14 +10,14 @@ from jobctrl.app.errors import ConflictError
 
 from .domain import CONTRACT_VERSION, MEANING_KEYS, ModelCallBudget, RequirementError, canonical_json, fingerprint, meaning_data, now
 from .normalization_domain import (
-    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUND_CAPABILITY_REUSE_INSTRUCTION,
+    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
     SOURCE_SLOT_INSTRUCTION, demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context
-from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT, bound_capability_reuse_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
+from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT, bound_capability_reuse_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5, source_slot_partition_schema)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
 from .cohort_transport import (
@@ -34,6 +34,7 @@ PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
                      NORMALIZATION_PARTITION_V4_PROMPT_VERSION: partition_selection_schema_v4,
                      COHORT_PROMPT_VERSION: cohort_partition_schema}
 PARTITION_SCHEMAS.update({prompt: PARTITION_SCHEMAS[wire] for prompt, wire in BACKGROUND_TRANSPORTS.items()})
+PARTITION_SCHEMAS[BOUNDED_CONSOLIDATION_PROMPT] = bounded_consolidation_schema
 PARTITION_SCHEMAS[DEMAND_CHOICE_PROMPT] = demand_choice_partition_schema
 PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrence_partition_schema))
 PARTITION_SCHEMAS[BOUND_CAPABILITY_REUSE_PROMPT] = bound_capability_reuse_schema
@@ -161,7 +162,7 @@ class CatalogNormalizationService:
         operation_id = operation_id or str(uuid.uuid4())
         if catalog_prompt_version is None:
             catalog_prompt_version = self.store.admit_consolidation_prompt(
-                operation_id, BACKGROUND_MANUAL_PROMPT, NORMALIZATION_PROMPT_VERSION)
+                operation_id, BOUNDED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION)
         action = fingerprint({"action": "consolidate", "normalization_version": NORMALIZATION_VERSION,
                               "normalization_prompt_version": catalog_prompt_version,
                               "expected_catalog_revision": expected_catalog_revision})
@@ -325,6 +326,8 @@ class CatalogNormalizationService:
                         SOURCE_SLOT_PROMPT: SOURCE_SLOT_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
+        if version == BOUNDED_CONSOLIDATION_PROMPT:
+            instructions += "\nCopy each segment_id exactly as supplied, including leading zeroes."
         if transport == TABLE_CATALOG_PROMPT_VERSION:
             ranges = version in RANGE_CATALOG_PROMPTS
             context, sources = pack_catalog_tables(context, sources, ranges=ranges)
@@ -369,13 +372,15 @@ class CatalogNormalizationService:
         return result.model_dump()
 
     @staticmethod
-    def bind_catalog_consolidation(value, prepared):
-        if prepared["prompt_version"] not in PARTITION_SCHEMAS:
+    def bind_catalog_consolidation(value, prepared, *, allow_ordinal_alias=False):
+        """Validate a detached receipt. The optional alias is for legacy audit only."""
+        version = prepared["prompt_version"]
+        if version not in PARTITION_SCHEMAS or (allow_ordinal_alias and version != BACKGROUND_MANUAL_PROMPT):
             raise RequirementError("requirements_citation_wire_changed")
         context, sources = _catalog_sources(prepared)
-        selection = PARTITION_SCHEMAS[prepared["prompt_version"]](context).model_validate(value)
+        selection = PARTITION_SCHEMAS[version](context).model_validate(value)
         derived, intermediate, partition_binding, citation_binding = bind_normalization_slots(
-            selection, context=context, sources=sources, prompt_version=prepared["prompt_version"])
+            selection, context=context, sources=sources, prompt_version=version, allow_ordinal_alias=allow_ordinal_alias)
         return {"selection": selection.model_dump(), "intermediate_selection": intermediate.model_dump(),
                 "derived_decision": derived.model_dump(), "partition_binding": partition_binding,
                 "citation_binding": citation_binding}

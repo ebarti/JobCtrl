@@ -252,8 +252,10 @@ when its dispatch owner, gateway input fingerprint, validation code and exact
 posting revision identify one retained receipt. The original Requirements read remains an
 optional accepted snapshot.
 
-Consolidation uses semantic policy `requirements-capability-demand-v2`. Explicit
-catalog repair and corrections use `requirements-capability-demand-partition-v6-background-v1`.
+Consolidation uses semantic policy `requirements-capability-demand-v2`. New explicit
+catalog consolidation uses
+`requirements-capability-demand-partition-v6-background-v1-bounded-segments-v1`.
+Corrections keep `requirements-capability-demand-partition-v6-background-v1`.
 New single-job refreshes and new searches on the per-job route use
 `requirements-capability-demand-partition-v11-cited-occurrences`. Every occurrence
 slot declares `cited` or `unresolved`. A demand group assigns an occurrence by
@@ -301,9 +303,13 @@ actual demand's bound occurrences and eligible postings. Supplied prior normaliz
 demand definitions are reuse context only: select `reuse_demand_fingerprint` to
 request exact reuse, without citing that definition as original evidence. Other
 citation fields retain their broader supplied-source vocabulary and existing
-required-source/witness rules. Segment IDs keep their existing format; the exact
-source/segment binder remains authoritative. No model-selected citation is dropped
-or rewritten to make an invalid response acceptable.
+required-source/witness rules. New explicit consolidations constrain segment
+IDs to the exact canonical ordinal range of the supplied catalog. The exact
+source/segment binder still rejects wrong-source and duplicate citations.
+Receipt audits can explicitly resolve a single omitted leading zero on the
+legacy manual wire if the frozen index proves the same source owns that exact
+ordinal. The audit keeps the raw selection and fingerprint, records the
+canonical join, and does not publish a reconciliation.
 
 The report's `partition_binding` is versioned `requirements-partition-binding-v2`
 and contains `raw_selection_fingerprint`, `intermediate_fingerprint`, exact
