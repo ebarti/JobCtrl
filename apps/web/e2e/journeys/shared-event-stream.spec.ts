@@ -160,7 +160,7 @@ test("Jobs tabs reconnect to the same database and require reload when the works
     const staleResponse = page.waitForResponse((response) => response.request() === staleRead);
     releaseStaleRead();
     await allowResponseError(await staleResponse, {
-      method: "GET", status: 409, code: "workspace_changed", databaseInstanceId: before.databaseInstanceId,
+      method: "GET", path: discoveryRunsPath, status: 409, code: "workspace_changed", databaseInstanceId: before.databaseInstanceId,
     });
     expect((await discoveryRuns(after.databaseInstanceId)).status()).toBe(200);
     expect((await jobs()).total).toBe(0);
