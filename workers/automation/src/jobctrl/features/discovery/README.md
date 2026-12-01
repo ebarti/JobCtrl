@@ -147,7 +147,9 @@ The recent-runs projection joins committed unit outcomes, posting dispositions
 and rate-limit events by run and JobStreaming board. Each selected board
 remains visible even when it has no recorded unit. The run and last-unit
 timestamps describe JobCtrl's recorded work. Provider exhaustion, SDK caps and
-the shared intake quota retain distinct reasons. Previously stored shared
+the shared intake quota retain distinct reasons. If the last page exhausts
+listings but later intake stops at its quota, the unit counts once with both
+its intake outcome and its independent SDK stop. Previously stored shared
 units expose a provider outcome only when the receipt identifies the board.
 Saved posting previews disclose their ten-observation bound and the observation
 time of each returned posting.

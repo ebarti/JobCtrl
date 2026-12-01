@@ -29,6 +29,7 @@ const PostingCounts = z.object({
   received: z.number(), duplicate: z.number(), excluded: z.number(), pending: z.number(),
   saved: z.number().optional(), beyond_limit: z.number().optional(), operator_deleted: z.number().optional(),
 });
+const OutcomeCounts = z.record(z.string(), z.number().int().positive());
 const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   runId: z.string().min(1), status: z.string(), newJobs: z.number().int().nonnegative(),
   failures: z.array(SourceFailureSchema).optional(), observedJobs: z.number().int().nonnegative(), failureCode: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
@@ -39,7 +40,7 @@ const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   postings: PostingCounts.optional(), newJobLimit: z.number().int().positive().optional(),
   boardCoverage: z.array(z.object({
     sourceId: z.string(), sourceStateAtStart: z.string().optional(), lastUnitUpdatedAt: z.string().optional(),
-    outcomes: z.record(z.string(), z.number().int().positive()),
+    outcomes: OutcomeCounts, additionalProviderStops: OutcomeCounts.optional(),
     rateLimitCount: z.number().int().nonnegative(), postings: PostingCounts.optional(),
   })).optional(),
 }).passthrough()) });

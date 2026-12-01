@@ -13,14 +13,16 @@ def run_coverage(conn, rows):
     if not rows:
         return {}
     run_ids = [r["run_id"] for r in rows]
-    outcomes = defaultdict(dict)
+    outcomes = defaultdict(Counter)
+    other_stops = defaultdict(Counter)
     updated = {}
-    for run_id, board, reason, count, last_update in conn.execute("""
+    for run_id, board, reason, sdk_stop, count, last_update in conn.execute("""
         WITH units AS (
           SELECT run_id, status, updated_at, data_json::jsonb->'sites' AS sites, result_json::jsonb AS result
           FROM discovery_units WHERE run_id=ANY(?)
         ), board_units AS (
           SELECT run_id, status, updated_at, board, jsonb_array_length(sites)=1 AS single_board,
+                 result->'sourceTerminations'->>board AS sdk_stop,
                  COALESCE(result->'sourceTerminations'->>board,
                      CASE WHEN jsonb_array_length(sites)=1 THEN result->>'termination' END) AS termination,
                  CASE WHEN jsonb_array_length(sites)=1 OR (result#>'{failure,boards}') @> jsonb_build_array(board)
@@ -33,9 +35,14 @@ def run_coverage(conn, rows):
           WHEN termination IS NOT NULL AND (NOT single_board OR status IN ('failed','completed')) THEN termination
           WHEN single_board THEN status
           ELSE 'unattributed'
-        END AS reason, COUNT(*), MAX(updated_at) FROM board_units GROUP BY run_id,board,reason ORDER BY run_id,board,reason
+        END AS reason, sdk_stop, COUNT(*), MAX(updated_at)
+        FROM board_units GROUP BY run_id,board,reason,sdk_stop ORDER BY run_id,board,reason,sdk_stop
     """, (run_ids,)):
-        outcomes[run_id, board][reason] = count
+        outcomes[run_id, board][reason] += count
+        # The SDK can exhaust enumeration while a subsequent detail or intake
+        # stops on the final page. Count the unit once and retain both facts.
+        if sdk_stop and sdk_stop != reason:
+            other_stops[run_id, board][sdk_stop] += count
         updated[run_id, board] = max(last_update, updated.get((run_id, board), last_update))
 
     board_postings = defaultdict(dict)
@@ -71,6 +78,8 @@ def run_coverage(conn, rows):
             key = run_id, board
             source_id = "jobstreaming:" + board
             entry = {"sourceId": source_id, "outcomes": outcomes.get(key, {}), "rateLimitCount": limits.get(key, 0)}
+            if key in other_stops:
+                entry["additionalProviderStops"] = other_stops[key]
             if key in updated:
                 entry["lastUnitUpdatedAt"] = updated[key]
             if source_id in source_states:

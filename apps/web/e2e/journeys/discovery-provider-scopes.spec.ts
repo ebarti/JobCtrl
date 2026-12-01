@@ -161,6 +161,25 @@ test("native source pagination distinguishes confirmed exhaustion from the SDK p
   await expect(coverage).toContainText("50 excluded");
 });
 
+test("the final SDK page can exhaust listings while the new-job limit leaves a posting unadmitted", async ({ api, app, page }) => {
+  await preferences(api);
+  await settings(api, ["indeed"], { newJobLimit: 1 });
+  const run = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
+  (await indeedRequest(app)).respond(pageOf([posting("OnlyAdmission", Date.now()), posting("BeyondQuota", Date.now())]));
+  expect(await runResult(api, run.runId)).toMatchObject({ status: "completed", newJobs: 1 });
+  const checkpoint = await app.discoveryCheckpoint(run.runId);
+  expect(checkpoint.units[0]).toMatchObject({ status: "budget_exhausted", result: { termination: "budget_exhaustion", sourceTerminations: { indeed: "source_exhausted" } } });
+  expect(await recordedRun(api, run.runId)).toMatchObject({ boardCoverage: [{
+    outcomes: { budget_exhaustion: 1 }, additionalProviderStops: { source_exhausted: 1 }, postings: { received: 2, saved: 1, beyond_limit: 1 },
+  }] });
+  await page.goto("/jobs");
+  await page.getByText("Search details", { exact: true }).click();
+  const coverage = page.getByRole("region", { name: "Board coverage" });
+  await expect(coverage).toContainText("New-job limit reached (1 search unit)");
+  await expect(coverage).toContainText("Listing stage · Provider confirmed exhaustion (1 search unit)");
+  await expect(coverage).toContainText("1 beyond the limit");
+});
+
 test("a current source search resumes its exact cursor and fingerprint after worker replacement", async ({ api, app }) => {
   await preferences(api);
   await settings(api, ["indeed"], { resultsPerSite: 3, newJobLimit: 5 });

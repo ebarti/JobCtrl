@@ -164,6 +164,8 @@ recorded JobStreaming boards. Each row has a `sourceId`, unit counts by
 An empty outcomes object means no unit was recorded for that board. Count
 keys preserve SDK stop reasons such as `source_exhausted`, `page_limit` and
 `provider_limit`, the shared `budget_exhaustion` and typed board failures.
+When a different SDK stop was recorded for the same unit, optional
+`additionalProviderStops` preserves it independently of the final unit outcome.
 A historical shared unit without an attributable board result uses
 `unattributed`. Source previews return their `sampleLimit` and a saved
 `observedAt` per posting. Board failures identify `sourceFamily`, `unitId`, `boards`, `code` and a safe actionable `message`. Historical records retain their original source identifiers. The action result carries the same recorded failures.

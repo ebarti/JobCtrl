@@ -93,7 +93,9 @@ query/location combinations reached each outcome. **Provider confirmed
 exhaustion** with zero received means that board finished that particular
 search empty. A missing unit means JobCtrl has no board result for that search.
 An SDK page or result limit, a provider cap and a filled new-job limit each have
-their own outcome. A partial search can show jobs from one board alongside
+their own outcome. If the board finished listing postings on the same page that
+filled the new-job limit, both the listing outcome and the intake limit appear.
+A partial search can show jobs from one board alongside
 another board's failure or rate limit. Listing counts distinguish newly saved,
 already saved, excluded, pending and beyond-limit postings.
 
