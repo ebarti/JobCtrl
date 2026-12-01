@@ -52,6 +52,8 @@ combined run passed 15 individual checks before Stop refused to complete with
 transition. It did not produce a passing cleanup report. The initial refusal
 remains unresolved despite the passing partitions.
 
+On 1 December, the separate source-backed Profile and accepted PDF journey passed its text-reader and PDFKit selection checks. The native Preview clipboard attempt reached the GUI guard and stopped with the Mac locked and the display inactive. No clipboard comparison was made. Repeat the two synthetic exports on an unlocked desktop to complete that check.
+
 ## Build blocker
 
 On the exact source candidate the full distribution build stopped at
