@@ -1210,9 +1210,16 @@ func runOwnedExecution(parent context.Context, ctx launchContext, args []string,
 		if err := completeApplyExecution(ctx, scope); err != nil {
 			return fmt.Errorf("verify Apply execution completion: %w", err)
 		}
-	} else if !isProbe && (result.Code == 0 || (len(args) > 0 && args[0] == "__source-run")) {
+	} else if !isProbe {
+		// A refused or failed command can still finish with verified custody.
+		// Preserve the controller's witness before deferred bootout reaps the
+		// coalition, while keeping the command's original exit status.
 		if err := attestFinishedOrdinaryExecution(ctx, scope); err != nil {
-			return fmt.Errorf("attest finished execution: %w", err)
+			attestationErr := fmt.Errorf("attest finished execution: %w", err)
+			if result.Code != 0 {
+				return errors.Join(ownedExecutionExitError{result.Code}, attestationErr)
+			}
+			return attestationErr
 		}
 	}
 	if result.Code != 0 {
