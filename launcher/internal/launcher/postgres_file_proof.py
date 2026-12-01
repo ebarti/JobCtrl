@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from jobctrl.app.postgres_upgrade_source import validate_artifacts
-from jobctrl.app.postgres_upgrade_schema import FEATURE_SCHEMAS
+from jobctrl.app.postgres_upgrade_schema import FEATURE_SCHEMAS, TARGET_ONLY_SCHEMAS
 
 
 class Row(dict):
@@ -107,16 +107,25 @@ def installed_owners(connection, names):
         "SELECT c.relname,c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
         "ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')"
     ))
+    schemas = {key: (module, symbol) for key, module, symbol in (*FEATURE_SCHEMAS, *TARGET_ONLY_SCHEMAS)}
     owners = set()
     for name in names:
-        observed = {table for table in relations if table.startswith(name + "_")}
-        if not observed and name not in registered:
+        prefix = name + "_"
+        observed = {table for table in relations if table.startswith(prefix)}
+        installed = {key for key in registered if key == name or key.startswith(prefix)}
+        if not observed and not installed:
             continue
-        module, symbol = next((module, symbol) for feature, module, symbol in FEATURE_SCHEMAS if feature == name)
-        schema = getattr(import_module("jobctrl." + module), symbol)
-        declared = set(re.findall(r"(?im)^\s*CREATE TABLE (?:IF NOT EXISTS )?([a-z][a-z0-9_]*)\b", schema))
-        if (not declared or declared != observed or any(relations[t] not in ("r", "p") for t in observed)
-                or registered.get(name) != hashlib.sha256(schema.encode()).hexdigest()):
+        if name not in installed or not installed.issubset(schemas):
+            raise ValueError("Incomplete optional feature schema")
+        # A backup can predate an additive schema. Verify precisely the declarations it registered.
+        declared = set()
+        for key in installed:
+            module, symbol = schemas[key]
+            schema = getattr(import_module("jobctrl." + module), symbol)
+            if registered[key] != hashlib.sha256(schema.encode()).hexdigest():
+                raise ValueError("Incomplete optional feature schema")
+            declared.update(re.findall(r"(?im)^\s*CREATE TABLE (?:IF NOT EXISTS )?([a-z][a-z0-9_]*)\b", schema))
+        if not declared or declared != observed or any(relations[t] not in ("r", "p") for t in observed):
             raise ValueError("Incomplete optional feature schema")
         owners.add(name)
     return owners

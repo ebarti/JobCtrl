@@ -284,6 +284,10 @@ retain uncertain external effects and provider charges. Test interruption and
 retry, final cutover from a fresh snapshot with writers stopped, and rollback
 both before and after later writes. Never expose private contents in evidence.
 
+Verify rollback for backups with the base résumé schema and backups that also
+contain positioning drafts. An unexpected table or a missing or changed schema
+receipt must preserve the live generation and its running worker.
+
 Native qualification uses the built launcher and its owned local PostgreSQL
 runtime: exercise startup, stop, restart, a coherent database/DBOS backup and
 verified restore alongside owned files, uncertainty fences, process custody,

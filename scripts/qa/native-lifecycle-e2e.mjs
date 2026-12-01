@@ -367,8 +367,17 @@ async function lifecycle(first,second,artifact){
  assert.equal((await api('/v1/settings')).targetCriteria,'native-original');
  const settings=await api('/v1/settings');await api('/v1/settings','PATCH',{expectedRevision:settings.revision,targetCriteria:'native-after-update'});
  passed('target-update-preserves-accepted-application-state');
- await workspaceSql("INSERT INTO app_model_calls(receipt_id,operation,provider,model,lane,prompt_version,input_fingerprint,created_at,status,owner_pid,provider_started,input_tokens,output_tokens,cost_usd,cost_source) VALUES('qa-settled','native.qa','synthetic','synthetic','interactive','1','hash','2026-11-25T00:00:00Z','completed',0,1,10,10,0.1,'usage')");
  const runningWorker=(await api('/v1/health')).worker.pid;
+ const positioningReceipt="WHERE name='resumes_positioning_v1'";
+ const savedDigest=(await workspaceSql(`SELECT digest FROM app_feature_schemas ${positioningReceipt}`)).stdout.trim();
+ assert.match(savedDigest,/^[a-f0-9]{64}$/);
+ await workspaceSql(`UPDATE app_feature_schemas SET digest='invalid' ${positioningReceipt}`);
+ try{
+  await refuseRollback(first,'changed Resume positioning schema receipt',/unverifiable PostgreSQL accounting/);
+  assert.equal((await api('/v1/health')).worker.pid,runningWorker);
+ }finally{await workspaceSql(`UPDATE app_feature_schemas SET digest='${savedDigest}' ${positioningReceipt}`);}
+ passed('rollback-refuses-changed-positioning-schema-with-current-release-serving');
+ await workspaceSql("INSERT INTO app_model_calls(receipt_id,operation,provider,model,lane,prompt_version,input_fingerprint,created_at,status,owner_pid,provider_started,input_tokens,output_tokens,cost_usd,cost_source) VALUES('qa-settled','native.qa','synthetic','synthetic','interactive','1','hash','2026-11-25T00:00:00Z','completed',0,1,10,10,0.1,'usage')");
  try{
   await refuseRollback(first,'settled charged call after retained backup',/revert approvals, submission or provider receipts/);
   assert.equal((await api('/v1/health')).worker.pid,runningWorker);
@@ -420,6 +429,7 @@ async function reducedLifecycle(first,second) {
  const worker=(await api('/v1/health')).worker.pid;
  for(const [seed,cleanup] of [
   ["INSERT INTO app_feature_schemas VALUES ('applications','invalid')","DELETE FROM app_feature_schemas WHERE name='applications'"],
+  ["INSERT INTO app_feature_schemas VALUES ('resumes_positioning_v1','invalid')","DELETE FROM app_feature_schemas WHERE name='resumes_positioning_v1'"],
   ["CREATE TABLE resumes_documents (id INTEGER)","DROP TABLE resumes_documents"],
  ]){
   await workspaceSql(seed);
