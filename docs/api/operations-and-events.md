@@ -109,8 +109,8 @@ does not prove a service is down. The earlier JSON-RPC health contract is
 retired at cutover. Inspect the integrated implementation and independent
 listener/process evidence before changing runtime state.
 
-The health response distinguishes the path-scoped workspace identity from
-`databaseInstanceId`, which identifies the actual database file incarnation.
+The health response reports the serving `apiPid` and distinguishes the
+path-scoped workspace identity from the actual PostgreSQL `databaseInstanceId`.
 The lookup `GET /v1/action-runs/by-idempotency-key?action={action}` takes the
 key in the `Idempotency-Key` header and can find an accepted action; a 404 is
 an observation, not proof that an in-flight admission can never complete.

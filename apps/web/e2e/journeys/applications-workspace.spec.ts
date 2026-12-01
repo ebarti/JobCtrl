@@ -78,11 +78,15 @@ test("application tasks retain edits and selection across desktop and mobile nav
     location: "Remote",
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`/apply-review?jobKey=${encodeURIComponent(first.job_id)}`);
+  await page.goto("/jobs?grid=v1&q=synthetic&direction=asc");
+  await expect(page.getByRole("row", { name: /Synthetic Reliability Engineer/ })).toBeVisible();
+  await page.getByRole("link", { name: "Applications", exact: true }).click();
   const queue = page.getByRole("complementary", {
     name: "Application review queue",
   });
   await expect(queue.getByText("2 applications")).toBeVisible();
+  await queue.getByRole("button", { name: /Synthetic Reliability Engineer/ }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("jobKey")).toBe(first.job_id);
 
   const preparation = page.getByRole("region", {
     name: "Prepare resume",
@@ -277,9 +281,9 @@ test("application tasks retain edits and selection across desktop and mobile nav
   await page
     .getByRole("tab", { name: "Application review", exact: true })
     .click();
-  await page
-    .getByRole("combobox", { name: "Application mode", exact: true })
-    .selectOption("email");
+  const applicationMode = page.getByRole("combobox", { name: "Application mode", exact: true });
+  await expect(applicationMode).toHaveCount(1);
+  await applicationMode.selectOption("email");
   await page
     .getByRole("textbox", { name: "Email subject", exact: true })
     .fill("Synthetic review subject");
@@ -292,6 +296,8 @@ test("application tasks retain edits and selection across desktop and mobile nav
   await page
     .getByRole("tab", { name: "Application review", exact: true })
     .click();
+  await expect(applicationMode).toHaveCount(1);
+  await expect(applicationMode).toHaveValue("email");
   await expect(
     page.getByRole("textbox", { name: "Email subject", exact: true }),
   ).toHaveValue("Synthetic review subject");
@@ -325,6 +331,10 @@ test("application tasks retain edits and selection across desktop and mobile nav
   await expect(
     page.getByRole("tab", { name: "Application review", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
+  const rememberedHref = await page.getByRole("link", { name: "Open this job in Jobs", exact: true }).getAttribute("href");
+  const rememberedJob = new URL(rememberedHref!, page.url());
+  expect(rememberedJob.searchParams.get("q")).toBe("synthetic");
+  expect(rememberedJob.searchParams.get("direction")).toBe("asc");
   await page.reload();
   await expect(
     page.getByRole("heading", {
@@ -336,6 +346,21 @@ test("application tasks retain edits and selection across desktop and mobile nav
     page.getByRole("tab", { name: "Application review", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("main")).toHaveCount(1);
+  const review = page.getByRole("region", { name: "Application status and next action" });
+  await expect(review).toContainText("No résumé bound to an application yet");
+  await expect(review).toContainText("No current approval");
+  await expect(review).toContainText("https://example.com/jobs/workspace-second");
+
+  const openJob = page.getByRole("link", { name: "Open this job in Jobs", exact: true });
+  await expect(openJob).toBeVisible();
+  await openJob.click();
+  await expect.poll(() => new URL(page.url()).pathname).toBe(`/jobs/${second.job_id}`);
+  const opened = new URL(page.url());
+  expect(opened.searchParams.get("jobTab")).toBe("application");
+  await expect(page.getByRole("tab", { name: "Application", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(review).toContainText("https://example.com/jobs/workspace-second");
+  await page.goBack();
+  await expect.poll(() => new URL(page.url()).searchParams.get("jobKey")).toBe(second.job_id);
 
   // Each task remains fully visible, readable and tappable without horizontal
   // scrolling, including at the narrowest supported viewport.

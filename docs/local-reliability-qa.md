@@ -284,10 +284,21 @@ retain uncertain external effects and provider charges. Test interruption and
 retry, final cutover from a fresh snapshot with writers stopped, and rollback
 both before and after later writes. Never expose private contents in evidence.
 
+Verify rollback for backups with the base résumé schema and backups that also
+contain positioning drafts. An unexpected table or a missing or changed schema
+receipt must preserve the live generation and its running worker.
+
 Native qualification uses the built launcher and its owned local PostgreSQL
 runtime: exercise startup, stop, restart, a coherent database/DBOS backup and
 verified restore alongside owned files, uncertainty fences, process custody,
-upgrade and rollback. Run on the applicable platform. Signed distribution,
+upgrade and rollback. For automatic recovery, observe the replaced API or worker
+PID, unchanged supervisor and PostgreSQL identity, and successful readiness.
+Record the elapsed time. Verify that an active synthetic action retains its
+run and workflow IDs, retrying its idempotency key does not repeat settlement,
+and an accepted file keeps its bytes. Check Stop during backoff, the settled
+manual state after the attempt limit, and refusal when a process from the
+crashed component remains in the execution scope. Run on the applicable
+platform. Signed distribution,
 published predecessor and real user cutover remain separate proof obligations.
 A local source result alone does not establish any of them. See the
 [migration plan](plans/2026-11-25-postgres-dbos.md).

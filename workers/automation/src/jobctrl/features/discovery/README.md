@@ -119,6 +119,11 @@ escape hatch.
   including after worker replacement. Each unit retains its own intake receipt.
   A missing description or failed request leaves the next unit free to fetch it.
 - Discovery seeds state only for boards provided by the installed JobStreaming registry. Selection limits a search to the saved board IDs. Reopening an existing database retains its job and run history. An unfinished search with a retired active source records `discovery_source_retired` and requires a fresh launch.
+- Authored company and description rules are reviewed against saved Jobs
+  snapshots before activation. Approval rechecks the reviewed policy and preview
+  fingerprint in the settings transaction. New searches freeze the policy.
+  Intake records literal rule positions and a policy fingerprint, preserving
+  the separate authority of role matching and application records.
 - Capture prepare/supersede creates a new 64-character review lifetime. Import
   claims, input fingerprints, canonical posting writes and acknowledgement
   fences preserve ambiguity honestly. Exact receipt replay performs no model

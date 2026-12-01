@@ -1,4 +1,4 @@
-import { compareOutcomeSuggestionDecision, type ApplicationOutcomeWriteResponse, type ManualApplicationOutcomeRequest, type OutcomeSuggestionDecisionRequest, type OutcomeSuggestionDecisionResponse } from "@jobctrl/contracts";
+import { compareOutcomeSuggestionDecision, type ApplicationOutcomeWriteResponse, type ManualApplicationOutcomeRequest, type OutcomeCorrectionRequest, type OutcomeCorrectionResponse, type OutcomeSuggestionDecisionRequest, type OutcomeSuggestionDecisionResponse } from "@jobctrl/contracts";
 import { useMutation, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 
 import { invalidateQueriesWithOptimisticOwnership } from "../../../shared/lib/createOptimisticMutation.js";
@@ -6,6 +6,7 @@ import { createUnconfirmedWriteError } from "../../../shared/lib/unconfirmed-wri
 import { usePorts } from "../../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../../shared/providers/TenantProvider.js";
 import { analyticsKeys, outcomesKeys } from "../outcomes.js";
+import { applyKeys } from "../queryKeys.js";
 
 export interface ManualApplicationOutcomeVariables {
   readonly jobId: string;
@@ -68,6 +69,40 @@ export function useOutcomeSuggestionDecisionMutation(): UseMutationResult<Outcom
       if (jobId) void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.detail(tenantId, jobId));
       void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.list(tenantId));
       void invalidateQueriesWithOptimisticOwnership(client, analyticsKeys.all(tenantId));
+    },
+  });
+}
+
+export function useCorrectApplicationOutcomeMutation() {
+  const tenantId = useTenantId();
+  const { http } = usePorts();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ jobId, originalId, body }: {
+      jobId: string; originalId: string; body: OutcomeCorrectionRequest;
+    }) => {
+      const path = `/v1/jobs/${encodeURIComponent(jobId)}/outcomes/${encodeURIComponent(originalId)}/corrections`;
+      const response = await http.json<OutcomeCorrectionResponse>("POST", path, { body });
+      const correction = response?.correction;
+      const replacement = correction?.replacement;
+      const replacementMatches = body.action === "void" ? replacement === null :
+        Boolean(replacement?.outcomeId && replacement.jobKey === jobId && replacement.source === "manual" &&
+          replacement.kind === body.replacement.kind && replacement.note === body.replacement.note &&
+          replacement.occurredAt === body.replacement.occurredAt);
+      if (response?.ok !== true || !["applied", "replayed"].includes(response.disposition) ||
+          !correction?.correctionId || correction.jobId !== jobId || correction.originalOutcomeId !== originalId ||
+          correction.requestId !== body.requestId || correction.priorCorrectionId !== body.expectedHeadId ||
+          correction.action !== body.action || correction.reason !== body.reason || correction.recordedBy !== "user" ||
+          !replacementMatches) {
+        throw createUnconfirmedWriteError("POST", path, new TypeError("The response did not confirm the reviewed correction"));
+      }
+      return response;
+    },
+    onSettled: (_data, _error, { jobId }) => {
+      void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.detail(tenantId, jobId));
+      void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.list(tenantId));
+      void invalidateQueriesWithOptimisticOwnership(client, analyticsKeys.all(tenantId));
+      void invalidateQueriesWithOptimisticOwnership(client, applyKeys.all(tenantId));
     },
   });
 }

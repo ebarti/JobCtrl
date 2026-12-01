@@ -122,23 +122,31 @@ review data; failed refreshes preserve previous accepted artifacts.
 | `GET /v1/jobs/{id}/repeat-application` | Current source-bound repeat risk and one-use consent |
 | `POST /v1/jobs/{id}/repeat-application/override` | Reasoned consent for the exact current risk record |
 | `GET/POST /v1/jobs/{id}/screening-answers` | Private library, history and revisioned commands |
+| `POST /v1/extension/reviewed-form` | Read a currently approved browser packet for the exact saved Lever apply URL, with current reviewed answers and accepted PDF digest |
 | `GET /v1/extension/autofill/profile` | Restricted saved Profile values |
 | `POST /v1/extension/autofill/mapping` | Persisted model proposals bound to captured questions |
 | `GET /v1/outcomes`, `GET/POST /v1/jobs/{id}/outcomes` | Reviewed outcome reads and idempotent writes |
+| `POST /v1/jobs/{id}/outcomes/{outcome}/corrections` | Append a reviewed void or replacement against the current correction head |
 | `POST /v1/outcomes/suggestions/{id}/decision` | Exact review/correction/ignore receipt |
 | `GET /v1/outcomes/suggestions/{id}/audit` | Saved source request and model authority; no rerun |
 | `POST /v1/outcomes/gmail/scan` | Bounded user-started scan with truthful committed progress |
+| `GET /v1/jobs/{id}/recruiting-mail` | Bounded private excerpts from saved message evidence, current review decisions and latest scan run |
 | `GET /v1/analytics/outcomes` | Sample-gated descriptive counts/rates/response times |
 
 Durable entries are `applications.prepare`, `applications.rehearse`,
 `applications.execute`, `applications.batch`, `applications.run_approved`,
-`applications.repeat_check`, `applications.screening` and
-`applications.gmail_scan`. The shared runtime owns submission, cancellation,
+`applications.repeat_check`, `applications.screening`,
+`applications.gmail_scan` and `applications.recruiting_mail_scan`. The shared runtime owns submission, cancellation,
 worker lifetime, scheduling and durable HTTP receipts. Command models are in
 `domain.py` and `screening.py`; review/inspection/repeat DTOs are owned beside
 their actions.
 
-The accepted transformation removes letter generation and attachments. Parked
-Applications expansion in #1128, #1032, #1029, #1195, #1040, #1034 and #1018
-remains outside this implementation. Verification uses synthetic owned
-workspaces and controlled external model, ATS and Gmail boundaries only.
+The selected-job workflow uses the existing accepted résumé and application
+approval. The extension's Lever check compares the current browser form with
+that packet and leaves final submission to the user. The packet and selected
+job's manual handoff check the current repeat evidence. Packet reads preserve
+one-use consent. An existing handoff can use an exception already consumed by
+its own browser run for the same payload and approval. Outcome corrections
+retain the original event, and job-scoped recruiting mail requires a separate
+review. Verification uses synthetic owned workspaces with controlled model,
+ATS and Gmail boundaries.

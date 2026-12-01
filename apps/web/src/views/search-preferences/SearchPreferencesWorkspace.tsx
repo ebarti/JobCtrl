@@ -4,7 +4,7 @@ import { IconArrowLeft, IconCheck } from "@tabler/icons-react";
 
 import {
   DiscoveryAutomationSettingsPanel, DiscoveryExplicitTargets, DiscoveryProductControls,
-  DiscoveryRunsPanel, DiscoveryRuntimeSettingsPanel, DiscoverySearchSettings, DiscoveryTargetPlan,
+  DiscoveryRunsPanel, DiscoveryRuntimeSettingsPanel, DiscoverySearchSettings, DiscoveryTargetPlan, DiscoveryPostingRules,
   useSavedDiscoverySearchSettingsState,
 } from "../../contexts/discovery/index.js";
 import type { DiscoverySourceTableControls } from "../../contexts/discovery/components/DiscoveryProductControls.js";
@@ -71,7 +71,7 @@ export function SearchPreferencesWorkspace({ sourceTable, returnAction, connecti
     <details className="search-context-tools" onToggle={(event) => { if (event.currentTarget.open) setToolsMounted(true); }}>
       <summary>Search plans, schedules and source behavior</summary>
       <p>Choose a tool to inspect or change. The Start search action above uses your saved Search preferences; independent targets and schedules have their own controls.</p>
-      {toolsMounted ? <div className="search-context-tools-content"><DiscoveryTargetPlan defaultOpen={false} /><TargetSearchSettingsPanel defaultOpen={false} /><DiscoveryExplicitTargets defaultOpen={false} /><details className="search-one-off search-tool-disclosure"><summary>One-off search with temporary criteria</summary><div><p>Use literal queries and locations for one run, including before you save a profile. Empty overrides use Discovery's independently saved explicit targets.</p><DiscoveryRunsPanel renderFeedback={renderSearchFeedback} /></div></details><DiscoveryRuntimeSettingsPanel defaultOpen={false} includeSearchSettings={false} /><DiscoveryAutomationSettingsPanel defaultOpen={false} /></div> : null}
+      {toolsMounted ? <div className="search-context-tools-content"><DiscoveryPostingRules workspaceIdentity={runtime.data?.databaseInstanceId} /><DiscoveryTargetPlan defaultOpen={false} /><TargetSearchSettingsPanel defaultOpen={false} /><DiscoveryExplicitTargets defaultOpen={false} /><details className="search-one-off search-tool-disclosure"><summary>One-off search with temporary criteria</summary><div><p>Use literal queries and locations for one run, including before you save a profile. Empty overrides use Discovery's independently saved explicit targets.</p><DiscoveryRunsPanel renderFeedback={renderSearchFeedback} /></div></details><DiscoveryRuntimeSettingsPanel defaultOpen={false} includeSearchSettings={false} /><DiscoveryAutomationSettingsPanel defaultOpen={false} /></div> : null}
     </details>
     {preferences.pending ? <Alert><AlertDescription>New preference edits are waiting to save. The last saved criteria remain in effect until those changes are confirmed.</AlertDescription></Alert> : null}
   </div>;

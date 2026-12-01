@@ -17,6 +17,31 @@ declares the catalog and job requirement routes; `features/fit/http.py`
 declares job fit, assessment, corrections and coverage. These declarations
 still need composed application and E2E verification.
 
+The `jobs.curated_review` capability adds `GET /v1/jobs/review-queue`.
+Use `decision=pending|saved|skipped`, `offset` and `limit` (1–25) to list
+visible saved jobs. The response includes the recorded source, posting version,
+observation date, review version and decision date. A saved or skipped decision
+continues to show the reviewed posting version after a new observation.
+
+`PUT /v1/jobs/{job_id}/review-decision` takes `decision`,
+`postingRevision` (the current observed version), `jobStateRevision` and
+`reviewVersion` from the row. A concurrent change to any of these versions
+returns HTTP 409. Choosing `pending` reverses a save or skip. A committed
+change emits `JobReviewChanged`. The queue stores choices about existing local
+Jobs and starts no source or model work.
+
+The `jobs.compare_example` capability registers the explicit durable action
+`POST /v1/actions/jobs.compare_example`. Send `candidate`, `example` and
+`criteria` (up to 500 characters). Both selections carry the respective
+`jobId`, `postingRevision`, `jobStateRevision` and `reviewVersion`.
+The candidate needs a pending review and the example needs a current saved
+decision. The action validates both selections before model admission and after
+the response. It uses the Discovery budget and returns a recorded
+`similar|different|insufficient` verdict, exact citations from both
+descriptions, both version bindings and model receipt provenance through
+`GET /v1/action-runs/{runId}`. Comparisons use the two descriptions and criteria
+without Profile evidence or a change to the review queue or search policy.
+
 `GET /v1/jobs/{job_id}/snapshots` includes recorded capture attempts. A failed
 employer analysis keeps `failure_code: role_analysis_failed` and, when available,
 stores up to three underlying `{code, provider, model}` entries in
@@ -417,6 +442,15 @@ Locale audit failures are recorded in the locale’s render attempts. Legacy
 accepted files can have only `text_verified`. An export by artifact ID
 serves exactly the recorded bytes.
 
+`GET /v1/resumes/{resume_id}/accepted-materials` requires `revision_id` and
+`acceptance_id` for the resume’s latest acceptance. It verifies the accepted
+document and PDF, then returns its printed sections and current, stale or
+unknown source status. With `format=zip` and `include=pdf`, `include=txt`, or
+`include=pdf,txt`, it returns only the selected accepted files and a
+manifest binding the job, resume, revision, acceptance, and SHA-256 digests.
+ZIP creation requires current sources. The read is local and does not create
+a new acceptance or trigger an application.
+
 Resume list/detail reads include
 `composition_freshness: {current,stale_reasons,revision_id}`. The pure read checks
 recorded Profile, Requirements and Fit pins; it does not move the current draft
@@ -456,11 +490,57 @@ and research; Outreach owns reviewed drafts, decisions, send records and
 follow-up state. Changes and sends require current revision/authorization
 checks; creating a draft is not a send. See [contacts](complete-contract.md#contacts).
 
+### Reviewed employer connections
+
+- `GET /v1/jobs/{id}/contact-connections` returns the job’s confirmed company
+  identity, saved contact candidates, currentness of recorded reviews and
+  locally pasted reply versions. Candidate labels only support the review.
+- `POST /v1/jobs/{id}/contact-connections` accepts `contactId`,
+  `expectedContactFingerprint`, the exact returned `expectedIdentity`,
+  `expectedReviewId` (null on first review), and a `decision` of
+  `confirmed` or `removed`. A stale review returns HTTP 409.
+- `GET /v1/jobs/{id}/contact-connections/{contactId}/history` returns the
+  append-only decisions under the job’s current confirmed company identity.
+- `POST /v1/jobs/{id}/pasted-contact-replies` accepts a caller-generated
+  UUID `id`, `contactId`, `expectedContactFingerprint`, `expectedContextFingerprint` (the read’s
+  `replyContextFingerprint`), `text`, and
+  `supersedesId` (null for a new reply). It reproduces an identical retry
+  and rejects changed input under an existing capture ID. The contact must
+  be linked to the current job or have a current reviewed employer connection.
+  Pasted text records source intake and leaves contact facts and outcomes untouched.
+
 ## Interviews Catalog, Preparation, and Notes
 
 Interviews owns its catalog, source-bound preparation and independent notes.
 Explicitly empty evidence selections remain empty; a failed generation leaves
 accepted preparation and notes intact.
+
+### Interview schedule and actual questions
+
+`GET /v1/jobs/{jobId}/interview-timeline` lists the latest revision of each
+local scheduled round. `GET .../options/contacts` returns the scoped contact
+IDs, revisions, names and employer labels available to the picker.
+`GET .../{roundId}` reads the current round, revision
+numbers and reviewed questions. `GET .../{roundId}/revisions/{revision}` reads
+a historical schedule. Questions retain their own recorded schedule revision.
+
+`PUT .../{roundId}` requires `expectedRevision` (0 to create), a title,
+`startsLocal` in YYYY-MM-DDTHH:mm form, an IANA `timeZone`, a format
+(`video`, `phone`, `in_person`, `other`) and a status (`scheduled`,
+`completed`, `cancelled`). The response includes the validated UTC instant.
+A source reference can pin a job-owned `workbook` by ID and revision or a
+job-owned `preparationGeneration` with accepted authority. Interviewers are
+selected by `contactId`, `contactRevision` and their role in the round.
+Choices must be current, workspace-local contacts associated with this job
+or with no job. The revision retains the selected names and roles.
+
+`PUT .../{roundId}/questions/{occurrenceId}` requires a current completed
+round revision, exact `question`, `direction`, `sourceKind`, an excerpt
+containing the question verbatim, and `reviewed: true`. An optional
+`interviewerId` selects from the pinned panel. Identical retries reuse the
+occurrence. Changing the content under the same ID returns 409. This action
+records a local fact scoped to one interview. It does not modify rehearsal,
+hiring outcomes, employer-wide metrics, preparation or model state.
 
 ## Compensation
 
@@ -494,3 +574,17 @@ submit an application or send a communication.
 Corrections and feedback remain inspectable and user-controlled. Learning
 activity is not evidence of a capability and does not alter Fit. Policy and
 artifact updates preserve previously accepted versions until explicitly changed.
+
+## Reviewed positioning
+
+The durable `resumes.positioning_generate` action takes a saved job ID, exact
+target and Profile revisions, selected source IDs and revisions, output format
+and optional variant number. Its result identifies the draft and status.
+`GET /v1/jobs/{job_id}/positioning` returns the draft history, selected input
+snapshots, independent per-claim verdicts and quotes, model receipts, freshness
+and the exact human decision. Responses contain private candidate material.
+
+`POST /v1/positioning/{draft_id}/decision` requires `decision` (accept or
+reject) and the displayed `content_hash`. Only a current verified proposal
+can receive a fresh decision. `GET /v1/positioning/{draft_id}/export` returns
+the current accepted UTF-8 text. See the [CLI workflow](../user/materials-and-tailoring.md#reviewed-professional-positioning).

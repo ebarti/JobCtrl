@@ -272,6 +272,21 @@ def _body_text(payload: object) -> str:
     return "\n\n".join(chunks)[:MAX_BODY_CHARACTERS]
 
 
+class _FeedbackMailbox:
+    """Keep one verified read credential inside the transport boundary."""
+
+    def __init__(self, adapter, headers):
+        self._adapter, self._headers = adapter, headers
+
+    async def page(self, *, to_email: str, after: datetime, before: datetime, max_results: int) -> tuple[list[dict], bool]:
+        return await self._adapter._feedback_page(
+            to_email=to_email, after=after, before=before, max_results=max_results, auth_headers=self._headers,
+        )
+
+    async def read_email(self, *, message_id: str) -> dict:
+        return await self._adapter._message(message_id, full=True, auth_headers=self._headers)
+
+
 class MailAdapter:
     def __init__(self, runtime):
         self.workspace = Path(runtime.workspace).resolve()
@@ -376,12 +391,24 @@ class MailAdapter:
         result = await self._request("POST", self.api_root + "/messages/send", headers=headers, json_body={"raw": raw})
         return validate_send_confirmation(result)
 
-    async def _message(self, message_id: str, *, full: bool) -> dict:
+    async def open_feedback_mailbox(self, expected: str) -> _FeedbackMailbox:
+        auth_headers = await self._headers(GMAIL_READONLY_SCOPE)
+        profile = await self._request("GET", self.api_root + "/profile", headers=auth_headers)
+        try:
+            address = validate_recipient(profile.get("emailAddress")).lower()
+        except AppError:
+            raise AppError("gmail_provider_response_invalid", "Gmail did not identify the connected mailbox.", 502) from None
+        if address != expected:
+            raise AppError("gmail_mailbox_mismatch", "The connected Gmail mailbox differs from the selected account.", 409)
+        return _FeedbackMailbox(self, auth_headers)
+
+    async def _message(self, message_id: str, *, full: bool, auth_headers=None) -> dict:
         message_id = _bounded_id(message_id)
         params = {"format": "full" if full else "metadata"}
         if not full:
             params["metadataHeaders"] = list(_HEADERS)
-        auth_headers = await self._headers(GMAIL_READONLY_SCOPE)
+        if auth_headers is None:
+            auth_headers = await self._headers(GMAIL_READONLY_SCOPE)
         result = await self._request("GET", self.api_root + "/messages/" + quote(message_id, safe=""),
                                      headers=auth_headers, params=params)
         if _bounded_id(result.get("id")) != message_id:
@@ -414,16 +441,22 @@ class MailAdapter:
         return await self._message(message_id, full=True)
 
     async def search_feedback_emails(self, *, to_email: str, after: datetime, before: datetime, max_results: int) -> list[dict]:
+        items, _ = await self._feedback_page(to_email=to_email, after=after, before=before, max_results=max_results)
+        return items
+
+    async def _feedback_page(self, *, to_email: str, after: datetime, before: datetime, max_results: int,
+                             auth_headers=None) -> tuple[list[dict], bool]:
         recipient = validate_recipient(to_email)
         if (not isinstance(after, datetime) or not isinstance(before, datetime) or after.utcoffset() is None
                 or before.utcoffset() is None or after > before or type(max_results) is not int or not 1 <= max_results <= 20):
             raise AppError("invalid_search", "Supply a bounded Gmail search window and result count.")
         query = f'to:"{recipient}" after:{math.floor(after.timestamp()) - 1} before:{math.ceil(before.timestamp()) + 1}'
-        auth_headers = await self._headers(GMAIL_READONLY_SCOPE)
-        result = await self._request("GET", self.api_root + "/messages", headers=auth_headers,
+        list_headers = auth_headers if auth_headers is not None else await self._headers(GMAIL_READONLY_SCOPE)
+        result = await self._request("GET", self.api_root + "/messages", headers=list_headers,
                                      params={"q": query, "maxResults": max_results})
         items = result.get("messages", [])
-        if not isinstance(items, list) or len(items) > max_results:
+        continuation = result.get("nextPageToken")
+        if not isinstance(items, list) or len(items) > max_results or (continuation is not None and not isinstance(continuation, str)):
             raise AppError("gmail_provider_response_invalid", "Gmail returned an invalid bounded search.", 502)
         output = []
         seen = set()
@@ -432,7 +465,7 @@ class MailAdapter:
             if identity in seen:
                 continue
             seen.add(identity)
-            metadata = await self._message(identity, full=False)
+            metadata = await self._message(identity, full=False, auth_headers=auth_headers)
             try:
                 received = int(metadata["internalDate"])
             except (ValueError, TypeError, OverflowError):
@@ -440,4 +473,4 @@ class MailAdapter:
             recipients = {address.lower() for _, address in getaddresses([metadata["to"]])}
             if recipient.lower() in recipients and math.ceil(after.timestamp() * 1000) <= received <= math.floor(before.timestamp() * 1000):
                 output.append(metadata)
-        return output
+        return output, bool(continuation)

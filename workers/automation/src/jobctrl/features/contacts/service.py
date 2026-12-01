@@ -9,6 +9,7 @@ from . import domain
 from .domain import InvalidContact, StaleContact
 from .imports import issue, parse_import
 from .authority import verify_record
+from .connections import ContactConnections
 from .ports import ContactsStore, JobsReader
 
 
@@ -17,8 +18,12 @@ class ContactMissing(LookupError):
 
 
 class ContactsService:
-    def __init__(self, store: ContactsStore, *, jobs: JobsReader | None = None, model=None, fetcher_factory=None):
+    def __init__(self, store: ContactsStore, *, jobs: JobsReader | None = None, companies=None, model=None, fetcher_factory=None):
         self.store, self.jobs, self.model, self.fetcher_factory = store, jobs, model, fetcher_factory
+        self.connections = ContactConnections(store, jobs, companies)
+
+    def delete_job_data(self, job_id, connection=None):
+        self.connections.delete_job_data(job_id, connection)
 
     def _linked_job(self, identifier: str | None, connection: Any = None):
         if identifier:

@@ -9,12 +9,12 @@ from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.errors import AppError
 from jobctrl.app.synthetic import synthetic_boundary
 
-from . import locales
+from . import locales, positioning
 from .domain import ResumeError
 from .http import routes
 from .renderer import ResumeRenderer
 from .repository import PostgresResumeRepository
-from .schema import SCHEMA
+from .schema import POSITIONING_SCHEMA, SCHEMA
 from .service import ResumesService
 from .templates import Templates
 from .opener import ArtifactOpener
@@ -25,6 +25,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         if ports.get(name) is None:
             raise RuntimeError(f"Resumes requires the public {name} service.")
     runtime.database.initialize_feature("resumes", SCHEMA)
+    runtime.database.initialize_feature("resumes_positioning_v1", POSITIONING_SCHEMA)
     repository = PostgresResumeRepository(runtime)
     renderer = ports.get("renderer")
     if renderer is None and not runtime.database.read_only:
@@ -66,12 +67,21 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
     async def locale_review(**payload):
         return await locales.review(service, **payload)
 
+    async def positioning_generate(context, payload):
+        context.heartbeat({"feature": "resumes"})
+        return await positioning.generate(service, payload, context)
+
     return Feature(name="resumes", service=service, routes=routes(service), actions={
+        "resumes.positioning_generate": positioning_generate,
         "resumes.compose": action(service.compose), "resumes.render": action(service.render),
         "resumes.review": action(service.review, asynchronous=True),
         "resumes.locale_generate": action(locale_generate, asynchronous=True),
         "resumes.locale_review": action(locale_review, asynchronous=True),
-    }, action_versions={name: ports["fit"].authority_version() if name in {"resumes.compose", "resumes.review"}
-                       else "requirements-v2" for name in (
-        "resumes.compose", "resumes.render", "resumes.review", "resumes.locale_generate", "resumes.locale_review",
-    )})
+    }, action_versions={
+        "resumes.compose": ports["fit"].authority_version(),
+        "resumes.review": ports["fit"].authority_version(),
+        "resumes.render": "requirements-v2",
+        "resumes.locale_generate": "requirements-v2",
+        "resumes.locale_review": "requirements-v2",
+        "resumes.positioning_generate": positioning.VERSION,
+    })

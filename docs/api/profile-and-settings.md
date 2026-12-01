@@ -40,8 +40,11 @@ includes that section for existing templates.
 | `GET /v1/profile` | `{ok, profileVersion, profile, style, templateText}`; initialized profiles also expose `factSemanticsVersion` and `wordingRevision`. |
 | `PATCH /v1/profile` | Requires `expectedProfileVersion` (`null` for creation); accepts `profile`/`profileText`, `style`/`styleText`, and/or `templateText`. |
 | `GET /v1/profile/sources` | `{ok, profileVersion, sources}` with stable `source_id`, `revision`, literal `text`, `kind`, provenance and confirmation status. |
+| `POST /v1/profile/proof-export/preview` | `{expectedProfileVersion, facts, redact}` produces the exact local text preview and a `previewToken`. |
+| `POST /v1/profile/proof-export/download` | Repeats the reviewed selection and `previewToken`. Returns the reviewed text and records a local source and digest audit event. |
 | `POST /v1/profile/sources` | `{expectedProfileVersion, source}` adds or revises owned supporting evidence; attachment bytes require their SHA-256 digest. |
-| `POST /v1/profile/sources/{source_id}/confirmation` | Requires `expectedProfileVersion`, `expectedSourceRevision`, `exactText`, and `decision: confirm\|reject\|defer`. |
+| `POST /v1/profile/sources/{source_id}/confirmation` | Requires `expectedProfileVersion`, `expectedSourceRevision`, `exactText`, and `decision: confirm\|reject\|defer\|dispute\|cannot_confirm`. The latter two apply to canonical achievement evidence. |
+| `GET /v1/profile/sources/{source_id}/history` | Returns exact saved text and status for each achievement evidence revision, plus the append-only review decisions and the revisions they reviewed. |
 | `GET /v1/profile/wording` | `{ok, profileVersion, wordingRevision, roles, variants, proposals}`. Every role retains ordered achievement IDs and its baseline variant IDs. |
 | `POST /v1/profile/wording` | `{expectedProfileVersion, achievementId, text, sourceRefs}` creates a pending manual variant. Optional `replacesVariantId`, `replacesVariantRevision` and `intendedRequirementIds` retain a proposed revision's lineage and user intent; intent is not assessed coverage. |
 | `PATCH /v1/profile/wording/{variant_id}` | `{expectedProfileVersion, expectedVariantRevision, exactText, text}` edits only a current pending draft, retains its prior revision and refuses reviewed wording. |
@@ -58,8 +61,12 @@ includes that section for existing templates.
 | `POST /v1/profile/legacy-evidence/decision` | Exact source confirmation fields plus `sourceId` and `token`; only `confirm` or `reject` is accepted. |
 
 A source reference is `{source_id, revision}`. Confirmation is `confirmed`,
-`authored`, `unconfirmed`, `review_required`, `rejected` or `deferred`. Authored
-baseline data is distinct from independently confirmed evidence. Incoming
+`authored`, `unconfirmed`, `review_required`, `rejected`, `deferred`,
+`disputed` or `cannot_confirm`. The last two stay attached to the same canonical
+evidence ID as text changes or the source is restored. They exclude the evidence
+from new assessments and wording. Confirm or reject the exact current revision
+to resolve the review. Authored baseline data is distinct from independently
+confirmed evidence. Incoming
 `user_confirmed` or `confirmation_review_required` flags cannot manufacture or
 clear persisted authority. Wording status is `approved`, `pending`, `rejected`,
 `deferred` or `stale`. An approved variant carries an exact `approval_id`,
@@ -78,6 +85,17 @@ the empty wording library has `wordingRevision: 0`. They do not invent an
 experience role or any source/approval authority. Saving an initialized baseline
 requires at least one authored role. GET/HEAD readers never enter write paths,
 and preview HEAD returns format headers without launching the renderer.
+
+Career-proof `facts` are `{sourceId, sourceRevision, field}` selections from
+current, confirmed, supported or verified achievement evidence. Select up to 20
+facts using `scope`, `action`, `outcome` or `metrics`, and supply up to ten
+literal redaction phrases of 120 characters each in `redact`. Both responses
+include `{ok, text, redactionCount}`. Download binds the exact choices and
+previewed text to the original Profile snapshot. A changed snapshot, changed
+selection or server restart requires a fresh preview. Send both requests to
+the same running local API. Each in-process `jobctrl request` invocation
+starts its own app and preview session. The audit event retains
+the source revisions, confirmation IDs, output SHA-256 and redaction count.
 
 Every mutation compares and writes under the same PostgreSQL transaction as its
 committed invalidation. Conflicts return `409 revision_conflict`, with the safe

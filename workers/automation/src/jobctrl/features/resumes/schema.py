@@ -38,3 +38,14 @@ CREATE TABLE IF NOT EXISTS resumes_artifact_retirements (
 );
 CREATE INDEX IF NOT EXISTS resumes_retirements_job_status ON resumes_artifact_retirements(job_id,status);
 """
+
+
+POSITIONING_SCHEMA = """
+CREATE TABLE resumes_positioning_drafts (
+    draft_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX resumes_positioning_job ON resumes_positioning_drafts(job_id,created_at,draft_id);
+"""

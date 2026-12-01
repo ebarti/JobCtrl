@@ -19,6 +19,8 @@ export const outreachKeys = {
   contactDetail: (tenantId: TenantId, contactId: string) =>
     [...outreachKeys.contactDetails(tenantId), contactId] as const,
 
+  connections: (tenantId: TenantId) => [...outreachKeys.contacts(tenantId), "connections"] as const,
+
   // Research tasks
   researchTasks: (tenantId: TenantId) =>
     [...outreachKeys.all(tenantId), "research"] as const,

@@ -78,7 +78,7 @@ has one defining page; other pages summarize it briefly and link to that owner.
 - [`user/requirements-library.md`](user/requirements-library.md): canonical
   Skills/Professional Experience meanings, linked achievements, exact wording coverage, unassessed user links
   and source/revision history in the redesign candidate.
-- [`user/company-briefings.md`](user/company-briefings.md): optional public-source company context, explicit identity links, bounded CLI refresh and shared job/interview/digest reads.
+- [`user/company-briefings.md`](user/company-briefings.md): optional public-source company context, explicit identity links, bounded CLI refresh, shared job/interview/digest reads, and reviewed historical employer filings.
 - [`user/materials-and-tailoring.md`](user/materials-and-tailoring.md): generated
   materials, provenance, validation, review, and accepted-artifact history.
 - [`user/locale-variants.md`](user/locale-variants.md): source-linked translations,

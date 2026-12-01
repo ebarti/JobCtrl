@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from jobctrl.app.errors import AppError, NotFoundError
+from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.model_custody import model_call_scope
 from jobctrl.features.companies.domain import (
     INSTRUCTIONS, MAX_SOURCES, MAX_TEXT, PROMPT_VERSION, CompanyBriefingDetermination,
@@ -40,6 +40,12 @@ class CompaniesService:
     def __init__(self, history: CompanyHistory, model: Model, pages: PublicPages,
                  locks: RefreshLocks, clock: Callable[[], str]):
         self.history, self.model, self.pages, self.locks, self.clock = history, model, pages, locks, clock
+
+    def bind_response_history(self, reader: Callable[..., list[dict]]) -> None:
+        self.history.bind_response_history(reader)
+
+    def bind_confirmed_contacts(self, reader: Callable[..., list[dict]]) -> None:
+        self.history.bind_confirmed_contacts(reader)
 
     def configure(self, job_id, *, homepage_url, source_urls, confirm_identity):
         if confirm_identity is not True:
@@ -168,6 +174,57 @@ class CompaniesService:
                 return self._read(unit, posting, now=now)
             except (AppError, ValueError, KeyError, TypeError, ValidationError):
                 return {"company": None, "accepted": None, "lastAttempt": None, "staleReasons": [], "status": "unavailable"}
+
+    @staticmethod
+    def _confirmed_employer(unit, job_id):
+        posting = unit.posting(job_id)
+        link = unit.link(job_id)
+        if not link or link["employerName"] != posting.get("company"):
+            return None
+        company = unit.configuration(link["companyId"])
+        if (company is None or link["jobId"] != job_id
+                or datetime.fromisoformat(link["confirmedAt"]).tzinfo is None):
+            return None
+        _validate_company(company, link["companyId"])
+        return {key: company[key] for key in ("companyId", "name", "homepageUrl")} | {"linkRevision": link["revision"]}
+
+    def confirmed_identity(self, job_id, connection=None):
+        """Read the explicit current company link without reading or refreshing research."""
+        with self.history.read(connection) as unit:
+            return self._confirmed_employer(unit, job_id)
+
+    def employer_workspace(self, job_id):
+        with self.history.read() as unit:
+            confirmed = self._confirmed_employer(unit, job_id)
+            if confirmed is None:
+                return None
+            company_id = confirmed["companyId"]
+            jobs = [
+                {"jobId": posting["job_id"], "title": posting["title"], "sourceId": posting["source_id"],
+                 "location": posting.get("location") or None, "url": posting["url"]}
+                for posting, employer in unit.linked_postings(company_id, 100)
+                if employer == posting.get("company") and not posting["hidden"]
+            ]
+            job_ids = [job["jobId"] for job in jobs]
+            return {"companyId": company_id, "name": confirmed["name"], "linkRevision": confirmed["linkRevision"],
+                    "watch": unit.employer_watch(company_id), "jobs": jobs,
+                    "responseHistory": unit.response_history(job_ids),
+                    "contacts": unit.confirmed_contacts(company_id, job_ids)}
+
+    def set_employer_watch(self, job_id, *, expected_link_revision, expected_revision, watched):
+        with self.history.write() as unit:
+            confirmed = self._confirmed_employer(unit, job_id)
+            if confirmed is None or confirmed["linkRevision"] != expected_link_revision:
+                raise ConflictError("The company link changed. Review the current company before updating your watch.")
+            company_id = confirmed["companyId"]
+            current = unit.employer_watch(company_id)
+            if current["revision"] != expected_revision:
+                raise ConflictError("The company watch changed. Review the saved setting before updating it.",
+                                    currentRevision=current["revision"])
+            if current["watched"] != watched:
+                current = {"watched": watched, "revision": expected_revision + 1}
+                unit.record_employer_watch(company_id, **current)
+            return {"companyId": company_id, "linkRevision": confirmed["linkRevision"], "watch": current}
 
     def summaries(self, *, now=None):
         with self.history.read() as unit:

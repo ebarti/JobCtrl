@@ -39,6 +39,7 @@ import {
   useRecordManualApplicationOutcomeMutation,
 } from "../hooks/useOutcomeMutations.js";
 import { OutcomeSuggestionAudit } from "./OutcomeSuggestionAudit.js";
+import { OutcomeCorrections, type CorrectionRetention } from "./OutcomeCorrections.js";
 
 type JobId = string;
 type OutcomeWithAuthority = ApplicationOutcome & {
@@ -75,6 +76,7 @@ interface OutcomeDraftRetentions {
   manual: OutcomeDraftRetention<ManualOutcomeFormValues>;
   reflection: OutcomeDraftRetention<InterviewReflectionFormValues>;
   suggestions: SuggestionDraftRetention;
+  corrections: CorrectionRetention;
 }
 
 const OutcomeDraftRetentionContext = createContext<OutcomeDraftRetentions | null>(null);
@@ -85,6 +87,7 @@ export function OutcomeDraftRetentionProvider({ children }: { readonly children:
     manual: { drafts: new Map(), actions: new Map() },
     reflection: { drafts: new Map(), actions: new Map() },
     suggestions: createSuggestionDraftRetention(),
+    corrections: { actions: new Map(), reviews: new Map() },
   }));
   return <OutcomeDraftRetentionContext.Provider value={retention}>{children}</OutcomeDraftRetentionContext.Provider>;
 }
@@ -255,7 +258,8 @@ export function JobOutcomePanel({ jobId }: JobOutcomePanelProps) {
         <>
           {data.interpretationStatus?.status === "unavailable" ? <div className="banner inline" role="status">Email outcome interpretation is unavailable. Retry feedback sync after resolving the model or budget failure.</div> : null}
           <ManualOutcomeForm key={`manual-outcome:${jobId}`} jobId={jobId} retention={manualRetention} />
-          <OutcomeTimeline outcomes={data.outcomes} />
+          <OutcomeTimeline outcomes={data.outcomes} hasHistory={Boolean(data.correctionHistory?.length)} />
+          <OutcomeCorrections data={data} label={outcomeLabel} retention={sharedRetention?.corrections} />
           <OutcomeSuggestionsPanel suggestions={pendingSuggestions} jobId={jobId} />
         </>
       ) : null}
@@ -483,7 +487,10 @@ export function InterviewReflectionPanel({
           title={isFetching ? "Loading reflections." : "No reflections."}
         />
       ) : null}
-      {data ? <OutcomeTimeline outcomes={reflections} /> : null}
+      {data ? <OutcomeTimeline outcomes={reflections} hasHistory={Boolean(data.correctionHistory?.some(
+        ({ original }) => original.interviewPrepGeneration === prepGeneration,
+      ))} /> : null}
+      {data ? <OutcomeCorrections data={data} label={outcomeLabel} retention={sharedRetention?.corrections} generation={prepGeneration} /> : null}
     </div>
   );
 }
@@ -659,12 +666,13 @@ function InterviewReflectionFormFields({ jobId, prepGeneration, initialValues, a
 
 export interface OutcomeTimelineProps {
   readonly outcomes: readonly OutcomeWithAuthority[];
+  readonly hasHistory?: boolean;
 }
 
-export function OutcomeTimeline({ outcomes }: OutcomeTimelineProps) {
+export function OutcomeTimeline({ outcomes, hasHistory = false }: OutcomeTimelineProps) {
   const sorted = sortOutcomes(outcomes);
   if (!sorted.length) {
-    return <Empty title="No reviewed outcomes yet." />;
+    return <Empty title={hasHistory ? "No current outcomes." : "No reviewed outcomes yet."} />;
   }
   return (
     <ol className="outcome-timeline" aria-label="Application outcome timeline">

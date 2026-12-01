@@ -109,6 +109,12 @@ export function useApplyReviewSession(jobId: string) {
   );
   const repeatBlocked =
     !repeatQuery.data || repeatQuery.isError || !!repeatQuery.data.blockReason;
+  const manualHandoffReady = application?.status === "manual_required" &&
+    application.handoffRepeatBlockReason === null && !!approval && !blocked &&
+    !externallyBound && !draft.preparationEdited && !repeatQuery.isError &&
+    (repeatQuery.data?.status === "clear" ||
+      (repeatQuery.data?.status === "same_employer_equivalent_role" && !!application.runId &&
+        repeatQuery.data.override?.usedByRunId === application.runId));
   async function command(value: ApplicationCommand) {
     try {
       return await mutation.mutateAsync(value);
@@ -161,6 +167,7 @@ export function useApplyReviewSession(jobId: string) {
     blocked,
     externallyBound,
     active,
+    manualHandoffReady,
     approveRehearsalDisabled:
       blocked ||
       externallyBound ||

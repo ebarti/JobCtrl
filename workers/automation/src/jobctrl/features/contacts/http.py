@@ -88,10 +88,27 @@ def routes(service) -> tuple:
     async def confirm(request):
         return JSONResponse(service.confirm_candidate(request.path_params["task_id"], request.path_params["candidate_id"], await body(request)))
 
+    async def connections(request):
+        job_id = request.path_params["job_id"]
+        if request.method in {"GET", "HEAD"}:
+            return JSONResponse(service.connections.read(job_id))
+        return JSONResponse(service.connections.review(job_id, await body(request)))
+
+    async def connection_history(request):
+        return JSONResponse({"reviews": service.connections.history(
+            request.path_params["job_id"], request.path_params["contact_id"]
+        )})
+
+    async def pasted_reply(request):
+        return JSONResponse(service.connections.record_reply(request.path_params["job_id"], await body(request)))
+
     # Literal routes precede the contact-id route, which otherwise captures
     # "research" or "import" as a contact identity in Starlette.
     return (
         Route("/v1/contacts", endpoint(collection), methods=["GET", "POST"]),
+        Route("/v1/jobs/{job_id}/contact-connections", endpoint(connections), methods=["GET", "POST"]),
+        Route("/v1/jobs/{job_id}/contact-connections/{contact_id}/history", endpoint(connection_history), methods=["GET"]),
+        Route("/v1/jobs/{job_id}/pasted-contact-replies", endpoint(pasted_reply), methods=["POST"]),
         Route("/v1/contacts/import", endpoint(import_contacts), methods=["POST"]),
         Route("/v1/contacts/research", endpoint(research), methods=["GET", "POST"]),
         Route("/v1/contacts/research/{task_id}", endpoint(research_detail), methods=["GET"]),

@@ -84,5 +84,67 @@ class _Session:
         row = self.connection.execute("SELECT record_json FROM contacts_model_records WHERE determination_id=?", (determination_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def connection_candidates(self, job_id, employer):
+        return self._records(
+            "SELECT record_json FROM contacts_records WHERE deleted_at IS NULL AND (job_id=? OR employer=?) "
+            "ORDER BY contact_id", (job_id, employer)
+        )
+
+    def connection_heads(self, company_id):
+        return self._records(
+            "SELECT DISTINCT ON (contact_id) record_json FROM contacts_connection_reviews "
+            "WHERE company_id=? ORDER BY contact_id,sequence DESC", (company_id,)
+        )
+
+    def connection_head(self, company_id, contact_id):
+        return self._record(
+            "SELECT record_json FROM contacts_connection_reviews WHERE company_id=? AND contact_id=? "
+            "ORDER BY sequence DESC LIMIT 1", (company_id, contact_id)
+        )
+
+    def connection_history(self, company_id, contact_id):
+        return self._records(
+            "SELECT record_json FROM contacts_connection_reviews WHERE company_id=? AND contact_id=? "
+            "ORDER BY sequence DESC", (company_id, contact_id)
+        )
+
+    def record_connection(self, record):
+        self.connection.execute(
+            "INSERT INTO contacts_connection_reviews(company_id,contact_id,record_json) VALUES (?,?,?)",
+            (record["source"]["identity"]["companyId"], record["contactId"],
+             json.dumps(record, ensure_ascii=False))
+        )
+
+    def job_reply(self, reply_id):
+        return self._record("SELECT record_json FROM contacts_pasted_replies WHERE reply_id=?", (reply_id,))
+
+    def job_replies(self, job_id):
+        return self._records(
+            "SELECT record_json FROM contacts_pasted_replies WHERE job_id=? ORDER BY created_at DESC,reply_id",
+            (job_id,)
+        )
+
+    def reply_is_superseded(self, reply_id):
+        return self.connection.execute(
+            "SELECT 1 FROM contacts_pasted_replies WHERE supersedes_id=?", (reply_id,)
+        ).fetchone() is not None
+
+    def record_reply(self, record):
+        self.connection.execute(
+            "INSERT INTO contacts_pasted_replies(reply_id,job_id,supersedes_id,created_at,record_json) VALUES (?,?,?,?,?)",
+            (record["id"], record["jobId"], record["supersedesId"], record["recordedAt"],
+             json.dumps(record, ensure_ascii=False))
+        )
+
+    def delete_job_replies(self, job_id):
+        self.connection.execute("DELETE FROM contacts_pasted_replies WHERE job_id=?", (job_id,))
+
+    def _record(self, sql, args):
+        row = self.connection.execute(sql, args).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _records(self, sql, args):
+        return [json.loads(row[0]) for row in self.connection.execute(sql, args)]
+
     def event(self, name, aggregate_id, payload):
         self.events.append(self.connection, name, payload, feature="contacts", aggregate_id=aggregate_id)

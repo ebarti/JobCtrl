@@ -1454,6 +1454,47 @@ export interface ApplicationOutcomeWriteResponse {
   outcome: ApplicationOutcome;
 }
 
+const OutcomeCorrectionReviewFields = {
+  requestId: z.string().uuid(),
+  expectedHeadId: z.string().uuid().nullable(),
+  reason: z.string().trim().min(1).max(400),
+};
+export const OutcomeCorrectionRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({ ...OutcomeCorrectionReviewFields, action: z.literal("void") }),
+  z.strictObject({
+    ...OutcomeCorrectionReviewFields,
+    action: z.literal("supersede"),
+    replacement: z.strictObject({
+      kind: z.enum(APPLICATION_OUTCOME_KINDS),
+      occurredAt: IsoTimestampSchema,
+      note: z.string().max(4000).nullable(),
+    }),
+  }),
+]);
+export type OutcomeCorrectionRequest = z.infer<typeof OutcomeCorrectionRequestSchema>;
+export interface ApplicationOutcomeCorrection {
+  jobId: string;
+  originalOutcomeId: string;
+  correctionId: string;
+  priorCorrectionId: string | null;
+  previousOutcomeId: string | null;
+  action: "void" | "supersede";
+  reason: string;
+  recordedAt: string;
+  recordedBy: "user";
+  requestId: string;
+  replacement: ApplicationOutcome | null;
+}
+export interface OutcomeCorrectionResponse {
+  ok: true;
+  disposition: "applied" | "replayed";
+  correction: ApplicationOutcomeCorrection;
+}
+export interface OutcomeCorrectionHistory {
+  original: ApplicationOutcome;
+  corrections: ApplicationOutcomeCorrection[];
+}
+
 export const OUTCOME_SUGGESTION_STATUSES = [
   "pending",
   "accepted",
@@ -1577,6 +1618,8 @@ export interface ApplicationOutcomeListResponse {
   interpretationStatus?: {status:"available"|"unavailable"|"not_requested";failureCode:string|null};
   outcomes: ApplicationOutcome[];
   suggestions: OutcomeSuggestion[];
+  correctionHistory?: OutcomeCorrectionHistory[];
+  correctableOutcomeIds?: string[];
 }
 
 export interface JobApplicationOutcomeListResponse extends ApplicationOutcomeListResponse {

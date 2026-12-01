@@ -47,7 +47,22 @@ interface ProfileSource extends Data {
   kind: string;
   confirmation: string;
   origin: string;
+  recordedReviews?: {
+    review_id: string;
+    reviewed_revision: number;
+    decision: string;
+    exact_text: string;
+    created_at: string;
+  }[];
 }
+const demoSourceDecisions: Partial<Record<string, string>> = {
+  confirm: "confirmed",
+  reject: "rejected",
+  defer: "deferred",
+  dispute: "disputed",
+  cannot_confirm: "cannot_confirm",
+};
+const unresolvedSourceReview = (confirmation: string) => confirmation === "disputed" || confirmation === "cannot_confirm";
 interface Posting {
   job_id: string;
   revision: number;
@@ -1454,6 +1469,13 @@ export class DemoFeatureHttpAdapter {
     if (owner === "profile" && id === "sources") {
       if (method === "GET" && path.length === 3)
         return handled(this.sources(await this.workspace.snapshot()));
+      if (method === "GET" && path.length === 5 && detail === "history") {
+        const snapshot = await this.workspace.snapshot();
+        const source = this.sources(snapshot).sources.find((item) => item.source_id === action)
+          ?? snapshot.state.features?.profileSources?.find((item) => item.source_id === action);
+        if (!source || source.kind !== "evidence" || source.origin !== "profile") throw notFound();
+        return handled({ ok: true, source_id: source.source_id, reviews: source.recordedReviews ?? [] });
+      }
       if (method === "POST") {
         let saved: ReturnType<DemoFeatureHttpAdapter["sources"]> | undefined;
         await this.commit((draft) => {
@@ -1489,17 +1511,27 @@ export class DemoFeatureHttpAdapter {
                 "Edit authored achievement facts through Profile.",
               );
             const decision = text(body.decision);
-            if (!["confirm", "reject", "defer"].includes(decision))
-              throw badRequest("Choose confirm, reject or defer.");
+            const confirmation = Object.hasOwn(demoSourceDecisions, decision) ? demoSourceDecisions[decision] : undefined;
+            if (!confirmation) throw badRequest("Choose confirm, reject, defer, dispute or cannot confirm.");
+            if (unresolvedSourceReview(confirmation) && (source.kind !== "evidence" || source.origin !== "profile"))
+              throw badRequest("Disputed and cannot confirm apply to saved achievement evidence.");
+            if (decision === "defer" && unresolvedSourceReview(source.confirmation))
+              throw conflict("Confirm or reject the exact saved evidence to resolve this review.");
+            if (source.confirmation === confirmation) {
+              saved = this.sources(draft);
+              return;
+            }
             const updated = {
               ...source,
               revision: source.revision + 1,
-              confirmation:
-                decision === "confirm"
-                  ? "confirmed"
-                  : decision === "reject"
-                    ? "rejected"
-                    : "deferred",
+              confirmation,
+              recordedReviews: [...(source.recordedReviews ?? []), {
+                review_id: `review:${crypto.randomUUID()}`,
+                reviewed_revision: source.revision,
+                decision,
+                exact_text: source.text,
+                created_at: new Date().toISOString(),
+              }],
             };
             const index = sources.findIndex(
               (item) => item.source_id === source.source_id,
@@ -1793,15 +1825,19 @@ export class DemoFeatureHttpAdapter {
       revision: library.profileVersion, text: JSON.stringify(record), kind: "structured_profile_field", confirmation: "authored", origin: "profile",
       path: ["resume", section, record.id], record: structuredClone(record), synthetic: true,
     });
-    const saved = (snapshot.state.features?.profileSources ?? []).filter(
-      (source) =>
-        source.origin !== "profile" ||
-        sources.some(
-          (current) =>
-            current.source_id === source.source_id &&
-            current.text === source.text,
-        ),
-    );
+    const saved = (snapshot.state.features?.profileSources ?? []).flatMap<ProfileSource>((source) => {
+      if (source.origin !== "profile") return [source];
+      const current = sources.find((item) => item.source_id === source.source_id);
+      if (!current) return [];
+      if (current.text === source.text) return [source];
+      if (source.kind !== "evidence") return [];
+      return [{
+        ...current,
+        revision: Math.max(current.revision, source.revision + 1),
+        confirmation: unresolvedSourceReview(source.confirmation) ? source.confirmation : current.confirmation,
+        ...(source.recordedReviews ? { recordedReviews: source.recordedReviews } : {}),
+      }];
+    });
     return {
       ok: true,
       profileVersion: library.profileVersion,

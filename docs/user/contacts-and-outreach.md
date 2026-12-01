@@ -360,3 +360,21 @@ Generate and review a replacement. An edit reruns the same gates. Provider,
 budget, invalid-output or concurrent-source failures preserve the previous
 approved message. Copying rechecks the current offer binding; JobCtrl never
 sends the message. After sending yourself, log the send in Outreach.
+
+## Reviewed employer connections and pasted replies
+
+In a job's **People & interviews** tab, open **Employer connections and replies**.
+Review the saved contact and the employer identity, then select **Confirm
+connection** if the relationship is correct. The employer must have an explicit
+[company identity](company-briefings.md). A contact linked to the job or sharing
+its employer label can be offered for review. Check the company homepage when
+different employers use the same name.
+
+Jobs with the same confirmed company identity show the reviewed connection.
+If the original contact or company link changes, the connection needs review
+again. **Connection history** shows the earlier decisions and their sources.
+
+Use **Paste reply** beside a contact linked to this job or to its confirmed
+employer. JobCtrl saves the exact pasted text locally with its capture time
+and contact context. A correction adds a new version while retaining the
+earlier quote. Review any contact changes or application outcomes separately.

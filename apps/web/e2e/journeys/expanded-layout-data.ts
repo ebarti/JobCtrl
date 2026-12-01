@@ -4,6 +4,21 @@ import { expect, json } from "../harness/fixtures.js";
 
 const widths = [1440, 390] as const;
 
+export const evidenceMapPanelTitles = [
+  "Profile sources",
+  "Career proof export",
+  "Evidence connections across jobs",
+  "Role-specific evidence",
+] as const;
+
+export async function expectPanelTitles(panels: Locator, titles: readonly string[]) {
+  const readTitles = () => panels.evaluateAll((elements) => {
+    const headings = elements.map((panel) => panel.querySelector(":scope > h2")?.textContent?.trim() ?? "");
+    return headings.sort();
+  });
+  await expect.poll(readTitles).toEqual([...titles].sort());
+}
+
 export async function expectPanelInsets(panel: Locator, content: Locator, minimum: number) {
   await expect(panel).toBeVisible();
   await expect(content).toBeVisible();

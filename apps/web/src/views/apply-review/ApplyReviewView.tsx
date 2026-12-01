@@ -135,6 +135,7 @@ export function ApplyReviewView({
   const [mobileQueueOpen, setMobileQueueOpen] = useState(false);
   const queueToggleRef = useRef<HTMLButtonElement>(null);
   const queueId = useId();
+  const jobsReturn = useJobsReturnSearch();
   const selected = targetJobKey ?? queue.data?.[0]?.jobId ?? null;
   const selectedItem = queue.data?.find((item) => item.jobId === selected);
   const needle = filter.trim().toLocaleLowerCase();
@@ -264,6 +265,16 @@ export function ApplyReviewView({
                 <h2>{selectedItem?.job.title ?? "Selected application"}</h2>
                 {selectedItem?.job.employer ? (
                   <p>{selectedItem.job.employer}</p>
+                ) : null}
+                {selectedItem ? (
+                  <Link
+                    className="title-link"
+                    to="/jobs/$jobId"
+                    params={{ jobId: selected }}
+                    search={{ ...jobsReturn, jobTab: "application" }}
+                  >
+                    Open this job in Jobs
+                  </Link>
                 ) : null}
                 <details>
                   <summary>Record details</summary>

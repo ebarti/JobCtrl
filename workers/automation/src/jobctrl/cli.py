@@ -741,6 +741,26 @@ def pipeline_status() -> None:
     _output(_run(_request("GET", "/v1/health")).json())
 
 
+@app.command("jobs-mcp")
+def jobs_mcp(
+    database_instance_id: str = typer.Option(..., "--database-instance-id", help="Verified databaseInstanceId from health."),
+) -> None:
+    """Expose the selected workspace's saved posting metadata on MCP stdio."""
+    from jobctrl.app.errors import AppError
+    from jobctrl.app.jobs_mcp import run
+
+    if _workspace is None:
+        _fail("workspace_required", "Select an existing workspace with --workspace.", exit_code=2)
+    if len(database_instance_id) != 64 or any(character not in "0123456789abcdef" for character in database_instance_id):
+        _fail("invalid_database_precondition", "Supply the saved database instance identity.", exit_code=2)
+    try:
+        run(_workspace, database_instance_id)
+    except AppError as error:
+        _fail(error.code, error.message)
+    except Exception:
+        _fail("jobs_mcp_unavailable", "The saved-jobs bridge could not start.")
+
+
 @app.command("runs")
 def runs() -> None:
     """List canonical durable action runs."""
@@ -868,9 +888,11 @@ def gmail_auth(no_open: bool = typer.Option(False, "--no-open"), timeout: int = 
 
 
 from jobctrl.company_briefing_cli import app as company_briefing_app  # noqa: E402
+from jobctrl.employer_filings_cli import app as employer_filings_app  # noqa: E402
 from jobctrl.legacy_evidence_cli import app as legacy_evidence_app  # noqa: E402
 
 app.add_typer(company_briefing_app, name="company-briefing")
+app.add_typer(employer_filings_app, name="employer-filings")
 app.add_typer(legacy_evidence_app, name="legacy-evidence")
 
 

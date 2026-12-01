@@ -238,6 +238,24 @@ class PostgresResumeRepository:
             for state in self.list(job_id=job_id, connection=conn):
                 self._event(conn, state, "ResumeDeleted")
             conn.execute("DELETE FROM resumes_documents WHERE job_id = ?", (job_id,))
+            conn.execute("DELETE FROM resumes_positioning_drafts WHERE job_id=?", (job_id,))
+
+    def positioning_draft(self, draft_id, conn):
+        row = conn.execute("SELECT state_json FROM resumes_positioning_drafts WHERE draft_id=?", (draft_id,)).fetchone()
+        return json.loads(row["state_json"]) if row else None
+
+    def positioning_history(self, job_id, conn):
+        return [json.loads(row["state_json"]) for row in conn.execute(
+            "SELECT state_json FROM resumes_positioning_drafts WHERE job_id=? ORDER BY created_at DESC,draft_id",
+            (job_id,))]
+
+    def save_positioning(self, state, conn):
+        draft_id, job_id = state["draft_id"], state["selection"]["job_id"]
+        conn.execute("INSERT INTO resumes_positioning_drafts(draft_id,job_id,state_json,created_at) VALUES(?,?,?,?) "
+                     "ON CONFLICT(draft_id) DO UPDATE SET state_json=excluded.state_json",
+                     (draft_id, job_id, canonical(state), state["created_at"]))
+        self.runtime.events.append(conn, "ResumePositioningUpdated", {"jobId": job_id, "draftId": draft_id,
+                                   "status": state["status"]}, feature="resumes", aggregate_id=draft_id)
 
     def retirement_candidates(self, job_ids):
         if not job_ids:

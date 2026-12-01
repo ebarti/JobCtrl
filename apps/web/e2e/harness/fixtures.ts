@@ -46,8 +46,10 @@ export type ApplicationStack = {
     adapters: { unitId: string; site: string; state: Record<string, unknown>; emittedCount: number; completed: boolean; requestFingerprint: string; acknowledgedKeys: string[] }[];
     received: { unitId: string; site: string; jobKey: string; status: string }[];
     receipts: Record<string, number>;
-    receiptKeys: { unitId: string; site: string; jobKey: string; isNew: boolean }[];
-    request: { fingerprint: string; sourceFetchPolicy?: string; settings: { resultsPerSite: number; newJobLimit: number } };
+    receiptKeys: { unitId: string; site: string; jobKey: string; isNew: boolean;
+      postingRuleDecision?: { policyFingerprint: string; excludedByRules: number[]; unmetIncludes: string[] } }[];
+    request: { fingerprint: string; sourceFetchPolicy?: string; postingRulePolicyFingerprint?: string;
+      settings: { resultsPerSite: number; newJobLimit: number } };
     units: { unitId: string; status: string; resultsPerSite: number | null; sdkFingerprint: string; sdkResultsWanted: number | null; sdkMaxPages: number; result: { termination?: string; sourceTerminations?: Record<string, string> } | null }[];
   }>;
   restartWorker(features?: string, afterExit?: () => Promise<void>): Promise<{ previous: number; current: number }>;
@@ -87,7 +89,7 @@ export type ApplicationStack = {
   }>;
   cli(
     args: string[],
-    options?: { input?: string },
+    options?: { input?: string; exchange?: (send: (message: object, reply?: boolean) => Promise<unknown>) => Promise<void> },
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   inspectPdf(
     bytes: Buffer,
@@ -120,6 +122,7 @@ type Fixtures = {
   cohortBoundaryDebugger: boolean;
   modelReceiptDebugger: boolean;
   searchTimerDebugger: boolean;
+  atsRehearsalFixture: boolean;
   expectedTransportFailures: {
     request: Request;
     errorText: "net::ERR_FAILED";
@@ -150,6 +153,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   cohortBoundaryDebugger: [false, { option: true }],
   modelReceiptDebugger: [false, { option: true }],
   searchTimerDebugger: [false, { option: true }],
+  atsRehearsalFixture: [false, { option: true }],
   expectedTransportFailures: async ({}, use) => {
     await use([]);
   },
@@ -249,10 +253,10 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     { scope: "worker", timeout: 60_000 },
   ],
   app: [
-    async ({ postgres, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger }, use, testInfo) => {
+    async ({ postgres, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture }, use, testInfo) => {
       const runtime: ApplicationStack = await applicationStack(
         await postgres.createDatabase(),
-        { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, createDatabase: () => postgres.createDatabase() },
+        { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture, createDatabase: () => postgres.createDatabase() },
       );
       await testInfo.attach("runtime-setup", {
         contentType: "application/json",

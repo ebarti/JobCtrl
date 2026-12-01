@@ -215,7 +215,13 @@ intent or external work. An actual external receipt can confirm the recorded
 intent; lost acknowledgement, malformed receipt or worker loss cannot. Refuse
 reset/retry that could duplicate submission. A synthetic mail/ATS endpoint must
 observe the actual request and exact attempt count. Manual outcome corrections
-retain original evidence and idempotent request identity.
+retain immutable facts and reasons in scoped history. Exercise reviewed void and
+replacement for an ordinary outcome and a prep-linked reflection, stale and
+foreign requests, competing successors, and receipt replay after restart and
+a later correction. Verify that effective outcomes drive repeat prevention,
+follow-ups, descriptive analytics and new mail anchors while independent
+application receipts and existing evidence retain authority. Check committed
+events for private text and duplicate correction IDs.
 
 Outreach creates reviewed drafts and clipboard/manual-send records. It has no
 automatic sender. Contact/source changes fence generation, approval and copy;

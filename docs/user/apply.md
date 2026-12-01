@@ -11,7 +11,12 @@ external action. Final submission on an employer website remains manual.
 In the Original redesign source candidate, open the selected job's **Resume**
 and **Application** tasks, or **Jobs → Applications** for the cross-job review
 queue. The selected review identifies the actual job title and employer; check
-that identity before approving its outgoing packet. The actual Plate editor
+that identity before approving its outgoing packet. **Next action** shows the
+bound résumé revision, prepared destination, reviewed answer count and current
+approval before the detailed controls. For a browser handoff, the employer
+site still needs your final action. **Open this job in Jobs** opens the same
+job's Application tab and uses the Jobs filters and sort remembered in this
+browser session. The Plate editor
 remains embedded in the job workspace. Preparing,
 editing, accepting a document and approving an outgoing application are separate
 decisions. The [redesign ledger](../plans/2026-11-11-original-app-redesign.md)
@@ -128,6 +133,42 @@ form, upload a resume, use stored credentials or click a submit control. Use
 the employer's normal flow yourself and record the outcome honestly. The optional
 extension can present saved, source-bound suggestions for your review; accepting
 an autofill suggestion does not submit an application.
+
+### Checking a hosted Lever form
+
+After approving the browser packet in JobCtrl, open the exact approved
+`https://jobs.lever.co/<company>/<opening-id>/apply` page. In the paired
+extension, expand **Check a Lever application**, enter the job ID from the
+JobCtrl job URL and select **Inspect approved form**. Pick a visible control
+and the value you want to compare. The popup shows the job, approval, accepted
+resume revision and the result of that individual check.
+
+| Control on the current page | What the popup checks |
+| --- | --- |
+| Native text, email, telephone, URL or textarea | Current text against an explicitly selected approved Profile field or reviewed screening answer |
+| Native single-choice dropdown | Exact displayed label of the selected enabled option against that approved value |
+| Native single-file picker | SHA-256 of the manually selected file against the accepted PDF in the approved packet, up to 16 MiB |
+| Custom widgets, multiple selections, buttons and embedded frames | Manual inspection |
+
+The check reads the current page. Enter text, attach files, navigate between
+steps and submit through the employer's own controls. Reinspect after a value,
+control, page or approval changes. A different destination needs its own
+supported approved packet. Both dropdown labels and text must match exactly.
+A PDF match checks the selected bytes. Verify the ATS actually accepted the
+attachment before submitting.
+
+If another confirmed application changes your repeat-application check,
+review the updated history in JobCtrl before continuing. Inspecting a form
+leaves a one-use exception available. Preparing the browser handoff records
+which run used it, and that handoff can be inspected again.
+
+On a supported opening's **apply** or **thanks** page, select up to 1,000
+characters and choose **Save selected page text**. The popup retains the last
+observation, dated and associated with its page URL, for this browser session.
+**Read last observation** displays it as unverified. Only a separate manual
+outcome can attest that you actually submitted. This adapter has been exercised
+on synthetic hosted-page fixtures; employer-specific widgets require manual
+review.
 
 ## Gmail Connector And Sending Boundary
 

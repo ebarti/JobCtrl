@@ -191,6 +191,7 @@ export const applicationSchema = z.object({
   }),
   approvalCurrent: z.boolean(),
   approvalBlockReason: z.string().nullable(),
+  handoffRepeatBlockReason: z.string().nullable().optional(),
   confirmedApplication: z.boolean(),
   canExecute: z.boolean(),
   attemptCount: z.number().int().nonnegative().optional(),

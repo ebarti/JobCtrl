@@ -1,4 +1,5 @@
 import "./popup.css";
+import "./lever-review";
 
 import { getBrowserApi } from "./browser";
 import { EXTENSION_MESSAGE_PROTOCOL_VERSION } from "./message-protocol";

@@ -7,6 +7,8 @@ import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 import { CompanyBriefingPanel } from "./components/CompanyBriefingPanel.js";
+import { EmployerWorkspaceForJob } from "./components/EmployerWorkspaceForJob.js";
+import { employerWorkspaceKey } from "./queryKeys.js";
 
 export const companyKeys = {
   all: (tenantId: TenantId) => ["tenant", tenantId, "companies"] as const,
@@ -27,14 +29,18 @@ export function CompanyBriefingForJob({ jobId }: { readonly jobId: string }) {
     enabled: Boolean(jobId),
   });
   return <>
+    <EmployerWorkspaceForJob key={jobId} jobId={jobId} />
     {briefing.error ? <p role="alert">Company briefing could not be refreshed. {briefing.data ? "The last loaded briefing remains below." : "Retry loading it."}</p> : null}
     <CompanyBriefingPanel briefing={briefing.data} />
   </>;
 }
 
 export const companyEvents: FeatureEventHandler = {
-  eventTypes: ["CompanyBriefingUpdated"],
+  eventTypes: ["CompanyBriefingUpdated", "EmployerWatchUpdated", "JobSourceObserved", "JobUpdated", "JobDeleted",
+    "ApplicationOutcomeRecorded", "ApplicationOutcomeCorrected", "ContactConnectionsChanged", "ContactUpdated", "ContactDeleted"],
   handle(event, invalidate) {
+    invalidate(employerWorkspaceKey(event.tenantId));
+    if (event.eventType !== "CompanyBriefingUpdated") return;
     const payload = event.payload;
     const jobId = payload && typeof payload === "object" && "jobId" in payload && typeof payload.jobId === "string" ? payload.jobId : null;
     invalidate(jobId ? companyKeys.briefing(event.tenantId, jobId) : companyKeys.all(event.tenantId));

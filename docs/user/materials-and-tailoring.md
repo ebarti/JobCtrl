@@ -193,6 +193,15 @@ inspect the result. If the new file fails a check or cannot be read, you can
 still download the last accepted PDF. Older accepted files retain the
 verification that was actually performed when they were created.
 
+For a manual application, open the saved job’s **Resume** tab and expand
+**Copy sections or download application packet** below the accepted exports.
+Review the accepted revision, then copy individual sections into the
+application form. You can also download a ZIP containing your choice of the
+accepted PDF and plain-text résumé, with a manifest that identifies the job,
+acceptance, and exact file hashes. JobCtrl pauses these controls if the accepted
+file is missing or its sources are stale or unavailable. The regular accepted
+PDF export still follows its existing historical-download rules.
+
 Generating materials, choosing a default template, revising a resume in Apply
 Review, and approving a live submission are separate decisions. Materials
 hands accepted generations to Apply; it does not own submission approval.
@@ -253,6 +262,14 @@ redirection; it must not invent leverage or reveal an inferred private minimum.
 A deliberate user-chosen exception is a choice, not a competency failure. C08
 is retired and reserved: availability, location, travel, and authorization
 remain declared checklist facts.
+
+### Schedule an interview round
+
+In Interviews, select a job and choose **Schedule interview round**. Enter the local date and time, IANA time zone, format and agenda. A time repeated or skipped during a clock change requires you to enter the intended instant in UTC. Select saved contacts for the round and record their roles. You can link a workbook revision or an accepted preparation generation. Its reference stays with that schedule revision.
+
+Use **Edit round schedule** to update the details or mark the round completed or cancelled. **Schedule revision** opens earlier versions. A completed round can retain later corrections while remaining in completed history. Your hiring outcome and preparation are managed separately.
+
+After completing a round, choose **Record an actual question**. Supply the exact wording, the direction, an interviewer when known and the source excerpt. Confirm that the question was asked. The record stays with the schedule revision and interviewer details you reviewed. This local history is specific to the interview. Practice cards and rehearsal prompts are saved separately.
 
 ### Round Workbooks
 
@@ -580,3 +597,47 @@ original and prior accepted material. See [Reviewed Locale Variants](locale-vari
 ## Screening Answer Library
 
 Materials also owns source-bound [screening-answer drafts and reusable reviewed revisions](screening-answers.md). Application-specific question versions, review and manual-use history remain owned by Apply. Failed refreshes retain accepted answers and material bytes.
+
+## Reviewed professional positioning
+
+For a saved target job, you can draft a professional headline, an About
+paragraph or a short spoken pitch from evidence you select. Each draft can be
+reviewed and copied independently. A headline describes you professionally.
+Your saved employment titles, resume and external accounts have separate owners.
+
+1. Run `jobctrl request GET /v1/profile/sources` to see the Profile version and
+   the source IDs, texts and revisions. Select authored roles, achievements,
+   education, skills, credentials or languages. Independent evidence requires
+   a confirmed, supported or verified record. Read the selected job with
+   `jobctrl request GET /v1/jobs/JOB_ID` and note its current revision.
+2. Save your selection in a private JSON file as in the example below. Run
+   `jobctrl resumes positioning_generate --payload selection.json`. The two
+   model calls use the configured provider and the Resumes lane. The first
+   drafts the copy. The second checks every claim against only your selected
+   evidence. Review the space-joined wording, exact quotations, reasons and
+   receipt IDs with `jobctrl request GET /v1/jobs/JOB_ID/positioning`.
+3. Send `{"decision":"accept","content_hash":"DISPLAYED_HASH"}` or
+   `{"decision":"reject","content_hash":"DISPLAYED_HASH"}` with
+   `jobctrl request POST /v1/positioning/DRAFT_ID/decision --payload review.json`.
+   Copy the accepted text with `jobctrl request GET /v1/positioning/DRAFT_ID/export`.
+   Add `--output headline.txt` to create a new local UTF-8 file.
+
+```json
+{
+  "job_id": "JOB_ID",
+  "expected_target_revision": 1,
+  "expected_profile_revision": 1,
+  "source_refs": [{"source_id": "SOURCE_ID", "revision": 1}],
+  "format": "headline",
+  "variant": 1
+}
+```
+
+Choose `headline` (220 characters), `about` (1,500) or `pitch` (420). The
+optional variant number runs from 1 to 3. Repeating an exact successful
+selection reuses its draft. Unsupported or uncertain claims block acceptance.
+A failed attempt preserves previous drafts and decisions. A changed Profile,
+source or target revision marks a draft stale and requires a fresh selection
+before acceptance or export. Earlier reviewed text remains in local history.
+Acceptance authorizes manual copy only. JobCtrl does not insert positioning
+in a resume or publish it to an external profile.

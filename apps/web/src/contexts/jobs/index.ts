@@ -6,3 +6,4 @@ export { useJobGridNavigationStore, useJobsReturnSearch } from "./gridNavigation
 export { JobsDashboardPanel } from "./JobsDashboardPanel.js";
 export { RoleAnalysisPanel } from "./RoleAnalysisPanel.js";
 export { PostingAvailabilityPanel } from "./PostingAvailabilityPanel.js";
+export { JobReviewQueue } from "./JobReviewQueue.js";

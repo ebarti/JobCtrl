@@ -72,7 +72,7 @@ export function useOutcomeAnalyticsQuery(filters: OutcomeAnalyticsFilters = {}):
 }
 
 export const outcomeEvents: FeatureEventHandler = {
-  eventTypes: ["ApplicationOutcomeRecorded", "OutcomeSuggestionCreated", "OutcomeSuggestionDecided", "ApplicationSubmitted", "ApplicationsUpdated", "JobCaptured", "JobSourceObserved", "JobUpdated", "FitAssessed", "FitCorrected", "FitRequirementCorrected", "ResumeAccepted", "ResumeTemplateUpdated", "OfferRecordChanged"],
+  eventTypes: ["ApplicationOutcomeRecorded", "ApplicationOutcomeCorrected", "OutcomeSuggestionCreated", "OutcomeSuggestionDecided", "ApplicationSubmitted", "ApplicationsUpdated", "JobCaptured", "JobSourceObserved", "JobUpdated", "FitAssessed", "FitCorrected", "FitRequirementCorrected", "ResumeAccepted", "ResumeTemplateUpdated", "OfferRecordChanged"],
   handle(event, invalidate) {
     const payload = event.payload;
     const jobId = payload && typeof payload === "object" && "jobId" in payload && typeof payload.jobId === "string"

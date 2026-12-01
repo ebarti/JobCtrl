@@ -603,7 +603,7 @@ func ExitCodeForCommand(err error, args []string) int {
 	return ExitCode(err)
 }
 func printHelp(out io.Writer) {
-	fmt.Fprint(out, "JobCtrl bundled launcher\n\nUsage:\n  jobctrl start [--no-open] [--foreground]\n  jobctrl dev [--no-open] [--foreground]  (deprecated alias for start)\n  jobctrl stop\n  jobctrl status [--pipeline] [--json]\n  jobctrl logs [postgres|worker|api]\n  jobctrl open\n  jobctrl version [--json]\n  jobctrl update\n  jobctrl rollback [--to BUILD_ID]\n  jobctrl backup [--output DIRECTORY]\n  jobctrl uninstall [--remove-data]\n  jobctrl pipeline-status\n  jobctrl <Python domain command>\n")
+	fmt.Fprint(out, "JobCtrl bundled launcher\n\nUsage:\n  jobctrl start [--no-open] [--foreground]\n  jobctrl dev [--no-open] [--foreground]  (deprecated alias for start)\n  jobctrl stop\n  jobctrl status [--pipeline] [--json]\n  jobctrl logs [postgres|worker|api|supervisor]\n  jobctrl open\n  jobctrl version [--json]\n  jobctrl update\n  jobctrl rollback [--to BUILD_ID]\n  jobctrl backup [--output DIRECTORY]\n  jobctrl uninstall [--remove-data]\n  jobctrl pipeline-status\n  jobctrl <Python domain command>\n")
 }
 func parseStartArgs(args []string) (foreground, noOpen bool, err error) {
 	for _, arg := range args {
@@ -1987,7 +1987,7 @@ func supervise(ctx launchContext, ready io.Writer) (result error) {
 		return err
 	}
 	ctx.PostgresData = selection.path(ctx)
-	if children["postgres"], err = startComponent(ctx, &state, "postgres"); err != nil {
+	if children["postgres"], err = startComponent(ctx, &state, "postgres", ""); err != nil {
 		return err
 	}
 	go waitComponent("postgres", children["postgres"], exits)
@@ -2004,27 +2004,29 @@ func supervise(ctx launchContext, ready io.Writer) (result error) {
 	if err := admitPostgres(ctx, selection, children["postgres"].Process.Pid); err != nil {
 		return err
 	}
-	if children["worker"], err = startComponent(ctx, &state, "worker"); err != nil {
+	if children["worker"], err = startComponent(ctx, &state, "worker", ""); err != nil {
 		return err
 	}
 	go waitComponent("worker", children["worker"], exits)
 	if err := writeState(ctx.Instance.StatePath, state); err != nil {
 		return err
 	}
-	if children["api"], err = startComponent(ctx, &state, "api"); err != nil {
+	if children["api"], err = startComponent(ctx, &state, "api", ""); err != nil {
 		return err
 	}
 	go waitComponent("api", children["api"], exits)
 	if err := writeState(ctx.Instance.StatePath, state); err != nil {
 		return err
 	}
-	if err := waitForAPIWorker(ctx, children["api"], children["worker"], exits, signals); err != nil {
+	health, err := waitForAPIWorker(ctx, children["api"], children["worker"], exits, signals, "")
+	if err != nil {
 		if errors.Is(err, errStartupInterrupted) {
 			return nil
 		}
 		markStartupComponentExit(&state, err)
 		return err
 	}
+	recovery := newComponentRecovery(ctx, selection, health, children["api"].Process.Pid)
 	sendReady(ready, nil)
 	// The shared selection lock protects resolution through the point at which
 	// this supervisor has claimed the instance and proved readiness. Keeping it
@@ -2046,10 +2048,13 @@ func supervise(ctx launchContext, ready io.Writer) (result error) {
 				record.ExitError = exit.Err.Error()
 			}
 			state.Components[exit.Name] = record
-			// Keep ownership of the healthy siblings and lock after an unexpected
-			// child exit. This makes lifecycle status accurately degraded and lets
-			// `stop` perform a PID-safe recovery instead of erasing the evidence.
-			_ = writeState(ctx.Instance.StatePath, state)
+			// Retain the crashed identity until a replacement is authorized.
+			if err := writeState(ctx.Instance.StatePath, state); err != nil {
+				continue
+			}
+			if err := recovery.afterExit(ctx, &state, children, exit, exits, signals); errors.Is(err, errStartupInterrupted) {
+				return nil
+			}
 		}
 	}
 }
@@ -2099,7 +2104,7 @@ const gatedComponentScript = `IFS= builtin read -r gate <&3 || exit 75
 builtin exec 3<&-
 builtin exec "$@"`
 
-func startComponent(ctx launchContext, state *instanceState, name string) (*exec.Cmd, error) {
+func startComponent(ctx launchContext, state *instanceState, name, pendingDiagnostic string) (*exec.Cmd, error) {
 	spec, err := componentByName(ctx.Manifest, name)
 	if err != nil {
 		return nil, err
@@ -2150,6 +2155,7 @@ func startComponent(ctx launchContext, state *instanceState, name string) (*exec
 		_ = command.Wait()
 		return nil, err
 	}
+	record.ExitError = pendingDiagnostic
 	state.Components[name] = record
 	if err := writeState(ctx.Instance.StatePath, *state); err != nil {
 		_ = gateWrite.Close()
@@ -2325,79 +2331,103 @@ func probePostgres(parent context.Context, ctx, controller launchContext) error 
 	}
 	return nil
 }
-func waitForAPIWorker(ctx launchContext, api, worker *exec.Cmd, exits <-chan componentExit, signals <-chan os.Signal) error {
+func waitForAPIWorker(ctx launchContext, api, worker *exec.Cmd, exits <-chan componentExit, signals <-chan os.Signal, databaseID string) (apiWorkerHealth, error) {
 	// Cold Python imports, schema admission and DBOS registration precede HTTP readiness.
 	deadline := time.Now().Add(2 * time.Minute)
+	if databaseID != "" {
+		deadline = time.Now().Add(componentRecoveryReadinessTimeout)
+	}
 	var last error
 	for time.Now().Before(deadline) {
 		select {
 		case <-signals:
-			return errStartupInterrupted
+			return apiWorkerHealth{}, errStartupInterrupted
 		case exit := <-exits:
-			return startupComponentExitError{exit}
+			return apiWorkerHealth{}, startupComponentExitError{exit}
 		default:
 		}
 		if !processPIDAlive(api.Process.Pid) {
-			return errors.New("API exited before becoming healthy")
+			return apiWorkerHealth{}, errors.New("API exited before becoming healthy")
 		}
 		if !processPIDAlive(worker.Process.Pid) {
-			return errors.New("worker exited before becoming healthy")
+			return apiWorkerHealth{}, errors.New("worker exited before becoming healthy")
 		}
-		err := probeAPIWorker(ctx, worker.Process.Pid)
+		health, err := readAPIWorkerHealth(ctx, worker.Process.Pid)
+		if err == nil && databaseID != "" && (health.APIPID != api.Process.Pid || health.DatabaseInstanceID != databaseID) {
+			err = errors.New("API health does not identify this API process and database generation")
+		}
 		if err == nil {
-			return nil
+			return health, nil
 		}
 		last = err
 		time.Sleep(150 * time.Millisecond)
 	}
-	return fmt.Errorf("API and worker did not become healthy: %w", last)
+	return apiWorkerHealth{}, fmt.Errorf("API and worker did not become healthy: %w", last)
 }
 
-func probeAPIWorker(ctx launchContext, expectedWorkerPID int) error {
-	client := &http.Client{Timeout: 750 * time.Millisecond}
+type apiWorkerHealth struct {
+	SchemaVersion int `json:"schemaVersion"`
+	APIPID        int `json:"apiPid"`
+	Storage       struct {
+		Engine string `json:"engine"`
+		Status string `json:"status"`
+	} `json:"storage"`
+	DBOS struct {
+		Available bool   `json:"available"`
+		Engine    string `json:"engine"`
+	} `json:"dbos"`
+	Application        string `json:"application"`
+	WorkspaceID        string `json:"workspaceId"`
+	DatabaseInstanceID string `json:"databaseInstanceId"`
+	Worker             struct {
+		PID       int    `json:"pid"`
+		Status    string `json:"status"`
+		Heartbeat *struct {
+			PID int `json:"pid"`
+		} `json:"heartbeat"`
+	} `json:"worker"`
+}
+
+func probeAPIWorker(ctx launchContext, api, worker componentRecord) error {
+	if api.ExitError != "" || worker.ExitError != "" {
+		return errors.New("API or worker has unresolved recovery")
+	}
+	health, err := readAPIWorkerHealth(ctx, worker.PID)
+	if err == nil && health.APIPID != 0 && health.APIPID != api.PID {
+		return errors.New("API health does not identify this API process")
+	}
+	return err
+}
+
+func readAPIWorkerHealth(ctx launchContext, expectedWorkerPID int) (apiWorkerHealth, error) {
+	var health apiWorkerHealth
+	client := &http.Client{
+		Timeout:       750 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	url := fmt.Sprintf("http://127.0.0.1:%d%s", ctx.Manifest.Ports.API, ctx.Manifest.Health.API.Path)
 	response, err := client.Get(url)
 	if err != nil {
-		return err
+		return health, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("API health returned HTTP %d", response.StatusCode)
+		return health, fmt.Errorf("API health returned HTTP %d", response.StatusCode)
 	}
-	var health struct {
-		SchemaVersion int `json:"schemaVersion"`
-		Storage       struct {
-			Engine string `json:"engine"`
-			Status string `json:"status"`
-		} `json:"storage"`
-		DBOS struct {
-			Available bool   `json:"available"`
-			Engine    string `json:"engine"`
-		} `json:"dbos"`
-		Application string `json:"application"`
-		WorkspaceID string `json:"workspaceId"`
-		Worker      struct {
-			PID       int    `json:"pid"`
-			Status    string `json:"status"`
-			Heartbeat *struct {
-				PID int `json:"pid"`
-			} `json:"heartbeat"`
-		} `json:"worker"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		return err
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&health); err != nil {
+		return health, err
 	}
 	if health.Worker.Status != "healthy" {
-		return fmt.Errorf("worker health is %q", health.Worker.Status)
+		return health, fmt.Errorf("worker health is %q", health.Worker.Status)
 	}
 	if usesPythonApplication(ctx.Manifest) {
 		if health.SchemaVersion != 2 || health.Storage.Engine != "postgresql" || health.Storage.Status != "ready" || !health.DBOS.Available || health.DBOS.Engine != "dbos" || health.Application != "jobctrl-python" || health.WorkspaceID != ctx.Instance.ID || health.Worker.PID != expectedWorkerPID {
-			return errors.New("Python application health does not identify this workspace and owned worker")
+			return health, errors.New("Python application health does not identify this workspace and owned worker")
 		}
 	} else if health.Worker.Heartbeat == nil || health.Worker.Heartbeat.PID != expectedWorkerPID {
-		return fmt.Errorf("worker heartbeat pid is not owned worker pid %d", expectedWorkerPID)
+		return health, fmt.Errorf("worker heartbeat pid is not owned worker pid %d", expectedWorkerPID)
 	}
-	return nil
+	return health, nil
 }
 func waitForPIDExit(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
@@ -2827,7 +2857,7 @@ func status(ctx launchContext, output io.Writer, jsonOutput bool) error {
 	apiRecord := state.Components["api"]
 	apiWorkerHealth := errors.New("API is not running")
 	if !differentRelease && recordMatchesLiveProcess(apiRecord) && recordMatchesLiveProcess(workerRecord) {
-		apiWorkerHealth = probeAPIWorker(ctx, workerRecord.PID)
+		apiWorkerHealth = probeAPIWorker(ctx, apiRecord, workerRecord)
 	}
 	for _, name := range []string{"postgres", "worker", "api"} {
 		record, found := state.Components[name]
@@ -2836,6 +2866,9 @@ func status(ctx launchContext, output io.Writer, jsonOutput bool) error {
 		var healthError string
 		if live {
 			stateName = "running"
+			if record.ExitError != "" {
+				stateName, healthError, allReady = "unhealthy", record.ExitError, false
+			}
 			if !differentRelease && name == "postgres" {
 				if probeErr := postgresHealthProbe(context.Background(), ctx, ctx); probeErr != nil {
 					stateName = "unhealthy"
@@ -2924,15 +2957,20 @@ func status(ctx launchContext, output io.Writer, jsonOutput bool) error {
 				return errors.Join(err, probeCleanupErr)
 			}
 		}
+		if item.ExitedAt != nil && item.ExitError != "" {
+			if _, err := fmt.Fprintf(output, "  exit: %s\n", item.ExitError); err != nil {
+				return errors.Join(err, probeCleanupErr)
+			}
+		}
 	}
 	return probeCleanupErr
 }
 func logs(ctx launchContext, args []string, output io.Writer) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] == "--follow") {
-		return errors.New("usage: jobctrl logs [postgres|worker|api]; logs are bounded to the last 200 lines")
+		return errors.New("usage: jobctrl logs [postgres|worker|api|supervisor]; logs are bounded to the last 200 lines")
 	}
 	if len(args) == 0 {
-		for _, name := range []string{"postgres", "worker", "api"} {
+		for _, name := range []string{"postgres", "worker", "api", "supervisor"} {
 			fmt.Fprintf(output, "== %s ==\n", name)
 			if err := tailFile(filepath.Join(ctx.Instance.LogDir, name+".log"), logLineLimit, output); err != nil {
 				return err
@@ -2941,7 +2979,7 @@ func logs(ctx launchContext, args []string, output io.Writer) error {
 		return nil
 	}
 	name := args[0]
-	if name != "postgres" && name != "worker" && name != "api" {
+	if name != "postgres" && name != "worker" && name != "api" && name != "supervisor" {
 		return fmt.Errorf("unknown component %q", name)
 	}
 	return tailFile(filepath.Join(ctx.Instance.LogDir, name+".log"), logLineLimit, output)
@@ -2983,7 +3021,7 @@ func openURL(ctx launchContext) error {
 	}
 	api, apiFound := state.Components["api"]
 	worker, workerFound := state.Components["worker"]
-	if !apiFound || !workerFound || !recordMatchesLiveProcess(api) || !recordMatchesLiveProcess(worker) || probeAPIWorker(ctx, worker.PID) != nil {
+	if !apiFound || !workerFound || !recordMatchesLiveProcess(api) || !recordMatchesLiveProcess(worker) || probeAPIWorker(ctx, api, worker) != nil {
 		return errors.New("JobCtrl API is not running")
 	}
 	return openBrowser(fmt.Sprintf("http://127.0.0.1:%d", ctx.Manifest.Ports.API))

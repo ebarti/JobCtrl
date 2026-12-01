@@ -34,6 +34,7 @@ export {
 } from "./components/SearchPreferencesEditor.js";
 
 export { ProfileEvidencePanel } from "./components/ProfileEvidencePanel.js";
+export { CareerProofExportPanel } from "./components/CareerProofExportPanel.js";
 export { ProfileTransferExport } from "./components/ProfileTransferExport.js";
 export {
   useProfileSources,

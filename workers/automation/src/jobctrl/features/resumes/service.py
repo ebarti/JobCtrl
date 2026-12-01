@@ -15,6 +15,7 @@ from .domain import (
     ResumeError, assemble, baseline_document, canonical, compose, coverage_manifest, digest, document_lines, dto,
     mechanical_check,
 )
+from .handoff import accepted_materials
 from .ports import FitPort, ProfilePort, RendererPort, RequirementsPort, ResumeRepository, SemanticPort
 
 
@@ -744,6 +745,31 @@ class ResumesService:
                 raise ResumeError("accepted_resume_not_found")
             revision = {**revision, "renders": [deepcopy(acceptance["pdf"])]}
         return self.renderer.export(revision, format)
+
+    def manual_handoff(self, resume_id, *, revision_id, acceptance_id, format, include):
+        state = self.repository.get(resume_id)
+        if not revision_id or not acceptance_id:
+            raise ResumeError("accepted_resume_identity_required", "Choose an accepted resume revision.")
+        if not state["accepted_revision_id"]:
+            raise ResumeError("accepted_resume_not_found", "This resume has no accepted revision.")
+        acceptance = next(row for row in reversed(state["acceptances"])
+                          if row["revision_id"] == state["accepted_revision_id"])
+        if revision_id != acceptance["revision_id"] or acceptance_id != acceptance["acceptance_id"]:
+            raise ResumeError("accepted_resume_changed", "Reload the accepted resume before trying again.")
+        revision = next(row for row in state["revisions"] if row["revision_id"] == revision_id)
+        if digest(revision["document"]) != acceptance["document_sha256"]:
+            raise ResumeError("accepted_resume_document_changed", "The saved document differs from the accepted revision.")
+        artifact = acceptance["pdf"]
+        if artifact.get("resume_id", resume_id) != resume_id or artifact.get("revision_id", revision_id) != revision_id:
+            raise ResumeError("accepted_resume_artifact_changed", "The saved PDF belongs to another revision.")
+        try:
+            pdf = self.renderer.read_pdf(artifact)
+        except ResumeError as exc:
+            raise ResumeError(exc.code, "The accepted PDF is missing or could not be verified.") from None
+        return accepted_materials(
+            state["job_id"], resume_id, revision, acceptance, pdf, self._accepted_freshness(revision),
+            format=format, include=include,
+        )
 
     def digest_summary(self):
         return {"reviewNeededMaterials": sum(

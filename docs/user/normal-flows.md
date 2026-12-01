@@ -36,6 +36,36 @@ commands are in [Local Development](../local-development.md).
 
 <WorkflowSurfaceSelector />
 
+## Read Saved Jobs From a Local MCP Client
+
+The optional `jobs-mcp` extra exposes visible saved-job metadata to a local
+MCP client over standard input and output. Only configure this command in a
+client you trust with those fields. The client can transmit or retain anything
+JobCtrl returns.
+
+Use the same local `JOBCTRL_DATABASE_URL` that selects your workspace. Read
+`databaseInstanceId` from that workspace's existing health response or
+`jobctrl --workspace /absolute/path/to/workspace pipeline-status`. Install the
+JobCtrl Python package with its `jobs-mcp` extra in the environment your
+client launches. In a source checkout, use:
+
+```bash
+uv run --project workers/automation --locked --extra jobs-mcp jobctrl \
+  --workspace /absolute/path/to/workspace jobs-mcp --database-instance-id DATABASE_INSTANCE_ID
+```
+
+Set the client command and arguments to launch that process. The instance ID
+binds the process to the selected workspace and database. A database replacement
+requires a fresh identity and an explicit relaunch. Remove the client
+configuration or close the process to stop sharing.
+
+Search uses literal text from the returned title, company, location and
+source fields, with up to 25 jobs per page. A detail read adds the posting
+revision, recorded availability, time observed and bounded advertised salary.
+The bridge excludes hidden, deleted and quarantined jobs, raw URLs, descriptions,
+Profile data, application records and materials. The two tools read saved
+records and never refresh a posting.
+
 ## 1. Build The Candidate Profile
 
 <WorkflowSurfacePanel surface="web">
@@ -192,6 +222,21 @@ when finished, including after full-size resume editing. Within the job, inspect
 does not lower factual support. Compensation, employer context, interviews,
 contacts and history retain the same job identity.
 
+Open **Review saved jobs** to collect postings that represent roles you want to
+find again. The review queue shows their recorded source and date. **Save as
+example** records your choice against the posting version you saw. **Skip**
+moves a posting to **Skipped jobs**. Open **Saved examples** or **Skipped jobs**
+and choose **Return to review** to reverse that choice. A changed posting is
+flagged beside the version you reviewed. These choices leave saved Jobs,
+Discovery preferences and application outcomes unchanged.
+Choose **Compare with saved example** on a job waiting for review. Select a
+current example, enter what you want to compare and choose **Compare postings**.
+This sends the two saved posting descriptions and your criteria to the model
+configured for the Discovery budget. The result names the reviewed posting
+versions and cites exact excerpts from both. The result helps you decide whether
+to save or skip. The comparison uses only the two postings and your criteria.
+Your Profile and saved search preferences stay outside the comparison.
+
 Open **Jobs → Requirements**, or a Profile requirement tag, to inspect a reusable
 meaning, its linked achievements and original occurrences. Your manual links are
 unassessed intent; they do not establish fit or coverage. The
@@ -315,6 +360,11 @@ read-only diagnostic grants permission to spend, enable a source or send.
 
 ## Stopping And Restarting
 
+The installed launcher attempts one automatic replacement per API or worker
+after a crash while its supervisor is live and it can verify the same release,
+database and process ownership. Use `jobctrl logs supervisor` to see why it
+recovered or why manual intervention is required.
+
 `jobctrl stop` asks the instance to shut down cleanly, then kills verified
 leftovers that exceed the timeout and waits for exit. Detached children remain
 part of that instance. A successful stop permits normal restart. Actual cleanup
@@ -416,4 +466,4 @@ See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determ
 
 ### Optional company briefing commands
 
-`jobctrl company-briefing configure JOB_ID --company-url URL --source URL --confirm-identity` confirms a company link and selected public sources. `company-briefing refresh JOB_ID --allow-public-fetch` refreshes explicitly; `--force` re-fetches within the freshness window. `company-briefing show JOB_ID` reads the saved result. All support `--json`. Job Detail, Interviews and the existing digest share the result; see [Company Briefings](company-briefings.md) for bounds, stale state and retention.
+`jobctrl company-briefing configure JOB_ID --company-url URL --source URL --confirm-identity` confirms a company link and selected public sources. `company-briefing refresh JOB_ID --allow-public-fetch` refreshes explicitly; `--force` re-fetches within the freshness window. `company-briefing show JOB_ID` reads the saved result. All support `--json`. Job Detail, Interviews and the existing digest share the result; see [Company Briefings](company-briefings.md) for bounds, stale state and retention. Use [Employer Filing History](company-briefings.md#review-official-employer-filing-history) to review selected historical U.S. and Canadian publisher records from local files.

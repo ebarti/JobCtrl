@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
@@ -75,6 +76,7 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
         return JSONResponse({
             "ok": True,
             "application": "jobctrl-python",
+            "apiPid": os.getpid(),
             "schemaVersion": SCHEMA_VERSION,
             "workspaceId": hashlib.sha256(str(runtime.workspace).encode()).hexdigest(),
             "databaseInstanceId": runtime.database.instance_id,

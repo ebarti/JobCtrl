@@ -11,6 +11,11 @@ from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.features.jobs.domain.postings import canonical_posting, digest, identity_keys, utc_now
 
 
+EXTERNAL_POSTING_FIELD_LIMIT = 256
+EXTERNAL_POSTING_SEARCH_FIELDS = ("title", "company", "location", "source_id")
+_PENDING_QUARANTINE = "EXISTS(SELECT 1 FROM jobs_quarantine q WHERE q.job_id=j.job_id AND q.state='pending')"
+
+
 class PostgresJobsRepository:
     def __init__(self, database, events):
         self.database, self.events = database, events
@@ -288,7 +293,16 @@ class PostgresJobsRepository:
                 on_accepted(conn, result)
             return result
 
-    def list(self, filters=None, *, connection=None, ids_only=False):
+    def list_external_postings(self, query, *, limit, offset, connection):
+        return self.list({"q": query, "limit": limit, "offset": offset}, connection=connection, external_scope=True)
+
+    def external_posting(self, job_id, *, connection):
+        posting = self.snapshot(job_id, connection=connection)
+        if posting["hidden"] or posting["quarantined"]:
+            raise NotFoundError("The saved job does not exist.")
+        return posting
+
+    def list(self, filters=None, *, connection=None, ids_only=False, external_scope=False):
         filters = filters or {}
         clauses, values = [], []
         if not filters.get("include_deleted") and filters.get("status") not in {"deleted", "all"}:
@@ -299,6 +313,8 @@ class PostgresJobsRepository:
             clauses.append("j.hidden_at IS NOT NULL")
         elif not filters.get("include_hidden") and filters.get("status") != "all":
             clauses.append("j.hidden_at IS NULL")
+        if external_scope:
+            clauses.append("NOT " + _PENDING_QUARANTINE)
         if filters.get("since"):
             since = str(filters["since"])
             if "\0" in since:
@@ -308,7 +324,8 @@ class PostgresJobsRepository:
                 values.extend((since, since))
         search = filters.get("q") or filters.get("query") or filters.get("search")
         literal = str(search).casefold() if search else None
-        fields = ("title", "company", "location", "url", "source_id")
+        fields = EXTERNAL_POSTING_SEARCH_FIELDS if external_scope else ("title", "company", "location", "url", "source_id")
+        search_limit = EXTERNAL_POSTING_FIELD_LIMIT if external_scope else None
         limit = max(1, min(1000, int(filters.get("limit") or 100)))
         offset = max(0, int(filters.get("offset") or 0))
         sort = {"discoveredAt": "created_at", "discovered_at": "created_at"}.get(
@@ -341,12 +358,15 @@ class PostgresJobsRepository:
                     "SELECT j.job_id,j.created_at,j.updated_at,j.revision,p.data_json" + base + where, values,
                 )
                 job_ids, total = self._list_unqueryable_postings(
-                    candidates, literal, fields, sort, posting_sort, direction, limit, offset,
+                    candidates, literal, fields, sort, posting_sort, direction, limit, offset, search_limit,
                 )
             else:
                 if literal is not None:
+                    values_to_search = (f"(p.data_json::jsonb ->> '{field}')" for field in fields)
+                    if search_limit is not None:
+                        values_to_search = (f"left({value},{search_limit})" for value in values_to_search)
                     clauses.append("(" + " OR ".join(
-                        f"strpos(lower((p.data_json::jsonb ->> '{field}') COLLATE \"C\"),?)>0" for field in fields
+                        f"strpos(lower({value} COLLATE \"C\"),?)>0" for value in values_to_search
                     ) + ")")
                     values.extend([literal] * len(fields))
                     where = " WHERE " + " AND ".join(clauses)
@@ -364,12 +384,12 @@ class PostgresJobsRepository:
         return {"jobs": jobs, "total": total, "offset": offset, "limit": limit}
 
     @staticmethod
-    def _list_unqueryable_postings(candidates, literal, fields, sort, posting_sort, direction, limit, offset):
+    def _list_unqueryable_postings(candidates, literal, fields, sort, posting_sort, direction, limit, offset, search_limit=None):
         ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
         matches = []
         for row in candidates:
             data = json.loads(row["data_json"])
-            if literal is not None and not any(literal in (data.get(field) or "").translate(ascii_lower)
+            if literal is not None and not any(literal in (data.get(field) or "")[:search_limit].translate(ascii_lower)
                                                for field in fields):
                 continue
             value = data.get(sort) if posting_sort else row[sort]

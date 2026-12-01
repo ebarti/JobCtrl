@@ -24,6 +24,24 @@ An interview reflection can be linked to the relevant accepted preparation;
 independent question notes remain separate from outcome history. Neither notes
 nor a completed activity becomes a confirmed Profile fact or a Fit assessment.
 
+## Correcting A Saved Manual Outcome
+
+Open the job's **Application** tab and expand its entry under **Manual outcome
+corrections**. Choose **Void outcome** or **Record a replacement**, enter your
+reason, and review the original record and proposed result before confirming.
+The history keeps the original and each accepted correction. A replacement
+reflection keeps its link to the original interview preparation.
+
+The outcome timeline, follow-ups, analytics, application repeat check, and future
+mail scan anchors use the effective result. Independent evidence, including a
+confirmed submission receipt or previously saved mail, keeps its own authority.
+A separate manual outcome leaves every earlier outcome in effect. Any later
+application or send still requires its own applicable approval and checks.
+
+If another session changes the record, review the new history before correcting
+it. If the acknowledgement is uncertain, use **Retry reviewed correction**
+to recover the recorded result with the same request identity and values.
+
 ## How Email Becomes An Outcome Suggestion
 
 1. You start a bounded Gmail scan of known application and outcome anchors.
@@ -46,6 +64,22 @@ in scoped local reads, not general activity, events or progress responses. The
 suggestion audit can show its saved source and model authority without rerunning
 it. See [Apply](apply.md#gmail-connector-and-sending-boundary) for account and
 send boundaries.
+
+## Scan recruiting mail for one job
+
+In the job's **Application** tab, open **Recruiting mail**. Enter the connected
+Gmail address, an optional recipient alias, and up to 45 inclusive UTC dates.
+The scan checks that Gmail's connected mailbox matches the address and limits
+the search to one page of up to ten messages. The selected job needs a recorded
+application or qualifying outcome anchor within the search window or in the
+preceding 180 days.
+
+JobCtrl sends candidate headers to the configured AI provider to determine
+which recorded application a message concerns. It reads a message body for
+classification only after the headers establish a link to the selected job.
+The panel displays up to 20 saved messages with bounded, cited excerpts.
+Review suggestions in **Application outcomes** to record them. A partial scan
+keeps earlier saved messages and explains which search coverage was limited.
 
 ## Explicit Feedback Learning
 

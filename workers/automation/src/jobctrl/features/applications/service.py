@@ -132,14 +132,17 @@ class ApplicationsService:
     def read(self, job, tenant_id="local"):
         return self.store.read(job, tenant_id)
 
+    def reviewed_form_packet(self, job, page_url, tenant_id="local"):
+        return self.store.reviewed_form_packet(job, page_url, tenant_id)
+
     def read_apply_review(self, tenant_id="local"):
         return self.store.read_apply_review(tenant_id)
 
     def summary(self, tenant_id="local", at=None):
         return self.store.summary(tenant_id, at)
 
-    def confirmed_anchors(self, tenant_id="local"):
-        return self.store.confirmed_anchors(tenant_id)
+    def confirmed_anchors(self, tenant_id="local", *, connection=None):
+        return self.store.confirmed_anchors(tenant_id, connection=connection)
 
     def job_summaries(self, job_ids, connection=None, tenant_id="local"):
         return self.store.job_summaries(job_ids, connection=connection, tenant_id=tenant_id)
@@ -160,4 +163,5 @@ class ApplicationsService:
         return self.store.delete_job_data(job_id, connection=connection, tenant_id=tenant_id)
 
     def set_action_reader(self, reader, *, job_action_run_id):
+        self.feedback.job_scan_reader = job_action_run_id
         return self.store.set_action_reader(reader, job_action_run_id=job_action_run_id)

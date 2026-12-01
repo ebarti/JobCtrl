@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 from functools import wraps
+import re
 
-from pydantic import ValidationError
+from pydantic import Field, StrictStr, ValidationError
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from jobctrl.app.errors import AppError
 
 from .autofill import FormSnapshot
-from .domain import ApplicationFailure, Prepare, Review, Stop
+from .domain import ApplicationFailure, Command, Prepare, Review, Stop
 from .screening import ScreeningCommand
 from .repeat import RepeatOverride
+
+
+class ReviewedFormRequest(Command):
+    jobId: StrictStr = Field(min_length=1, max_length=240)
+    pageUrl: StrictStr = Field(min_length=1, max_length=4000)
 
 
 def public_error(function):
@@ -74,12 +80,26 @@ def routes(service, screening, autofill, feedback):
         return JSONResponse(await autofill.map(FormSnapshot.model_validate(await request.json())))
 
     @public_error
+    async def reviewed_form(request):
+        command = ReviewedFormRequest.model_validate(await request.json())
+        # This adapter only accepts the literal hosted Lever application route.
+        if not re.fullmatch(r"https://jobs\.lever\.co/[A-Za-z0-9_-]+/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}/apply", command.pageUrl):
+            raise ApplicationFailure("application_unsupported_form")
+        return JSONResponse(service.reviewed_form_packet(command.jobId, command.pageUrl),
+                            headers={"Cache-Control": "no-store"})
+
+    @public_error
     async def outcomes(request):
         return JSONResponse(feedback.list_outcomes(job_id=request.path_params.get("job_id")))
 
     @public_error
     async def outcome_record(request):
         return JSONResponse(feedback.record_outcome(request.path_params["job_id"], await request.json()), status_code=201)
+
+    @public_error
+    async def outcome_correct(request):
+        result = feedback.correct_outcome(request.path_params["job_id"], request.path_params["outcome_id"], await request.json())
+        return JSONResponse(result, status_code=201 if result["disposition"] == "applied" else 200)
 
     @public_error
     async def suggestion_decision(request):
@@ -92,6 +112,10 @@ def routes(service, screening, autofill, feedback):
     @public_error
     async def evidence(request):
         return JSONResponse(feedback.list_evidence(request.path_params["job_id"]))
+
+    @public_error
+    async def recruiting_mail(request):
+        return JSONResponse(feedback.recruiting_mail(request.path_params["job_id"]))
 
     @public_error
     async def scan(request):
@@ -132,12 +156,15 @@ def routes(service, screening, autofill, feedback):
         Route("/v1/applications/summary", summary, methods=["GET"]),
         Route("/v1/jobs/{job_id}/screening-answers", screening_read, methods=["GET"]),
         Route("/v1/jobs/{job_id}/screening-answers", screening_command, methods=["POST"]),
+        Route("/v1/extension/reviewed-form", reviewed_form, methods=["POST"]),
         Route("/v1/extension/autofill/profile", autofill_profile, methods=["GET"]),
         Route("/v1/extension/autofill/mapping", autofill_mapping, methods=["POST"]),
         Route("/v1/outcomes", outcomes, methods=["GET"]),
         Route("/v1/jobs/{job_id}/outcomes", outcomes, methods=["GET"]),
         Route("/v1/jobs/{job_id}/outcomes", outcome_record, methods=["POST"]),
+        Route("/v1/jobs/{job_id}/outcomes/{outcome_id}/corrections", outcome_correct, methods=["POST"]),
         Route("/v1/jobs/{job_id}/application-email-evidence", evidence, methods=["GET"]),
+        Route("/v1/jobs/{job_id}/recruiting-mail", recruiting_mail, methods=["GET"]),
         Route("/v1/outcomes/suggestions/{suggestion_id}/decision", suggestion_decision, methods=["POST"]),
         Route("/v1/outcomes/suggestions/{suggestion_id}/audit", suggestion_audit, methods=["GET"]),
         Route("/v1/outcomes/gmail/scan", scan, methods=["POST"]),

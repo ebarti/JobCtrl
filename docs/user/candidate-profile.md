@@ -463,6 +463,32 @@ from generated prose. Human-facing rows use evidence titles, source labels, and
 bounded excerpts. Sparse storage keys remain available only from each row's
 **Technical details** disclosure.
 
+## Review unresolved achievement evidence
+
+In **Career evidence map → Profile sources**, use **Mark disputed** when a
+recorded claim is contested and **Cannot confirm** when you cannot verify it.
+Use **Review history** to see the exact text and revision behind each decision.
+The claim stays available for inspection and is excluded from new assessments
+and wording. Changes to the same evidence record preserve the review, including
+if the source is restored. Confirm or reject the exact current version when you
+resolve the question. Previously accepted résumé files remain in their history.
+
+## Export selected career proof
+
+In **Career evidence map**, open **Career proof export** and select the Scope,
+Action, Outcome or Metrics fields you want to share. Eligible fields come from
+current supported or verified achievement evidence with exact confirmation. Each
+choice includes only its displayed text. Enter one phrase per line to replace
+literal case-insensitive matches with `[redacted]`. Review the whole preview,
+including names and metrics, before choosing **Download reviewed text**.
+
+The UTF-8 text file contains only the previewed facts and fixed labels. Source
+files, notes outside the chosen fields and the internal evidence links stay in
+the workspace. JobCtrl records the source revisions and output digest locally.
+An edit, changed confirmation or workspace restart requires a fresh preview.
+Review the file before sharing it. A saved confirmation records your review of
+the evidence and carries no independent verification of competence.
+
 ## Lifecycle
 
 1. **Create or request an import draft.** First-run setup creates the local

@@ -11,6 +11,8 @@ from math import ceil
 
 from croniter import croniter
 
+from jobctrl.features.discovery.posting_rules import EMPTY_POSTING_RULE_POLICY, validate_posting_rules
+
 
 LINKEDIN_REQUEST_INTERVAL_SECONDS = 4.0
 LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS = 16.0
@@ -61,6 +63,7 @@ DEFAULT_SETTINGS = {
     "queries": [],
     "locations": [],
     "exactTitleExclusions": [],
+    "postingRulePolicy": EMPTY_POSTING_RULE_POLICY,
     "newJobLimit": 100,
 }
 
@@ -91,6 +94,7 @@ def valid_schedule_cron(cron):
 
 def validate_settings(value):
     result = deepcopy(value)
+    validate_posting_rules(result.get("postingRulePolicy", EMPTY_POSTING_RULE_POLICY))
     for key, minimum, maximum in (
         ("resultsPerSite", 1, 1000),
         ("hoursOld", 0, 24 * 365),

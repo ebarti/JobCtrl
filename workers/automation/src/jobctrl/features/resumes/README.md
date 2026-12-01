@@ -146,6 +146,10 @@ checks do not establish real-model translation accuracy.
   `revision_id` to pin historical output. PDF `artifact_id` selects the exact
   recorded render, including older rerenders and locale files. Draft HTML is
   available before acceptance.
+- `GET /{resume_id}/accepted-materials` verifies one exact acceptance and its
+  owned PDF before serving printed sections for manual copy. The same read
+  packages selected PDF and text files with a checksum manifest when their
+  sources are current.
 - `POST /{resume_id}/artifacts/{artifact_id}/open` accepts only an empty body and
   requests native opening after exact owned-byte verification. The response says
   `requested`; it does not claim an independently observed visible application.
@@ -167,3 +171,13 @@ checks do not establish real-model translation accuracy.
 The renderer's optional `JOBCTRL_CHROMIUM_EXECUTABLE` selects the external browser
 process boundary. It enables real-browser distribution configuration and owned
 E2E launch-failure proof without a fake internal renderer.
+
+### Professional positioning
+
+`positioning.py` implements `resumes.positioning_generate` and the local
+history, decision and export operations. It consumes Profile's public evidence
+and the saved Jobs posting. Draft and independent verification receipts bind
+each complete claim to canonical quotations. Current accepted copies are
+exported as UTF-8 from the positioning table. This workflow has no writer for
+Profile facts, assembled resumes, application payloads or external profiles.
+[User and CLI contract](../../../../../../docs/user/materials-and-tailoring.md#reviewed-professional-positioning).

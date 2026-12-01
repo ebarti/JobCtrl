@@ -674,6 +674,9 @@ dev = [
     { name = "python-docx" },
     { name = "ruff" },
 ]
+jobs-mcp = [
+    { name = "mcp" },
+]
 providers = [
     { name = "claude-agent-sdk" },
     { name = "google-antigravity" },
@@ -712,6 +715,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.24" },
     { name = "jobstreaming", specifier = "==0.1.0" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "mcp", marker = "extra == 'jobs-mcp'", specifier = "==1.30.0" },
     { name = "mcp", marker = "extra == 'providers'", specifier = ">=1.28.1" },
     { name = "openai-codex", marker = "extra == 'providers'", specifier = "==0.171.0" },
     { name = "openai-codex-cli-bin", marker = "extra == 'providers'", specifier = "==0.171.0" },
@@ -738,7 +742,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.48,<1" },
     { name = "websocket-client", specifier = ">=1.8" },
 ]
-provides-extras = ["dev", "providers"]
+provides-extras = ["dev", "jobs-mcp", "providers"]
 
 [package.metadata.requires-dev]
 provider-runtime = [

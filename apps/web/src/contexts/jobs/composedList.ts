@@ -67,7 +67,7 @@ export function useComposedJobs(input: JobGridQuery) {
 }
 /** Cross-feature changes can affect ordering, membership, and every result page. */
 export const composedJobsEvents: FeatureEventHandler = {
-  eventTypes: ["FitAssessed", "FitCorrected", "FitRequirementCorrected", "FitCoverageUpdated", "ProfileUpdated", "ProfileWordingUpdated", "ProfileSourceUpdated", "RequirementsUpdated", "RequirementsConsolidated", "RequirementBindingCorrected", "RequirementMeaningRevised", "PreparationUpdated", "CompensationEvidenceChanged", "CompensationRefreshChanged", "CompensationSourcePolicyChanged", "ApplicationSubmitted", "ApplicationsUpdated", "ApplicationOutcomeRecorded", "ResumeComposed", "ResumeEdited", "ResumeReviewed", "ResumeRendered", "ResumeAccepted", "ResumeTemplateUpdated"] as const,
+  eventTypes: ["FitAssessed", "FitCorrected", "FitRequirementCorrected", "FitCoverageUpdated", "ProfileUpdated", "ProfileWordingUpdated", "ProfileSourceUpdated", "RequirementsUpdated", "RequirementsConsolidated", "RequirementBindingCorrected", "RequirementMeaningRevised", "PreparationUpdated", "CompensationEvidenceChanged", "CompensationRefreshChanged", "CompensationSourcePolicyChanged", "ApplicationSubmitted", "ApplicationsUpdated", "ApplicationOutcomeRecorded", "ApplicationOutcomeCorrected", "ResumeComposed", "ResumeEdited", "ResumeReviewed", "ResumeRendered", "ResumeAccepted", "ResumeTemplateUpdated"] as const,
   handle(event, invalidate) {
     invalidate(composedJobsKeys.all(event.tenantId));
   },

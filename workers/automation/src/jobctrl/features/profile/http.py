@@ -37,6 +37,9 @@ def routes(service):
     async def confirmation(request):
         return JSONResponse(service.confirm_source(request.path_params["source_id"], await json_object(request)))
 
+    async def source_history(request):
+        return JSONResponse(service.source_history(request.path_params["source_id"]))
+
     async def imported(request):
         return JSONResponse(await service.import_resume(await json_object(request)))
 
@@ -90,6 +93,7 @@ def routes(service):
         Route("/v1/profile/recovery/restore", restore, methods=["POST"]),
         Route("/v1/profile/sources", sources, methods=["GET", "POST"]),
         Route("/v1/profile/sources/{source_id:path}/confirmation", confirmation, methods=["POST"]),
+        Route("/v1/profile/sources/{source_id:path}/history", source_history, methods=["GET"]),
         Route("/v1/profile/import-resume", imported, methods=["POST"]),
         Route("/v1/profile/target-role-suggestions", targets, methods=["POST"]),
         Route("/v1/profile/required-bullet-suggestions", coaching, methods=["POST"]),

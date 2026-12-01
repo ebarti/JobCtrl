@@ -3,11 +3,56 @@ import { useState } from "react";
 import { z } from "zod";
 
 import { Button } from "../../../shared/ui/button.js";
-import { useProfileSourceActions, useProfileSources } from "../hooks/useProfileSources.js";
+import { type ProfileSourceDecision, useProfileSourceActions, useProfileSourceHistory, useProfileSources } from "../hooks/useProfileSources.js";
 import "../../../styles/redesign-profile-evidence.css";
 import "../../../styles/panel-inset.css";
 
 const textSchema = z.string().refine((value) => value.trim().length > 0);
+const decisionLabels: Record<string, string> = {
+  authored: "Authored",
+  unconfirmed: "Pending review",
+  review_required: "Review required",
+  confirmed: "Confirmed",
+  rejected: "Rejected",
+  deferred: "Deferred",
+  disputed: "Disputed",
+  cannot_confirm: "Cannot confirm",
+};
+const sourceActions = [
+  { decision: "confirm", status: "confirmed", label: "Confirm exact source" },
+  { decision: "reject", status: "rejected", label: "Reject source" },
+  { decision: "defer", status: "deferred", label: "Defer source" },
+] as const;
+const evidenceActions = [
+  { decision: "dispute", status: "disputed", label: "Mark disputed" },
+  { decision: "cannot_confirm", status: "cannot_confirm", label: "Cannot confirm" },
+] as const;
+const reviewStatuses: Partial<Record<string, string>> = Object.fromEntries(
+  [...sourceActions, ...evidenceActions].map(({ decision, status }) => [decision, status]),
+);
+const allEvidenceActions = [...sourceActions, ...evidenceActions];
+
+function SourceReviewHistory({ sourceId }: { sourceId: string }) {
+  const [open, setOpen] = useState(false);
+  const history = useProfileSourceHistory(sourceId, open);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Review history</summary>
+      {open && history.isPending ? <p>Loading review history…</p> : null}
+      {open && history.error ? <p role="alert">{history.error.message}</p> : null}
+      {open && history.data?.reviews.length === 0 ? <p>No decisions recorded.</p> : null}
+      {open && history.data?.reviews.length ? <ol>{history.data.reviews.map((review) => {
+        const status = reviewStatuses[review.decision] ?? review.decision;
+        return (
+          <li key={review.review_id}>
+            <strong>{decisionLabels[status] ?? status} · Revision {review.reviewed_revision}</strong>
+            <p>{review.exact_text}</p>
+          </li>
+        );
+      })}</ol> : null}
+    </details>
+  );
+}
 export function ProfileEvidencePanel({ search = "", focusSourceId = "" }: { search?: string; focusSourceId?: string }) {
   const query = useProfileSources(); const { add, decide } = useProfileSourceActions(); const [validation, setValidation] = useState("");
   const needle = search.trim().toLocaleLowerCase();
@@ -27,15 +72,36 @@ export function ProfileEvidencePanel({ search = "", focusSourceId = "" }: { sear
     {query.error ? <p role="alert">{query.error.message}</p> : null}
     {query.data === null || query.data?.profileVersion === null ? <p>Save a profile before adding or reviewing sources.</p> : null}
     {query.data && query.data.profileVersion !== null ? <>
-      {visibleSources.length ? <ul>{visibleSources.map((source) => <li key={source.source_id} id={`source-${source.source_id}`}>
-        <h3>{source.kind} · {source.confirmation}</h3><p>{source.text}</p>
-        <p className="muted">Source {source.source_id}, revision {source.revision}{source.origin ? ` · ${source.origin}` : ""}</p>
-        <div className="profile-evidence-panel__actions">
-          <Button type="button" disabled={decide.isPending || source.confirmation === "confirmed"} onClick={() => decide.mutate({ source, profileVersion: query.data!.profileVersion!, decision: "confirm" })}>Confirm exact source</Button>
-          <Button type="button" variant="outline" disabled={decide.isPending || source.confirmation === "rejected"} onClick={() => decide.mutate({ source, profileVersion: query.data!.profileVersion!, decision: "reject" })}>Reject source</Button>
-          <Button type="button" variant="outline" disabled={decide.isPending || source.confirmation === "deferred"} onClick={() => decide.mutate({ source, profileVersion: query.data!.profileVersion!, decision: "defer" })}>Defer source</Button>
-        </div>
-      </li>)}</ul> : <p>{search || focusSourceId ? "No sources match this filter or source ID." : "No sources recorded."}</p>}
+      {visibleSources.length ? <ul>{visibleSources.map((source) => {
+        const isAchievementEvidence = source.kind === "evidence" && source.origin === "profile";
+        const unresolved = source.confirmation === "disputed" || source.confirmation === "cannot_confirm";
+        const actions = isAchievementEvidence ? allEvidenceActions : sourceActions;
+        const review = (decision: ProfileSourceDecision) => {
+          decide.mutate({ source, profileVersion: query.data!.profileVersion!, decision });
+        };
+        return (
+          <li key={source.source_id} id={`source-${source.source_id}`}>
+            <h3>{source.kind} · {decisionLabels[source.confirmation] ?? source.confirmation}</h3>
+            <p>{source.text}</p>
+            <p className="muted">Source {source.source_id}, revision {source.revision}{source.origin ? ` · ${source.origin}` : ""}</p>
+            {unresolved ? <p>Excluded from new assessments and wording. Confirm or reject the exact saved evidence to resolve the review.</p> : null}
+            <div className="profile-evidence-panel__actions">
+              {actions.map(({ decision, status, label }) => (
+                <Button
+                  key={decision}
+                  type="button"
+                  variant={decision === "confirm" ? "default" : "outline"}
+                  disabled={decide.isPending || source.confirmation === status || (decision === "defer" && unresolved)}
+                  onClick={() => review(decision)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            {isAchievementEvidence ? <SourceReviewHistory sourceId={source.source_id} /> : null}
+          </li>
+        );
+      })}</ul> : <p>{search || focusSourceId ? "No sources match this filter or source ID." : "No sources recorded."}</p>}
       <details className="profile-evidence-panel__add"><summary>Add supporting source</summary><form onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void form.handleSubmit(); }}>
         <form.Field name="text">{(field) => <label>Source text<textarea value={field.state.value} onBlur={field.handleBlur} onChange={(event) => field.handleChange(event.currentTarget.value)} /></label>}</form.Field>
         <Button type="submit" disabled={add.isPending}>Add source</Button>
