@@ -22,6 +22,13 @@ const usageSchema = z.object({
   billingMode: z.enum(["chatgpt_subscription", "api_key", "unknown"]),
   sharedAccount: policySchema,
   jobctrl: policySchema,
+  jobctrlEstimate: z.object({
+    status: z.enum(["disabled", "available", "limit_reached", "unavailable"]),
+    limitPercent: z.number().int().min(1).max(100).nullable(),
+    usedPercent: z.number().nonnegative().nullable(),
+    reason: z.string().nullable(),
+    sampleCount: z.number().int().nonnegative(),
+  }).optional(),
 });
 type Policy = z.infer<typeof policySchema>;
 
@@ -73,12 +80,20 @@ function AccountReading({ policy, billingMode }: { readonly policy: Policy; read
   </div>;
 }
 
-export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlControl, jobCtrlLimitEnabled }: {
+const estimatedUsageFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const estimateReasons: Record<string, string> = {
+  weekly_window_unavailable: "Check weekly usage to verify the current account and window.",
+  calibration_unavailable: "This weekly window needs at least two comparable calibration intervals.",
+  attribution_unavailable: "Some model calls in this window lack attributable usage.",
+};
+
+export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlControl, jobCtrlLimitEnabled, estimateControl }: {
   readonly active: boolean;
   readonly revision: number;
   readonly sharedControl: ReactNode;
   readonly jobCtrlControl: ReactNode;
   readonly jobCtrlLimitEnabled: boolean;
+  readonly estimateControl: ReactNode;
 }) {
   const tenant = useTenantId();
   const { http } = usePorts();
@@ -105,6 +120,7 @@ export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlCont
     ]),
     meta: { suppressGlobalErrorToast: true },
   });
+  const estimate = query.data?.jobctrlEstimate;
   return <section className="codex-weekly-limits" aria-labelledby="codex-weekly-title">
     <h3 id="codex-weekly-title">Codex weekly limits</h3>
     <p>Reserve part of your weekly ChatGPT allowance for other apps. JobCtrl checks total account usage before starting Codex work.</p>
@@ -117,6 +133,16 @@ export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlCont
         {check.isPending ? "Checking usage…" : "Check weekly usage"}
       </Button>
       <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage in ChatGPT</a>
+    </div>
+    <div className="codex-account-reading">
+      <h4>Estimated JobCtrl weekly budget</h4>
+      <p>Uses the highest conversion observed in JobCtrl’s calibration samples. Other clients can skew those samples, and a call already running can exceed the threshold.</p>
+      {estimateControl}
+      {estimate?.usedPercent != null ? <p role="status"><strong>{estimatedUsageFormat.format(estimate.usedPercent)}% estimated JobCtrl usage</strong>
+        {estimate.status === "limit_reached" ? " · Budget reached. New Codex calls are paused." : null}</p> : null}
+      {estimate?.status === "unavailable" ? <p role="status"><strong>Estimated budget paused.</strong>{" "}
+        {estimateReasons[estimate.reason ?? ""] ?? "Estimated usage is unavailable."} You can turn off this budget while JobCtrl gathers evidence.</p> : null}
+      {query.data?.billingMode === "api_key" && estimate?.limitPercent != null ? <p>This estimate budget applies to ChatGPT subscription usage.</p> : null}
     </div>
     <details open={jobCtrlLimitEnabled || undefined}>
       <summary>JobCtrl-only allowance · unavailable with this sign-in</summary>

@@ -27,7 +27,8 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   failed: "Search failed", "cancel-requested": "Stop requested", cancelled: "Search cancelled",
   "status-unavailable": "Search status unavailable", checking: "Checking search status…", unconfirmed: "Search request needs confirmation",
 };
-const WEEKLY_CODES = new Set(["codex_shared_weekly_limit_reached", "codex_shared_weekly_usage_unavailable", "codex_jobctrl_weekly_usage_unavailable"]);
+const WEEKLY_CODES = new Set(["codex_shared_weekly_limit_reached", "codex_shared_weekly_usage_unavailable", "codex_jobctrl_weekly_usage_unavailable",
+  "codex_estimated_jobctrl_weekly_usage_unavailable", "codex_estimated_jobctrl_weekly_limit_reached"]);
 
 function sourceLabel(failure: DiscoverySearchController["sourceFailures"][number]) {
   return failure.boards?.map((board) => boardLabel(board)).join(", ") ?? "Employer source";

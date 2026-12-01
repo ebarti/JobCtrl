@@ -350,3 +350,72 @@ test("run details show the estimated weekly share alongside attributed tokens", 
   });
   await testInfo.attach("weekly-run-estimate", { contentType: "image/png", body: await usage.screenshot() });
 });
+
+test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent work", async ({ api, app, page }, testInfo) => {
+  const posting = await postingForAnalysis(api);
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const settingName = "codexEstimatedJobCtrlWeeklyMaxUsedPercent";
+  const respondQuota = async (used: number) => (await nextQuota(app)).respond(weeklyReading(used, reset));
+  await settings(api, { dailyBudgetUsd: 0, [settingName]: 8 });
+  const uncalibrated = await startAnalysis(api, posting);
+  await respondQuota(10);
+  expect(await terminal(api, uncalibrated.runId)).toMatchObject({ status: "failed" });
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({
+    jobctrlEstimate: { status: "unavailable", reason: "calibration_unavailable", usedPercent: null },
+  });
+  expect(app.external.calls.filter(call => call.body?.operation === "jobs.role_analysis")).toHaveLength(0);
+
+  await settings(api, { [settingName]: null, codexSharedWeeklyMaxUsedPercent: 95 });
+  const sample = async (before: number, after: number) => {
+    const run = await startAnalysis(api, posting);
+    await respondQuota(before);
+    const inference = await modelCall(app, "jobs.role_analysis");
+    inference.respond({ value: assessment(inference),
+      usage: { input_tokens: 120, output_tokens: 30, estimated_credits_micros: 1000 } });
+    await respondQuota(after);
+    await completed(api, run.runId);
+  };
+  await sample(10, 12);
+  await sample(12, 15);
+  await settings(api, { codexSharedWeeklyMaxUsedPercent: null });
+
+  await page.goto("/settings/budgets");
+  await page.getByRole("checkbox", { name: "Limit estimated JobCtrl weekly usage" }).check();
+  await page.getByRole("spinbutton", { name: "Pause when estimated JobCtrl usage reaches (%)" }).fill("8");
+  await page.getByRole("button", { name: "Save settings", exact: true }).click();
+  await expect(page.getByText("6% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({
+    jobctrl: { limitPercent: null, usedPercent: null },
+    jobctrlEstimate: { status: "available", usedPercent: 6, sampleCount: 2 },
+    sharedAccount: { status: "disabled" },
+  });
+
+  await sample(15, 16);
+  const atLimit = await startAnalysis(api, posting);
+  await respondQuota(16);
+  expect(await terminal(api, atLimit.runId)).toMatchObject({ status: "failed" });
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({
+    jobctrlEstimate: { status: "limit_reached", usedPercent: 9, limitPercent: 8 },
+  });
+  expect(app.external.calls.filter(call => call.body?.operation === "jobs.role_analysis")).toHaveLength(3);
+  expect((await spend(api)).costUsd).toBeNull();
+  await page.reload();
+  await expect(page.getByText("9% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  await testInfo.attach("estimated-weekly-budget-reached", {
+    contentType: "image/png", body: await page.getByRole("region", { name: "Codex weekly limits" }).screenshot(),
+  });
+
+  await settings(api, { [settingName]: 20 });
+  const unmeasured = await startAnalysis(api, posting);
+  await respondQuota(16);
+  const call = await modelCall(app, "jobs.role_analysis");
+  call.respond({ value: assessment(call), usage: { input_tokens: 120, output_tokens: 30 } });
+  await completed(api, unmeasured.runId);
+  const lackingAttribution = await startAnalysis(api, posting);
+  await respondQuota(17);
+  expect(await terminal(api, lackingAttribution.runId)).toMatchObject({ status: "failed" });
+  expect(await json(api, "get", subscriptionPath)).toMatchObject({
+    jobctrlEstimate: { status: "unavailable", reason: "attribution_unavailable" },
+  });
+  expect(app.external.calls.filter(call => call.body?.operation === "jobs.role_analysis")).toHaveLength(4);
+});

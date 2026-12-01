@@ -166,15 +166,19 @@ required. A provider being configured is not proof that a specific model or
 operation is available. Failure or invalid output has no lexical fallback.
 
 `PATCH /v1/settings` accepts `codexSharedWeeklyMaxUsedPercent` and
-`codexJobCtrlWeeklyMaxUsedPercent` with the ordinary `expectedRevision` fence.
+`codexJobCtrlWeeklyMaxUsedPercent`, and `codexEstimatedJobCtrlWeeklyMaxUsedPercent`
+with the ordinary `expectedRevision` fence.
 Each accepts an integer from 1 through 100. A JSON `null` disables that limit
 and is the default.
 
 `GET /v1/providers/codex/subscription-usage` reads the workspace's last local
 observation. `POST` to the same path explicitly refreshes the account reading.
-Both return `billingMode` and separate `sharedAccount` and `jobctrl` objects
+Both return `billingMode` and separate `sharedAccount`, `jobctrl`, and `jobctrlEstimate` objects
 with the saved limit, usage percentage, source, reason, timestamps and status.
-Unavailable percentages are `null`. A check and a settings save each leave the
+The estimate uses the high end of comparable calibration samples for the
+same verified weekly window. It stops new work when the estimate reaches the
+configured threshold or attribution is incomplete. The exact policy remains
+separate. Unavailable percentages are `null`. A check and a settings save each leave the
 decision to retry an interrupted task with the caller. [Weekly limits](../user/configuration.md#codex-weekly-limits).
 
 ## Discovery Controls

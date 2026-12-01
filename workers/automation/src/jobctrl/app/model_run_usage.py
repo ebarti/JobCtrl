@@ -8,7 +8,8 @@ from contextvars import ContextVar
 from datetime import datetime
 from statistics import median
 
-from jobctrl.app.codex_subscription import Observation
+from jobctrl.app.codex_subscription import ESTIMATED_LIMIT, WEEK_MINUTES, Observation, _iso
+from jobctrl.app.errors import AppError
 
 SCHEMA = """
 CREATE TABLE app_model_run_usage (
@@ -66,7 +67,7 @@ def _calibration(connection, generation, reset, run_id):
     candidates = connection.execute(
         "SELECT u.receipt_id,u.before_json,u.after_json,u.estimated_credits_micros FROM app_model_run_usage u "
         "JOIN app_model_calls m USING(receipt_id) WHERE u.after_json IS NOT NULL AND m.status='succeeded' "
-        "AND u.run_id<>? AND u.estimated_credits_micros>0 AND CAST(u.before_json AS JSONB)->>'generation'=? "
+        "AND u.run_id IS DISTINCT FROM ? AND u.estimated_credits_micros>0 AND CAST(u.before_json AS JSONB)->>'generation'=? "
         "AND CAST(CAST(u.before_json AS JSONB)->>'reset' AS BIGINT)=? "
         "ORDER BY m.completed_at DESC LIMIT 50", (run_id, generation, reset),
     ).fetchall()
@@ -146,3 +147,63 @@ def run_usage(connection, run_id):
                             "source": "codex_account_calibrated_estimate"}
     return {"inputTokens": total("input_tokens"), "outputTokens": total("output_tokens"), "codexWeeklyEstimate": estimate,
             "codexSubscriptionObserved": any(row["before_json"] is not None for row in codex)}
+
+
+def estimated_weekly_policy(connection, settings, observation, *, exclude_receipt=None):
+    limit = settings.get(ESTIMATED_LIMIT)
+    result = {"limitPercent": limit, "status": "disabled", "usedPercent": None,
+              "source": None, "reason": None, "resetsAt": None, "sampleCount": 0}
+    if limit is None or observation is not None and observation.billing == "api_key":
+        return result
+    result.update(status="unavailable", reason="weekly_window_unavailable")
+    if (observation is None or observation.billing != "chatgpt_subscription" or observation.generation is None
+            or observation.reset is None or observation.used is None or observation.ordinary_usage_allowed is False):
+        return result
+    result["resetsAt"] = _iso(observation.reset)
+    rows = connection.execute(
+        "SELECT m.status,m.created_at,m.completed_at,s.observation_json,"
+        "COALESCE(s.estimated_credits_micros,u.estimated_credits_micros) AS micros "
+        "FROM app_model_calls m LEFT JOIN app_codex_subscription_calls s USING(receipt_id) "
+        "LEFT JOIN app_model_run_usage u USING(receipt_id) "
+        "WHERE m.provider='codex' AND m.provider_started IS DISTINCT FROM 0 "
+        "AND m.receipt_id IS DISTINCT FROM ? "
+        "AND CAST(m.created_at AS TIMESTAMPTZ) < to_timestamp(?) "
+        "AND (m.completed_at IS NULL OR CAST(m.completed_at AS TIMESTAMPTZ) >= to_timestamp(?))",
+        (exclude_receipt, observation.reset, observation.reset - WEEK_MINUTES * 60),
+    ).fetchall()
+    credits = 0
+    for row in rows:
+        binding = Observation(**json.loads(row["observation_json"])) if row["observation_json"] else None
+        if binding is not None and (binding.billing == "api_key" or (
+            binding.billing == "chatgpt_subscription" and binding.generation is not None
+            and binding.generation != observation.generation
+        )):
+            continue
+        if (binding is None or binding.billing != "chatgpt_subscription" or binding.generation != observation.generation
+                or binding.reset != observation.reset or row["status"] not in {"succeeded", "failed"}
+                or row["completed_at"] is None or datetime.fromisoformat(row["completed_at"]).timestamp() >= observation.reset
+                or row["micros"] is None):
+            return {**result, "reason": "attribution_unavailable"}
+        credits += row["micros"]
+    # Use the high end of observed conversion samples to stop earlier. The
+    # spread comes from shared readings and cannot bound future usage.
+    rates = _calibration(connection, observation.generation, observation.reset, None)
+    if len(rates) < 2:
+        return {**result, "reason": "calibration_unavailable", "sampleCount": len(rates)}
+    used = credits * max(rates)
+    return {**result, "status": "limit_reached" if used >= limit else "available", "reason": None,
+            "source": "codex_account_calibrated_estimate", "usedPercent": used, "sampleCount": len(rates)}
+
+
+def verify_estimated_weekly_policy(connection, settings, observation, *, exclude_receipt=None):
+    if settings.get(ESTIMATED_LIMIT) is None:
+        return
+    policy = estimated_weekly_policy(connection, settings, observation, exclude_receipt=exclude_receipt)
+    status = policy["status"]
+    if status == "unavailable":
+        raise AppError("codex_estimated_jobctrl_weekly_usage_unavailable",
+                       "The estimated JobCtrl weekly budget is paused because usage cannot be estimated.",
+                       409, {"setting": ESTIMATED_LIMIT, "reason": policy["reason"]})
+    if status == "limit_reached":
+        raise AppError("codex_estimated_jobctrl_weekly_limit_reached",
+                       "Estimated JobCtrl usage reached the weekly budget.", 409, {"setting": ESTIMATED_LIMIT})

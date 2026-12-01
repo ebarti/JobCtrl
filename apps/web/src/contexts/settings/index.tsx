@@ -29,6 +29,7 @@ const settingsSchema = z.object({
   dailyBudgetUsd: z.number(),
   codexSharedWeeklyMaxUsedPercent: weeklyThreshold.nullable().default(null),
   codexJobCtrlWeeklyMaxUsedPercent: weeklyThreshold.nullable().default(null),
+  codexEstimatedJobCtrlWeeklyMaxUsedPercent: weeklyThreshold.nullable().default(null),
   laneTokenLimits: z.record(z.string(), z.number()),
   laneConcurrency: z.record(z.string(), z.number()),
   providerConfiguration: z.record(z.string(), z.string()),
@@ -55,7 +56,7 @@ const settingsSchema = z.object({
 export type ApplicationSettings = z.infer<typeof settingsSchema>;
 export type ApplicationSettingsPatch = Partial<Pick<ApplicationSettings,
   "defaultProvider" | "providerModels" | "dailyBudgetUsd" | "laneTokenLimits" | "laneConcurrency" |
-  "codexSharedWeeklyMaxUsedPercent" | "codexJobCtrlWeeklyMaxUsedPercent" |
+  "codexSharedWeeklyMaxUsedPercent" | "codexJobCtrlWeeklyMaxUsedPercent" | "codexEstimatedJobCtrlWeeklyMaxUsedPercent" |
   "providerConfiguration" | "resumeMode" | "aiExecutionPolicy" | "workerActivitySlots" |
   "applyConcurrency" | "applyTimeoutSeconds" | "applyMaxBudgetUsd" | "minFitScore" |
   "scoreCriteria" | "targetCriteria" | "codexReasoningEfforts" | "modelPricingQuotes">>;
@@ -102,7 +103,7 @@ export function useUpdateApplicationSettings() {
     onSuccess: (saved, { patch }) => {
       client.setQueryData<ApplicationSettings>(applicationSettingsKeys.current(tenantId), (current) =>
         !current || current.revision <= saved.revision ? saved : current);
-      if ("codexSharedWeeklyMaxUsedPercent" in patch || "codexJobCtrlWeeklyMaxUsedPercent" in patch) {
+      if ("codexSharedWeeklyMaxUsedPercent" in patch || "codexJobCtrlWeeklyMaxUsedPercent" in patch || "codexEstimatedJobCtrlWeeklyMaxUsedPercent" in patch) {
         void client.invalidateQueries({ queryKey: runtimeHealthKey(tenantId) });
       }
     },
@@ -133,6 +134,7 @@ const formSchema = z.object({
   dailyBudgetUsd: z.coerce.number().min(0).max(100000),
   codexSharedWeeklyMaxUsedPercent: weeklyThresholdInput,
   codexJobCtrlWeeklyMaxUsedPercent: weeklyThresholdInput,
+  codexEstimatedJobCtrlWeeklyMaxUsedPercent: weeklyThresholdInput,
   workerActivitySlots: z.coerce.number().int().min(1).max(64),
   applyConcurrency: z.coerce.number().int().min(1).max(8),
   applyTimeoutSeconds: z.coerce.number().int().min(30).max(7200),
@@ -158,6 +160,7 @@ function formValues(settings: ApplicationSettings) {
     dailyBudgetUsd: String(settings.dailyBudgetUsd),
     codexSharedWeeklyMaxUsedPercent: settings.codexSharedWeeklyMaxUsedPercent?.toString() ?? null,
     codexJobCtrlWeeklyMaxUsedPercent: settings.codexJobCtrlWeeklyMaxUsedPercent?.toString() ?? null,
+    codexEstimatedJobCtrlWeeklyMaxUsedPercent: settings.codexEstimatedJobCtrlWeeklyMaxUsedPercent?.toString() ?? null,
     workerActivitySlots: String(settings.workerActivitySlots),
     applyConcurrency: String(settings.applyConcurrency),
     applyTimeoutSeconds: String(settings.applyTimeoutSeconds),
@@ -273,6 +276,7 @@ function SettingsForm({ saved, section, active, refresh }: { readonly saved: App
           dailyBudgetUsd: v.dailyBudgetUsd, workerActivitySlots: v.workerActivitySlots,
           codexSharedWeeklyMaxUsedPercent: v.codexSharedWeeklyMaxUsedPercent,
           codexJobCtrlWeeklyMaxUsedPercent: v.codexJobCtrlWeeklyMaxUsedPercent,
+          codexEstimatedJobCtrlWeeklyMaxUsedPercent: v.codexEstimatedJobCtrlWeeklyMaxUsedPercent,
           applyConcurrency: v.applyConcurrency, applyTimeoutSeconds: v.applyTimeoutSeconds,
           applyMaxBudgetUsd: v.applyMaxBudgetUsd, minFitScore: v.minFitScore,
           resumeMode: v.resumeMode, aiExecutionPolicy: { enabled: v.aiEnabled },
@@ -383,6 +387,10 @@ function SettingsForm({ saved, section, active, refresh }: { readonly saved: App
         jobCtrlLimitEnabled={saved.codexJobCtrlWeeklyMaxUsedPercent !== null}
         sharedControl={<form.Field name="codexSharedWeeklyMaxUsedPercent">{(field) =>
           <WeeklyLimitInput label="Limit shared account usage" thresholdLabel="Pause when account usage reaches (%)"
+            value={field.state.value} onChange={field.handleChange} onBlur={field.handleBlur} />}
+        </form.Field>}
+        estimateControl={<form.Field name="codexEstimatedJobCtrlWeeklyMaxUsedPercent">{(field) =>
+          <WeeklyLimitInput label="Limit estimated JobCtrl weekly usage" thresholdLabel="Pause when estimated JobCtrl usage reaches (%)"
             value={field.state.value} onChange={field.handleChange} onBlur={field.handleBlur} />}
         </form.Field>}
         jobCtrlControl={<form.Field name="codexJobCtrlWeeklyMaxUsedPercent">{(field) =>

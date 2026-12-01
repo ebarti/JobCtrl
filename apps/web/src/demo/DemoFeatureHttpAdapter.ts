@@ -1060,6 +1060,7 @@ export class DemoFeatureHttpAdapter {
       return handled({
         billingMode: "unknown", sharedAccount: unavailable(saved.codexSharedWeeklyMaxUsedPercent ?? null),
         jobctrl: unavailable(saved.codexJobCtrlWeeklyMaxUsedPercent ?? null),
+        jobctrlEstimate: { ...unavailable(saved.codexEstimatedJobCtrlWeeklyMaxUsedPercent ?? null), sampleCount: 0 },
       });
     }
     if (owner === "settings" && path.length === 2) {

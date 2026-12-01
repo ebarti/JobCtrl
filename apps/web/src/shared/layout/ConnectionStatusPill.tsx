@@ -19,6 +19,8 @@ const WEEKLY_BLOCK_LABEL = {
   shared_limit_reached: "Codex weekly limit reached",
   shared_usage_unavailable: "Check Codex weekly usage",
   jobctrl_usage_unavailable: "JobCtrl-only allowance unavailable",
+  estimated_jobctrl_limit_reached: "Estimated JobCtrl weekly budget reached",
+  estimated_jobctrl_usage_unavailable: "Estimated JobCtrl usage unavailable",
 } as const;
 
 export function ConnectionStatusPill() {
