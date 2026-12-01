@@ -31,6 +31,25 @@ needs its own evidence at the current owner.
   not establish compatibility of two published archives.
   [Native lifecycle harness](../../../scripts/qa/native-lifecycle-e2e.mjs)
 
+## Landed PostgreSQL/DBOS qualification
+
+Main `020e7ab4a148207be1ac9de6b8263cb3e083d3e9` and tested source
+`988b87fedea8e1fa3f62dc4eb6124ef0bc73e368` have the same Git tree,
+`160d93793e615d6f3430dffa090a39e4744a6862`. These results identify the
+bytes and boundaries exercised.
+
+| Payload and platform | Observation |
+| --- | --- |
+| Published signed v0.5.0 on macOS 27.2.1 arm64 | Ten tagged smoke checks passed in a disposable workspace with a system-only PATH. The official installer acquired the immutable archive through the public channel. Start, status, version, Stop and stopped readback passed. The installer and installed launcher passed strict Apple signature verification, and Stop left zero execution receipts. |
+| Landed tree's staged runtime on macOS 27.2.1 arm64 | All 15 focused Chromium journeys passed in 103.139 s. The harness used staged Python, web, Chromium and PostgreSQL files. It exercised API restart, worker kill and recovery, PostgreSQL outage, database-identity refusal, SQLite workspace import and retry, uncertain submission, and accepted PDF preservation and PDFKit selection. The staged inventory of 5,657 paths had SHA-256 `1067d871019a77fb17404bcca6f45b731ccc4a8c37513a7aca3e78edfdbc97dc`. |
+| Landed tree's compiled synthetic native fixtures on hosted macOS 15 arm64 | Lifecycle passed 15/15, custody 7/7, and reduced-feature and credential migration 5/5. Every partition retired its execution receipts. Custody verified all eight tracked descendants absent and preserved the unrelated process. [Hosted run](https://github.com/ebarti/JobCtrl/actions/runs/46663151600) |
+
+The distribution build stopped before generating a final manifest and archive.
+The staged-runtime and compiled fixture reports establish pre-publication
+behavior at their tested boundaries. Official archive acquisition and signing
+verification for the landed tree, its signed transition from public v0.5.0,
+and its public package lifecycle require a final release artifact.
+
 ## Native lifecycle observations
 
 The compiled launcher SHA-256 was
