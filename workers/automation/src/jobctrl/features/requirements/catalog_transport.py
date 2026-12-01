@@ -7,23 +7,44 @@ from .domain import RequirementError, canonical_json, fingerprint
 
 
 TABLE_CATALOG_PROMPT_VERSION = "requirements-capability-demand-partition-v9-tables"
-TABLE_CATALOG_INSTRUCTIONS = """
+_TABLE_FORMAT = """
 CATALOG TABLE FORMAT. Every original posting, capability, occurrence and accepted demand is supplied.
 In context collections and source JSON, a row beginning "~rN" contains the values for the named
 fields in context.catalog_tables.row_fields[N], in that exact order. A string "~N" selects the
 entire original string in catalog_tables.strings[N]. A literal beginning "~~" drops just its first
 tilde. Read references in place. Read every source in its original role, without transferring
 evidence between sources.
-In context.citation_segments each source offers [layout number, space-separated segment IDs].
+"""
+_TABLE_CITATIONS = """In context.citation_segments each source offers [layout number, space-separated segment IDs].
 Pair the offered IDs, in order, with the entries of catalog_tables.segment_layouts[layout number].
 Each entry selects its exact JSON path/range in catalog_tables.segment_paths. Cite only the
 explicitly offered source and segment IDs; table positions and dictionary strings are not citations.
-For reuse_requirement_id choose an assigned retained member's non-null requirement_id only when
+"""
+_TABLE_REUSE = """For reuse_requirement_id choose an assigned retained member's non-null requirement_id only when
 its accepted category, name and definition apply verbatim. Otherwise choose null.
 """
 
 
-def pack_catalog_tables(context, sources):
+TABLE_CATALOG_INSTRUCTIONS = _TABLE_FORMAT + _TABLE_CITATIONS + _TABLE_REUSE
+RANGE_CATALOG_FORMAT_INSTRUCTIONS = _TABLE_FORMAT + """In sources, text is the packed JSON object or row itself.
+In context.citation_segments each source offers [layout number, first segment ordinal].
+For each entry at zero-based offset i in catalog_tables.segment_layouts[layout number],
+the offered segment ID is "c" followed by (first segment ordinal + i) as a decimal with
+at least four digits, padded with leading zeros as needed. For example, [2, 17] starts
+with c0017, c0018, c0019 if layout 2 has three entries. Each layout entry selects its
+exact JSON path/range in catalog_tables.segment_paths. Cite only that source and its
+generated segment IDs. Table positions and dictionary strings are not citations.
+"""
+RANGE_CATALOG_INSTRUCTIONS = RANGE_CATALOG_FORMAT_INSTRUCTIONS + _TABLE_REUSE
+
+
+def _segment_ids(first, count):
+    if type(first) is not int or first < 1:
+        raise ValueError("Invalid citation ordinal")
+    return (f"c{ordinal:04d}" for ordinal in range(first, first + count))
+
+
+def pack_catalog_tables(context, sources, *, ranges=False):
     documents = {key: json.loads(text) for key, text in sources.items()}
     payload = dict(context)
     segments = payload.pop("citation_segments")
@@ -73,18 +94,26 @@ def pack_catalog_tables(context, sources):
                 paths[key] = (len(paths), descriptor)
             path_ids.append(paths[key][0])
         layout = tuple(path_ids)
-        offers[source] = [layouts.setdefault(layout, len(layouts)), " ".join(offered)]
+        if ranges:
+            first = int(next(iter(offered))[1:])
+            if list(_segment_ids(first, len(offered))) != list(offered):
+                raise RequirementError("requirements_catalog_transport_invalid")
+            offers[source] = [layouts.setdefault(layout, len(layouts)), first]
+        else:
+            offers[source] = [layouts.setdefault(layout, len(layouts)), " ".join(offered)]
     wire = {key: encode(value) if isinstance(value, (list, dict)) else value for key, value in payload.items()}
     wire["citation_segments"] = offers
     wire["catalog_tables"] = {"row_fields": fields, "strings": texts, "segment_layouts": list(layouts),
                               "segment_paths": [row[1] for row in paths.values()], "expanded_context_fingerprint": fingerprint(context)}
-    packed = {source: canonical_json(encode(document)) for source, document in documents.items()}
-    if expand_catalog_tables(wire, packed) != (context, sources):
+    packed = {source: encode(document) for source, document in documents.items()}
+    if not ranges:
+        packed = {source: canonical_json(document) for source, document in packed.items()}
+    if expand_catalog_tables(wire, packed, ranges=ranges) != (context, sources):
         raise RequirementError("requirements_catalog_transport_invalid")
     return wire, packed
 
 
-def expand_catalog_tables(wire, packed):
+def expand_catalog_tables(wire, packed, *, ranges=False):
     try:
         context = dict(wire)
         tables = context.pop("catalog_tables")
@@ -111,7 +140,7 @@ def expand_catalog_tables(wire, packed):
             return value
 
         context = {key: decode(value) if isinstance(value, (list, dict)) else value for key, value in context.items()}
-        sources = {key: canonical_json(decode(json.loads(text))) for key, text in packed.items()}
+        sources = {key: canonical_json(decode(document if ranges else json.loads(document))) for key, document in packed.items()}
         segments = {}
         for source, (layout, identifiers) in offers.items():
             if type(layout) is not int or layout < 0:
@@ -119,7 +148,8 @@ def expand_catalog_tables(wire, packed):
             ids = tables["segment_layouts"][layout]
             if any(type(index) is not int or index < 0 for index in ids):
                 raise ValueError
-            segments[source] = dict(zip(identifiers.split(), (tables["segment_paths"][index] for index in ids), strict=True))
+            segment_ids = _segment_ids(identifiers, len(ids)) if ranges else identifiers.split()
+            segments[source] = dict(zip(segment_ids, (tables["segment_paths"][index] for index in ids), strict=True))
         context["citation_segments"] = segments
         context["citation_source_fingerprints"] = {key: fingerprint(text) for key, text in sources.items()}
         if fingerprint(context) != tables["expanded_context_fingerprint"] or fingerprint(segments) != context["citation_catalog_fingerprint"]:

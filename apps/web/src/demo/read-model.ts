@@ -1619,6 +1619,10 @@ export const DEMO_READ_MODEL = {
             { id: "demo:skills:delivery", label: "Delivery practice", items: ["Release coordination", "Dependency planning", "Incident review"] },
             { id: "demo:skills:systems", label: "Systems", items: ["Platform operations", "Service recovery documentation"] },
           ],
+          credential_entries: [
+            { id: "demo:credential:service-recovery", name: "Service Recovery Practice Certification",
+              issuer: "Example Reliability Guild", status: "Active", validity: "Valid through December 2028" },
+          ],
           language_entries: [
             { id: "demo:language:english", language: "English", proficiency: "Professional working proficiency" },
           ],

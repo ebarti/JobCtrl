@@ -118,6 +118,7 @@ async function respondToCapturedPosting(app: ApplicationStack, beforeReply?: () 
   const quality = await modelCall(app, "description_quality");
   expect(source(quality, "description").text).toBe(description);
   quality.reply({
+    verdict: "sufficient",
     confidence: "high",
     citations: [citation(quality, "description")],
     rationale:

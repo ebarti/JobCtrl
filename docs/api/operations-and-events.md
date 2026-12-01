@@ -2,14 +2,14 @@
 
 The Python foundation and feature adapters are being integrated. This page
 states target semantics, not a completed API inventory or product verification.
-HTTP, CLI and the Temporal worker invoke the same Python application actions;
+HTTP, CLI and the DBOS worker invoke the same Python application actions;
 no JSON-RPC bridge or TypeScript business writer remains at cutover.
 
 ## Starting Work
 
 The foundation reserves `/v1/actions/{action}` for registered durable feature
 actions and `/v1/action-runs/{run_id}` for their runs. A durable submission
-returns 202 only after Temporal accepts it. The receipt identifies accepted
+returns 202 after the action and DBOS enqueue commit together. The receipt identifies accepted
 work; it does not imply completion, external submission or approval. Features
 own validation, idempotency, source fences and external-effect authority.
 
@@ -51,8 +51,11 @@ It requires one to 1,000 exact saved IDs and performs enrichment, role analysis,
 Requirements and Fit without acquisition, wording or resume work. The receipt's
 run joins `GET /v1/preparation/runs/{run_id}` for the frozen cohort and stage
 outcomes. A job step exposes `postingRevision` when it recorded the posting
-revision in its own input. The Jobs grid joins that revision or a preceding
-accepted posting checkpoint before showing a failure. For a job with no Fit
+revision in its own input. While independent assessments are queued or
+running, the public preparation run includes their job ID, posting revision,
+source hash and action status in `pendingSearchAssessments`. The Jobs UI joins
+that binding to the current posting or to the accepted posting revision from
+the same run. It also checks the recorded revision before showing a failure. For a job with no Fit
 score, the composed Jobs query also exposes the accepted Requirements status
 and revision when they are current for that posting. This initial-assessment recipe cannot bypass Fit's manual-refresh fence
 for previously accepted qualification. Failed work preserves accepted artifacts.
@@ -120,3 +123,12 @@ adapters are in `workers/automation/src/jobctrl/features/`; shared infrastructur
 is in `workers/automation/src/jobctrl/app/`. The
 [pipeline reference](../architecture/pipeline/index.md) owns operational
 invariants. Real integrated journeys are required before declaring parity.
+
+The detail read for `GET /v1/action-runs/{runId}` adds `modelUsage` when the
+run owns a model attempt that may have reached the provider. Runs without
+such attempts omit the field. The detail-only expansion includes
+`inputTokens`, `outputTokens`, whether Codex subscription usage was observed,
+and optional `codexWeeklyEstimate` with `estimatedPercent`,
+`sampleMinPercent`, `sampleMaxPercent`, `sampleCount`, `resetsAt` and
+`source`. The sample spread reflects observations of shared account usage
+and can be affected by other clients. This read only uses local receipts.

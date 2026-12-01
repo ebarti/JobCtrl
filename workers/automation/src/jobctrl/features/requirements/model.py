@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError
+from jobctrl.app.model_shared_work import owned_validation_refusal, reject_shared_result
 
 from .domain import CONTRACT_VERSION, RequirementError, fingerprint
 
@@ -17,6 +18,21 @@ class RequirementModelAdapter:
 
     def receipt(self, receipt_id):
         return self.gateway.receipt(receipt_id)
+
+    @staticmethod
+    def refused_extraction_receipt(attempt_id, source_id, code, connection):
+        operation = "requirements.extract"
+        # Search uses the stage operation ID. A standalone extraction prefixes its own attempt ID.
+        refusal = owned_validation_refusal(connection, (attempt_id, f"{operation}:{attempt_id}"), operation, code)
+        if refusal and refusal["binding_key"] == f"{operation}:{refusal['prompt_version']}:{source_id}":
+            return refusal["receipt_id"]
+        return None
+
+    def coordinate_work(self, keys, cancelled):
+        return self.gateway.coordinate_work(keys, cancelled)
+
+    def share_receipt(self, keys):
+        return self.gateway.share_receipt(keys)
 
     async def determine(
         self, *, kind, schema, prompt_version, instruction, sources, context,
@@ -64,12 +80,19 @@ class RequirementModelAdapter:
                 budget.reused += 1
             return parsed, self._bind(provenance, publication_posting, source_binding)
 
-        def checked_value(value):
+        def checked_value(value, receipt):
             try:
                 parsed = schema.model_validate(value)
             except ValidationError:
                 raise RequirementError("schema_violation") from None
-            validate(parsed)
+            try:
+                validate(parsed)
+            except RequirementError as failure:
+                receipt_id = receipt.get("receipt_id")
+                if (kind == "requirements.extract" and isinstance(receipt_id, str) and receipt_id
+                        and receipt.get("input_fingerprint") == input_fingerprint):
+                    raise RequirementError(failure.code, details={"receiptId": receipt_id}) from None
+                raise
             return parsed
 
         # A worker may stop after the canonical receipt settles but before the
@@ -83,7 +106,7 @@ class RequirementModelAdapter:
                     or recovered.get("lane") != "requirements"):
                 raise RequirementError("model_cache_receipt_invalid")
             try:
-                parsed = checked_value(recovered["value"])
+                parsed = checked_value(recovered["value"], recovered)
             except (ValueError, RequirementError):
                 if refused_receipt_id:
                     raise  # This operation's own receipt proves the original refusal.
@@ -120,9 +143,11 @@ class RequirementModelAdapter:
             self._raise_catalog_refusal(failure, kind, context)
             raise
         try:
-            parsed = checked_value(result.value)
-        except (ValueError, RequirementError):
+            parsed = checked_value(result.value, result.provenance)
+        except (ValueError, RequirementError) as failure:
             receipt_id = result.provenance.get("receipt_id")
+            if receipt_id:
+                reject_shared_result(receipt_id, getattr(failure, "code", "schema_violation"))
             if pin_refusal and receipt_id and result.provenance.get("input_fingerprint") == input_fingerprint:
                 pin_refusal(receipt_id)
             raise

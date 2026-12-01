@@ -4,13 +4,21 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import json
+from datetime import datetime
+from math import ceil
 import os
+import random
 import time
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
-from jobctrl.features.discovery.domain import BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, fingerprint, now, public_board_failure, validate_settings
+from jobctrl.features.discovery.coverage import posting_summary, run_coverage
+from jobctrl.features.discovery.domain import (
+    BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
+    fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
+)
 from jobctrl.features.discovery.qualification import posting_role_evidence, role_binding
+from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
 
 
 class DiscoveryRepository:
@@ -36,6 +44,7 @@ class DiscoveryRepository:
             "ok": True,
             "revision": row[0] if row else 0,
             "settings": settings,
+            **({"scheduleIssue": "invalid_cron"} if not valid_schedule_cron(settings["scheduleCron"]) else {}),
             "policyRevision": policy["revision"] if policy is not None else None,
             "effectiveSettings": {
                 k: {
@@ -45,9 +54,7 @@ class DiscoveryRepository:
                     else "default",
                     "editable": k not in {"applyApprovalRequired", "resultsPerSite", "maxParallelFamilies"},
                     "locked": k in {"applyApprovalRequired", "resultsPerSite", "maxParallelFamilies"},
-                    "activation": "inactive" if k in {"resultsPerSite", "maxParallelFamilies"} else "restart"
-                    if k in {"scheduleCron", "schedulingEnabled"}
-                    else "next_source_family"
+                    "activation": "inactive" if k in {"resultsPerSite", "maxParallelFamilies"} else "next_source_family"
                     if k.startswith("crawl") or k == "useBrowserHeaders"
                     else "next_run",
                 }
@@ -61,9 +68,7 @@ class DiscoveryRepository:
                     else "default",
                     "editable": k not in {"applyApprovalRequired", "resultsPerSite", "maxParallelFamilies"},
                     "locked": k in {"applyApprovalRequired", "resultsPerSite", "maxParallelFamilies"},
-                    "activation": "inactive" if k in {"resultsPerSite", "maxParallelFamilies"} else "restart"
-                    if k in {"scheduleCron", "schedulingEnabled"}
-                    else "next_source_family"
+                    "activation": "inactive" if k in {"resultsPerSite", "maxParallelFamilies"} else "next_source_family"
                     if k.startswith("crawl") or k == "useBrowserHeaders"
                     else "next_run",
                 }
@@ -79,6 +84,10 @@ class DiscoveryRepository:
                 raise AppError("expected_revision_required", "Supply the saved Discovery settings revision.", 428)
             if expected is not None and expected != previous["revision"]:
                 raise ConflictError()
+            if ("scheduleCron" in changes or changes.get("schedulingEnabled") is True) and not valid_schedule_cron(
+                changes.get("scheduleCron", previous["settings"]["scheduleCron"])
+            ):
+                raise AppError("invalid_discovery_schedule", "Enter a valid five-field cron expression for the UTC new-job schedule.")
             if changes.get("applyApprovalRequired") is False:
                 raise AppError(
                     "exact_application_approval_required", "Exact application approval cannot be disabled.", 409
@@ -225,7 +234,7 @@ class DiscoveryRepository:
         with self.database.transaction() as conn:
             for board in self.boards:
                 source = self._board_definition(board)
-                conn.execute("INSERT OR IGNORE INTO discovery_sources VALUES(?,1,'active',?,?)",
+                conn.execute("INSERT INTO discovery_sources VALUES(?,1,'active',?,?) ON CONFLICT(source_id) DO NOTHING",
                              (source["sourceId"], json.dumps(source), now()))
 
     def captures(self):
@@ -423,6 +432,65 @@ class DiscoveryRepository:
             }
         return {"ok": True, **result}
 
+    def continuation_request(self, payload, connection=None):
+        """Freeze unfinished LinkedIn units and the unspent portion of the original budget."""
+        if connection is None:
+            with self.database.connect() as conn:
+                return self.continuation_request(payload, conn)
+        parent = payload.get("resumeFromRunId")
+        if set(payload) != {"resumeFromRunId"} or not isinstance(parent, str) or not 0 < len(parent) <= 120:
+            raise AppError("invalid_discovery_resume", "Choose one previous search to continue with its saved criteria.")
+        row = connection.execute("SELECT * FROM discovery_runs WHERE run_id=?", (parent,)).fetchone()
+        if not row or row["status"] not in {"failed", "partial"}:
+            raise AppError("discovery_resume_unavailable", "Only a finished search paused by LinkedIn can be continued.", 409)
+        prior = json.loads(row["request_json"])
+        source = connection.execute(
+            "SELECT error_code FROM discovery_source_runs WHERE run_id=? AND source_id='jobstreaming:linkedin'", (parent,)
+        ).fetchone()
+        if not source or source["error_code"] not in {BOARD_RATE_LIMIT_CODE, "rate_limited"}:
+            raise AppError("discovery_resume_unavailable", "This search has no paused LinkedIn source.", 409)
+        self._require_no_continuation(connection, parent)
+        if self.source("jobstreaming:linkedin", connection=connection)["state"] not in {"active", "experimental"}:
+            raise AppError("discovery_resume_unavailable", "Enable the LinkedIn source before continuing this search.", 409)
+        wait = self.cooldown("linkedin", connection)
+        if wait is not None and wait > 0:
+            seconds = ceil(wait)
+            raise AppError("discovery_retry_too_early", f"LinkedIn asked JobCtrl to wait. Try again in {seconds} seconds.",
+                           409, {"retryAfterSeconds": seconds})
+        remaining = prior["settings"]["newJobLimit"] - row["new_jobs"]
+        if remaining <= 0:
+            raise AppError("discovery_resume_unavailable", "This search already reached its new-job limit.", 409)
+        states = {r["unit_id"]: r for r in connection.execute(
+            "SELECT unit_id,status,result_json FROM discovery_units WHERE run_id=?", (parent,)
+        )}
+        inherited = prior.get("resumeUnits")
+        checkpoints = {}
+        for unit in search_units(prior["settings"], isolate_boards=prior.get("boardUnitsVersion") == 1,
+                                 source_fetch_policy=prior.get("sourceFetchPolicy")):
+            key = unit["unit_id"]
+            if unit["sites"] != ["linkedin"] or inherited is not None and key not in inherited:
+                continue
+            state = states.get(key)
+            if state is None:
+                checkpoints[key] = (inherited or {}).get(key)
+                continue
+            failure = json.loads(state["result_json"] or "{}").get("failure", {})
+            if state["status"] in {"deferred", "waiting_for_query_turn", "running", "waiting_for_source", "page_received"} or (
+                state["status"] == "failed" and failure.get("code") in {BOARD_RATE_LIMIT_CODE, "rate_limited"}
+            ):
+                checkpoints[key] = parent
+        if not checkpoints:
+            raise AppError("discovery_resume_unavailable", "This search has no resumable LinkedIn positions.", 409)
+        return {**prior, "settings": {**prior["settings"], "newJobLimit": remaining},
+                "command_hash": fingerprint(payload), "resumeFromRunId": parent, "resumeUnits": checkpoints}
+
+    @staticmethod
+    def _require_no_continuation(connection, parent):
+        if connection.execute(
+            "SELECT 1 FROM discovery_operations WHERE operation_id=?", ("linkedin-continuation:" + parent,)
+        ).fetchone():
+            raise AppError("discovery_resume_unavailable", "This search was already continued. Open the latest result.", 409)
+
     def claim_run(self, run_id, request):
         request_hash, token, clock = fingerprint(request), str(uuid4()), time.time()
         with self.database.transaction() as conn:
@@ -431,7 +499,7 @@ class DiscoveryRepository:
                 raise ConflictError("The saved Discovery run has different inputs.")
             if row and row["cancel_requested"]:
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-            if row and row["status"] in {"completed", "partial"}:
+            if row and row["result_json"] and row["status"] in {"completed", "partial", "failed"}:
                 return {"completed": True, "result": json.loads(row["result_json"])}
             # A retried durable activity takes a new epoch. Every admission and
             # cursor write checks that epoch, fencing an uncooperative old read.
@@ -442,11 +510,17 @@ class DiscoveryRepository:
                 )
                 epoch = row["epoch"] + 1
             else:
+                if parent := request.get("resumeFromRunId"):
+                    self._require_no_continuation(conn, parent)
+                    conn.execute("INSERT INTO discovery_operations VALUES(?,'linkedin_continuation',?,?,?)",
+                                 ("linkedin-continuation:" + parent, request_hash, json.dumps(run_id), now()))
                 conn.execute(
                     "INSERT INTO discovery_runs(run_id,status,request_hash,request_json,owner_token,epoch,lease_until,created_at,updated_at) VALUES(?,'running',?,?,?,1,?,?,?)",
                     (run_id, request_hash, json.dumps(request), token, clock + 120, now(), now()),
                 )
                 epoch = 1
+                if parent := request.get("resumeFromRunId"):
+                    self._copy_continuation(conn, run_id, request["resumeUnits"])
             self.events.append(
                 conn,
                 "DiscoveryRunUpdated",
@@ -455,6 +529,31 @@ class DiscoveryRepository:
                 aggregate_id=run_id,
             )
         return {"completed": False, "run_id": run_id, "token": token, "epoch": epoch}
+
+    @staticmethod
+    def _copy_continuation(conn, run_id, coordinates):
+        from jobctrl.features.discovery.adapters.checkpoints import insert_checkpoint, read_checkpoint
+
+        for unit_id, source in coordinates.items():
+            if source is None:
+                continue
+            saved = read_checkpoint(conn, source, unit_id)
+            if saved is None:
+                raise AppError("discovery_resume_checkpoint_missing", "The saved board position is unavailable.", 409)
+            insert_checkpoint(conn, run_id, unit_id, saved.model_copy(update={"revision": 0}))
+            prior = conn.execute("SELECT data_json,result_json FROM discovery_units WHERE run_id=? AND unit_id=?", (source,unit_id)).fetchone()
+            details = json.loads(prior["result_json"] or "{}") if prior else {}
+            if prior and details.get("sourceTerminations"):
+                restored = {k: details[k] for k in ("sourceTerminations","termination") if k in details}
+                conn.execute("INSERT INTO discovery_units VALUES(?,?,'page_received',?,?,?)",
+                             (run_id,unit_id,prior["data_json"],json.dumps(restored),now()))
+            # A received listing can still await a detail fetch or role decision.
+            for row in conn.execute("SELECT * FROM discovery_postings WHERE run_id=? AND unit_id=? AND status='pending' ORDER BY received_order",
+                                    (source, unit_id)):
+                key = posting_receipt_key(run_id, unit_id, row["site"], row["job_key"])
+                conn.execute("INSERT INTO discovery_postings(run_id,unit_id,receipt_key,site,job_key,status,listing_json,detail_json) "
+                             "VALUES(?,?,?,?,?,'pending',?,?)",
+                             (run_id, unit_id, key, row["site"], row["job_key"], row["listing_json"], row["detail_json"]))
 
     def guard_run(self, conn, lease):
         row = conn.execute("SELECT * FROM discovery_runs WHERE run_id=?", (lease["run_id"],)).fetchone()
@@ -495,8 +594,47 @@ class DiscoveryRepository:
             )
         return {"ok": True, "runId": run_id, "status": "cancelled"}
 
+    def finalize_action(self, run_id, status, error_code, connection):
+        changed = connection.execute(
+            "UPDATE discovery_runs SET status=?,cancel_requested=?,owner_token=NULL,lease_until=0,failure_code=?,updated_at=? "
+            "WHERE run_id=? AND status='running'", (status, int(status == "cancelled"), error_code, now(), run_id)).rowcount
+        if changed:
+            connection.execute("UPDATE discovery_source_runs SET status=?,updated_at=? WHERE run_id=? AND status='running'",
+                               (status, now(), run_id))
+            self.events.append(connection, "DiscoveryRunUpdated", {"runId": run_id, "status": status},
+                               feature="discovery", aggregate_id=run_id)
+
+    def run_summary(self, run_id):
+        with self.database.connect() as conn:
+            row = conn.execute("SELECT * FROM discovery_runs WHERE run_id=?", (run_id,)).fetchone()
+            return {"runId": run_id, "newJobs": row["new_jobs"], "observedJobs": row["observed_jobs"],
+                    "createdAt": row["created_at"], "updatedAt": row["updated_at"], "failureCode": row["failure_code"],
+                    **({"resumeFromRunId": parent} if (parent := json.loads(row["request_json"]).get("resumeFromRunId")) else {})}
+
     def runs(self):
         with self.database.connect() as conn:
+            rows = conn.execute("""
+                SELECT recent.*, recent.request_json::jsonb->>'resumeFromRunId' AS parent,
+                       link.result_json::jsonb#>>'{}' AS child
+                FROM (SELECT * FROM discovery_runs ORDER BY created_at DESC,run_id LIMIT 100) recent
+                LEFT JOIN discovery_operations link ON link.operation_id='linkedin-continuation:' || recent.run_id
+                ORDER BY recent.created_at DESC,recent.run_id
+            """).fetchall()
+            ids = [row["run_id"] for row in rows]
+            waits = {}
+            for row in conn.execute("""
+                SELECT DISTINCT u.run_id,board.value AS board,c.retry_at FROM discovery_units u
+                CROSS JOIN LATERAL jsonb_array_elements_text(u.data_json::jsonb->'sites') board
+                JOIN discovery_provider_cooldowns c ON c.board=board.value
+                WHERE u.run_id=ANY(?) AND c.retry_at>? AND (
+                  u.status='waiting_for_source' OR
+                  (u.status='failed' AND u.result_json::jsonb#>>'{failure,code}' IN ('discovery_provider_rate_limited','rate_limited'))
+                ) ORDER BY u.run_id,board.value
+            """, (ids,time.time())):
+                waits.setdefault(row["run_id"], []).append({
+                    "board": row["board"], "retryAtEpochSeconds": row["retry_at"],
+                    "retryAfterSeconds": max(0, ceil(row["retry_at"] - time.time()))})
+            coverage = run_coverage(conn, rows)
             return {
                 "ok": True,
                 "runs": [
@@ -505,13 +643,17 @@ class DiscoveryRepository:
                         "status": r["status"],
                         "newJobs": r["new_jobs"],
                         "observedJobs": r["observed_jobs"],
+                        "cooldowns": waits.get(r["run_id"], []),
+                        **coverage[r["run_id"]],
+                        **({"resumeFromRunId": r["parent"]} if r["parent"] else {}),
+                        **({"continuedByRunId": r["child"]} if r["child"] else {}),
                         "failureCode": r["failure_code"],
                         "failures": [public_board_failure(failure) for failure in
                                      (json.loads(r["result_json"]) if r["result_json"] else {}).get("failures", [])],
                         "createdAt": r["created_at"],
                         "updatedAt": r["updated_at"],
                     }
-                    for r in conn.execute("SELECT * FROM discovery_runs ORDER BY created_at DESC LIMIT 100")
+                    for r in rows
                 ],
             }
 
@@ -609,20 +751,21 @@ class DiscoveryRepository:
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if run["new_jobs"] >= limit:
+                conn.execute("UPDATE discovery_postings SET status='beyond_limit' WHERE run_id=? AND status='pending'", (lease["run_id"],))
                 failed_sources = {
                     row[0] for row in conn.execute(
                         "SELECT source_id FROM discovery_source_runs WHERE run_id=? AND status='failed'", (lease["run_id"],)
                     )
                 }
                 for row in conn.execute(
-                    "SELECT unit_id,status,data_json FROM discovery_units WHERE run_id=? AND status IN ('running','waiting_for_query_turn')", (lease["run_id"],)
+                    "SELECT unit_id,status,data_json FROM discovery_units WHERE run_id=? AND status IN ('running','waiting_for_query_turn','waiting_for_source','page_received')", (lease["run_id"],)
                 ).fetchall():
                     data = json.loads(row["data_json"])
                     sources = {data["source_id"]} if data.get("source_id") else {"jobstreaming:" + board for board in data.get("sites", [])}
                     if row["status"] == "running" and sources.intersection(failed_sources):
                         continue
                     conn.execute(
-                        "UPDATE discovery_units SET status='budget_exhausted',result_json=json_set(COALESCE(result_json,'{}'),'$.termination','budget_exhaustion'),updated_at=? WHERE run_id=? AND unit_id=?",
+                        "UPDATE discovery_units SET status='budget_exhausted',result_json=(COALESCE(result_json,'{}')::jsonb || jsonb_build_object('termination','budget_exhaustion'))::text,updated_at=? WHERE run_id=? AND unit_id=?",
                         (now(), lease["run_id"], row["unit_id"]),
                     )
                 conn.execute(
@@ -652,12 +795,12 @@ class DiscoveryRepository:
         with self.database.connect() as conn:
             self.guard_run(conn, lease)
             return dict(conn.execute(
-                """SELECT json_extract(u.data_json,'$.query'), COUNT(*)
+                """SELECT u.data_json::jsonb->>'query', COUNT(*)
                    FROM discovery_intake_receipts r JOIN discovery_units u
                      ON u.run_id=r.run_id AND u.unit_id=r.unit_id
-                   WHERE r.run_id=? AND r.outcome='accepted' AND json_extract(r.data_json,'$.isNew')=1
-                     AND json_extract(u.data_json,'$.source_family')='broad_boards'
-                   GROUP BY json_extract(u.data_json,'$.query')""", (lease["run_id"],)
+                   WHERE r.run_id=? AND r.outcome='accepted' AND (r.data_json::jsonb->>'isNew')::boolean
+                     AND u.data_json::jsonb->>'source_family'='broad_boards'
+                   GROUP BY u.data_json::jsonb->>'query'""", (lease["run_id"],)
             ))
 
     def run_request(self, run_id):
@@ -700,6 +843,291 @@ class DiscoveryRepository:
                     now(),
                 ),
             )
+
+    def cooldown(self, board, connection=None):
+        return max(0.0, self.cooldown_deadline(board, connection) - time.time())
+
+    def cooldown_deadline(self, board, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            row = conn.execute("SELECT retry_at FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
+            return row[0] if row else 0.0
+
+    @staticmethod
+    def _linkedin_interval(conn):
+        row = conn.execute("SELECT result_json FROM discovery_operations WHERE operation_id='request-spacing:linkedin'").fetchone()
+        return json.loads(row[0]) if row else LINKEDIN_REQUEST_INTERVAL_SECONDS
+
+    def _observe_linkedin_interval(self, conn, status):
+        previous = self._linkedin_interval(conn)
+        if status == 429:
+            seconds = min(LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, previous + LINKEDIN_REQUEST_INTERVAL_SECONDS)
+        else:
+            seconds = max(LINKEDIN_REQUEST_INTERVAL_SECONDS, previous - 1)
+        if seconds != previous:
+            conn.execute(
+                "INSERT INTO discovery_operations VALUES('request-spacing:linkedin','board_spacing','linkedin',?,?) "
+                "ON CONFLICT(operation_id) DO UPDATE SET result_json=excluded.result_json",
+                (json.dumps(seconds), now()),
+            )
+        return seconds
+
+    def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None):
+        """Enforce source pacing across page turns, other runs and worker replacement."""
+        with self.database.transaction() as conn:
+            if lease is not None:
+                self.guard_run(conn, lease)
+            row = conn.execute("SELECT retry_at,next_request_at FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
+            clock = time.time()
+            if row:
+                if row["retry_at"] > clock:
+                    return {"cooldown": row["retry_at"] - clock, "pace": 0}
+                if row["next_request_at"] > clock:
+                    return {"cooldown": 0, "pace": row["next_request_at"] - clock}
+                if board == "linkedin":
+                    # Only the recorded interrupted request bypasses the extra ordinary spacing.
+                    # The provider deadline and native minimum have already elapsed for every caller.
+                    ordinary_at = row["next_request_at"] + self._linkedin_interval(conn) - LINKEDIN_REQUEST_INTERVAL_SECONDS
+                    if ordinary_at > clock:
+                        state = (self._linkedin_retry_state(conn, lease["run_id"], self._board_responses(conn, lease["run_id"], board))
+                                 if lease is not None and unit_id else {})
+                        if not due_retry(state, unit_id, phase, receipt_key, clock):
+                            return {"cooldown": 0, "pace": ordinary_at - clock}
+            conn.execute("INSERT INTO discovery_provider_cooldowns(board,next_request_at) VALUES(?,?) "
+                         "ON CONFLICT(board) DO UPDATE SET next_request_at=excluded.next_request_at", (board, clock + interval))
+        return {"cooldown": 0, "pace": 0}
+
+    def _board_responses(self, conn, run_id, board):
+        row = conn.execute("SELECT result_json FROM discovery_operations WHERE operation_id=?",
+                           (f"board-responses:{run_id}:{board}",)).fetchone()
+        return json.loads(row[0]) if row else {"listing": 0, "detail": 0, "other": 0}
+
+    def _save_board_responses(self, conn, run, board, observations):
+        operation = f"board-responses:{run['run_id']}:{board}"
+        conn.execute("INSERT INTO discovery_operations VALUES(?,'board_responses',?,?,?) ON CONFLICT(operation_id) "
+                     "DO UPDATE SET result_json=excluded.result_json", (operation, run["request_hash"], json.dumps(observations), now()))
+
+    def _linkedin_retry_state(self, conn, run_id, observations):
+        if "retryTurns" in observations:
+            state = observations["retryTurns"]
+            pending = state.get("pending", [])
+            receipts = [item["receiptKey"] for item in pending if item.get("receiptKey")]
+            if receipts:
+                # Another query can have supplied the same detail already. Its
+                # committed reuse or terminal intake discharges the retry.
+                remaining = {row[0] for row in conn.execute(
+                    "SELECT receipt_key FROM discovery_postings WHERE run_id=? AND receipt_key=ANY(?) "
+                    "AND status='pending' AND detail_json IS NULL", (run_id, receipts))}
+                return {**state, "pending": [item for item in pending if not item.get("receiptKey") or item["receiptKey"] in remaining]}
+            return state
+        if not any(observations.values()):
+            return {}
+        # Pre-upgrade workers saved the unit and response counters in the 429
+        # event. Recover it only if there has been no further LinkedIn response.
+        row = conn.execute("""SELECT payload_json FROM app_events WHERE aggregate_id=?
+                              AND event_type='DiscoverySourceRateLimited' AND payload_json::jsonb->>'board'='linkedin'
+                              ORDER BY event_id DESC LIMIT 1""", (run_id,)).fetchone()
+        prior = json.loads(row[0]) if row else {}
+        if prior.get("retryAtEpochSeconds") and prior.get("responses") == observations:
+            return {"pending": [{key: prior[key] for key in ("unitId", "phase", "retryAtEpochSeconds")}]}
+        return {}
+
+    def linkedin_retry_state(self, run_id):
+        with self.database.connect() as conn:
+            return self._linkedin_retry_state(conn, run_id, self._board_responses(conn, run_id, "linkedin"))
+
+    def finish_retry_peer_turn(self, lease, yielded):
+        # A peer can complete from cached listings without making a board
+        # request. Only its committed turn releases this one-time courtesy.
+        with self.database.transaction() as conn:
+            self.guard_run(conn, lease)
+            operation = f"board-responses:{lease['run_id']}:linkedin"
+            conn.execute("""UPDATE discovery_operations SET result_json=(result_json::jsonb #- '{retryTurns,yieldToPeerOf}')::text
+                            WHERE operation_id=? AND result_json::jsonb#>>'{retryTurns,yieldToPeerOf}'=?""", (operation, yielded))
+
+    def commit_linkedin_retry_progress(self, conn, lease, unit_id, phase, progress, *, receipt_key=None, **facts):
+        """Release a retry in the same transaction as its page acknowledgement or detail write."""
+        operation = f"board-responses:{lease['run_id']}:linkedin"
+        row = conn.execute("""SELECT result_json FROM discovery_operations WHERE operation_id=?
+                              AND jsonb_array_length(result_json::jsonb#>'{retryTurns,pending}')>0""", (operation,)).fetchone()
+        if not row:
+            return
+        observations = json.loads(row[0])
+        state = observations["retryTurns"]
+        completed = [item for item in state["pending"] if item["unitId"] == unit_id and item["phase"] in (phase, "acquisition")
+                     and (not item.get("receiptKey") or item["receiptKey"] == receipt_key)]
+        if not completed:
+            return
+        state["pending"] = [item for item in state["pending"] if item not in completed]
+        if not any(item["unitId"] == state.get("yieldToPeerOf") for item in state["pending"]):
+            state.pop("yieldToPeerOf", None)
+        conn.execute("UPDATE discovery_operations SET result_json=? WHERE operation_id=?", (json.dumps(observations), operation))
+        for item in completed:
+            self.events.append(conn, "DiscoverySourceRetryProgressCommitted", {**item, "board": "linkedin", "phase": phase,
+                "leaseEpoch": lease["epoch"], "progress": progress, **facts},
+                feature="discovery", aggregate_id=lease["run_id"], stage="board_search")
+
+    def _observe_board_response(self, conn, run, observations, board, phase, status, received, delay, interval, requested, owner):
+        if interval:
+            conn.execute("UPDATE discovery_provider_cooldowns SET next_request_at=GREATEST(next_request_at,?) WHERE board=?",
+                         (received.timestamp() + interval, board))
+        observations[phase] = observations.get(phase, 0) + 1
+        timing = {}
+        if board == "linkedin":
+            if status == 429 or 200 <= status < 300:
+                timing["ordinaryRequestIntervalSeconds"] = self._observe_linkedin_interval(conn, status)
+            requested_at = requested.isoformat(timespec="milliseconds")
+            previous = observations.get("lastRequest")
+            timing["requestedAt"] = requested_at
+            # A late response to an earlier dispatch cannot replace the latest sample.
+            if not previous or previous["requestedAt"] <= requested_at:
+                if status == 429 and previous:
+                    delta = datetime.fromisoformat(requested_at) - datetime.fromisoformat(previous["requestedAt"])
+                    timing.update(previousRunBoardRequest=previous, requestStartIntervalMs=round(delta.total_seconds() * 1000))
+                observations["lastRequest"] = {"requestedAt": requested_at, "phase": phase, "httpStatus": status}
+        if status == 429:
+            started = datetime.fromisoformat(run["created_at"])
+            counts = {key: observations[key] for key in ("listing", "detail", "other", "assessment") if key in observations}
+            return self._record_rate_limit(conn, run, {
+                "board": board, "phase": phase, "httpStatus": status, **owner, **timing, "responses": counts,
+                "elapsedMs": max(0, round((received - started).total_seconds() * 1000)),
+                "receivedAt": received.isoformat(timespec="milliseconds"), "retryAfterSeconds": delay,
+            }, received.timestamp())
+
+    def assessment_response(self, run_id, job_id, revision, response, delay):
+        with self.database.transaction() as conn:
+            run = self._acquired_posting_receipt(conn, run_id, job_id, revision, "jobstreaming:linkedin")
+            if run is None:
+                return
+            observations = self._board_responses(conn, run_id, "linkedin")
+            if "retryTurns" not in observations:
+                observations["retryTurns"] = self._linkedin_retry_state(conn, run_id, observations)
+            self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
+                response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested,
+                {"jobId": job_id, "postingRevision": revision, "receiptKey": run["receipt_key"]})
+            self._save_board_responses(conn, run, "linkedin", observations)
+
+    def provider_response(self, lease, board, unit_id, phase, status, received, delay, interval, requested, receipt_key):
+        """Commit source pacing and cumulative response counts before the SDK consumes the response."""
+        with self.database.transaction() as conn:
+            run = self.guard_run(conn, lease)
+            observations = self._board_responses(conn, lease["run_id"], board)
+            state = self._linkedin_retry_state(conn, lease["run_id"], observations) if board == "linkedin" else None
+            owner = {"unitId": unit_id, "leaseEpoch": lease["epoch"], **({"receiptKey": receipt_key} if receipt_key else {})}
+            deadline = self._observe_board_response(conn, run, observations, board, phase, status, received, delay, interval, requested, owner)
+            if state is not None:
+                # The transport has headers here. The SDK still needs to read and
+                # parse the body before it can commit the detail or page position.
+                state, previous = record_retry_turn(state, unit_id, phase, receipt_key, requested.timestamp(), deadline,
+                                                    awaiting_progress=200 <= status < 300 and phase in ("listing", "detail"))
+                if previous:
+                    self.events.append(conn, "DiscoverySourceRetryResponse", {**previous,
+                        "board": board, "phase": phase, "httpStatus": status, "leaseEpoch": lease["epoch"],
+                        "requestedAt": requested.isoformat(timespec="milliseconds"), "receivedAt": received.isoformat(timespec="milliseconds")},
+                        feature="discovery", aggregate_id=lease["run_id"], stage="board_search")
+                observations["retryTurns"] = state
+            self._save_board_responses(conn, run, board, observations)
+
+    def record_rate_limit_response(self, lease, observation):
+        with self.database.transaction() as conn:
+            return self._record_rate_limit(conn, self.guard_run(conn, lease), observation, time.time())
+
+    def _record_rate_limit(self, conn, run, observation, received_at):
+        board = observation["board"]
+        row = conn.execute("SELECT consecutive_limits FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
+        count = (row[0] if row else 0) + 1
+        advertised = float(observation.get("retryAfterSeconds") or 0)
+        base = 4 * 2 ** min(8, count - 1)
+        if advertised > 0:
+            wait = advertised
+        elif board == "linkedin":
+            ceiling = min(120, 2 * base)
+            wait = random.uniform(ceiling / 2, ceiling)
+        else:
+            wait = min(900, base)
+        retry_at = received_at + max(1, wait)
+        deadline = conn.execute(
+            "INSERT INTO discovery_provider_cooldowns AS c(board,retry_at,consecutive_limits,retry_advertised) VALUES(?,?,?,?) "
+            "ON CONFLICT(board) DO UPDATE SET retry_at=GREATEST(c.retry_at,c.next_request_at,excluded.retry_at), "
+            "consecutive_limits=excluded.consecutive_limits,retry_advertised=excluded.retry_advertised RETURNING retry_at",
+            (board, retry_at, count, int(advertised > 0)),
+        ).fetchone()[0]
+        if board == "linkedin" and "httpStatus" not in observation:
+            # The SDK can report a typed refusal without a raw HTTP response.
+            # Preserve the unit without inventing an HTTP status or send time.
+            observations = self._board_responses(conn, run["run_id"], board)
+            state = self._linkedin_retry_state(conn, run["run_id"], observations)
+            observations["retryTurns"], _ = record_retry_turn(state, observation["unitId"], "acquisition", None, time.time(), deadline)
+            self._save_board_responses(conn, run, board, observations)
+        self.events.append(conn, "DiscoverySourceRateLimited", {**observation, "retryAtEpochSeconds": deadline}, feature="discovery",
+                           aggregate_id=run["run_id"], level="warn", stage="enrich" if observation["phase"] == "assessment" else "board_search")
+        return deadline
+
+    def defer_transient(self, lease, unit, recorded, board, delay):
+        with self.database.transaction() as conn:
+            self.save_unit(lease, unit, status="waiting_for_source", result=recorded, connection=conn)
+            conn.execute("INSERT INTO discovery_provider_cooldowns(board,retry_at) VALUES(?,?) ON CONFLICT(board) "
+                         "DO UPDATE SET retry_at=GREATEST(discovery_provider_cooldowns.retry_at,excluded.retry_at)", (board,time.time() + delay))
+
+    def source_recovered(self, lease, board):
+        with self.database.transaction() as conn:
+            self.guard_run(conn, lease)
+            conn.execute("UPDATE discovery_provider_cooldowns SET consecutive_limits=0,retry_advertised=0 "
+                         "WHERE board=? AND retry_at<=?", (board,time.time()))
+
+    def unit_states(self, run_id):
+        with self.database.connect() as conn:
+            return {r["unit_id"]: {"status": r["status"], "result": json.loads(r["result_json"] or "{}"),
+                                   "updatedAt": r["updated_at"], "data": json.loads(r["data_json"])}
+                    for r in conn.execute("SELECT * FROM discovery_units WHERE run_id=?", (run_id,))}
+
+    def record_listing(self, lease, unit, key, site, job_key, listing, acknowledge):
+        with self.database.transaction() as conn:
+            self.guard_run(conn, lease)
+            conn.execute("INSERT INTO discovery_postings(run_id,unit_id,receipt_key,site,job_key,listing_json,status) "
+                         "VALUES(?,?,?,?,?,?,'pending') ON CONFLICT(receipt_key) DO NOTHING",
+                         (lease["run_id"],unit["unit_id"],key,site,job_key,json.dumps(listing)))
+            acknowledge(conn)
+
+    def pending_postings(self, lease, unit):
+        with self.database.connect() as conn:
+            self.guard_run(conn, lease)
+            rows = conn.execute("SELECT receipt_key,listing_json,detail_json FROM discovery_postings "
+                                "WHERE run_id=? AND unit_id=? AND status='pending' ORDER BY received_order",
+                                (lease["run_id"],unit["unit_id"])).fetchall()
+        return [(r["receipt_key"],json.loads(r["listing_json"]),json.loads(r["detail_json"]) if r["detail_json"] else None)
+                for r in rows]
+
+    def reusable_linkedin_detail(self, lease, job_key):
+        with self.database.connect() as conn:
+            self.guard_run(conn, lease)
+            rows = conn.execute(
+                "SELECT receipt_key,detail_json FROM discovery_postings "
+                "WHERE run_id=? AND site='linkedin' AND job_key=? AND detail_json IS NOT NULL "
+                "ORDER BY received_order",
+                (lease["run_id"], job_key),
+            )
+            for row in rows:
+                detail = json.loads(row["detail_json"])
+                description = detail.get("description")
+                if description and description.strip():
+                    return {**detail, "reusedFromReceiptKey": detail.get("reusedFromReceiptKey", row["receipt_key"])}
+        return None
+
+    def save_posting_detail(self, lease, key, detail):
+        with self.database.transaction() as conn:
+            self.guard_run(conn, lease)
+            saved = conn.execute("UPDATE discovery_postings SET detail_json=? WHERE run_id=? AND receipt_key=? AND status='pending' "
+                                 "RETURNING unit_id,site", (json.dumps(detail),lease["run_id"],key)).fetchone()
+            if saved and saved["site"] == "linkedin":
+                reused = detail.get("reusedFromReceiptKey")
+                self.commit_linkedin_retry_progress(conn, lease, saved["unit_id"], "detail", "detail_reused" if reused else "detail_saved",
+                    receipt_key=key, hasDescription=bool((detail.get("description") or "").strip()),
+                    **({"sourceReceiptKey": reused} if reused else {}))
+
+    def posting_counts(self, run_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            items = dict(conn.execute("SELECT status,COUNT(*) FROM discovery_postings WHERE run_id=? GROUP BY status", (run_id,)))
+        return posting_summary(items)
 
     def record_board_failure(self, lease, unit, error, *, board=None):
         """Persist the safe unit and source outcome together, before SDK acknowledgement."""
@@ -774,7 +1202,7 @@ class DiscoveryRepository:
         return decision
 
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
-                       role_target_decision=None, role_target_unavailable=None):
+                       role_target_decision=None, role_target_unavailable=None, existing_only=False, handoff=None):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -796,7 +1224,10 @@ class DiscoveryRepository:
                     receipt_key=receipt_key,
                     connection=conn,
                     guard=lambda current_conn: self.guard_run(current_conn, lease),
+                    existing_only=existing_only,
                 )
+                if saved is None:
+                    return None
                 if saved.get("deleted"):
                     outcome = "operator_deleted"
                 created = outcome == "accepted" and saved.get("capture_created") is True
@@ -819,10 +1250,11 @@ class DiscoveryRepository:
                 evidence["roleTargetUnavailable"] = role_target_unavailable
             if role_target_decision:
                 evidence["roleTargetMatch"] = role_target_decision
+                policy = role_target_decision["policy"]
                 if excluded:
-                    evidence["roleTargetPosting"] = posting_role_evidence(posting)
-                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(saved)):
-                    self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"]),
+                    evidence["roleTargetPosting"] = posting_role_evidence(posting, policy)
+                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(saved, policy)):
+                    self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"], policy),
                                      decision=role_target_decision, connection=conn)
             conn.execute(
                 "INSERT INTO discovery_intake_receipts VALUES(?,?,?,?,?,?,?)",
@@ -845,6 +1277,13 @@ class DiscoveryRepository:
                     now(),
                 ),
             )
+            state = "saved" if created else "duplicate" if outcome == "accepted" else "excluded" if excluded else outcome
+            conn.execute("UPDATE discovery_postings SET status=? WHERE run_id=? AND receipt_key=?", (state, lease["run_id"], receipt_key))
+            if posting["source_id"] == "jobstreaming:linkedin":
+                self.commit_linkedin_retry_progress(conn, lease, unit["unit_id"], "detail", "intake_settled",
+                                                    receipt_key=receipt_key, postingStatus=state)
+            if created and handoff is not None:
+                handoff(lease["run_id"], saved, conn)
             budget_reached = limit is not None and conn.execute(
                 "SELECT new_jobs FROM discovery_runs WHERE run_id=?", (lease["run_id"],)
             ).fetchone()[0] >= limit
@@ -857,10 +1296,11 @@ class DiscoveryRepository:
                 (run_id,),
             ).fetchall()
             role_counts = conn.execute(
-                """SELECT COALESCE(json_extract(data_json,'$.roleTargetMatch.verdict'),
-                                   json_extract(data_json,'$.roleTargetUnavailable.reason')) AS decision,
-                          COUNT(*) AS observations
-                   FROM discovery_intake_receipts WHERE run_id=? AND decision IS NOT NULL GROUP BY decision""",
+                """SELECT decision,COUNT(*) AS observations FROM (
+                      SELECT COALESCE(data_json::jsonb#>>'{roleTargetMatch,verdict}',
+                                      data_json::jsonb#>>'{roleTargetUnavailable,reason}') AS decision
+                      FROM discovery_intake_receipts WHERE run_id=?
+                   ) decisions WHERE decision IS NOT NULL GROUP BY decision""",
                 (run_id,),
             ).fetchall()
         return {
@@ -875,6 +1315,22 @@ class DiscoveryRepository:
         with self.database.connect() as conn:
             return conn.execute("SELECT 1 FROM discovery_intake_receipts WHERE run_id=? AND job_id=? LIMIT 1",
                                 (run_id, job_id)).fetchone() is not None
+
+    @staticmethod
+    def _acquired_posting_receipt(conn, run_id, job_id, revision, source_id):
+        return conn.execute(
+            """SELECT r.run_id,r.created_at,r.request_hash,i.receipt_key
+               FROM discovery_intake_receipts i JOIN discovery_runs r USING(run_id)
+               WHERE i.run_id=? AND i.job_id=? AND i.outcome='accepted'
+               AND (i.data_json::jsonb->>'isNew')::boolean
+               AND (i.data_json::jsonb->>'postingRevision')::integer=?
+               AND i.data_json::jsonb->>'sourceId'=? LIMIT 1""",
+            (run_id, job_id, revision, source_id),
+        ).fetchone()
+
+    def acquired_posting_revision(self, run_id, job_id, revision, source_id):
+        with self.database.connect() as conn:
+            return self._acquired_posting_receipt(conn, run_id, job_id, revision, source_id) is not None
 
     def source_result(self, lease, source_id, status, *, new_jobs=0, observed_jobs=0, error_code=None, connection=None):
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
@@ -924,7 +1380,7 @@ class DiscoveryRepository:
     def target_plan_operation(self, operation_id):
         with self.database.connect() as conn:
             row = conn.execute(
-                "SELECT data_json FROM discovery_target_plans WHERE json_extract(data_json,'$.operationId')=?",
+                "SELECT data_json FROM discovery_target_plans WHERE data_json::jsonb->>'operationId'=?",
                 (operation_id,),
             ).fetchone()
             return json.loads(row[0]) if row else None

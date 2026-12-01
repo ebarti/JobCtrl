@@ -7,10 +7,15 @@ owns document choice. This page describes the Python source contract. The
 evidence; source behavior does not establish an installed release or
 real-provider judgment quality.
 
+Fit treats certifications and licenses as direct job-local demands. Only a
+saved structured credential source can support that demand, and a positive
+match binds one record by its source ID and revision. Credential support uses
+the section evidence route and creates no achievement wording work.
+
 ## Typed requirements and permitted evidence
 
-The current source contract is `requirements-v2`. Requirements separates four
-categories before Fit or wording work:
+The current source contract is `requirements-v2`. Requirements separates five
+categories before Fit or wording work.
 
 | Category | Identity and reuse | Permitted factual evidence |
 | --- | --- | --- |
@@ -18,15 +23,14 @@ categories before Fit or wording work:
 | Professional Experience | Reusable canonical catalog meaning | Factual roles and achievements |
 | Education | Direct job-local demand with exact posting revision | Structured Education records; professional experience only for an explicitly offered equivalent-experience alternative |
 | Languages | Direct job-local demand with exact posting revision | Structured Language / Proficiency records only |
+| Certifications and licenses | Direct job-local demand with exact posting revision | One directly supporting saved credential record |
 
 The model determines support, degree equivalence and proficiency from permitted
 sources. Code validates evidence categories, IDs, revisions and exact citations.
 An education alternative records the experience route without asserting a
 degree. General skills, an achievement, prose in an attachment or a language
 named in a Skills group cannot prove language proficiency. Personal traits,
-certifications and licenses, job conditions and detailed tenure analysis are
-excluded from this iteration. Structured certification support remains separate
-in [#1476](https://github.com/ebarti/JobCtrl/issues/1476).
+job conditions and detailed tenure analysis remain outside person fit.
 
 A source-bound language determination precedes requirement extraction. A
 non-English posting is skipped; it is neither translated nor assigned zero fit.

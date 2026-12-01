@@ -10,30 +10,28 @@ there is no Fastify business authority or TypeScript/Python JSON-RPC hop.
 | Route | Contract |
 | --- | --- |
 | `GET /v1/health` | Application/schema/workspace identity, selected features, live dispatch readiness and model accounting. |
-| `GET /v1/setup/status` | Public Profile/provider/browser/Temporal/policy readiness; configuration and verified readiness are distinct. |
+| `GET /v1/setup/status` | Public Profile/provider/browser/PostgreSQL/DBOS/worker/policy readiness; configuration and verified readiness are distinct. |
 | `GET /v1/settings` | Direct non-secret settings snapshot with integer `revision` and derived read-only `modelAccounting` (selected provider/model, availability, cost source and exact quote). Derivation does not contact providers or inspect credentials. |
 | `PATCH /v1/settings` | Partial top-level values plus required `expectedRevision`; returns a new snapshot or 409 for stale input. Nested maps replace the supplied map. |
 | `GET /v1/credentials` | Credential configuration/status metadata and shared settings revision; never secret values. |
 | `PATCH /v1/credentials` or `/v1/credentials/batch` | Requires `expectedRevision`; stale input performs no native mutation. |
 | `DELETE /v1/credentials/{key}` | Requires `?expectedRevision=N`; UI normally uses the batch operation. |
 | `/v1/providers/status`, `/v1/providers/models` | Provider readiness and live supported model catalogs. |
-| `POST /v1/actions/{action}` | Direct feature payload; optional `Idempotency-Key`; 202 only after confirmed Temporal admission. |
+| `POST /v1/actions/{action}` | Direct feature payload; optional `Idempotency-Key`; 202 after action acceptance and DBOS enqueue commit. |
 | `GET /v1/action-runs` | Newest-first `{runs,nextCursor,hasMore}`; optional `before` run ID and `limit` from 1 to 200. |
 | `GET /v1/action-runs/{runId}` | Current admission/execution result and cancellation state. |
 | `GET /v1/action-runs/summary` | Recorded status counts, total, active and pending cancellation counts. |
 | `GET /v1/action-runs/by-idempotency-key?action=...` | Exact `Idempotency-Key` header lookup without returning its request payload; a missing row is only an observation at read time. |
 | `POST /v1/action-runs/{runId}/cancel` | Empty object. Records Stop for the selected run and returns its current receipt. A 202 means delivery is pending. A 200 returns an acknowledged request or a terminal receipt. |
-| `GET /v1/events/stream` | Committed SSE, replay cursors and optional ordinary-message envelopes. |
+| `GET /v1/events/stream` | Committed SSE, replay cursors, optional database-scoped resume IDs and ordinary-message envelopes. |
 | `GET /v1/activity` or `/v1/events` | Newest-first `{events,nextCursor,hasMore}`; optional `before` event ID and bounded `limit`. |
 | `GET /v1/activity/{eventId}` | One committed event envelope or 404. |
 
 An action run's `cancellationRequested` records the saved Stop. Its
 `cancellationDelivery` is `pending` while delivery remains unconfirmed and
-`acknowledged` once Temporal accepts the request. Receipts omit the field
+`acknowledged` once DBOS confirms the request. Receipts omit the field
 when neither state applies. Retry pending delivery with the same run ID.
-An acknowledgement leaves `status` active until the worker or Temporal
-history confirms the outcome. A Stop can also withdraw a locally recorded
-start if Temporal reports it absent and the run has no execution or bound history.
+An acknowledgement leaves `status` active until the worker or durable execution confirms the outcome.
 Terminal receipts from earlier versions may lack delivery evidence.
 
 The health `llmSpend` read model separates `costStatus` and `tokenStatus`, each
@@ -134,7 +132,7 @@ operation receipt in the same transaction as the action transition. See the
 scope, progress and limit fields.
 
 `discovery.search` also registers one active admission scope per workspace.
-The scope check and insertion share the SQLite write transaction, including
+The scope check and insertion share the PostgreSQL write transaction, including
 `pending`, `start_failed`, `queued` and `running`. A competing new identity gets
 409 `action_scope_busy` with the existing `runId`; exact same-key/same-body
 retries return their original run before this check. A lost acknowledgement
@@ -143,18 +141,90 @@ Profile revision and the database incarnation used to read its preferences.
 
 `GET /v1/discovery/sources` returns boards from the installed JobStreaming registry and their local state. Change an existing board with `PATCH /v1/discovery/sources/{source_id}/state` and its `expectedRevision`. A preview reads saved observations. Automatic searches run exclusively through JobStreaming. Jobs independently owns the durable `jobs.capture_url` action for a supplied posting URL.
 
+New saved searches use the exact role titles and location/work-arrangement
+filters from the pinned Profile revision. `discovery.refresh_targets` records
+those literal inputs for inspection. Role matching uses the saved preferences
+when a posting is returned.
+
+`GET /v1/discovery/settings` defaults to `boards: ["linkedin"]` when a workspace
+has no saved board selection. Saved selections and explicit per-run overrides
+can include Indeed and ZipRecruiter.
+A cron change or a request to enable the new-job schedule requires a valid
+five-field UTC cron expression. An invalid expression returns HTTP 400 with
+`invalid_discovery_schedule` and preserves the saved revision. A previously
+saved invalid expression is identified by `scheduleIssue: "invalid_cron"` and
+can be corrected through the same settings route.
+
 `GET /v1/discovery/runs` includes the canonical run's `failures` list alongside
-its counts and status. Board failures identify `sourceFamily`, `unitId`, `boards`, `code` and a safe actionable `message`. Historical records retain their original source identifiers. The action result carries the same recorded failures.
+its counts and status. The latest 100 runs include `createdAt`, `updatedAt`,
+the frozen `newJobLimit` when available and `boardCoverage` for selected or
+recorded JobStreaming boards. Each row has a `sourceId`, unit counts by
+`outcomes`, the run's recorded `rateLimitCount` and, when available,
+`lastUnitUpdatedAt`, `sourceStateAtStart` and `postings` by disposition.
+An empty outcomes object means no unit was recorded for that board. Count
+keys preserve SDK stop reasons such as `source_exhausted`, `page_limit` and
+`provider_limit`, the shared `budget_exhaustion` and typed board failures.
+When a different SDK stop was recorded for the same unit, optional
+`additionalProviderStops` preserves it independently of the final unit outcome.
+A historical shared unit without an attributable board result uses
+`unattributed`. Source previews return their `sampleLimit` and a saved
+`observedAt` per posting. Board failures identify `sourceFamily`, `unitId`, `boards`, `code` and a safe actionable `message`. Historical records retain their original source identifiers. The action result carries the same recorded failures.
 New SDK board access failures keep the code `discovery_provider_authentication_configuration`.
 Their optional `diagnostic` is `missing_credential`, `provider_access_denied`,
 `tls_configuration`, `proxy_configuration`, or `authentication_or_configuration`.
 An identified HTTP denial includes `httpStatus` (401 or 403). A committed
 `DiscoveryRunUpdated` warning at stage `board_search` includes the same
 failure in `payload.sourceFailure` before the SDK acknowledges the event.
-SDK board rate limits use `discovery_provider_rate_limited` and set
-`diagnostic` to `rate_limited` in the warning and run result. The run list also explains rate
-limits from historical records that stored this code with a generic message.
+Terminal SDK board rate limits use `discovery_provider_rate_limited` and set
+`diagnostic` to `rate_limited` in the warning and run result. A terminal board
+rate limit stops that board's remaining query and location units for the run.
+LinkedIn listing and detail requests share a four-second minimum interval across
+runs. Every LinkedIn HTTP 429 pauses that board. JobCtrl honors a positive
+`Retry-After` and the minimum request interval. Without a usable header it
+uses exponential backoff with jitter and a 120-second ceiling. While the
+deadline is outstanding, the run stays active.
+Each entry in `cooldowns` includes `retryAtEpochSeconds` (absolute Unix time)
+and `retryAfterSeconds` (remaining wait). The worker counts time spent offline
+toward that same deadline. The same run automatically
+resumes pending acquisition unless cancelled or its job limit is already met.
+The run list also explains rate limits from historical records that stored this
+code with a generic message.
 Historical action receipts and already-published events retain their original fields.
+`GET /v1/events?aggregateId={run_id}&type=DiscoverySourceRateLimited` lists
+individual LinkedIn HTTP 429 responses, including attempts that the SDK recovered
+from. Each HTTP event includes `receivedAt` (UTC), `phase` (`listing`,
+`detail`, `other` or `assessment`), `elapsedMs` since the discovery run started,
+and cumulative `responses` for that run and board through the reported 429. `retryAfterSeconds`
+is the provider's requested delay or `null` when the header is absent or
+unusable. New events also record the effective deadline in `retryAtEpochSeconds`.
+New LinkedIn HTTP 429 events also include `ordinaryRequestIntervalSeconds`,
+the workspace-wide spacing for ordinary requests after this response (4–16 seconds).
+The saved retry deadline controls the interrupted request.
+On an observed LinkedIn 429, `requestedAt` is the UTC transport dispatch time.
+When an earlier request sample is available in that run for the same board,
+`previousRunBoardRequest` contains its dispatch time, phase and HTTP status,
+and `requestStartIntervalMs` gives the difference between the two dispatches.
+The first request and older records can lack a previous sample. The
+`listing`, `detail` and `other` counts cover JobStreaming. A search that
+checks a posting through its initial assessment also counts observed top-level
+LinkedIn navigation responses under `assessment`. On a 429, that phase identifies
+the accepted intake `receiptKey`, `jobId` and `postingRevision`. The event
+belongs to the search and shares its durable board deadline. SDK requests
+carry their `unitId` and `leaseEpoch`. The event omits the posting URL and headers.
+For targeted posting details, `receiptKey` identifies the saved listing.
+`DiscoverySourceRetryResponse` joins the subsequent HTTP response to that
+deadline, unit and phase, with the receipt key when available. Its UTC
+`requestedAt` and `receivedAt` distinguish dispatch from response time, and
+`httpStatus` records the board's reply.
+The HTTP event records receipt of the headers. `DiscoverySourceRetryProgressCommitted`
+identifies the committed outcome in `progress`. A `page_acknowledged` advances
+the SDK checkpoint. A `detail_saved` or `detail_reused` includes
+`hasDescription`. Reused details also join the original `sourceReceiptKey`.
+`intake_settled` records a terminal `postingStatus` when an identity already
+settled the intake. A worker that exits while
+reading the body can produce multiple HTTP responses for one committed result.
+The source's `politeness.rateLimitedCount`
+continues to describe recent runs that settled with a rate-limit failure.
 `partial` means at least one source unit completed or reached the new-job limit
 while another failed. A completed source may return no jobs. Reaching the limit
 records `budget_exhausted`, without asserting upstream provider completion.
@@ -197,7 +267,7 @@ Synchronous operations return 200/201. A durable command returns, for example:
 Queued is not completed. Run status is `pending`, `queued`, `running`,
 `succeeded`, `failed`, `cancelled` or `start_failed`. A failed start confirmation
 may be uncertain. Retry with the same idempotency key and payload, which reuse the
-same Temporal identity. A different payload with that key returns 409.
+same durable workflow identity. A different payload with that key returns 409.
 Recovery clients retain the non-secret `databaseInstanceId` from health and send
 `Expected-Database-Instance-Id` on status reads and writes. A mismatch returns
 `workspace_changed` 409 before route execution, preventing an uncertain request
@@ -226,7 +296,7 @@ Profile or credential endpoints.
 
 Credential reads serialize with the OS-user mutation lock. Missing mutation
 revisions return 428; stale revisions return 409. Native-only writes increment
-the shared settings revision without storing secret values in SQLite. Unknown
+the shared settings revision without storing secret values in PostgreSQL. Unknown
 helper ownership returns `credential_store_unavailable` with
 `details.reason=ownership_unverified`, preserving the recovery record.
 
@@ -244,10 +314,8 @@ starting an event loop.
 
 Activity supports literal `feature`, `type`, `level`, `stage`, `aggregateId`,
 `since`, `until` and `q` filters. Search does not interpret SQL wildcard characters.
-Run lists support literal `status`, `action`, `since` and `until` filters. Health
-provides the configured Temporal namespace and a nullable explicit UI base URL;
-clients omit workflow links when the UI address is unknown.
-
+Run lists support literal `status`, `action`, `since` and `until` filters. Health reports storage, DBOS and worker readiness without requiring a workflow
+UI link.
 Only committed rows are visible. Rollback cannot produce an event for an
 uncommitted mutation. The web shell owns one connection and features own their
 invalidation rules. Activity is an operational history, not a source of inferred
@@ -256,12 +324,7 @@ business or semantic authority.
 See [runtime](architecture/runtime.md), [storage](architecture/storage.md), and
 [contract ownership](architecture/contracts-types-and-api-boundaries.md).
 
-The local `/v1/health` response includes `runtimeIdentity` with the startup
-build fingerprint, workspace, database instance, workflow history and queue.
-An unavailable worker supplies an actionable `message` and `reason`.
-Health, setup and pipeline telemetry use the same bounded check of the selected
-Temporal namespace and the worker's workflow and activity pollers. A refused
-new action creates no receipt. If confirmation of a start is lost, the 503
-includes the run ID and idempotency key. Sending the same payload and key
-reuses its workflow ID. A previously confirmed receipt can be read during
-a service outage.
+The local `/v1/health` response reports workspace and database identity, storage,
+DBOS and worker readiness. A reachable database alone does not prove a compatible
+worker is ready. Stable action and workflow identities allow an idempotent retry
+after lost acknowledgement. A different payload with the same key is rejected.

@@ -114,5 +114,11 @@ export function bindProfilePreviewFields(html: string, source: unknown): string 
       bind(owner(id), id, entry[key]);
     }
   }
+  for (const entry of profile.resume.credential_entries) {
+    for (const key of ["name", "issuer", "status", "validity"] as const) {
+      const id = `credential:${entry.id}:${key}`;
+      bind(owner(id), id, entry[key]);
+    }
+  }
   return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
 }

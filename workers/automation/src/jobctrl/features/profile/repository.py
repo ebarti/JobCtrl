@@ -1,4 +1,4 @@
-"""Profile SQLite adapter. Every mutation and its invalidation commit together."""
+"""Profile PostgreSQL adapter. Every mutation and its invalidation commit together."""
 
 from __future__ import annotations
 
@@ -128,9 +128,13 @@ class ProfileRepository:
         return conn.execute("SELECT * FROM profile_authoring_requests WHERE profile_id=? AND proposal_id=?", (profile_id, proposal_id)).fetchone()
 
     def authoring_retry_successor(self, conn, profile_id, proposal_id):
-        return conn.execute("""SELECT * FROM profile_authoring_requests WHERE profile_id=?
-            AND json_extract(brief_json,'$.origin_metadata.retry_of_proposal_id')=? ORDER BY rowid DESC LIMIT 1""",
-            (profile_id, proposal_id)).fetchone()
+        rows = conn.execute("SELECT * FROM profile_authoring_requests WHERE profile_id=? ORDER BY insertion_order DESC",
+                            (profile_id,))
+        for row in rows:
+            metadata = json.loads(row["brief_json"]).get("origin_metadata")
+            if isinstance(metadata, dict) and metadata.get("retry_of_proposal_id") == proposal_id:
+                return row
+        return None
 
     @staticmethod
     def authoring_interrupted(row):
@@ -156,7 +160,7 @@ class ProfileRepository:
     def start_authoring(self, conn, *, profile_id, origin_key, brief):
         import os
         proposal_id = identifier("proposal")
-        conn.execute("INSERT INTO profile_authoring_requests VALUES(?,?,?,?, 'generating',NULL,NULL)",
+        conn.execute("INSERT INTO profile_authoring_requests (profile_id,origin_key,proposal_id,brief_json,status,variant_id,failure_code) VALUES(?,?,?,?, 'generating',NULL,NULL)",
                      (profile_id, origin_key, proposal_id, canonical({**brief, "_authoring_owner": {"pid": os.getpid(), "created_at": now()}})))
         return proposal_id
 
@@ -172,11 +176,7 @@ class ProfileRepository:
             yield connection
             return
         with self.runtime.database.connect() as conn:
-            conn.execute("BEGIN")
-            try:
-                yield conn
-            finally:
-                conn.rollback()
+            yield conn
 
     def root(self, conn, profile_id="default"):
         return conn.execute("SELECT * FROM profile_documents WHERE profile_id=?", (profile_id,)).fetchone()
@@ -261,8 +261,7 @@ class ProfileRepository:
             # the public document exposes current recorded authority only.
             document = self.config(profile_id, conn)["profile"]
             if "language_entries" not in json.loads(row["document_json"])["resume"]:
-                # Editor defaults do not alter an immutable source fingerprint
-                # for a saved document from before Languages was introduced.
+                # Preserve the snapshot's original field inventory and fingerprint.
                 document["resume"].pop("language_entries", None)
             achievements = [dict(item) for item in conn.execute(
                 "SELECT * FROM profile_achievements WHERE profile_id=? AND active=1 ORDER BY position,achievement_id", (profile_id,))]
@@ -354,9 +353,10 @@ class ProfileRepository:
             document = deepcopy(document)
             # An empty form default adds no fact and must not invalidate a
             # previously accepted Profile or resume on an otherwise empty save.
-            if (before and "language_entries" not in old_document.get("resume", {})
-                    and document.get("resume", {}).get("language_entries") == []):
-                document["resume"].pop("language_entries")
+            for section in ("language_entries", "credential_entries"):
+                if (before and section not in old_document.get("resume", {})
+                        and document.get("resume", {}).get(section) == []):
+                    document["resume"].pop(section)
             for role in document.get("resume", {}).get("experience_entries", []):
                 for item in role.get("achievement_evidence", []):
                     previous_item = old_evidence.get((role["id"], item["id"]))
@@ -391,7 +391,11 @@ class ProfileRepository:
     def sync_authored_sources(self, conn, document, old_document, *, profile_id="default", imported=False):
         # Keep independently attached evidence. Derived authored sources are
         # rebuilt mechanically by stable field/entry/achievement identities.
-        conn.execute("UPDATE profile_sources SET active=0 WHERE profile_id=? AND json_extract(content_json,'$.origin')='profile'", (profile_id,))
+        sources = conn.execute("SELECT source_id,content_json FROM profile_sources WHERE profile_id=? AND active=1", (profile_id,))
+        derived_ids = [source_id for source_id, content in sources if json.loads(content).get("origin") == "profile"]
+        if derived_ids:
+            conn.execute("UPDATE profile_sources SET active=0 WHERE profile_id=? AND source_id=ANY(?::text[])",
+                         (profile_id, derived_ids))
         old_achievements = [dict(row) for row in conn.execute("SELECT * FROM profile_achievements WHERE profile_id=? AND active=1 ORDER BY position", (profile_id,))]
         conn.execute("UPDATE profile_achievements SET active=0 WHERE profile_id=?", (profile_id,))
         for section in ("personal", "work_authorization", "compensation", "experience", "availability", "application_attestations", "application_preferences", "eeo_voluntary"):
@@ -403,15 +407,16 @@ class ProfileRepository:
                 self.upsert_source(conn, profile_id, profile_identity("field", profile_id, section, key), {"kind": "fact", "origin": "profile", "text": value if isinstance(value, str) else canonical(value), "path": [section, key]})
         resume = document["resume"]
         for key, value in resume.items():
-            if key not in {"experience_entries", "education_entries", "skill_categories", "language_entries", "tailoring_rules"}:
+            if key not in {"experience_entries", "education_entries", "skill_categories", "language_entries", "credential_entries", "tailoring_rules"}:
                 self.upsert_source(conn, profile_id, profile_identity("baseline-field", profile_id, key), {"kind": "authored_baseline", "origin": "profile", "text": value if isinstance(value, str) else canonical(value), "path": ["resume", key]})
         for section in ("education_entries", "skill_categories"):
             for item in resume.get(section, []):
                 self.upsert_source(conn, profile_id, profile_identity("entry", profile_id, section, item["id"]), {"kind": "fact", "origin": "profile", "text": canonical(item), "path": ["resume", section, item["id"]]})
-        for item in resume.get("language_entries", []):
-            self.upsert_source(conn, profile_id, profile_identity("entry", profile_id, "language_entries", item["id"]),
-                               {"kind": "language", "origin": "profile", "text": canonical(item),
-                                "path": ["resume", "language_entries", item["id"]], "record": deepcopy(item)})
+        for section, kind in (("language_entries", "language"), ("credential_entries", "credential")):
+            for item in resume.get(section, []):
+                self.upsert_source(conn, profile_id, profile_identity("entry", profile_id, section, item["id"]),
+                                   {"kind": kind, "origin": "profile", "text": canonical(item),
+                                    "path": ["resume", section, item["id"]], "record": deepcopy(item)})
         old_roles = {item["id"]: item for item in old_document.get("resume", {}).get("experience_entries", [])}
         for role in resume["experience_entries"]:
             role_id = role["id"]

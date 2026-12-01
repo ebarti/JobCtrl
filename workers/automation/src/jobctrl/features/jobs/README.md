@@ -6,11 +6,13 @@ employer-side role context. It has no dependency on the optional Discovery or
 Companies packages. Requirements, Fit, documents and applications use public
 snapshots and guards; they do not read Jobs tables.
 
-`bootstrap.build_feature` composes the SQLite adapter and source-bound page/model
+`bootstrap.build_feature` composes the PostgreSQL adapter and source-bound page/model
 adapters. `JobsService` uses owned repository/acquisition ports. The neutral
 `jobctrl.network` boundary supplies public-address pinning, request limits,
 read-only browser guards, host pacing and Retry-After handling without loading
-legacy configuration or opening a legacy database.
+legacy configuration or opening a legacy database. Each posting capture owns its
+browser and pinned connections. Stopping it closes those connections and releases
+its host slot before the action settles. Other concurrent captures can finish.
 
 ## Public owner contract
 
@@ -34,9 +36,12 @@ legacy configuration or opening a legacy database.
 - `application_admissibility` exposes pending content quarantine, source
   revision/hash, availability and enrichment readiness without private SQL.
 
-Exact normalized URLs, exact provider identifiers and exact full content can
-establish identity. Equal title/employer alone only triggers selective provider
-detail acquisition; it cannot merge jobs. An unfamiliar refresh redirect needs
+Exact normalized URLs and provider identifiers establish identity. An Ashby
+posting or application URL binds to its employer and requisition UUID. A
+requisition takes precedence over the full-content fallback, so distinct Ashby
+openings can reuse the same description. Exact full content can identify an
+opening when the source provides no requisition. Equal title and employer
+trigger selective provider detail acquisition. An unfamiliar refresh redirect needs
 source-bound identity evidence. An unknown/different redirect preserves the last
 accepted posting.
 
@@ -48,8 +53,9 @@ original identities, and the recovery uses the saved capture rationale.
 
 Typed manual fields remain an explicit user source. Captured pages use strict
 page interpretation, exact source-range description selection and a separate
-source-bound quality determination. Citation and structural failures preserve
-accepted content. Availability checks retain description provenance and record
+source-bound sufficiency verdict. A confident finding of insufficient content
+blocks replacement. Uncertain content is held for review. Citation and
+structural failures preserve accepted content. Availability checks retain description provenance and record
 their own current evidence; an access wall, incomplete capture or identity loss
 stays unknown. Repeating the same availability state still records a fresh
 observation without manufacturing a new content version.
@@ -143,4 +149,11 @@ authority.
 synthetic-workspace marker/token. Its authenticated page protocol replaces the
 external page boundary, not Jobs internals. Production uses the public browser
 acquirer. Target recurring tests are E2E-only; focused development proofs use the
-real HTTP application and SQLite with controlled page/model endpoints.
+real HTTP application and PostgreSQL with controlled page/model endpoints.
+
+A successful capture envelope can attest the responding document in `finalUrl`
+and `statusCode`, with its actual `navigation.requestedAt` and
+`navigation.receivedAt` timestamps and optional target `navigation.retryAfter`
+header. An outer HTTP error belongs to the capture service. Search-triggered
+initial assessment observes only the final main-document response. Its
+Discovery receipt stores the timing and status without the URL or headers.

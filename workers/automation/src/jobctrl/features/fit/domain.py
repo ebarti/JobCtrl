@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from .contract import CONTRACT_VERSION, require_contract
+from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, require_contract
 
 FORMULA_VERSION = "requirement-fit-v3-equal"
 FIT_VALUES = {"direct": 1.0, "strong": 0.85, "transferable": 0.6}
@@ -30,7 +30,7 @@ def calculate_score(assessments: list[dict[str, Any]]) -> dict[str, Any]:
             raise ValueError("duplicate_requirement")
         seen.add(ident)
         row = dict(assessment)
-        if row["category"] not in {"skill", "professional_experience", "education", "language"}:
+        if row["category"] not in DIRECT_CATEGORIES | {"skill", "professional_experience"}:
             raise ValueError("invalid_requirement_category")
         credit = (FIT_VALUES[row["strength"]] if row["kind"] == "matched" else
                   FIT_VALUES["transferable"] if row["kind"] == "transferable" else 0.0)

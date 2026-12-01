@@ -2100,6 +2100,16 @@
 .settings-application-form details { padding-top: 12px; border-top: 1px solid var(--border); }
 .settings-application-form details summary { cursor: pointer; font-weight: 600; }
 .settings-application-form details label { display: grid; gap: 6px; margin-top: 12px; }
+.codex-weekly-limits { grid-column: 1 / -1; display: grid; gap: 12px; border-block: 1px solid var(--border); padding-block: 16px; }
+.codex-weekly-limits :is(h3, p) { margin: 0; }
+.codex-limit-input, .codex-account-reading { display: grid; gap: 4px; }
+.codex-weekly-limits .codex-limit-input label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.codex-weekly-limits .codex-limit-input input[type="number"] { width: 6rem; }
+.codex-account-reading meter { width: min(100%, 18rem); }
+.codex-account-reading[data-paused="true"] p:last-child strong { color: var(--destructive); }
+.codex-usage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.codex-weekly-limits details > p { margin-top: 8px; }
+.codex-usage-actions a { text-decoration: underline; text-underline-offset: 0.15em; }
 .settings-connection-details { padding: 16px 0; border-top: 1px solid var(--border); }
 .settings-connection-details > summary { cursor: pointer; font-weight: 600; }
 .settings-connection-details[open] > :not(summary) { margin-top: 16px; }

@@ -219,6 +219,9 @@ test("quote selections derive canonical Unicode ranges and reuse the exact raw e
   const first = api.post(`/v1/jobs/${posting.job_id}/requirements`, { data: request });
   const extractionCall = await modelCall(app, "requirements.extract");
   expect(extractionCall.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
+  expect(extractionCall.body["instructions"]).toContain("A topic mentioned only as something an interviewer will ask about does not establish a separate role demand");
+  expect(extractionCall.body["instructions"]).toContain("Extract an independently stated responsibility or candidate qualification wherever it appears");
+  expect(extractionCall.body["instructions"]).toContain("return separate capabilities with their own definitions and direct evidence");
   const schema = extractionCall.body["response_schema"] as { properties: Record<string, unknown> };
   expect(schema.properties).toHaveProperty("quotes");
   expect(schema.properties).toHaveProperty("language");
@@ -535,12 +538,12 @@ for (const defect of [
       matching.reply({
         ...value,
         status: "needs_review",
-        member_slots: Object.fromEntries(context.members.map((member) => [member.member_id, { kind: "unresolved",
+        member_slots: Object.fromEntries(context.members.map((member) => [member.source_id, { kind: "unresolved",
           reason: "Explicit source-bound uncertainty; no partial publication.", citations: citationSelections(matching, [
             { sourceId: context.catalog_inventory_source_id }, { sourceId: member.source_id,
               valuePath: member.requirement_id === null ? ["definition"] : ["canonical", "definition"] },
           ]) }])),
-        occurrence_slots: Object.fromEntries(context.occurrences.map((occurrence) => [occurrence.occurrence_id, { kind: "unresolved",
+        occurrence_slots: Object.fromEntries(context.occurrences.map((occurrence) => [occurrence.source_id, { kind: "unresolved",
           reason: "Explicit source-bound demand uncertainty; no partial publication.", citations: citationSelections(matching, [
             { sourceId: context.catalog_inventory_source_id }, { sourceId: occurrence.source_id, valuePath: ["original", "spans", 0, "quote"] },
           ]) }])),
@@ -573,8 +576,14 @@ for (const defect of [
       });
     }
     if (defect === "incoming reuse ID") {
-      const schema = matching.body["response_schema"] as { $defs: { RetainedCapabilityId: { enum: string[] } } };
-      expect(schema.$defs.RetainedCapabilityId.enum).toEqual([accepted.requirements[0]!.requirement_id]);
+      const schema = matching.body["response_schema"] as { $defs: { MemberSlots: { properties: Record<string, unknown> } } };
+      const slots = schema.$defs.MemberSlots.properties;
+      const input = catalogContext(matching);
+      const incoming = input.incoming[0]!.model_source_id;
+      const retained = input.members.find(row => row.member_id === accepted.requirements[0]!.requirement_id)!.source_id;
+      expect(slots[retained]).toMatchObject({ $ref: "#/$defs/RetainedMemberSlotValue" });
+      expect(slots[incoming]).toMatchObject({ $ref: "#/$defs/MemberSlotsValue" });
+      expect(schema.$defs).not.toHaveProperty("RetainedCapabilityId");
       expect(await result.json()).toMatchObject({ error: { code: "model_schema_violation" } });
     }
     const retained = await json<Requirements>(
@@ -669,6 +678,9 @@ test("an oversized complete catalog request refuses without truncation or automa
   expect(context.members).toHaveLength(101);
   expect(context.incoming).toHaveLength(100);
   const sentBytes = Buffer.byteLength(JSON.stringify(packed.body));
+  expect(modelSources(packed).every((source) => typeof source.text === "object")).toBe(true);
+  const offered = (packed.body["context"] as { citation_segments: Record<string, [number, number]> }).citation_segments;
+  expect(Object.values(offered).every(([, first]) => Number.isSafeInteger(first) && first > 0)).toBe(true);
   const originalSourceBytes = modelSources(packed).reduce((total, source) =>
     total + Buffer.byteLength(JSON.stringify(catalogSource(packed, source.source_id))), 0);
   expect(sentBytes).toBeLessThan(1024 * 1024);

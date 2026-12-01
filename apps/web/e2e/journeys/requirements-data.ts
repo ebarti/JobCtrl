@@ -2,14 +2,21 @@ import { createHash } from "node:crypto";
 import { expect, type ExternalCall } from "../harness/fixtures.js";
 
 export type ModelSource = { source_id: string; text: string };
-export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v6-inference-rationale";
+export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
+export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
 export const SOURCE_DICTIONARY_PROMPT_VERSION = "requirements-capability-demand-partition-v8-sources";
 export const V9_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v9-tables";
 export const V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION = V9_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const V10_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v10-demand-choices";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
+const V11_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v11-cited-occurrences";
+const V12_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v12-citation-ranges";
+const V13_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v13-optional-scope";
+const V14_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
+const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
+  V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
 export const COHORT_NORMALIZATION_PROMPT_VERSION = v7CohortPrompt + "-background-v1";
 export const PARTITION_V5_PROMPT_VERSION = "requirements-capability-demand-partition-v5";
@@ -48,12 +55,14 @@ export function typedExtraction(
     requirements = [],
     education = [],
     languages = [],
+    credentials = [],
     classification = "english",
     status = "complete",
   }: {
     requirements?: ReusableDemand[];
     education?: EducationDemand[];
     languages?: LanguageDemand[];
+    credentials?: { text: string; credential: string; conditions?: string }[];
     classification?: "english" | "non_english" | "uncertain";
     status?: "complete" | "needs_review" | "unsupported_language";
   },
@@ -91,6 +100,9 @@ export function typedExtraction(
     source_note: null,
     evidence_refs: refs(row.text),
   }));
+  const directCredentials = credentials.map((row) => ({
+    credential: row.credential, conditions: row.conditions ?? null, source_note: null, evidence_refs: refs(row.text),
+  }));
   const languageRefs = quotes.length ? [quotes[0]!.evidence_id] : refs(source.text);
   return {
     status,
@@ -99,6 +111,7 @@ export function typedExtraction(
     requirements: reusable,
     education: directEducation,
     languages: directLanguages,
+    ...(call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION ? { credentials: directCredentials } : {}),
     unresolved: [],
   };
 }
@@ -147,9 +160,14 @@ export type CatalogContext = {
 export type CitationSelection = { source_id: string; segment_id: string };
 type CitationReference = { sourceId: string; valuePath?: (string | number)[] };
 
-/** Select only owner-supplied references at explicitly authored DTO paths.
- * The helper neither invents quote text/ranges nor searches prose for meaning. */
-export function citationSelections(call: ExternalCall, references: CitationReference[]): CitationSelection[] {
+const citationCatalogs = new WeakMap<ExternalCall, {
+  segments: Record<string, Record<string, CitationSegment>>;
+  sourceIds: ReadonlySet<string>;
+}>();
+
+function offeredCitations(call: ExternalCall) {
+  const cached = citationCatalogs.get(call);
+  if (cached) return cached;
   const context = catalogContext(call);
   const segments = Object.fromEntries(Object.entries(context.citation_segments).map(([sourceId, catalog]) => [sourceId,
     Object.fromEntries(Object.entries(catalog).map(([segmentId, descriptor]) => {
@@ -167,11 +185,20 @@ export function citationSelections(call: ExternalCall, references: CitationRefer
     delete expanded.expanded_context_fingerprint;
     expect(normalizationFingerprint(expanded)).toBe(context.expanded_context_fingerprint);
   }
+  const catalog = { segments, sourceIds: new Set(modelSources(call).map(source => source.source_id)) };
+  citationCatalogs.set(call, catalog);
+  return catalog;
+}
+
+/** Select only owner-supplied references at explicitly authored DTO paths.
+ * The helper neither invents quote text/ranges nor searches prose for meaning. */
+export function citationSelections(call: ExternalCall, references: CitationReference[]): CitationSelection[] {
+  const { segments, sourceIds } = offeredCitations(call);
   return references.map(({ sourceId, valuePath }) => {
     const offered = Object.entries(segments[sourceId] ?? {}).filter(([, segment]) =>
       valuePath === undefined || JSON.stringify(Array.isArray(segment) ? segment : segment.value_path) === JSON.stringify(valuePath));
     expect(offered, "Select one explicitly provided source field reference").toHaveLength(1);
-    expect(modelSources(call).some((source) => source.source_id === sourceId)).toBe(true);
+    expect(sourceIds.has(sourceId)).toBe(true);
     return { source_id: sourceId, segment_id: offered[0]![0] };
   });
 }
@@ -189,7 +216,7 @@ function tableRequest(call: ExternalCall) {
   const prior = tableRequests.get(call);
   if (prior) return prior;
   const { catalog_tables: tables, citation_segments: offers, ...header } = call.body["context"] as
-    Record<string, unknown> & { catalog_tables: CatalogTables; citation_segments: Record<string, [number, string]> };
+    Record<string, unknown> & { catalog_tables: CatalogTables; citation_segments: Record<string, [number, string | number]> };
   const decode = (value: unknown): unknown => {
     if (Array.isArray(value)) {
       const first = value[0];
@@ -207,12 +234,14 @@ function tableRequest(call: ExternalCall) {
     if (typeof value === "string" && /^~\d+$/.test(value)) return tables.strings[Number(value.slice(1))];
     return value;
   };
-  const sources = new Map(modelSources(call).map(row => [row.source_id, decode(JSON.parse(row.text))]));
+  const sources = new Map(modelSources(call).map(row => [row.source_id, decode(typeof row.text === "string" ? JSON.parse(row.text) : row.text)]));
   const context = Object.fromEntries(Object.entries(header).map(([key, value]) =>
     [key, value !== null && typeof value === "object" ? decode(value) : value])) as CatalogContext;
   context.citation_segments = Object.fromEntries(Object.entries(offers).map(([source, [layout, identifiers]]) => {
     const paths = tables.segment_layouts[layout]!;
-    const ids = identifiers.split(" ");
+    const ids = typeof identifiers === "number"
+      ? paths.map((_, i) => "c" + String(identifiers + i).padStart(4, "0"))
+      : identifiers.split(" ");
     if (ids.length !== paths.length) throw new Error("Incomplete citation layout");
     return [source, Object.fromEntries(ids.map((id, i) => [id, tables.segment_paths[paths[i]!]!]))];
   }));
@@ -226,7 +255,7 @@ function tableRequest(call: ExternalCall) {
 }
 
 export function catalogContext(call: ExternalCall): CatalogContext {
-  return [V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
+  return [V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))
     ? tableRequest(call).context : call.body["context"] as CatalogContext;
 }
 
@@ -241,7 +270,7 @@ type OccurrenceEvidence = Omit<CatalogContext["occurrences"][number],
 /** The current wire carries structural references. Meanings are read from the
  * referenced live source DTOs, never reconstructed from names or identifiers. */
 export function catalogSource<T>(call: ExternalCall, sourceId: string): T {
-  if ([V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))) {
+  if ([V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))) {
     const { sources } = tableRequest(call);
     expect(sources.has(sourceId)).toBe(true);
     return sources.get(sourceId) as T;
@@ -294,7 +323,7 @@ export function catalogOccurrenceEvidence(call: ExternalCall, occurrenceId: stri
   // These lineage fields belong to context and its persisted source_context;
   // the source document carries the remaining shared identity/evidence pins.
   const { correction_determination_id, previous_occurrence_id, resolution_determination_ids, prior_demand_source_id, ...sourcePins } = occurrence!;
-  if ([V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))) {
+  if ([V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(String(call.body["prompt_version"]))) {
     const prior = catalogContext(call).accepted_demands.find(row => row.demand_fingerprint === source.normalized_demand?.demand_fingerprint);
     expect(prior_demand_source_id).toBe(prior?.source_id ?? null);
   }
@@ -339,15 +368,18 @@ export type DemandChoiceSlot = (
   | { kind: "author"; definition: string; citations: CitationSelection[] }
 ) & { reuse_demand_fingerprint?: never };
 type UnresolvedSlot = { kind: "unresolved"; reason: string; citations: CitationSelection[] };
-export type MemberSlot = { kind: "assigned"; capability_group_id: string } | UnresolvedSlot;
+type CapabilitySlot = MemberRootSlot
+  | ({ kind: "author" } & Omit<MemberRootSlot, "kind" | "reuse_requirement_id">)
+  | ({ kind: "reuse" } & Pick<MemberRootSlot, "reason" | "citations">);
+export type MemberSlot = { kind: "assigned" | "reuse"; capability_group_id: string } | UnresolvedSlot;
 export type OccurrenceSlot = { kind: "assigned"; demand_group_id: string } | { kind: "cited" } | UnresolvedSlot;
 export type CatalogSlots = { status: "complete" | "needs_review"; catalog_revision: number;
   member_slots: Record<string, MemberSlot>; occurrence_slots: Record<string, OccurrenceSlot>;
-  capability_groups: Record<string, MemberRootSlot | null>; demand_groups: Record<string, OccurrenceRootSlot | DemandChoiceSlot | null>;
+  capability_groups: Record<string, CapabilitySlot | null>; demand_groups: Record<string, OccurrenceRootSlot | DemandChoiceSlot | null>;
   corrections: CorrectionWitness[] };
 export const memberRoots = (value: CatalogSlots) => Object.entries(value.capability_groups).flatMap(([groupId, slot]) =>
   slot === null ? [] : [{ groupId, memberId: Object.entries(value.member_slots).find(([, assignment]) =>
-    assignment.kind === "assigned" && assignment.capability_group_id === groupId)![0], slot }]);
+    assignment.kind !== "unresolved" && assignment.capability_group_id === groupId)![0], slot }]);
 export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.demand_groups).flatMap(([groupId, slot]) =>
   slot === null ? [] : [{ groupId, slot }]);
 
@@ -355,8 +387,8 @@ export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.dem
  * independent handles and verbatim citation selections are joined here. */
 export function catalogNormalization(call: ExternalCall, capabilities: CapabilityChoice[], demands: DemandChoice[]): CatalogSlots {
   const prompt = call.body["prompt_version"];
-  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION,
-    V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION, SOURCE_DICTIONARY_PROMPT_VERSION,
+  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
+    V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS, SOURCE_DICTIONARY_PROMPT_VERSION,
     v7CohortPrompt, COHORT_NORMALIZATION_PROMPT_VERSION].includes(prompt)) throw new Error("Unexpected catalog partition version");
   return normalizationSlots(call, capabilities, demands, prompt);
 }
@@ -374,19 +406,31 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   expect(handles.capabilities).toHaveLength(context.members.length);
   expect(handles.demands).toHaveLength(context.occurrences.length);
   const authored = normalizationResponse(call, capabilities, demands, (references) => citationSelections(call, references));
+  const sourceSlots = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION;
+  const memberKeys = new Map(context.members.map(row => [row.member_id, row.source_id]));
+  const occurrenceKeys = new Map(context.occurrences.map(row => [row.occurrence_id, row.source_id]));
   const member_slots: CatalogSlots["member_slots"] = {};
   const capability_groups: CatalogSlots["capability_groups"] = Object.fromEntries(handles.capabilities.map((id) => [id, null]));
   authored.capabilities.forEach((group, index) => {
     const groupId = handles.capabilities[index]!;
-    capability_groups[groupId] = { kind: "group", category: group.category, name: group.name, definition: group.definition,
-      reuse_requirement_id: group.reuse_requirement_id, reason: group.reason, citations: group.citations };
-    for (const memberId of group.member_ids) member_slots[memberId] = { kind: "assigned", capability_group_id: groupId };
+    const meaning = { category: group.category, name: group.name, definition: group.definition };
+    const evidence = { reason: group.reason, citations: group.citations };
+    const boundReuse = sourceSlots || prompt === V14_NORMALIZATION_PROMPT_VERSION;
+    if (boundReuse) {
+      capability_groups[groupId] = group.reuse_requirement_id === null
+        ? { kind: "author", ...meaning, ...evidence } : { kind: "reuse", ...evidence };
+    } else {
+      capability_groups[groupId] = { kind: "group", reuse_requirement_id: group.reuse_requirement_id, ...meaning, ...evidence };
+    }
+    for (const memberId of group.member_ids) member_slots[sourceSlots ? memberKeys.get(memberId)! : memberId] = {
+      kind: boundReuse && group.reuse_requirement_id === memberId ? "reuse" : "assigned", capability_group_id: groupId,
+    };
   });
   const occurrence_slots: CatalogSlots["occurrence_slots"] = {};
   const demand_groups: CatalogSlots["demand_groups"] = Object.fromEntries(handles.demands.map((id) => [id, null]));
   authored.demands.forEach((demand, index) => {
     const groupId = handles.demands[index]!;
-    if (![V10_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(prompt)) {
+    if (![V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS].includes(prompt)) {
       demand_groups[groupId] = { kind: "group", definition: demand.definition,
         reuse_demand_fingerprint: demand.reuse_demand_fingerprint, citations: demand.citations };
     } else if (demand.reuse_demand_fingerprint === null) {
@@ -402,7 +446,7 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
         : { kind: "select", prior_demand_source_id: previous.source_id, citations: demand.citations };
     }
     for (const occurrenceId of demand.bindings.flatMap((binding) => binding.occurrence_ids))
-      occurrence_slots[occurrenceId] = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
+      occurrence_slots[sourceSlots ? occurrenceKeys.get(occurrenceId)! : occurrenceId] = CITED_OCCURRENCE_PROMPTS.includes(prompt) ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
   });
   return { status: "complete", catalog_revision: authored.catalog_revision, member_slots, occurrence_slots,
     capability_groups, demand_groups, corrections: [] };
@@ -576,14 +620,15 @@ function matchingSlots(call: ExternalCall, choices: Record<string, CatalogChoice
   const result = normalize(call, groups, demands);
   const uncertain = context.incoming.filter((row) => choices[row.local_id]!.verdict === "uncertain");
   if (uncertain.length) {
+    const sourceSlots = call.body["prompt_version"] === REFRESH_NORMALIZATION_PROMPT_VERSION;
     result.status = "needs_review";
     for (const row of uncertain) {
-      result.member_slots[row.member_id] = { kind: "unresolved",
+      result.member_slots[sourceSlots ? row.model_source_id : row.member_id] = { kind: "unresolved",
         reason: "Explicit uncertain source-bound choice; preserve accepted state.", citations: citationSelections(call, [
           { sourceId: row.model_source_id, valuePath: ["definition"] }, { sourceId: context.catalog_inventory_source_id },
         ]) };
       for (const occurrence of context.occurrences.filter((item) => item.member_id === row.member_id))
-        result.occurrence_slots[occurrence.occurrence_id] = { kind: "unresolved",
+        result.occurrence_slots[sourceSlots ? occurrence.source_id : occurrence.occurrence_id] = { kind: "unresolved",
           reason: "The explicitly unresolved capability leaves this source demand unresolved.", citations: citationSelections(call, [
             { sourceId: occurrence.source_id, valuePath: ["original", "spans", 0, "quote"] }, { sourceId: context.catalog_inventory_source_id },
           ]) };
