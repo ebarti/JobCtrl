@@ -2,7 +2,7 @@ import { errors, type Dialog, type Locator } from "@playwright/test";
 import { test, expect, json } from "../harness/fixtures.js";
 import { browserStorage } from "../harness/browser-storage.js";
 import { createBaseline, type Library, type Profile } from "./core-data.js";
-import { expectPanelInsets } from "./expanded-layout-data.js";
+import { evidenceMapPanelTitles, expectPanelInsets, expectPanelTitles } from "./expanded-layout-data.js";
 
 type IdentityProfile = Omit<Profile, "profile"> & {
   profile: Omit<Profile["profile"], "resume"> & {
@@ -960,9 +960,8 @@ test("expanded Profile transfer import coaching and source tools keep readable i
     await expect(sourceText).toBeVisible();
     await expect(sourceText).toHaveValue("");
     await expect(sources.getByRole("button", { name: "Add source", exact: true })).toBeVisible();
-    await expectInsets(sources, sources.getByRole("heading", { name: "Profile sources", exact: true }));
     await testInfo.attach(`profile-source-form-expanded-${viewport.width}`, { contentType: "image/png", body: await sources.screenshot() });
-    for (const title of ["Evidence connections across jobs", "Role-specific evidence"]) {
+    for (const title of evidenceMapPanelTitles) {
       const panel = page.getByRole("region", { name: title, exact: true });
       await expectInsets(panel, panel.getByRole("heading", { name: title, exact: true }));
     }
@@ -982,7 +981,8 @@ test("expanded Profile transfer import coaching and source tools keep readable i
         await page.goto(route);
         if (route.startsWith("/profile")) await page.locator(".profile-transfer-tools > summary").click();
         const panels = page.locator(".main .panel-inset");
-        await expect(panels).toHaveCount(route.startsWith("/profile") ? 1 : 3);
+        await expectPanelTitles(panels, route.startsWith("/profile")
+          ? ["Transfer browser-held Profile sources"] : evidenceMapPanelTitles);
         for (const panel of await panels.all()) {
           await expect(panel.getByRole("heading").first()).toBeVisible();
           const geometry = await panel.evaluate((element) => {

@@ -1,6 +1,6 @@
 import { test, expect, json } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, createPosting, current } from "./core-data.js";
-import { actionIdentitySnapshot, captureExpanded, visitExpanded } from "./expanded-layout-data.js";
+import { actionIdentitySnapshot, captureExpanded, evidenceMapPanelTitles, expectPanelTitles, visitExpanded } from "./expanded-layout-data.js";
 import type { Contact } from "./optional-data.js";
 
 // e2e-uCg5Zt reproduced Playwright's DOM-snapshot script injection being
@@ -36,12 +36,13 @@ test("auxiliary saved evidence contact artifact source tools and import review s
       await expect(source).toBeVisible();
     } : undefined);
     if (name === "evidence-map") {
-      const insets = await page.locator(".evidence-map-view > :is(.profile-evidence-panel, .evidence-map-panel)").evaluateAll((panels) => panels.map((panel) => {
+      const panels = page.locator(".evidence-map-view > :is(.profile-evidence-panel, .evidence-map-panel)");
+      await expectPanelTitles(panels, evidenceMapPanelTitles);
+      const insets = await panels.evaluateAll((elements) => elements.map((panel) => {
         const outer = panel.getBoundingClientRect();
         const heading = panel.querySelector(":scope > h2, :scope > header")!.getBoundingClientRect();
         return { outer: { left: outer.left, right: outer.right }, heading: { left: heading.left, right: heading.right } };
       }));
-      expect(insets).toHaveLength(3);
       for (const item of insets) {
         expect(item.heading.left - item.outer.left).toBeGreaterThan(1);
         expect(item.outer.right - item.heading.right).toBeGreaterThan(1);
