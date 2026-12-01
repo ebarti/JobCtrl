@@ -61,3 +61,30 @@ redacted operations and configured export through real target entry points with
 owned synthetic state. Separately verify live provider and installed-runtime
 behavior before making those claims. See [Python journey ledger](../developer/qa/python-journeys.md)
 and [security](../developer/security.md).
+
+### Codex run usage estimates
+
+The activity run detail joins model receipts by the durable run ID recorded
+at admission. A receipt reused from an earlier run adds no tokens or quota
+usage to the new run. Historical runs without these links have no run-level
+meter. An unresolved token component stays unavailable.
+
+For a signed-in Codex subscription, JobCtrl can collect read-only weekly
+account observations around a run's model calls using the existing login.
+The provider's estimated thread microcredits supply the JobCtrl numerator.
+Calibration uses at least two nonoverlapping intervals from other successful
+local calls within the same verified account and Codex weekly window. Each
+interval includes the credits for contiguous calls even when the displayed
+percentage stays flat. An interval needs at least two percentage points of
+movement below 100% and excludes any other recorded Codex calls. The median
+observed percentage change per microcredit supplies the estimate. The
+displayed spread is the range across those samples.
+Outside clients, quota reporting delay and rounding can still affect all
+samples. The estimate never supplies the exact allowance denominator or a
+value for enforcement.
+
+Credential refresh preserves a subscription binding when the saved workspace
+account and user are unchanged. Neither raw identifier nor credential
+material appears in run details or the usage ledger. A running Codex call
+checks for policy changes even when it started with the reserve disabled.
+It requests best-effort interruption if the newly enabled policy blocks it.

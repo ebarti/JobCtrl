@@ -175,7 +175,7 @@ async def run_codex_turn(
                 completed_turn = turn
     except BaseException as exc:
         stream_error = exc
-        if isinstance(exc, asyncio.CancelledError) and record_turn is not None:
+        if isinstance(exc, asyncio.CancelledError) and before_turn is not None:
             try:
                 async with asyncio.timeout(5):
                     await handle.interrupt()

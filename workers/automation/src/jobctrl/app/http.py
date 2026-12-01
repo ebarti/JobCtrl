@@ -186,7 +186,7 @@ def create_http_app(application: Application, *, static_dir: Path | None = None,
         return JSONResponse(runtime.events.get(int(identifier)))
 
     async def run_detail(request):
-        return JSONResponse(application.action_run(request.path_params["run_id"]))
+        return JSONResponse(application.action_run(request.path_params["run_id"], include_usage=True))
 
     async def run_lookup(request):
         return JSONResponse(application.run_for_idempotency_key(request.query_params.get("action"), request.headers.get("idempotency-key")))

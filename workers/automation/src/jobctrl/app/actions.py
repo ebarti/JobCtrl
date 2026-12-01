@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from jobctrl.app.contracts import ActionContext, Feature, Runtime
 from jobctrl.app.credentials import read_process_identity
+from jobctrl.app.model_run_usage import model_usage_run, run_usage
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.events import now
 from jobctrl.app.execution import ExecutionCustody
@@ -180,14 +181,17 @@ class Application:
             **({"cancellationDelivery": delivery} if delivery is not None else {}),
         }
 
-    def action_run(self, run_id: str, connection=None) -> dict:
+    def action_run(self, run_id: str, connection=None, *, include_usage=False) -> dict:
         if connection is None:
             with self.runtime.database.connect() as owned:
-                return self.action_run(run_id, owned)
+                return self.action_run(run_id, owned, include_usage=include_usage)
         row = connection.execute("SELECT * FROM app_action_runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             raise NotFoundError("The action run does not exist.")
-        return self._run_payload(row)
+        value = self._run_payload(row)
+        if include_usage:
+            value["modelUsage"] = run_usage(connection, run_id)
+        return value
 
     def workflow_run(self, workflow_id: str, temporal_run_id: str | None = None) -> dict | None:
         with self.runtime.database.connect() as connection:
@@ -362,17 +366,18 @@ class Application:
             try:
                 if stopping():
                     raise asyncio.CancelledError()
-                if search:
-                    if action == "preparation.run":
-                        turn = await self.services["preparation"].search_turn(context, payload, preparation_recipe=True)
+                with model_usage_run(run_id):
+                    if search:
+                        if action == "preparation.run":
+                            turn = await self.services["preparation"].search_turn(context, payload, preparation_recipe=True)
+                        else:
+                            owner = self.services.get("preparation") or self.services["discovery"]
+                            turn = await owner.search_turn(context, payload)
+                        if not turn["done"]:
+                            return {"done": False, "wakeAt": turn["wakeAt"]}
+                        result = turn["result"]
                     else:
-                        owner = self.services.get("preparation") or self.services["discovery"]
-                        turn = await owner.search_turn(context, payload)
-                    if not turn["done"]:
-                        return {"done": False, "wakeAt": turn["wakeAt"]}
-                    result = turn["result"]
-                else:
-                    result = await self.actions[action](context, payload)
+                        result = await self.actions[action](context, payload)
                 with self.runtime.database.transaction() as connection:
                     self._finish(row, "succeeded", None, connection, result=result)
                 # Product output stays in the owning transaction. DBOS needs only a receipt.

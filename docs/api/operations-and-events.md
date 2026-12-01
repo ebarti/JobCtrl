@@ -123,3 +123,11 @@ adapters are in `workers/automation/src/jobctrl/features/`; shared infrastructur
 is in `workers/automation/src/jobctrl/app/`. The
 [pipeline reference](../architecture/pipeline/index.md) owns operational
 invariants. Real integrated journeys are required before declaring parity.
+
+The detail read for `GET /v1/action-runs/{runId}` includes nullable
+`modelUsage` for newly recorded calls owned by that run. It includes
+`inputTokens`, `outputTokens`, whether Codex subscription usage was observed,
+and optional `codexWeeklyEstimate` with `estimatedPercent`,
+`sampleMinPercent`, `sampleMaxPercent`, `sampleCount`, `resetsAt` and
+`source`. The sample spread reflects observations of shared account usage
+and can be affected by other clients. This read only uses local receipts.

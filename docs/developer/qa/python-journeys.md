@@ -2064,3 +2064,13 @@ complete-suite claim.
 ### JobStreaming-only discovery and concurrent URL import
 
 The [source upgrade journeys](../../../apps/web/e2e/journeys/discovery-sdk-upgrade.spec.ts) upgrade an owned workspace containing an active employer feed and saved jobs. They verify the SDK board catalog, existing job identity, disabled board state and source revision fences. An interrupted run with a retired source must end with its recorded reason before further acquisition. The [concurrent URL import journey](../../../apps/web/e2e/journeys/search-import-capacity.spec.ts) clicks **Start search** for 100 synthetic jobs and imports a separate posting URL while the model lane is occupied. It checks exactly one imported job and the search's own cohort.
+
+For the live Codex reserve setting, hold an initially uncapped synthetic
+model request across a settings change and prove the policy interrupts the
+running request. Confirm the disabled policy sends no quota request in that
+journey before it is enabled. Exercise the run detail estimate through the
+worker and browser with insufficient calibration, flat account readings and
+two qualifying calibration intervals. Separately use the pinned native
+SDK and CLI against an owned synthetic account to verify an atomic
+credential refresh during the quota read preserves the account binding and
+that a mismatched account still fails closed.

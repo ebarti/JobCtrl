@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -33,19 +34,51 @@ CREATE TABLE app_codex_subscription_calls (
 """
 
 
-def auth_generation(workspace: Path) -> str | None:
-    # File identity is an opaque binding generation. Never persist account
-    # IDs, email addresses, or a digest of the saved credentials.
-    from jobctrl.app.providers import _auth_identity
+def _read_auth_binding(workspace: Path) -> tuple[str | None, str | None, str | None]:
+    from jobctrl.app.providers import _auth_bytes, _auth_identity
     from jobctrl.app.provider_support.codex_workspace import reject_codex_path_redirection
 
     try:
         home = workspace / "codex_home"
         reject_codex_path_redirection(home)
-        identity = _auth_identity(home / "auth.json")
-        return hashlib.sha256(repr(identity).encode()).hexdigest() if identity is not None else None
+        path = home / "auth.json"
+        identity = _auth_identity(path)
+        if identity is None:
+            return None, None, None
+        saved = json.loads(_auth_bytes(path))
+        tokens = saved.get("tokens") or {}
+        account = tokens.get("account_id") if isinstance(tokens, dict) else None
+        token = tokens.get("id_token") if isinstance(tokens, dict) else None
+        user = None
+        if isinstance(token, str):
+            parts = token.split(".")
+            if len(parts) == 3:
+                try:
+                    claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+                    auth = claims.get("https://api.openai.com/auth", {})
+                    user = auth.get("chatgpt_user_id")
+                except (ValueError, TypeError, AttributeError):
+                    pass
+        if _auth_identity(path) != identity:
+            return None, None, None
+        if isinstance(account, str) and account and isinstance(user, str) and user:
+            # Namespace prevents correlation across workspaces. No token material
+            # or raw account/subject identifier is written to application storage.
+            binding = hashlib.sha256(json.dumps([str(workspace), "codex-account-v2", account, user]).encode()).hexdigest()
+            return binding, account, user
+        return hashlib.sha256(repr(identity).encode()).hexdigest(), account, None
     except (OSError, ValueError, AppError):
-        return None
+        return None, None, None
+
+
+def _auth_binding(workspace: Path) -> tuple[str | None, str | None, str | None]:
+    first = _read_auth_binding(workspace)
+    # A provider refresh can atomically replace the file between two stats.
+    return first if first[0] is not None else _read_auth_binding(workspace)
+
+
+def auth_generation(workspace: Path) -> str | None:
+    return _auth_binding(workspace)[0]
 
 
 async def thread_credit_estimate(client, thread_id: str) -> int | None:
@@ -230,9 +263,7 @@ class CodexSubscription:
 
         from jobctrl.app.credentials import CredentialService
         from jobctrl.app.model_providers import build_codex_factory
-        from jobctrl.app.providers import _auth_bytes
-
-        generation = auth_generation(self.workspace)
+        generation, account_id, user_id = _auth_binding(self.workspace)
         if generation is None:
             return _interpret(started, "unknown", None, {})
         environment = await asyncio.to_thread(CredentialService(self.workspace).execution_environment, provider="codex")
@@ -243,6 +274,8 @@ class CodexSubscription:
             kind = getattr(account, "type", None)
             billing = {"apiKey": "api_key", "chatgpt": "chatgpt_subscription"}.get(kind, "unknown")
             data = {}
+            if kind == "chatgpt" and metadata.user_id is not None and user_id is not None and metadata.user_id != user_id:
+                return Observation(started, time.time(), reason="account_changed")
             if kind == "chatgpt" and quota:
                 try:
                     rates = await client._client.request(
@@ -250,10 +283,8 @@ class CodexSubscription:
                         response_model=GetAccountRateLimitsResponse,
                     )
                     data = rates.model_dump(by_alias=True)
-                    if rates.account_id is not None:
-                        saved = json.loads(_auth_bytes(self.workspace / "codex_home" / "auth.json"))
-                        if rates.account_id != (saved.get("tokens") or {}).get("account_id"):
-                            return Observation(started, time.time(), reason="account_changed")
+                    if rates.account_id is not None and rates.account_id != account_id:
+                        return Observation(started, time.time(), reason="account_changed")
                 except Exception:
                     data = {}
             if reconcile and kind == "chatgpt" and generation == auth_generation(self.workspace):
@@ -261,6 +292,12 @@ class CodexSubscription:
         if generation != auth_generation(self.workspace):
             return Observation(started, time.time(), reason="account_changed")
         return _interpret(started, billing, generation, data)
+
+    def can_sample_native(self):
+        if self.synthetic:
+            return False
+        binding, account, user = _auth_binding(self.workspace)
+        return bool(binding and account and user)
 
     def _binding(self, observation):
         return observation.generation if self.synthetic else auth_generation(self.workspace)
