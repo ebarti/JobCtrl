@@ -1,18 +1,8 @@
 import { indeedPage } from "./indeed-data.js";
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { test, expect, json, action, completed } from "../harness/fixtures.js";
 import { createBaseline, createPosting } from "./core-data.js";
-
-async function contentInset(panel: Locator, heading: Locator) {
-  await expect(panel).toBeVisible();
-  await expect(heading).toBeVisible();
-  const [outside, inside] = await Promise.all([panel.boundingBox(), heading.boundingBox()]);
-  expect(outside).not.toBeNull();
-  expect(inside).not.toBeNull();
-  expect(inside!.x - outside!.x, "content has room inside the left panel border").toBeGreaterThanOrEqual(12);
-  expect(inside!.y - outside!.y, "content has room inside the top panel border").toBeGreaterThanOrEqual(12);
-  expect(inside!.x + inside!.width, "heading stays inside the right panel border").toBeLessThanOrEqual(outside!.x + outside!.width - 12);
-}
+import { expectPanelInsets } from "./expanded-layout-data.js";
 
 async function noPageOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual((await page.viewportSize())!.width + 1);
@@ -60,7 +50,7 @@ test("expanded operational pages retain readable panel insets filters payloads a
     await page.locator("summary").filter({ hasText: /^Inspect recent discovery runs/ }).click();
     for (const name of ["Active work", "Worker and model capacity", "Preparation cohort", "Discovery source progress", "Start preparation"]) {
       const panel = page.getByRole("region", { name, exact: true });
-      await contentInset(panel, panel.getByRole("heading", { name, exact: true }));
+      await expectPanelInsets(panel, panel.getByRole("heading", { name, exact: true }), 12);
     }
     await expect(page.getByRole("region", { name: "Pipeline controls", exact: true }).getByRole("button", { name: "Start work", exact: true })).toBeVisible();
     await screenshot(`operational-pipelines-expanded-${viewport.name}`);
@@ -78,7 +68,7 @@ test("expanded operational pages retain readable panel insets filters payloads a
     await expect(page.getByRole("heading", { name: "Run detail", exact: true })).toBeVisible();
     await page.locator("summary").filter({ hasText: /^Recorded result$/ }).click();
     const runPanel = page.locator("section.operational-panel").filter({ has: page.getByRole("heading", { name: "preparation.run", exact: true }) });
-    await contentInset(runPanel, runPanel.getByRole("heading", { name: "preparation.run", exact: true }));
+    await expectPanelInsets(runPanel, runPanel.getByRole("heading", { name: "preparation.run", exact: true }), 12);
     await expect(runPanel.getByRole("region", { name: "Preparation outcomes", exact: true })).toBeVisible();
     await expect(runPanel.locator("pre")).toBeVisible();
     await screenshot(`operational-run-result-${viewport.name}`);
@@ -96,19 +86,19 @@ test("expanded operational pages retain readable panel insets filters payloads a
     await expect(page.getByRole("heading", { name: "Activity detail", exact: true })).toBeVisible();
     await page.locator("summary").filter({ hasText: /^Event details$/ }).click();
     const eventPanel = page.locator("section.operational-panel").filter({ has: page.getByRole("heading", { name: "JobCaptured", exact: true }) });
-    await contentInset(eventPanel, eventPanel.getByRole("heading", { name: "JobCaptured", exact: true }));
+    await expectPanelInsets(eventPanel, eventPanel.getByRole("heading", { name: "JobCaptured", exact: true }), 12);
     await expect(eventPanel.locator("pre")).toBeVisible();
     await screenshot(`operational-event-details-${viewport.name}`);
 
     await page.goto("/dashboard");
     for (const name of ["Active work", "Recent activity"]) {
       const panel = page.getByRole("region", { name, exact: true });
-      await contentInset(panel, panel.getByRole("heading", { name, exact: true }));
+      await expectPanelInsets(panel, panel.getByRole("heading", { name, exact: true }), 12);
     }
     const applications = page.getByRole("region", { name: "Application activity", exact: true });
-    await contentInset(applications, applications.getByRole("heading", { name: "Application activity", exact: true }));
-    await contentInset(applications, applications.locator(".detail-list"));
-    await contentInset(applications, applications.getByRole("link", { name: "Review applications", exact: true }));
+    await expectPanelInsets(applications, applications.getByRole("heading", { name: "Application activity", exact: true }), 12);
+    await expectPanelInsets(applications, applications.locator(".detail-list"), 12);
+    await expectPanelInsets(applications, applications.getByRole("link", { name: "Review applications", exact: true }), 12);
     const seams = await page.locator(".dashboard-tail > .dashboard-panel > .card").evaluateAll((panels) => panels.slice(1).map((panel, index) => {
       const previous = panels[index]!;
       const trailingRow = previous.querySelector(":scope > .rows:last-child > .mini-row:last-child");
