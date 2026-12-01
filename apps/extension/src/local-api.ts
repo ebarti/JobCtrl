@@ -1,3 +1,4 @@
+import type { ReviewedPacket } from "./lever-review";
 import { FormSnapshotSchema, FormMappingResponseSchema, type FormSnapshot, type FormMappingResponse } from "@jobctrl/contracts";
 import {
   ExtensionCaptureIngestSchema,
@@ -237,4 +238,17 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function readReviewedForm(token: string, jobId: string, pageUrl: string): Promise<ReviewedPacket> {
+  const response = await fetchJsonBodyWithTimeout(fetch, `${LOOPBACK_API_ORIGINS[0]}/v1/extension/reviewed-form`, {
+    method: "POST", cache: "no-store", redirect: "error", credentials: "omit",
+    headers: { authorization: `Bearer ${requireBearerToken(token)}`, "content-type": "application/json" },
+    body: JSON.stringify({ jobId, pageUrl }),
+  }, 8_000);
+  const packet = response as ReviewedPacket | null;
+  if (!packet || packet.jobId !== jobId || packet.pageUrl !== pageUrl || !packet.approvalId || !packet.payloadSha256 ||
+      !packet.resume?.acceptanceId || !packet.resume.pdf?.sha256 || !Array.isArray(packet.fields) || !Array.isArray(packet.answers))
+    throw new Error("The approved packet could not be verified.");
+  return packet;
 }

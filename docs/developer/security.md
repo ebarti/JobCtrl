@@ -183,3 +183,20 @@ Report vulnerabilities privately. Prefer GitHub private vulnerability reporting
 when available; otherwise open a minimal public issue asking for a private
 contact path, without exploit details, secrets, logs, Profile data, generated
 materials or local paths. See [SECURITY.md](../../SECURITY.md).
+
+## Local MCP saved-jobs scope
+
+The [optional stdio bridge](../user/normal-flows.md#read-saved-jobs-from-a-local-mcp-client)
+runs under the local user's existing workspace and PostgreSQL permissions.
+An external client gets a pipe only when explicitly configured to launch the
+command for a named workspace and verified database instance ID. PostgreSQL
+connections revalidate the workspace marker and physical database identity
+and use read-only transactions. The process exposes two tools and creates
+no HTTP listener, application capabilities, credential store or worker.
+
+Inputs allow only literal search of bounded, returned posting fields and
+a bounded ID lookup. Raw URLs and free-text descriptions are absent from
+both matching and results. A hidden, deleted or quarantined posting behaves
+like an unavailable ID. The bridge has no attachment, Profile, mail,
+application or write interface. A client can retain or transfer any data
+it reads, so configuring it remains the user's sharing decision.

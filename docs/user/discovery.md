@@ -47,6 +47,29 @@ execution settings in its own PostgreSQL rows. The connected screen composes tho
 public owners rather than creating another settings store. An incomplete or
 conflicting save retains the draft; check saved state before retrying.
 
+### Review posting rules
+
+Open **Search plans, schedules and source behavior** → **Posting rules**. Enter
+one employer name or phrase per line, then preview and explicitly accept the
+policy. The preview checks saved postings and puts changed decisions first.
+Use **Show more jobs** to review additional matches after the first 50.
+
+- Employer names match the posting's listed company as a whole. Matching ignores
+  case, surrounding spaces and Unicode composition differences. Punctuation and
+  legal suffixes still matter. A similarly named company needs its own entry.
+  Two postings with the same listed name get the same employer-rule result.
+- Description phrases match literal substrings. Whitespace, case and Unicode
+  composition are normalized. Punctuation has its literal meaning.
+- An exclusion wins if it matches. If a field has inclusion rules, one must match
+  in that field. A missing company or description blocks a required inclusion.
+  A missing value leaves exclusion-only rules unmatched. A description rule
+  may request available posting detail
+  during search when the listing lacks a description.
+
+The accepted rules apply to new searches. A running search keeps the rules it
+started with. Saved jobs, application records and accepted materials stay in
+place. Role assessment and candidate work authorization have separate evidence.
+
 ### How target search controls are used
 
 Each saved role title becomes a search query. The saved locations and work

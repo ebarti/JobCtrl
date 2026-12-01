@@ -470,6 +470,11 @@ func currentScopeWaitingParent(ctx launchContext, scope executionScope) (ownedPr
 		return ownedProcess{}, nil
 	}
 	pid := os.Getppid()
+	// Once the readiness transport exits, launchd adopts the supervisor.
+	// PID 1 cannot be a child of the scoped transport.
+	if pid == 1 {
+		return ownedProcess{}, nil
+	}
 	before, err := processBSDInfoIncludingZombies(pid)
 	if errors.Is(err, syscall.ESRCH) {
 		return ownedProcess{}, nil

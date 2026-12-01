@@ -16,6 +16,7 @@ from jobctrl.app.settings import Settings
 FEATURE_NAMES = (
     "profile", "jobs", "requirements", "fit", "resumes", "discovery", "companies",
     "contacts", "outreach", "applications", "interviews", "learning", "digest", "compensation", "offers", "preparation",
+    "employer_filings",
 )
 
 
@@ -67,10 +68,13 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
     if "companies" in selected:
         from jobctrl.features.companies.bootstrap import build_feature
         add(build_feature(runtime, jobs=need("jobs"), discovery=services.get("discovery")))
+    if "employer_filings" in selected:
+        from jobctrl.features.employer_filings.bootstrap import build_feature
+        add(build_feature(runtime, companies=need("companies")))
     if "contacts" in selected:
         from jobctrl.features.contacts.bootstrap import build_feature
         add(build_feature(runtime, jobs=services.get("jobs"), profile=services.get("profile"),
-                          discovery=services.get("discovery"), model=runtime.model))
+                          companies=services.get("companies"), discovery=services.get("discovery"), model=runtime.model))
     if "applications" in selected:
         from jobctrl.features.applications.bootstrap import build_feature
         add(build_feature(runtime, profile=need("profile"), jobs=need("jobs"), resumes=need("resumes"), fit=need("fit")))
@@ -78,7 +82,7 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
         from jobctrl.features.interviews.bootstrap import build_feature
         add(build_feature(runtime, profile=need("profile"), jobs=need("jobs"), requirements=services.get("requirements"),
                           fit=services.get("fit"), companies=services.get("companies"),
-                          applications=services.get("applications"), resumes=services.get("resumes")))
+                          applications=services.get("applications"), resumes=services.get("resumes"), contacts=services.get("contacts")))
     if "learning" in selected:
         from jobctrl.features.learning.bootstrap import build_feature
         add(build_feature(runtime, profile=need("profile"), jobs=need("jobs"), requirements=services.get("requirements"), fit=services.get("fit")))
@@ -141,8 +145,12 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
     if "preparation" in services:
         services["preparation"].bind_run_reader(application.action_run)
         services["preparation"].bind_action_admitter(application.admit)
+    if "companies" in services and "contacts" in services:
+        services["companies"].bind_confirmed_contacts(services["contacts"].connections.confirmed_for_employer)
     if "applications" in services:
         services["applications"].set_action_reader(application.list_runs, job_action_run_id=application.job_action_run_id)
+        if "companies" in services:
+            services["companies"].bind_response_history(services["applications"].feedback.response_history)
         if "interviews" in services:
             services["applications"].feedback.set_interview_preparation(services["interviews"].get_generation)
     return application

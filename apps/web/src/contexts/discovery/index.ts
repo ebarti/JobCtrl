@@ -24,3 +24,5 @@ export {
   usePatchDiscoverySourceStateMutation,
 } from "./hooks/useDiscoveryProductControlMutations.js";
 export { useUpdateDiscoverySettingsMutation } from "./hooks/useUpdateDiscoverySettingsMutation.js";
+
+export { DiscoveryPostingRules } from "./components/DiscoveryPostingRules.js";

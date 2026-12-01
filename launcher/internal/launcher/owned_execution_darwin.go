@@ -334,20 +334,25 @@ var executionProcessCoalitions = processCoalitionIDs
 // PID inventory, their difference is an atomic scope-local liveness count.
 // The caller still needs an authenticated scope and, before signalling any
 // member, the existing PID/start/coalition identity checks.
-func coalitionActiveTaskCount(id uint64) (uint64, error) {
-	if id == 0 {
-		return 0, errors.New("missing resource coalition identity")
-	}
+func coalitionTaskCounts(id uint64) ([2]uint64, error) {
 	var counts [2]uint64
+	if id == 0 {
+		return counts, errors.New("missing resource coalition identity")
+	}
 	size := uintptr(unsafe.Sizeof(counts))
 	_, _, errno := syscall.Syscall6(459, 1, uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&counts[0])), uintptr(unsafe.Pointer(&size)), 0, 0) // SYS_coalition_info, COALITION_INFO_RESOURCE_USAGE
 	if errno != 0 {
-		return 0, errno
+		return counts, errno
 	}
 	if size < unsafe.Sizeof(counts) || counts[0] == 0 || counts[1] > counts[0] {
-		return 0, errors.New("invalid resource coalition task counts")
+		return counts, errors.New("invalid resource coalition task counts")
 	}
-	return counts[0] - counts[1], nil
+	return counts, nil
+}
+
+func coalitionActiveTaskCount(id uint64) (uint64, error) {
+	counts, err := coalitionTaskCounts(id)
+	return counts[0] - counts[1], err
 }
 
 var readCoalitionActiveTaskCount = coalitionActiveTaskCount

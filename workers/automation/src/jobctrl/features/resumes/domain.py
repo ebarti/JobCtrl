@@ -509,8 +509,7 @@ def compose(snapshot: dict, coverage: dict, *, mode: str = "tailored", cancelled
             "coverage_manifest": manifest, "mechanical": mechanical_check(snapshot, document, selected)}
 
 
-def document_lines(document: dict, *, print_sections=None) -> list[dict]:
-    """Literal renderer projection; these IDs are also translation/review sources."""
+def document_section_lines(document: dict, *, print_sections=None) -> list[tuple[str, list[dict]]]:
     sections = {}
     target = sections["personal"] = []
 
@@ -570,4 +569,9 @@ def document_lines(document: dict, *, print_sections=None) -> list[dict]:
             for field in ("language", "proficiency"):
                 add(f"language:{row['id']}:{field}", row.get(field, ""))
     order = sections if print_sections is None else ("personal", *print_sections)
-    return [row for section in order for row in sections[section]]
+    return [(section, sections[section]) for section in order]
+
+
+def document_lines(document: dict, *, print_sections=None) -> list[dict]:
+    """Literal renderer projection; these IDs are also translation/review sources."""
+    return [row for _, rows in document_section_lines(document, print_sections=print_sections) for row in rows]

@@ -118,13 +118,38 @@ receipt checks prevent duplicate external effects. If acknowledgement is lost,
 report an ambiguous outcome and require verification before retry. Resumes owns
 its own artifact acceptance. See [apply containment](../developer/security.md#apply-path-containment).
 
+The job-scoped `GET /v1/jobs/{job_id}/outcomes` returns effective `outcomes`,
+the manual roots eligible for correction in `correctableOutcomeIds`, and
+originals with their full correction chains in `correctionHistory`.
+`POST /v1/jobs/{job_id}/outcomes/{outcome_id}/corrections` takes a stable
+`requestId`, the reviewed `expectedHeadId` (null for the first correction),
+a reason and action `void` or `supersede`. Supersession includes the full
+replacement kind, UTC time and note. Its preparation link comes from the
+original reflection. HTTP 201 confirms an accepted correction and HTTP 200
+replays the same saved result. A stale head or conflicting payload returns
+409. A missing, foreign, or ineligible outcome returns 404.
+
+The correction, optional replacement and `ApplicationOutcomeCorrected` event
+commit together. Private reason and outcome text are available in the scoped
+history and correction receipt. The event carries job and outcome IDs,
+correction identity and action only.
+
+`POST /v1/actions/applications.recruiting_mail_scan` queues a job-scoped action
+with `jobId`, `mailboxEmail`, `startDate`, `endDate` and optional
+`recipientEmail`. Dates are inclusive UTC calendar dates spanning at most 45
+days. Reuse the same action key and input after an uncertain admission.
+`GET /v1/jobs/{id}/recruiting-mail` returns the latest scan run ID and up to
+20 locally retained message previews, grouped by the saved thread key where
+available. Preview text is limited to cited excerpts with evidence references.
+Check scan coverage and suggestion decisions independently.
+
 ## Contacts
 
 <a id="outreach-drafts"></a>
 Contacts owns contact facts, import and research. Outreach separately owns
 reviewed drafts, communication state and receipts. Drafting is not send
 authority; stale approval, conflicting edits or uncertain outcomes must be
-handled explicitly. See [Jobs and Materials](jobs-and-materials.md#contacts-and-outreach).
+handled explicitly. See [Jobs and Materials](jobs-and-materials.md#contacts-and-outreach) for import, research, [reviewed employer connections and pasted replies](jobs-and-materials.md#reviewed-employer-connections).
 
 ## Compensation
 
@@ -144,7 +169,30 @@ establish Profile evidence or change Fit.
 ## Company briefings
 
 Companies owns optional research and explicit identity. Consumers use public
-snapshots; a missing briefing does not prevent manual job capture.
+snapshots. Manual job capture works independently.
+
+`GET /v1/jobs/{job_id}/employer-workspace` reads the current confirmed company
+link, its workspace-local watch state, and visible postings from the 100 most
+recent links. Each posting keeps its canonical job ID, title, source ID,
+location and posting URL. An unconfirmed or stale company link returns
+`null`. `PATCH` sets the desired `watched` boolean with
+`expectedLinkRevision` and `expectedRevision`. Both versions must match the
+accepted company link and watch state. A successful response returns the
+company ID, link revision and current watch state. An unchanged desired state
+retains its revision. Watch updates emit an `EmployerWatchUpdated` event
+containing the company ID.
+
+`responseHistory` is null in a composition without Applications. Otherwise it
+lists one row per linked job with an effective confirmed-application outcome.
+Each row retains that outcome's timestamp and ID. The first effective response
+on or after that date contributes its timestamp, outcome ID and elapsed minutes.
+A missing response leaves those fields null.
+
+`contacts` is null in a composition without Contacts. Otherwise it lists
+current reviewed connections scoped to the employer and the listed jobs. Each
+entry returns the contact ID and display name, the review ID and time, and the
+reviewed job, contact revision and company link revision. A stale, removed or
+unreviewed connection is omitted.
 
 ## Feedback learning and policy history
 

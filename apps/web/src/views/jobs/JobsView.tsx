@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SavedTableView } from "@jobctrl/contracts";
 import { z } from "zod";
 
-import { useJobActions, useJobBulkActions, useComposedJobs, useJobs, useJobGridNavigationStore, useJobGridSelectionStore, useUrlImports, type JobGridQuery, type PostingSnapshot } from "../../contexts/jobs/index.js";
+import { JobReviewQueue, useJobActions, useJobBulkActions, useComposedJobs, useJobs, useJobGridNavigationStore, useJobGridSelectionStore, useUrlImports, type JobGridQuery, type PostingSnapshot } from "../../contexts/jobs/index.js";
 import { canRequestStop } from "../../shared/lib/actionStop.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
@@ -214,6 +214,7 @@ export function JobsView({ optionalBulkActions, optionalGlobalActions, navigatio
     {attention}
     {firstUse ? <section className="jobs-first-use" aria-label="Find your first job"><h2>Find your first opportunity</h2><p>Search with your saved preferences, import a posting URL, or add its text below.</p></section> : null}
     <details className="jobs-intake"><summary>Add a job by URL or text</summary><CaptureJob /></details>
+    <JobReviewQueue />
     <section className="card" aria-label="Captured jobs">
       <div className="jobs-table-tools">
       {optionalGlobalActions ? <details><summary>Job maintenance</summary><div className="toolbar" aria-label="Job maintenance">{optionalGlobalActions}</div></details> : null}

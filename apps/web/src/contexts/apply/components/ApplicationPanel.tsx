@@ -1,5 +1,4 @@
 import { useForm } from "@tanstack/react-form";
-import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { z } from "zod";
 
@@ -13,8 +12,10 @@ import {
   useApplyReviewSession,
   type ApplyReviewSession,
 } from "../hooks/useApplyReviewSession.js";
+import { ApplicationReviewSummary } from "./ApplicationReviewSummary.js";
 import { ApplyReviewDecisionControls } from "./ApplyReviewDecisionControls.js";
 import { RepeatApplicationPanel } from "./RepeatApplicationPanel.js";
+import { RecruitingMailPanel } from "./RecruitingMailPanel.js";
 
 const preparationSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -61,11 +62,7 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
       ) : null}
       {application ? (
         <>
-          <p>
-            State: <strong>{application.status}</strong> · saved version{" "}
-            {application.version}
-            {application.stopped ? " · application stopped" : ""}
-          </p>
+          <ApplicationReviewSummary application={application} session={session} />
           {session.externallyBound ? (
             <div role="alert" className="status-line">
               <strong>
@@ -95,7 +92,7 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
             </p>
           ) : null}
           <RepeatApplicationPanel session={session} />
-          <ApplicationPreparation key={jobId} session={session} />
+          <ApplicationPreparation key={`preparation:${jobId}`} session={session} />
           {session.payload ? (
             <section
               className="grid gap-3"
@@ -244,7 +241,7 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
                   </Button>
                 </section>
               ) : null}
-              {application.status === "manual_required" &&
+              {session.manualHandoffReady &&
               session.payload.mode === "browser" ? (
                 <section
                   className="grid gap-2"
@@ -275,9 +272,6 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
                     destination, then record the actual outcome in the
                     application timeline.
                   </p>
-                  <Link to="/jobs/$jobId" params={{ jobId }}>
-                    Open job and application timeline
-                  </Link>
                 </section>
               ) : null}
               <details>
@@ -295,6 +289,7 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
           )}
           <ApplicationExecution session={session} />
           <ApplicationHistory application={application} />
+          <RecruitingMailPanel key={`recruiting-mail:${jobId}`} jobId={jobId} />
         </>
       ) : null}
       {session.mutation.uncertain ? (
@@ -661,6 +656,7 @@ export function ApplicationHistory({
   return (
     <details>
       <summary>Application, review and rehearsal history</summary>
+      <p>Saved application version {application.version}</p>
       {application.intent ? (
         <p>
           Submit intent {application.intent.intentId} · run{" "}

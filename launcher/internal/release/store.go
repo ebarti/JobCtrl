@@ -381,6 +381,11 @@ func (s *Store) SelectionLock(exclusive bool) (*Lock, error) {
 	return s.lock("selection.lock", flags)
 }
 
+// TrySelectionLock acquires a shared selection lock only if no transition owns it.
+func (s *Store) TrySelectionLock() (*Lock, error) {
+	return s.lock("selection.lock", syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
 // TransitionLock serializes durable lifecycle transitions independently from
 // process ownership. Callers take it before the exclusive selection lock.
 func (s *Store) TransitionLock() (*Lock, error) { return s.lock("transition.lock", syscall.LOCK_EX) }

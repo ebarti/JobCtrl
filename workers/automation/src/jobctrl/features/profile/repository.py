@@ -9,7 +9,7 @@ import json
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
-from .models import ProfileSnapshot, authoring_request_summary, canonical, fingerprint, profile_identity
+from .models import UNRESOLVED_EVIDENCE_REVIEWS, ProfileSnapshot, authoring_request_summary, canonical, fingerprint, profile_identity
 from .shape import DEFAULT_STYLE, DEFAULT_TEMPLATE, empty_profile
 
 
@@ -249,8 +249,32 @@ class ProfileRepository:
     def current_refs(self, conn, refs, profile_id="default") -> bool:
         if not refs:
             return False
-        return all(conn.execute("SELECT 1 FROM profile_sources WHERE profile_id=? AND source_id=? AND revision=? AND active=1",
-                                (profile_id, item["source_id"], item["revision"])).fetchone() for item in refs)
+        return all(conn.execute(
+            "SELECT 1 FROM profile_sources WHERE profile_id=? AND source_id=? AND revision=? AND active=1 "
+            "AND confirmation NOT IN (?,?)",
+            (profile_id, item["source_id"], item["revision"], *UNRESOLVED_EVIDENCE_REVIEWS),
+        ).fetchone() for item in refs)
+
+    def source_history(self, conn, profile_id, source_id):
+        versions = []
+        for row in conn.execute(
+            "SELECT record_json FROM profile_source_versions WHERE profile_id=? AND source_id=? ORDER BY revision",
+            (profile_id, source_id),
+        ):
+            record = json.loads(row["record_json"])
+            versions.append({key: record[key] for key in ("revision", "text", "confirmation")})
+        reviews = []
+        for row in conn.execute(
+            "SELECT decision_id,subject_revision,decision,exact_content_json,created_at FROM profile_decisions "
+            "WHERE profile_id=? AND subject_kind='source' AND subject_id=? ORDER BY subject_revision,created_at,decision_id",
+            (profile_id, source_id),
+        ):
+            reviews.append({
+                "review_id": row["decision_id"], "reviewed_revision": row["subject_revision"],
+                "decision": row["decision"], "exact_text": json.loads(row["exact_content_json"])["text"],
+                "created_at": row["created_at"],
+            })
+        return {"ok": True, "source_id": source_id, "versions": versions, "reviews": reviews}
 
     def snapshot(self, profile_id="default", connection=None) -> ProfileSnapshot:
         with self.reader(connection) as conn:
@@ -327,7 +351,9 @@ class ProfileRepository:
             conn.execute("UPDATE profile_sources SET active=1 WHERE profile_id=? AND source_id=?", (profile_id, source_id))
             return {"source_id": source_id, "revision": before["revision"]}
         revision = before["revision"] + 1 if before else 1
-        if before and before["confirmation"] in {"confirmed", "review_required"}:
+        if before and before["confirmation"] in UNRESOLVED_EVIDENCE_REVIEWS:
+            confirmation = before["confirmation"]
+        elif before and before["confirmation"] in {"confirmed", "review_required"}:
             confirmation = "review_required"
         conn.execute("INSERT INTO profile_sources VALUES(?,?,?,?,?,1) ON CONFLICT(profile_id,source_id) DO UPDATE SET revision=excluded.revision,content_json=excluded.content_json,confirmation=excluded.confirmation,active=1",
                      (profile_id, source_id, revision, canonical(content), confirmation))

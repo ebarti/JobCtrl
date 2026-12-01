@@ -11,6 +11,7 @@ import { ContactRefreshNotice } from "./ContactRefreshNotice.js";
 import { ContactProvenanceList } from "./ContactProvenanceList.js";
 import { ContactProvenanceSummary } from "./ContactProvenanceSummary.js";
 import { ContactRoleBadge } from "./ContactRoleBadge.js";
+import { JobContactConnections } from "./JobContactConnections.js";
 import { ContactResearchPanel } from "./ContactResearchPanel.js";
 
 export interface JobContactsPanelProps {
@@ -83,6 +84,7 @@ export function JobContactsPanel({ jobId, employer }: JobContactsPanelProps) {
           ))}
         </ul>
       )}
+      <JobContactConnections key={jobId} jobId={jobId} />
       <ContactResearchPanel jobId={jobId} {...(employer ? { employer } : {})} />
     </section>
   );

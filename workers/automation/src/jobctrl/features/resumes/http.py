@@ -11,7 +11,7 @@ from starlette.routing import Route
 
 from jobctrl.app.errors import AppError
 
-from . import locales
+from . import locales, positioning
 from .domain import ResumeError
 
 
@@ -73,6 +73,21 @@ def routes(service):
                         "Content-Disposition": f'inline; filename="resume{extension}"'})
 
     @boundary
+    async def accepted_materials(request):
+        query = request.query_params
+        format = query.get("format", "json")
+        include = query.get("include")
+        result = await run_in_threadpool(
+            service.manual_handoff, request.path_params["resume_id"], revision_id=query.get("revision_id"),
+            acceptance_id=query.get("acceptance_id"), format=format, include=include.split(",") if include else [],
+        )
+        if format == "zip":
+            return Response(result, media_type="application/zip", headers={
+                "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="application-packet.zip"',
+            })
+        return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
+    @boundary
     async def locale_list(request):
         state = await run_in_threadpool(service.get, request.path_params["resume_id"])
         return JSONResponse({"ok": True, "locales": state["locales"], "supportedLocales": list(locales.SUPPORTED_LOCALES)})
@@ -130,7 +145,26 @@ def routes(service):
             raise ResumeError("invalid_retirement_selection")
         return JSONResponse(await run_in_threadpool(service.cleanup_retired_artifacts, value["job_ids"]))
 
+    @boundary
+    async def positioning_history(request):
+        drafts = await run_in_threadpool(positioning.history, service, request.path_params["job_id"])
+        return JSONResponse({"drafts": drafts}, headers={"Cache-Control": "no-store"})
+
+    @boundary
+    async def positioning_decision(request):
+        result = await run_in_threadpool(positioning.decide, service, request.path_params["draft_id"], await payload(request))
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @boundary
+    async def positioning_export(request):
+        text = await run_in_threadpool(positioning.export, service, request.path_params["draft_id"])
+        return Response(text, media_type="text/plain", headers={"Cache-Control": "no-store",
+                        "Content-Disposition": 'attachment; filename="positioning.txt"'})
+
     return (
+        Route("/v1/jobs/{job_id}/positioning", positioning_history, methods=["GET"]),
+        Route("/v1/positioning/{draft_id}/decision", positioning_decision, methods=["POST"]),
+        Route("/v1/positioning/{draft_id}/export", positioning_export, methods=["GET"]),
         Route("/v1/resumes", index, methods=["GET", "POST"]),
         Route("/v1/resume-templates", templates, methods=["GET", "POST"]),
         Route("/v1/resume-templates/default", template_default, methods=["POST", "PATCH"]),
@@ -145,6 +179,7 @@ def routes(service):
         Route("/v1/resumes/{resume_id}/comments", mutation(service.comment), methods=["POST"]),
         Route("/v1/resumes/{resume_id}/template", mutation(service.assign_template), methods=["POST"]),
         Route("/v1/resumes/{resume_id}/export", export, methods=["GET"]),
+        Route("/v1/resumes/{resume_id}/accepted-materials", accepted_materials, methods=["GET"]),
         Route("/v1/resumes/{resume_id}/artifacts/{artifact_id}/open", open_artifact, methods=["POST"]),
         Route("/v1/resumes/{resume_id}/locales", locale_list, methods=["GET"]),
         Route("/v1/resumes/{resume_id}/locales/generate", locale_generate, methods=["POST"]),

@@ -9,6 +9,9 @@ from typing import Any, Protocol
 from copy import deepcopy
 
 
+UNRESOLVED_EVIDENCE_REVIEWS = ("disputed", "cannot_confirm")
+
+
 def canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 

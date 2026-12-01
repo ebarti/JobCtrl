@@ -7,6 +7,13 @@ integrated parity are in progress. See [tailoring](tailoring.md) for the
 composition contract and [locale variants](material-locale-variants.md) for
 translation and export authority.
 
+The manual application handoff uses the acceptance ID, revision ID, accepted
+document checksum and registered PDF bytes as its authority. Clipboard text
+comes from the same literal printed-section projection used by the PDF audit.
+The ZIP includes only requested accepted files and their checksums. Missing
+files and mismatched identities stop the read, and stale or unknown source
+state stops new packet exports.
+
 ## Canonical Employer Analysis
 
 Employer analysis and optional company research are source-bound inputs, not
@@ -73,8 +80,26 @@ resume or locale approval does not itself approve an application action.
 Companies owns independent research and explicit company identity; consumers
 use its public snapshot when available. Absence of a briefing must not make
 manual Jobs unusable. Source and refresh failures remain visible rather than
-fabricating company facts.
+fabricating company facts. Local watch intent is keyed by the same confirmed
+company identity and revisioned independently of the link. Workspace
+projections read each linked job through the public Jobs snapshot port. The
+watch write changes only Companies state and its event.
 
 <a id="cover-letter-generation-policy"></a>
 The earlier letter-generation policy is retired by the transformation; no
 letter artifact or application attachment is part of the target contract.
+
+## Professional positioning drafts
+
+Resumes owns individual headline, About and pitch drafts in a separate
+PostgreSQL table. A durable action binds each draft to the selected Profile
+source IDs, confirmations, exact revisions and texts, the versioned Jobs
+posting and the frozen model selection. The target supplies writing context.
+The verifier receives the candidate evidence and every exact generated claim.
+A proposal requires a supported determination and bound evidence for each
+claim. Every numeric metric must appear in full inside a verbatim quotation
+of its selected source, including its sign and percentage marker when present.
+The same check applies to earlier drafts at decision and export time.
+The stored gateway receipts, exact review decision and input snapshots
+bind acceptance and TXT export. Job deletion removes the associated drafts.
+API and CLI history reads start no inference. See the [workflow](../user/materials-and-tailoring.md#reviewed-professional-positioning).

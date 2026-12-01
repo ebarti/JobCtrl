@@ -1,5 +1,12 @@
 # Local Python API
 
+
+The optional [saved-jobs MCP bridge](user/normal-flows.md#read-saved-jobs-from-a-local-mcp-client)
+is a separate local stdio process. Its input, output and authority are
+intentionally narrower than the Jobs HTTP API. The process opens the selected
+PostgreSQL workspace using its current database instance identity and a
+read-only connection, without initializing the HTTP application or a worker.
+
 The local Python HTTP application is the browser-facing boundary for JobCtrl's
 transformed source runtime. This page keeps its existing documentation URL.
 Feature routes call the same application services as CLI and durable workers;
@@ -142,6 +149,17 @@ retains its key until exact reconciliation. The Jobs launch pins both the saved
 Profile revision and the database incarnation used to read its preferences.
 
 `GET /v1/discovery/sources` returns boards from the installed JobStreaming registry and their local state. Change an existing board with `PATCH /v1/discovery/sources/{source_id}/state` and its `expectedRevision`. A preview reads saved observations. Automatic searches run exclusively through JobStreaming. Jobs independently owns the durable `jobs.capture_url` action for a supplied posting URL.
+
+`POST /v1/discovery/posting-rules/preview` accepts
+`{ expectedRevision, policy: { version: 1, rules: [...] } }`. Each rule has
+`field` (`employer` or `description`), `effect` (`include` or `exclude`)
+and `literal`. The response contains a preview fingerprint, the number of saved
+postings checked, counts, and up to 50 affected or matching rows with one-based
+rule positions. Supply an optional `offset` to see additional rows. The
+fingerprint covers the entire preview and is independent of page offset. `POST /v1/discovery/posting-rules/accept` accepts the same
+input plus `previewFingerprint`. Acceptance rechecks the settings revision
+and result fingerprint inside the settings transaction and returns the saved
+settings. Direct settings patches cannot change this policy.
 
 New saved searches use the exact role titles and location/work-arrangement
 filters from the pinned Profile revision. `discovery.refresh_targets` records

@@ -157,3 +157,11 @@ and `statusCode`, with its actual `navigation.requestedAt` and
 header. An outer HTTP error belongs to the capture service. Search-triggered
 initial assessment observes only the final main-document response. Its
 Discovery receipt stores the timing and status without the URL or headers.
+
+The optional MCP stdio adapter uses the owner's existing saved posting
+projection. The external reader excludes hidden, deleted and quarantined
+jobs and searches only the bounded visible metadata prefix of title,
+company, location and source. Both listing and detail run inside the same
+verified read-only workspace connection contracts as other inspection
+commands. The transport selects its explicit response fields and owns its
+pagination limits.

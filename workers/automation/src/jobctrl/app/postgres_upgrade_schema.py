@@ -41,14 +41,21 @@ FEATURE_SCHEMAS = (
 
 
 TARGET_ONLY_SCHEMAS = (
+    ("resumes_positioning_v1", "features.resumes.schema", "POSITIONING_SCHEMA"),
+    ("application_feedback_corrections_v1", "features.applications.feedback_schema", "CORRECTION_SCHEMA"),
+    ("jobs_review_v1", "features.jobs.review", "SCHEMA"),
     ("interview_rounds_v1", "features.interviews.schema", "ROUND_SCHEMA"),
     ("interview_practice_v1", "features.interviews.practice_storage", "SCHEMA"),
+    ("interview_timeline_v1", "features.interviews.timeline", "SCHEMA"),
     ("model_operation_receipts_v1", "app.model_custody", "SCHEMA"),
     ("shared_model_work_v1", "app.model_shared_work", "SCHEMA"),
     ("codex_subscription_v1", "app.codex_subscription", "SCHEMA"),
     ("model_run_usage_v1", "app.model_run_usage", "SCHEMA"),
+    ("contacts_reviewed_connections_v1", "features.contacts.schema", "CONNECTIONS_SCHEMA"),
     ("contacts_research_execution_v1", "features.contacts.schema", "RESEARCH_EXECUTION_SCHEMA"),
     ("companies_refresh_execution_v1", "features.companies.schema", "REFRESH_EXECUTION_SCHEMA"),
+    ("companies_employer_workspace_v1", "features.companies.schema", "EMPLOYER_WORKSPACE_SCHEMA"),
+    ("employer_filings", "features.employer_filings.service", "SCHEMA"),
 )
 
 

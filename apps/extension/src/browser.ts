@@ -46,6 +46,7 @@ export interface BrowserApi {
   scripting: BrowserScripting;
   storage: {
     local: BrowserStorageArea;
+    session: BrowserStorageArea;
   };
   tabs: BrowserTabs;
 }

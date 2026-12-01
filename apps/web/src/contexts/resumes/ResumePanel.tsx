@@ -12,6 +12,7 @@ import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import { useResumeActions, useResumeHtml, useResumes, type Resume, type ResumeDocument } from "./client.js";
+import { AcceptedMaterialHandoff } from "./AcceptedMaterialHandoff.js";
 import { resumeEditorDraftKey, useResumeEditorDraftStore } from "./editorDrafts.js";
 import "../../styles/resume-workspace.css";
 
@@ -132,6 +133,7 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
     } catch (error) { setEditError(error instanceof Error ? error.message : "The edit could not be mapped to its source."); }
   };
   const acceptance = session.acceptances.findLast((item) => item.revision_id === session.accepted_revision_id);
+  const acceptedSource = latest.acceptances.findLast((item) => item.revision_id === latest.accepted_revision_id);
   const renderFailure = revision.render_attempts.at(-1);
   return <div>
     <p>{revision.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {revision.number}</p>
@@ -179,6 +181,9 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
       <Button type="button" variant="outline" disabled={!docx.available || busy || !session.accepted_revision_id} onClick={() => { if (session.accepted_revision_id) exportFile.mutate({ resumeId: session.resume_id, revisionId: session.accepted_revision_id, format: "docx" }); }}>Export accepted DOCX</Button>
     </div>
     {!docx.available ? <p>{docx.reason}</p> : null}
+    {acceptedSource?.acceptance_id ? <AcceptedMaterialHandoff
+      key={acceptedSource.acceptance_id} identity={{ jobId: latest.job_id, resumeId: latest.resume_id,
+        revisionId: acceptedSource.revision_id, acceptanceId: acceptedSource.acceptance_id }} /> : null}
     {renderFailure?.status === "failed" ? <p role="alert">Render failed. {renderFailure.failure_code ? (pdfFailureMessages[renderFailure.failure_code] ?? renderFailure.failure_code) : ""} The accepted resume is unchanged.</p> : null}
     {rendered?.layout_conflicts?.length ? <p role="alert">The rendered document has {rendered.layout_conflicts.length} layout conflict(s). Resolve them before acceptance.</p> : null}
     <ResumeLocales resume={session} disabled={busy || dirty || latestChanged} translationAvailable={translation.available} translationReason={translation.reason} docxAvailable={docx.available} run={run} exportLocale={(localeId, format) => exportFile.mutate({ resumeId: session.resume_id, localeId, format })} />

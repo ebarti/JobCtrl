@@ -38,8 +38,8 @@ allowed only at extension routes with the paired token; task administration
 adds a worker-only admission check. Tokens and credentials never enter ordinary
 settings, event payloads or application logs.
 
-`GET /v1/health` reports workspace identity, database and DBOS readiness,
-model accounting and worker status. Setup diagnostics include PostgreSQL, DBOS
+`GET /v1/health` reports the API PID, workspace identity, database and DBOS
+readiness, model accounting and worker status. Setup diagnostics include PostgreSQL, DBOS
 and worker checks. Configuration presence and successful live checks remain
 distinct facts. The supported upgrade is an explicit, validated import of the
 current Python workspace; startup does not reset real data automatically.
@@ -51,6 +51,17 @@ and DBOS dispatch share the workspace database transaction. An idempotency key
 binds to the exact action and input; a changed input is rejected. Worker
 replacement resumes durable work without creating a new external intent.
 Feature owners retain stage and receipt bindings for previously accepted work.
+
+After an abnormal API or DBOS worker exit, the installed supervisor waits
+one second before attempting replacement. Each can be replaced once per
+supervisor lifetime. The launcher checks the current release and selector,
+native ownership, and the original PostgreSQL instance before it starts a
+replacement. Release transitions and Stop take precedence. Old process groups
+and unexplained processes block replacement. The replacement becomes healthy
+after both process IDs and the database identity match the readiness response.
+Readiness has a 45-second bound. The supervisor log retains crash causes and
+the outcome. Repeated crashes, PostgreSQL failure and loss of the supervisor
+require manual intervention.
 
 Each workspace has four DBOS queues. Public actions such as URL import use the
 general queue. Search orchestration runs on `-search`, individual

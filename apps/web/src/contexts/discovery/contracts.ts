@@ -8,10 +8,37 @@ export const RoleFeedbackSchema = z.object({ ok: z.literal(true), suggestions: z
 }).passthrough()) }).passthrough();
 export type RoleFeedback = z.infer<typeof RoleFeedbackSchema>;
 
+const PostingRuleFieldSchema = z.enum(["employer", "description"]);
+export const PostingRulePolicySchema = z.object({
+  version: z.literal(1),
+  rules: z.array(z.object({
+    field: PostingRuleFieldSchema,
+    effect: z.enum(["include", "exclude"]),
+    literal: z.string().trim().min(1).max(250),
+  })).max(40),
+});
+export const PostingRulePreviewSchema = z.object({
+  ok: z.literal(true),
+  revision: z.number().int().nonnegative(),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  scanned: z.number().int().nonnegative(),
+  changed: z.number().int().nonnegative(),
+  matching: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative(),
+  jobs: z.array(z.object({
+    jobId: z.string(), title: z.string(), employer: z.string().nullish(),
+    wasFiltered: z.boolean(), wouldFilter: z.boolean(),
+    matchedRules: z.array(z.number().int().positive()),
+    unmetIncludes: z.array(PostingRuleFieldSchema), missingFields: z.array(PostingRuleFieldSchema),
+  })),
+});
+
 export const DiscoverySettingsPythonSchema = DiscoverySettingsResponseSchema.extend({
   revision: z.number().int().nonnegative(),
   policyRevision: z.number().int().positive(),
-  settings: DiscoverySettingsResponseSchema.shape.settings.passthrough(),
+  settings: DiscoverySettingsResponseSchema.shape.settings.extend({
+    postingRulePolicy: PostingRulePolicySchema.default({ version: 1, rules: [] }),
+  }).passthrough(),
   effectiveSettings: DiscoverySettingsResponseSchema.shape.effectiveSettings.passthrough(),
 }).passthrough();
 

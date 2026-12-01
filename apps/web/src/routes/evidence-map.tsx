@@ -4,8 +4,8 @@ import { useState } from "react";
 import { AffectedMatchesPanel, PersonFitPanel } from "../contexts/fit/index.js";
 import { useJobs } from "../contexts/jobs/index.js";
 import { CareerLearningPanel } from "../contexts/learning/index.js";
-import { ProfileEvidencePanel } from "../contexts/profile/index.js";
-import { useMountedFeatures } from "../contexts/runtime/index.js";
+import { CareerProofExportPanel, ProfileEvidencePanel } from "../contexts/profile/index.js";
+import { useRuntimeHealth } from "../contexts/runtime/index.js";
 import { Input } from "../shared/ui/input.js";
 import { PageHead } from "../shared/ui/page-head.js";
 import { EvidenceMapConnections } from "../views/evidence-map/EvidenceMapConnections.js";
@@ -25,7 +25,8 @@ function EvidenceMapComposition() {
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const jobs = useJobs(jobSearch, (page - 1) * pageSize, pageSize);
-  const features = useMountedFeatures();
+  const health = useRuntimeHealth().data;
+  const features = new Set(health?.features ?? []);
   const choices = {
     items: (jobs.data?.jobs ?? []).map((job) => ({
       jobId: job.job_id,
@@ -49,6 +50,7 @@ function EvidenceMapComposition() {
       }} />
     </label>
     <ProfileEvidencePanel search={routeSearch.q} focusSourceId={routeSearch.entry} />
+    {health?.mode !== "demo" && features.has("profile") ? <CareerProofExportPanel /> : null}
     {features.has("fit") ? <AffectedMatchesPanel /> : null}
     <EvidenceMapConnections search={routeSearch.q} focusSourceId={routeSearch.entry} jobId={routeSearch.job} />
     {features.has("learning") ? <CareerLearningPanel jobs={choices} /> : null}

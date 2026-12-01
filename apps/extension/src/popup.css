@@ -110,3 +110,8 @@ h1 {
   color: #334155;
   line-height: 1.35;
 }
+
+details > summary { cursor: pointer; margin-bottom: 8px; }
+#lever-details select { max-width: 100%; }
+#lever-summary, #lever-status { overflow-wrap: anywhere; }
+#lever-status { display: block; white-space: pre-wrap; margin-top: 8px; }

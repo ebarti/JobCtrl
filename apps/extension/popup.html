@@ -26,6 +26,24 @@
         <button id="review-queue" type="button">Review queued captures</button>
         <button id="clear-queue" type="button">Clear queue</button>
       </section>
+      <details>
+        <summary>Check a Lever application</summary>
+        <label for="lever-job">Job ID from the JobCtrl job URL</label>
+        <input id="lever-job" autocomplete="off" />
+        <button id="lever-inspect" type="button">Inspect approved form</button>
+        <div id="lever-details" hidden>
+          <p id="lever-summary"></p>
+          <label for="lever-control">Visible control</label>
+          <select id="lever-control"></select>
+          <label for="lever-answer" id="lever-answer-label">Approved value</label>
+          <select id="lever-answer"></select>
+          <button id="lever-check" type="button" disabled>Check selected control</button>
+        </div>
+        <p>Select page text to keep one observation for this browser session.</p>
+        <button id="lever-observe" type="button">Save selected page text</button>
+        <button id="lever-last" type="button">Read last observation</button>
+        <output id="lever-status" aria-live="polite"></output>
+      </details>
       <section id="queue-review" hidden>
         <label for="queue-selection">Queued capture</label>
         <select id="queue-selection"><option value="">Select a capture</option></select>

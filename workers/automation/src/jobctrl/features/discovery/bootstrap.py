@@ -37,6 +37,11 @@ def build_feature(runtime, *, jobs, profile=None):
             service.save_settings(await json_object(request)) if request.method == "PATCH" else service.get_settings()
         )
 
+    async def posting_rules(request):
+        return JSONResponse(service.review_posting_rules(
+            await json_object(request), accept=request.url.path.endswith("/accept")
+        ))
+
     async def targets(request):
         if request.method != "POST":
             return JSONResponse(service.targets.read())
@@ -155,6 +160,8 @@ def build_feature(runtime, *, jobs, profile=None):
 
     routes = (
         Route("/v1/discovery/settings", settings, methods=["GET", "PATCH"]),
+        Route("/v1/discovery/posting-rules/preview", posting_rules, methods=["POST"]),
+        Route("/v1/discovery/posting-rules/accept", posting_rules, methods=["POST"]),
         Route("/v1/discovery/target-search", targets, methods=["GET", "POST"]),
         Route("/v1/discovery/sources", sources, methods=["GET"]),
         Route("/v1/discovery/sources/{source_id}/state", state, methods=["PATCH"]),

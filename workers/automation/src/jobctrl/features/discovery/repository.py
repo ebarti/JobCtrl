@@ -17,6 +17,7 @@ from jobctrl.features.discovery.domain import (
     BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
     fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
 )
+from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, validate_posting_rules
 from jobctrl.features.discovery.qualification import posting_role_evidence, role_binding
 from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
 
@@ -75,6 +76,48 @@ class DiscoveryRepository:
                 for k, v in settings.items()
             },
         }
+
+    def review_posting_rules(self, changes, *, jobs, accept=False):
+        expected = changes.get("expectedRevision")
+        required = {"expectedRevision", "policy"} | ({"previewFingerprint"} if accept else set())
+        allowed = required if accept else required | {"offset"}
+        offset = changes.get("offset", 0)
+        if (not required <= set(changes) <= allowed or type(expected) is not int or expected < 0
+                or type(offset) is not int or offset < 0):
+            raise AppError("invalid_posting_rules", "Supply the Discovery revision and the proposed rule policy.")
+        try:
+            policy = validate_posting_rules(changes["policy"])
+        except ValueError:
+            raise AppError("invalid_posting_rules", "Rules need unique, nonempty literal values up to 250 characters.") from None
+        with self.database.transaction() if accept else self.database.connect() as conn:
+            saved = self.read_settings(conn)
+            if saved["revision"] != expected:
+                raise ConflictError("Discovery settings changed. Preview the rules again.")
+            current = saved["settings"]["postingRulePolicy"]
+            matches, changed = [], 0
+            samples = jobs.list_job_snapshots(include_inactive=True, include_hidden=True, connection=conn)
+            scanned = len(samples)
+            for posting in samples:
+                before = evaluate_posting_rules(current, posting)
+                after = evaluate_posting_rules(policy, posting)
+                was_filtered = blocked_by_posting_rules(before)
+                would_filter = blocked_by_posting_rules(after)
+                if would_filter != was_filtered:
+                    changed += 1
+                if after["matchedRules"] or would_filter or was_filtered:
+                    matches.append({
+                        "jobId": posting["job_id"], "postingRevision": posting["revision"],
+                        "title": posting["title"], "employer": posting["company"],
+                        "wasFiltered": was_filtered, "wouldFilter": would_filter, **after,
+                    })
+            matches.sort(key=lambda row: (row["wasFiltered"] == row["wouldFilter"], row["jobId"]))
+            reviewed = fingerprint([expected, policy, scanned, matches])
+            if accept:
+                if changes["previewFingerprint"] != reviewed:
+                    raise ConflictError("The preview changed. Preview the rules again.")
+                return self.save_settings({"expectedRevision": expected, "postingRulePolicy": policy}, connection=conn)
+            return {"ok": True, "revision": expected, "fingerprint": reviewed, "scanned": scanned,
+                    "changed": changed, "matching": len(matches), "offset": offset, "jobs": matches[offset:offset + 50]}
 
     def save_settings(self, changes, *, connection=None):
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
@@ -1202,7 +1245,7 @@ class DiscoveryRepository:
         return decision
 
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
-                       role_target_decision=None, role_target_unavailable=None, existing_only=False, handoff=None):
+                       role_target_decision=None, role_target_unavailable=None, posting_rule_decision=None, existing_only=False, handoff=None):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1246,6 +1289,8 @@ class DiscoveryRepository:
                     ),
                 )
             evidence = {}
+            if posting_rule_decision:
+                evidence["postingRuleDecision"] = posting_rule_decision
             if role_target_unavailable:
                 evidence["roleTargetUnavailable"] = role_target_unavailable
             if role_target_decision:

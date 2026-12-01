@@ -126,6 +126,13 @@ process is still running. Status includes the bounded health diagnostic. If
 probe cleanup cannot be verified, status exits with an error and keeps the
 unverified ownership receipt; preserve it and use `jobctrl stop` to retry cleanup.
 
+The installed launcher can replace a crashed API or worker once per component
+while its supervisor, compatible release, and original database are verified.
+Check `jobctrl status` for current health and `jobctrl logs supervisor` for the
+crash and recovery outcome. If an attempt is refused or fails, or the database
+or supervisor stops, use `jobctrl stop` and `jobctrl start` after reviewing the
+reported cause.
+
 `jobctrl stop` requests a clean shutdown, terminates verified leftovers that
 exceed the timeout, and waits for exit. It tracks the instance's children even
 if they detach or their parent crashes. Successful cleanup permits normal

@@ -9,7 +9,7 @@ from .autofill import AutofillService
 from .application_store import PostgresApplicationStore
 from .browser import BrowserRehearsal
 from .domain import ApplicationFailure, ApprovedBatch, Batch, Execute, Prepare, Rehearse
-from .feedback import FeedbackService
+from .feedback import FeedbackService, RECRUITING_SCAN, recruiting_scan_scope
 from .feedback_repository import PostgresFeedbackRepository
 from .http import routes
 from .inspection import ApplicationInspection
@@ -56,6 +56,9 @@ def build_feature(runtime: Runtime, *, profile, jobs, resumes, fit=None) -> Feat
     async def scan(context, payload):
         return await feedback.scan(payload, cancelled=context.cancelled, heartbeat=context.heartbeat)
 
+    async def recruiting_scan(context, payload):
+        return await feedback.scan_recruiting_mail(payload, cancelled=context.cancelled, heartbeat=context.heartbeat)
+
     async def prepare(context, payload):
         value = dict(payload)
         job = value.pop("jobId", None)
@@ -96,4 +99,6 @@ def build_feature(runtime: Runtime, *, profile, jobs, resumes, fit=None) -> Feat
                             "applications.prepare": prepare,
                             "applications.repeat_check": repeat_check,
                             "applications.screening": screening_action,
-                            "applications.gmail_scan": scan})
+                            "applications.gmail_scan": scan,
+                            RECRUITING_SCAN: recruiting_scan},
+                   action_scopes={RECRUITING_SCAN: recruiting_scan_scope})

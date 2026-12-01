@@ -1,3 +1,4 @@
+import { leverPage, observeSelection, readControl, validatePage } from "./lever-controls";
 import { FormMappingResponseSchema, type FormQuestion, type FormSnapshot, type FormMappingResponse } from "@jobctrl/contracts";
 import type {
   ExtensionAutofillProfileField,
@@ -42,6 +43,20 @@ declare const chrome: {
 };
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message && typeof message === "object" && "type" in message) {
+    const request = message as Record<string, unknown>;
+    if (request.type === "jobctrl.lever.inspect" || request.type === "jobctrl.lever.observe" || request.type === "jobctrl.lever.check" || request.type === "jobctrl.lever.validate") {
+      void (async () => {
+        if (request.type === "jobctrl.lever.inspect") return leverPage();
+        if (request.type === "jobctrl.lever.observe") return observeSelection();
+        if (request.type === "jobctrl.lever.validate" && typeof request.snapshotId === "string") return validatePage(request.snapshotId);
+        if (typeof request.snapshotId !== "string" || typeof request.index !== "number" || typeof request.pdfSize !== "number")
+          throw new Error("Invalid control selection.");
+        return readControl(request.snapshotId, request.index, request.pdfSize);
+      })().then(sendResponse, (error: unknown) => sendResponse({ error: error instanceof Error ? error.message : "Inspection failed." }));
+      return true;
+    }
+  }
   if (message && typeof message==="object" && (message as Record<string,unknown>).type==="jobctrl.autofill.capture"){
     sendResponse(captureAutofillForm());return true;
   }

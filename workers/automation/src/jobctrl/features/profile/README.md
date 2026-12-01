@@ -82,3 +82,10 @@ provenance. Changed text/position clears stale bindings; old text-only rows rema
 unverified. This is structural/source metadata, not geographic qualification or
 search permission inferred from past employment. Reads/saves perform no lookup,
 assessment, automatic refresh or document regeneration.
+
+The Profile source review owns disputed and cannot-confirm decisions. Revisions
+of the same canonical achievement evidence retain the review until the user
+confirms or rejects the exact current text. The source history joins each
+append-only decision to its reviewed revision. New wording cannot cite
+unresolved evidence, and coaching sees the open review status without the
+contested text.

@@ -14,13 +14,17 @@ from jobctrl.features.interviews.round_routes import round_routes
 from jobctrl.features.interviews.schema import ROUND_SCHEMA, RUN_SCHEMA, SCHEMA
 from jobctrl.features.interviews.repository import PostgresInterviewRepository
 from jobctrl.features.interviews.service import InterviewService
+from jobctrl.features.interviews.timeline import SCHEMA as TIMELINE_SCHEMA
+from jobctrl.features.interviews.timeline import InterviewTimeline
+from jobctrl.features.interviews.timeline_routes import timeline_routes
 
 
-def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resumes=None, **_ports):
+def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resumes=None, contacts=None, **_ports):
     runtime.database.initialize_feature("interviews", SCHEMA)
     runtime.database.initialize_feature("interviews_runs", RUN_SCHEMA)
     runtime.database.initialize_feature("interview_rounds_v1", ROUND_SCHEMA)
     runtime.database.initialize_feature("interview_practice_v1", PRACTICE_SCHEMA)
+    runtime.database.initialize_feature("interview_timeline_v1", TIMELINE_SCHEMA)
     service = InterviewService(PostgresInterviewRepository(runtime.database, runtime.events, runtime.workspace),
                                model=runtime.model, profile=profile, jobs=jobs, requirements=requirements, fit=fit, resumes=resumes)
 
@@ -75,7 +79,8 @@ def build_feature(runtime, *, profile, jobs, requirements=None, fit=None, resume
               Route("/v1/jobs/{jobId}/interview-notes", notes, methods=["GET"]),
               Route("/v1/jobs/{jobId}/interview-notes", save_note, methods=["POST"]),
               Route("/v1/jobs/{jobId}/actions/generate-interview-prep", submit, methods=["POST"]))
-    return Feature(name="interviews", service=service, routes=routes + round_routes(service) + practice_routes(practice, coaching),
+    return Feature(name="interviews", service=service, routes=routes + round_routes(service) + practice_routes(practice, coaching)
+                   + timeline_routes(InterviewTimeline(service, contacts)),
                    actions={"interviews.generate": service.generate, ACTION: coaching.run},
                    action_scopes={ACTION: coaching.scope}, action_admissions={ACTION: coaching.admit},
                    action_finalizers={ACTION: coaching.finish},

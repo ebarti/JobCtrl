@@ -19,9 +19,10 @@ for(let i=2;i<process.argv.length;i+=2) {
   args.set(process.argv[i].slice(2),process.argv[i+1]);
 }
 const suite=args.get('suite') ?? 'all';
-assert(['all','lifecycle','custody','reduced','credentials'].includes(suite),'--suite must be all, lifecycle, custody, reduced or credentials');
+assert(['all','lifecycle','custody','reduced','credentials','recovery'].includes(suite),'--suite must be all, lifecycle, custody, reduced, credentials or recovery');
 const lifecycleSelected=suite==='all'||suite==='lifecycle';
 const custodySelected=suite==='all'||suite==='custody';
+const recoverySelected=lifecycleSelected||suite==='recovery';
 assert.equal(process.platform,'darwin','Native lifecycle qualification requires Darwin launchd');
 assert.equal(process.arch,'arm64','The native distribution currently supports arm64');
 const taskParent=path.resolve(args.get('output-parent') ?? os.tmpdir());
@@ -39,7 +40,7 @@ const env={HOME:home,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:path.join(root,
   JOBCTRL_RUNTIME_HOME:runtime,JOBCTRL_DIR:workspace,
   JOBCTRL_EXECUTION_QA_SANDBOX:'loopback-only-v1',PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1'};
 if(suite==='reduced')env.JOBCTRL_FEATURES='jobs,contacts,companies';
-const selector=path.join(runtime,'bin/jobctrl'), cases=[];
+const selector=path.join(runtime,'bin/jobctrl'), cases=[], recoveryMilliseconds={};
 function passed(name){cases.push(name);console.log(JSON.stringify({suite,case:name,status:'passed'}));}
 let pythonInfo;
 const digest=data=>createHash('sha256').update(data).digest('hex');
@@ -57,8 +58,10 @@ async function run(command,argv,{commandEnv=env,cwd=repo,acceptFailure=false,tim
   if(!acceptFailure)assert.equal(code,0,`${command} ${argv.join(' ')}: ${stderr.slice(-6000)} ${stdout.slice(-1000)}`);
   return {code,stdout,stderr};
 }
-async function api(route,method='GET',value){
- const result=await fetch(`http://127.0.0.1:${apiPort}`+route,{method,headers:{origin:`http://127.0.0.1:${apiPort}`,'content-type':'application/json'},body:value===undefined?undefined:JSON.stringify(value),signal:AbortSignal.timeout(5000)});
+async function api(route,method='GET',value,idempotencyKey){
+ const headers={origin:`http://127.0.0.1:${apiPort}`,'content-type':'application/json'};
+ if(idempotencyKey)headers['Idempotency-Key']=idempotencyKey;
+ const result=await fetch(`http://127.0.0.1:${apiPort}`+route,{method,headers,body:value===undefined?undefined:JSON.stringify(value),signal:AbortSignal.timeout(5000)});
  const body=await result.json();assert(result.ok,JSON.stringify(body));return body;
 }
 async function freePort(port){await new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(port,'127.0.0.1',()=>server.close(resolve));});}
@@ -218,8 +221,128 @@ async function raceRollbackWithSettledCall(first){
  passed('settlement-between-precheck-and-drain-restarts-previous-release-and-preserves-receipt');
 }
 
-async function lifecycle(first,second){
- const artifact=await acceptedArtifactFixture();
+async function awaitRecovery(condition, label, timeout=60000) {
+ const deadline=Date.now()+timeout;
+ do {
+  if(await condition())return;
+  await new Promise(resolve=>setTimeout(resolve,75));
+ }while(Date.now()<deadline);
+ assert.fail(label);
+}
+
+async function currentNativeState() {
+ const status=JSON.parse((await run(selector,['status','--json'])).stdout);
+ return json(path.join(runtime,'instances',status.instanceId,'state.json'));
+}
+
+async function withLockedJobRows(operation) {
+ const socket=path.join('/private/tmp',`jobctrl-pg-${process.getuid()}-${digest(workspace).slice(0,24)}`);
+ const child=spawn(python,['-I','-B','-c',`import psycopg,sys
+with psycopg.connect(host=sys.argv[1],port=5432,user='jobctrl',dbname='jobctrl') as connection:
+    connection.execute('LOCK TABLE jobs_jobs IN ACCESS EXCLUSIVE MODE')
+    print('locked', flush=True)
+    sys.stdin.read()
+`,socket],{env,stdio:['pipe','pipe','inherit']});
+ const exited=new Promise((resolve,reject)=>{
+  child.once('exit',resolve);
+  child.once('error',reject);
+ });
+ const ready=new Promise(resolve=>{
+  child.stdout.once('data',data=>resolve(String(data)));
+ });
+ try{
+  assert.equal(await Promise.race([ready,exited]),'locked\n');
+  await operation();
+ }finally{
+  child.stdin.end();
+  assert.equal(await exited,0);
+ }
+}
+
+async function automaticRecovery(artifact) {
+ const initial=await currentNativeState();
+ const statePath=path.join(runtime,'instances',initial.instanceId,'state.json');
+ const previousHealth=await api('/v1/health');
+ const acceptedBytes=await readFile(artifact);
+ const records=async()=>json(statePath);
+ async function replace(name, trigger=(record)=>process.kill(record.pid,'SIGKILL')) {
+  const prior=await records();
+  const started=performance.now();
+  await trigger(prior.components[name]);
+  await awaitRecovery(async()=>{
+   const state=await records();
+   return state.components[name].pid!==prior.components[name].pid && !state.components[name].exitError && !state.components[name].exitedAt;
+  },`The owned ${name} never finished automatic recovery`);
+  const after=await records();
+  assert.equal(after.supervisor.pid,prior.supervisor.pid);
+  assert.equal(after.executionScopeId,prior.executionScopeId);
+  for(const [role,record] of Object.entries(prior.components)){
+   if(role!==name)assert.deepEqual(after.components[role],record);
+  }
+  await dead(prior.components[name].pid);
+  const health=await api('/v1/health');
+  assert.equal(health.databaseInstanceId,previousHealth.databaseInstanceId);
+  assert.equal(health.apiPid,after.components.api.pid);
+  assert.equal(health.worker.pid,after.components.worker.pid);
+  recoveryMilliseconds[name]=Math.round(performance.now()-started);
+  assert.equal((await api('/v1/settings')).targetCriteria,'native-original');
+  assert.deepEqual(await readFile(artifact),acceptedBytes);
+  assert(await alive(control.pid));
+  passed(`owned-${name}-crash-replaced-under-the-same-supervisor-and-database`);
+ }
+ await replace('api');
+ const input={job_id:'native-absent-synthetic-control'}, requestKey='native-recovery-active-job';
+ let admitted;
+ await replace('worker',async record=>withLockedJobRows(async()=>{
+  admitted=await api('/v1/actions/jobs.analyze','POST',input,requestKey);
+  const runPath=`/v1/action-runs/${admitted.runId}`;
+  await awaitRecovery(async()=>(await api(runPath)).status==='running',
+   'The DBOS action never started before fault injection',15000);
+  assert.equal((await api('/v1/health')).worker.pid,record.pid);
+  process.kill(record.pid,'SIGKILL');
+ }));
+ const runPath=`/v1/action-runs/${admitted.runId}`;
+ await awaitRecovery(async()=>(await api(runPath)).status==='failed',
+  'The replacement worker did not settle the same active DBOS action',30000);
+ const settled=await api(runPath);
+ assert.equal(settled.runId,admitted.runId);
+ assert.equal(settled.workflowId,admitted.workflowId);
+ const replay=await api('/v1/actions/jobs.analyze','POST',input,requestKey);
+ assert.equal(replay.runId,admitted.runId);
+ assert.equal(replay.workflowId,admitted.workflowId);
+ const counts=await workspaceSql(`SELECT count(*) FILTER (WHERE event_type='ActionStarted'), count(*) FILTER (WHERE event_type='ActionFailed') FROM app_events WHERE payload_json::jsonb->>'runId'='${admitted.runId}'`);
+ assert.equal(counts.stdout.trim(),'1|1');
+ assert.deepEqual(await readFile(artifact),acceptedBytes);
+ passed('active-read-only-action-retains-run-and-workflow-id-and-settles-once');
+ const replacement=await records();
+ process.kill(replacement.components.worker.pid,'SIGKILL');
+ await dead(replacement.components.worker.pid);
+ const logPath=path.join(path.dirname(replacement.components.worker.logPath),'supervisor.log');
+ await awaitRecovery(async()=>/worker: manual Stop\/Start required; automatic attempt already used/.test(await readFile(logPath,'utf8')),
+  'A repeated worker crash did not reach the manual intervention state');
+ const failed=await records();
+ assert.equal(failed.components.worker.pid,replacement.components.worker.pid);
+ assert(failed.components.worker.exitedAt);
+ assert.match((await run(selector,['status'])).stdout,/JobCtrl: degraded/);
+ assert.match((await run(selector,['logs','supervisor'])).stdout,/worker: unexpected exit; checking whether recovery is safe: signal: killed/);
+ await stop();
+ const stopped=await records();
+ assert(stopped.stoppedAt&&stopped.ownershipVerified);
+ await run(selector,['start','--no-open']);
+ assert.equal((await api('/v1/health')).databaseInstanceId,previousHealth.databaseInstanceId);
+ passed('repeated-crash-keeps-original-cause-and-requires-a-manual-restart');
+ const beforeStop=await records();
+ process.kill(beforeStop.components.api.pid,'SIGKILL');
+ await stop();
+ const afterStop=await records();
+ assert(afterStop.stoppedAt&&afterStop.ownershipVerified);
+ assert.equal(afterStop.components.api.pid,beforeStop.components.api.pid);
+ for(const component of Object.values(afterStop.components))await dead(component.pid);
+ await run(selector,['start','--no-open']);
+ passed('explicit-stop-during-backoff-leaves-no-replacement-or-live-components');
+}
+
+async function lifecycle(first,second,artifact){
  await run(selector,['backup']);
  const backups=(await readdir(path.join(workspace,'backups'))).filter(name=>name.startsWith('pair-'));
  assert.equal(backups.length,1);
@@ -471,6 +594,19 @@ async function custody(first,candidate){
  if(JSON.parse((await run(selector,['status','--json'])).stdout).status!=='running')await run(selector,['start','--no-open']);
  const previousScope=await receiptRefusals();
  const escaped=[];for(const pid of await childPids())if(await alive(pid))escaped.push(pid);assert(escaped.length>0,'No live escaped child reached the custody cleanup control');
+ const beforeExit=await currentNativeState();
+ process.kill(beforeExit.components.worker.pid,'SIGKILL');
+ const supervisorLog=path.join(path.dirname(beforeExit.components.worker.logPath),'supervisor.log');
+ await awaitRecovery(async()=>{
+  let output;
+  try{output=await readFile(supervisorLog,'utf8');}catch(error){if(error.code==='ENOENT')return false;throw error;}
+  return output.includes('worker: manual Stop/Start required');
+ },'Detached descendant did not trigger a settled manual recovery state');
+ const afterExit=await currentNativeState();
+ assert.equal(afterExit.components.worker.pid,beforeExit.components.worker.pid);
+ assert(afterExit.components.worker.exitedAt);
+ for(const pid of escaped)assert(await alive(pid));
+ passed('escaped-worker-child-blocks-automatic-replacement');
  await stop();for(const pid of escaped)await dead(pid);assert(await alive(control.pid));
  const stopped=JSON.parse((await run(selector,['status','--json'])).stdout);assert.equal(stopped.status,'stopped');
  passed('owned-new-session-term-ignoring-children-cleaned-after-parents-exit-peer-preserved');
@@ -530,7 +666,7 @@ try{
  }
  pythonInfo=JSON.parse((await run(python,['-I','-B','-c','import json,sys,sysconfig,pathlib,jobctrl.app.server,jobctrl.app.worker; print(json.dumps({"executable":str(pathlib.Path(sys.executable).resolve()),"base_prefix":sys.base_prefix,"purelib":sysconfig.get_path("purelib"),"version":f"{sys.version_info.major}.{sys.version_info.minor}"}))'])).stdout);
  await cp(path.join(repo,'workers/automation/src/jobctrl'),path.join(root,'application-source'),{recursive:true,filter:source=>!source.split(path.sep).includes('__pycache__')&&!source.endsWith('.pyc')});
- if(custodySelected)await put(path.join(workspace,'.qa-custody'),'owned native process control\n',0o600);
+ if(suite==='custody')await put(path.join(workspace,'.qa-custody'),'owned native process control\n',0o600);
  control=spawn('/bin/sleep',['3600'],{env:{},stdio:'ignore'});
  const first=await payload(1);
  if(lifecycleSelected)await verifyCurlReinstall(first);
@@ -540,14 +676,19 @@ try{
  const actions=JSON.parse((await run(selector,['actions'])).stdout);assert(Array.isArray(actions.actions)&&actions.actions.length>0,'Installed CLI did not dispatch canonical application actions');
  const state=JSON.parse((await run(selector,['status','--json'])).stdout);await put(path.join(root,'initial-status.json'),JSON.stringify(state,null,2));assert.equal(state.status,'running');
  for(const component of ['postgres','worker','api'])assert.equal(state.components[component].state,'running');
- if(custodySelected){const initialOrphans=await childPids();assert(initialOrphans.length>0,'The owned orphan control never started');for(const pid of initialOrphans)assert(await alive(pid));}
+ if(suite==='custody'){const initialOrphans=await childPids();assert(initialOrphans.length>0,'The owned orphan control never started');for(const pid of initialOrphans)assert(await alive(pid));}
  const settings=await api('/v1/settings');
  await api('/v1/settings','PATCH',{expectedRevision:settings.revision,targetCriteria:'native-original',aiExecutionPolicy:{enabled:false},applyAutomationEnabled:false,compensationAutomationEnabled:false});
  passed('compiled-installer-start-real-python-worker-postgres-dbos-and-canonical-cli');
+ const artifact=recoverySelected?await acceptedArtifactFixture():null;
+ if(recoverySelected)await automaticRecovery(artifact);
  const second=lifecycleSelected?await payload(2):null;
- if(lifecycleSelected)await lifecycle(first,second);
+ if(lifecycleSelected)await lifecycle(first,second,artifact);
  if(suite==='reduced')await reducedLifecycle(first,await payload(2));
- if(custodySelected)await custody(first,await payload(lifecycleSelected?3:2));
+ if(custodySelected){
+  await put(path.join(workspace,'.qa-custody'),'owned native process control\n',0o600);
+  await custody(first,await payload(lifecycleSelected?3:2));
+ }
  if(suite==='credentials'||suite==='reduced'||suite==='all')await stoppedCredentialMigration();
  if(lifecycleSelected){
   // Deliberately refused legacy instances have no published runtime state.
@@ -560,7 +701,7 @@ try{
  const required=lifecycleSelected?['coherent-paired-backup-readback-and-restart','explicit-rollback-restores-postgres-and-dbos-with-previous-generation-preserved','legacy-start-backup-update-rollback-refuse-with-exact-source-preservation']:[];
  if(custodySelected)required.push('malformed-linked-wrong-boot-receipts-refuse-before-process-or-registry-mutation','owned-new-session-term-ignoring-children-cleaned-after-parents-exit-peer-preserved','failed-start-preserves-live-state-and-resumes-forward-with-correct-pair-receipts');
  for(const name of required)assert(cases.includes(name),`Selected ${suite} suite did not execute ${name}`);
- const report={status:'passed',suite,scriptSha256,root,cases,cleanup,nativeBinaries:{launcherSha256:digest(await readFile(launcher)),installerSha256:digest(await readFile(installer))},databaseIdentity:{engine:'postgresql',schemaVersion:2,workflow:'dbos'},orphanCount:cleanup.orphanPidsVerifiedAbsent.length,elapsedSeconds:(Date.now()-started)/1000,qualification:'local synthetic payload, real application/runtime; signed/notarized published predecessor remains a distinct release gate'};
+ const report={status:'passed',suite,scriptSha256,root,cases,cleanup,recoveryMilliseconds,nativeBinaries:{launcherSha256:digest(await readFile(launcher)),installerSha256:digest(await readFile(installer))},databaseIdentity:{engine:'postgresql',schemaVersion:2,workflow:'dbos'},orphanCount:cleanup.orphanPidsVerifiedAbsent.length,elapsedSeconds:(Date.now()-started)/1000,qualification:'local synthetic payload, real application/runtime; signed/notarized published predecessor remains a distinct release gate'};
  await put(path.join(root,'result.json'),JSON.stringify(report,null,2)+'\n',0o600);console.log(JSON.stringify(report,null,2));
 }finally{
  if(installed)await run(selector,['stop'],{acceptFailure:true}).catch(()=>{});

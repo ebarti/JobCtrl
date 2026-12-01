@@ -13,6 +13,7 @@ import {
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -306,6 +307,7 @@ export async function applicationStack(
     cohortBoundaryDebugger = false,
     modelReceiptDebugger = false,
     searchTimerDebugger = false,
+    atsRehearsalFixture = false,
     preflight = false,
     sqlitePredecessor = false,
     predecessorPython: explicitPredecessorPython,
@@ -344,6 +346,7 @@ export async function applicationStack(
     JOBCTRL_E2E_TOKEN: token,
     JOBCTRL_E2E_PROVIDER_URL: `${external.url}/model`,
     JOBCTRL_GMAIL_API_ROOT: `${external.url}/gmail/v1`,
+    ...(atsRehearsalFixture ? { JOBCTRL_E2E_ATS_URL: `${external.url}/ats-document` } : {}),
     JOBCTRL_E2E_COMPANY_PAGE_URL: `${external.url}/company-page`,
     JOBCTRL_E2E_COMPENSATION_URL: `${external.url}/compensation`,
     JOBCTRL_E2E_DNS_URL: `${external.url}/dns`,
@@ -844,7 +847,7 @@ with psycopg.connect(os.environ['JOBCTRL_DATABASE_URL']) as connection:
         const worker = await trial(["-m", "jobctrl.app.worker", "--workspace", workspace]);
         return { archived, afterTrial: await readArchive(), cli, api, worker };
       },
-      async cli(args, { input } = {}) {
+      async cli(args, { input, exchange } = {}) {
         try {
           const pending = execFile(
             sqlitePredecessor && !upgraded ? predecessorPython : pythonExecutable,
@@ -858,7 +861,27 @@ with psycopg.connect(os.environ['JOBCTRL_DATABASE_URL']) as connection:
           );
           // This is real stdin to the public CLI subprocess. Never interpolate
           // synthetic secrets into argv, shell commands or captured logs.
-          pending.child.stdin.end(input);
+          if (exchange) {
+            const lines = createInterface({ input: pending.child.stdout });
+            const replies = lines[Symbol.asyncIterator]();
+            // The exchange can block on stdout while execFile enforces the process lifetime.
+            pending.catch(() => {});
+            try {
+              await exchange(async (message, reply = true) => {
+                pending.child.stdin.write(JSON.stringify(message) + "\n");
+                if (!reply) return undefined;
+                const line = await replies.next();
+                if (line.done) throw new Error("The CLI closed before its stdio reply.");
+                return JSON.parse(line.value);
+              });
+            } finally {
+              lines.close();
+              pending.child.stdin.end();
+              await pending.catch(() => {});
+            }
+          } else {
+            pending.child.stdin.end(input);
+          }
           const result = await pending;
           return { ...result, exitCode: 0 };
         } catch (error) {
@@ -963,13 +986,18 @@ with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_tra
     receipt_keys = []
     for unit_id, data in conn.execute("SELECT unit_id,data_json FROM discovery_intake_receipts WHERE run_id=%s ORDER BY created_at,receipt_key", (run_id,)):
         data = json.loads(data)
-        receipt_keys.append({"unitId": unit_id, "site": data["sourceId"].removeprefix("jobstreaming:"), "jobKey": data["sourceNativeId"], "isNew": data["isNew"]})
+        receipt = {"unitId": unit_id, "site": data["sourceId"].removeprefix("jobstreaming:"), "jobKey": data["sourceNativeId"], "isNew": data["isNew"]}
+        if decision := data.get("postingRuleDecision"):
+            receipt["postingRuleDecision"] = {key: decision[key] for key in ("policyFingerprint", "excludedByRules", "unmetIncludes")}
+        receipt_keys.append(receipt)
     saved = conn.execute("SELECT request_json FROM discovery_runs WHERE run_id=%s", (run_id,)).fetchone()
     frozen_request = json.loads(saved[0]) if saved else {}
+    posting_rule_policy = frozen_request.get("settings", {}).get("postingRulePolicy")
     request = {
         "fingerprint": hashlib.sha256(json.dumps(frozen_request, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(),
         "settings": {key: frozen_request.get("settings", {}).get(key) for key in ("resultsPerSite", "newJobLimit")},
         **({"sourceFetchPolicy": frozen_request["sourceFetchPolicy"]} if "sourceFetchPolicy" in frozen_request else {}),
+        **({"postingRulePolicyFingerprint": hashlib.sha256(json.dumps(posting_rule_policy, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()} if posting_rule_policy is not None else {}),
     }
     units = []
     from jobstreaming import build_search_request

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 
 
@@ -11,8 +11,10 @@ def _json(value):
 
 
 class PostgresCompanyUnitOfWork:
-    def __init__(self, connection, jobs, model, events):
+    def __init__(self, connection, jobs, model, events, response_history, confirmed_contacts):
         self._connection, self._jobs, self._model, self._events = connection, jobs, model, events
+        self._response_history = response_history
+        self._confirmed_contacts = confirmed_contacts
 
     def posting(self, job_id):
         return self._jobs.get_posting_snapshot(job_id, connection=self._connection)
@@ -41,6 +43,42 @@ class PostgresCompanyUnitOfWork:
 
     def link(self, job_id):
         return self._latest("links", "job_id", job_id)
+
+    def employer_watch(self, company_id):
+        row = self._connection.execute(
+            "SELECT watched,revision FROM companies_watch_intent WHERE company_id=?", (company_id,),
+        ).fetchone()
+        return dict(row) if row else {"watched": False, "revision": 0}
+
+    def record_employer_watch(self, company_id, *, watched, revision):
+        self._connection.execute(
+            "INSERT INTO companies_watch_intent(company_id,watched,revision) VALUES(?,?,?) "
+            "ON CONFLICT(company_id) DO UPDATE SET watched=EXCLUDED.watched, revision=EXCLUDED.revision",
+            (company_id, watched, revision),
+        )
+        self._events.append(self._connection, "EmployerWatchUpdated", {"companyId": company_id},
+                            feature="companies", aggregate_id=company_id)
+
+    def linked_postings(self, company_id, limit):
+        rows = self._connection.execute(
+            "SELECT link.job_id,link.payload_json FROM companies_links link WHERE link.company_id=? "
+            "AND NOT EXISTS (SELECT 1 FROM companies_links newer "
+            "WHERE newer.job_id=link.job_id AND newer.revision>link.revision) "
+            "ORDER BY link.revision DESC LIMIT ?", (company_id, limit),
+        ).fetchall()
+        postings = self._jobs.get_job_snapshots([row["job_id"] for row in rows], connection=self._connection)
+        return [(postings[row["job_id"]], json.loads(row["payload_json"])["employerName"])
+                for row in rows if row["job_id"] in postings]
+
+    def response_history(self, job_ids):
+        if self._response_history is None:
+            return None
+        return self._response_history(job_ids, connection=self._connection)
+
+    def confirmed_contacts(self, company_id, job_ids):
+        if self._confirmed_contacts is None:
+            return None
+        return self._confirmed_contacts(company_id, job_ids, connection=self._connection)
 
     def accepted(self, company_id):
         return self._latest("accepted", "company_id", company_id)
@@ -117,14 +155,23 @@ class PostgresCompanyUnitOfWork:
 class PostgresCompanyHistory:
     def __init__(self, database, jobs, model, events):
         self._database, self._jobs, self._model, self._events = database, jobs, model, events
+        self._response_history = None
+        self._confirmed_contacts = None
+
+    def bind_response_history(self, reader):
+        self._response_history = reader
+
+    def bind_confirmed_contacts(self, reader):
+        self._confirmed_contacts = reader
 
     def _unit(self, connection):
-        return PostgresCompanyUnitOfWork(connection, self._jobs, self._model, self._events)
+        return PostgresCompanyUnitOfWork(connection, self._jobs, self._model, self._events,
+                                         self._response_history, self._confirmed_contacts)
 
     @contextmanager
-    def read(self):
-        with self._database.connect() as connection:
-            yield self._unit(connection)
+    def read(self, connection=None):
+        with nullcontext(connection) if connection is not None else self._database.connect() as current:
+            yield self._unit(current)
 
     @contextmanager
     def write(self):

@@ -6,6 +6,7 @@ from .repository import ProfileRepository
 from .schema import SCHEMA
 from .service import ProfileService
 from .pdf_import import ResumeImportAdapter
+from .proof_export import proof_export_routes
 
 
 def build_feature(runtime: Runtime, **ports) -> Feature:
@@ -30,6 +31,6 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         context.heartbeat({"stage": "profile_import"})
         return await service.import_resume(payload, operation_id=context.run_id, cancelled=context.cancelled)
 
-    return Feature(name="profile", service=service, routes=routes(service), actions={
+    return Feature(name="profile", service=service, routes=(*routes(service), *proof_export_routes(service)), actions={
         "profile.author_wording": author, "profile.coach_required_bullets": coach, "profile.import_resume": imported,
     })

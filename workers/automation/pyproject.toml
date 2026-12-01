@@ -66,6 +66,7 @@ dev = [
     "python-docx>=1.2,<2",
     "ruff==0.17.3",
 ]
+jobs-mcp = ["mcp==1.30.0"]
 providers = [
     "claude-agent-sdk==0.2.186",
     "mcp>=1.28.1",

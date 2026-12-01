@@ -327,11 +327,66 @@ class PostgresApplicationStore:
         view["canExecute"] = bool(view["approvalCurrent"] and not view["stopped"] and not intent and not confirmed)
         return view
 
+    def _browser_repeat_block(self, conn, tenant, state):
+        repeat = self.repeat.read_result(conn, tenant, state["jobId"])
+        if state["status"] != "manual_required" or repeat["status"] != "same_employer_equivalent_role":
+            return repeat["blockReason"]
+        override = repeat.get("override")
+        if not override:
+            return repeat["blockReason"]
+        run = self.repository.run(conn, tenant, state["runId"]) if state["runId"] else None
+        decision = state.get("latestDecision") or {}
+        if (run and override["usedByRunId"] == run["runId"] and run["mode"] == "browser"
+                and run["status"] == "manual_required" and run["jobId"] == state["jobId"]
+                and run["payloadId"] == state["payloadId"] and run["approvalId"] == decision.get("decisionId")
+                and run["payloadSha256"] == decision.get("payloadSha256")):
+            return None
+        return "application_repeat_handoff_required"
+
+    def reviewed_form_packet(self, job, page_url, tenant_id="local"):
+        """Read only the exact current browser packet under the same source guards as Apply."""
+        with self.repository.atomic() as conn:
+            state = self.repository.state(conn, tenant_id, job)
+            if state["stopped"] or state["status"] not in {"approved", "manual_required"}:
+                raise ApplicationFailure("application_current_browser_approval_required", conflict=True)
+            payload = self.repository.payload(conn, tenant_id, state["payloadId"])
+            if payload["mode"] != "browser" or payload["applicationUrl"] != page_url:
+                raise ApplicationFailure("application_approved_destination_changed", conflict=True)
+            if self.repository.intent(conn, tenant_id, job) or self._confirmed(job, tenant_id, conn):
+                raise ApplicationFailure("application_repeat_blocked", conflict=True)
+            decision = self.repository.latest_decision(conn, tenant_id, job)
+            if (not decision or decision["decision"] != "approve_submit" or decision != state["latestDecision"]
+                    or decision["payloadId"] != payload["payloadId"] or decision["jobId"] != job
+                    or payload["jobId"] != job or decision["payloadSha256"] != payload["payloadSha256"]
+                    or decision["sourcesSha256"] != digest(payload["sources"])):
+                raise ApplicationFailure("application_approval_changed", conflict=True)
+            self._source_fence(conn, tenant_id, payload)
+            self._rehearsal_fence(conn, tenant_id, payload, decision)
+            repeat_block = self._browser_repeat_block(conn, tenant_id, state)
+            if repeat_block:
+                raise ApplicationFailure(repeat_block, conflict=True)
+            self._eligible(conn, job)
+            self.sources.pinned_attachment(job, payload["sources"], tenant_id, conn)
+            resume = payload["sources"]["resume"]
+            title = self.sources.job_snapshot(job, conn)["title"]
+            return {"jobId": job, "title": title, "pageUrl": page_url,
+                    "payloadSha256": payload["payloadSha256"], "approvalId": decision["decisionId"],
+                    "resume": {key: resume[key] for key in ("acceptanceId", "revisionId", "pdf")},
+                    "answers": [{"id": row["reviewId"], "label": row["question"], "value": row["text"]}
+                                for row in payload["screeningAnswers"]],
+                    "fields": [{"id": field["path"], "label": field["label"], "value": field["value"]}
+                               for field in payload["fields"]]}
+
     def read(self, job, tenant_id="local"):
         self.sources.job_snapshot(job)
         with self.repository.read() as conn:
             state = self.repository.state(conn, tenant_id, job)
             view = self._view(conn, tenant_id, state)
+            if state["status"] == "manual_required":
+                try:
+                    view["handoffRepeatBlockReason"] = self._browser_repeat_block(conn, tenant_id, state)
+                except ApplicationFailure as error:
+                    view["handoffRepeatBlockReason"] = error.code
             if self._job_action_run_id is not None:
                 view["actionRunId"] = self._job_action_run_id(job, state["payloadId"], _REVIEW_ACTIONS, connection=conn)
             return {"ok": True, "application": view}
@@ -343,8 +398,8 @@ class PostgresApplicationStore:
             return {"ok": True, "items": [self._view(conn, tenant_id, states.get(job["job_id"], self.repository.state(conn, tenant_id, job["job_id"])))
                                            for job in public_jobs]}
 
-    def confirmed_anchors(self, tenant_id="local"):
-        with self.repository.read() as conn:
+    def confirmed_anchors(self, tenant_id="local", *, connection=None):
+        with self.repository.read(connection) as conn:
             anchors = []
             for row in conn.execute(
                 "SELECT i.job_id,r.recorded_at,i.run_id FROM applications_submit_intents i JOIN applications_submit_receipts r ON r.tenant_id=i.tenant_id AND r.intent_id=i.intent_id WHERE i.tenant_id=?", (tenant_id,)):

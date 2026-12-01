@@ -73,3 +73,32 @@
   padding-left: 12px;
   white-space: pre-wrap;
 }
+
+.career-proof-export,
+.career-proof-export fieldset,
+.career-proof-export > label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.career-proof-export :is(button, input) {
+  justify-self: start;
+}
+
+.career-proof-export fieldset label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.career-proof-export fieldset input {
+  margin-top: 5px;
+}
+
+.career-proof-export pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

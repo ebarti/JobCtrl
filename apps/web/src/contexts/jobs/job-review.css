@@ -1,0 +1,19 @@
+.job-review {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+}
+
+.job-review > :is(h2, p, ul),
+.job-review article > :is(h3, p) { margin: 0; }
+.job-review__filter { display: flex; align-items: center; gap: 10px; }
+.job-review ul { list-style: none; padding: 0; }
+.job-review li { padding-block: 12px; border-block-start: 1px solid var(--border); }
+.job-review article { display: grid; gap: 8px; overflow-wrap: anywhere; }
+
+.job-review__comparison { border-block-start: 1px solid var(--border); padding-block-start: 12px; }
+.job-review__comparison form,
+.job-review__comparison form > label { display: grid; gap: 8px; }
+.job-review__comparison form > label { min-width: 0; }
+.job-review__comparison textarea { min-height: 4rem; resize: vertical; }

@@ -10,6 +10,7 @@ from contextlib import nullcontext, suppress
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings
+from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, has_description_rules, posting_description
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES, ROLE_TARGET_POLICY, WORK_LOCATION_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
 from jobctrl.features.discovery.query_fairness import FAIR_QUERY_SCHEDULING, BoardQueryTurn, query_allowances
 from jobctrl.features.discovery.retry_turns import select_retry_turn
@@ -54,6 +55,8 @@ class DiscoveryService:
         }
 
     def save_settings(self, changes):
+        if "postingRulePolicy" in changes:
+            raise AppError("posting_rules_preview_required", "Preview and accept posting rules separately.", 409)
         try:
             if "boards" in changes and any(board not in self.repository.boards for board in changes["boards"]):
                 raise ValueError("Unsupported JobStreaming board")
@@ -79,6 +82,9 @@ class DiscoveryService:
             "action": "discovery.search",
             "payload": {"scheduled": True},
         }
+
+    def review_posting_rules(self, changes, *, accept=False):
+        return self.repository.review_posting_rules(changes, jobs=self.jobs, accept=accept)
 
     def list_sources(self):
         return self.repository.sources()
@@ -575,13 +581,38 @@ class DiscoveryService:
             with suppress(asyncio.CancelledError):
                 await heartbeat
 
+    @staticmethod
+    def _with_posting_details(posting, details):
+        return {**posting, "description": details, "full_description": details,
+                "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
+                               "detailMethod": "jobstreaming.fetch_job_detail", "sourceUrl": posting["url"]}}
+
     async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None):
         decision = None
         unavailable = None
         excluded = forced_exclusion or excluded_title(settings, posting.get("title"))
+        limit = int(settings["newJobLimit"])
+        rule_policy = settings.get("postingRulePolicy")
+        rule_decision = None
+        detail_checked = False
+        if not excluded and rule_policy and rule_policy["rules"]:
+            employer = evaluate_posting_rules(rule_policy, posting, fields=("employer",))
+            if blocked_by_posting_rules(employer):
+                rule_decision = employer
+            else:
+                if has_description_rules(settings) and not posting_description(posting) and fetch_detail is not None:
+                    settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
+                    if settled is not None:
+                        return settled
+                    details = await fetch_detail()
+                    if details:
+                        posting = self._with_posting_details(posting, details)
+                    detail_checked = True
+                rule_decision = evaluate_posting_rules(rule_policy, posting)
+            excluded = blocked_by_posting_rules(rule_decision)
+            rule_decision = {**rule_decision, "policyFingerprint": fingerprint(rule_policy)}
         policy = settings.get("_roleTargetPolicy")
         if not excluded and policy in ROLE_TARGET_POLICIES:
-            limit = int(settings["newJobLimit"])
             settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
             if settled is not None:
                 return settled
@@ -589,19 +620,17 @@ class DiscoveryService:
             if fetch_detail is not None:
                 known = self.repository.accept_posting(
                     lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
-                    limit=limit, cancelled=context.cancelled,
+                    posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
                 )
                 if known is not None:
                     return known
-            if not posting_role_evidence(posting)["description"].strip() and fetch_detail is not None:
+            if not detail_checked and not posting_description(posting) and fetch_detail is not None:
                 details = await fetch_detail()
                 if details:
-                    posting = {**posting, "description": details, "full_description": details,
-                               "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
-                                              "detailMethod": "jobstreaming.fetch_job_detail", "sourceUrl": posting["url"]}}
+                    posting = self._with_posting_details(posting, details)
                     known = self.repository.accept_posting(
                         lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
-                        limit=limit, cancelled=context.cancelled,
+                        posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
                     )
                     if known is not None:
                         return known
@@ -646,7 +675,8 @@ class DiscoveryService:
             excluded=excluded,
             role_target_decision=decision,
             role_target_unavailable=unavailable,
-            limit=int(settings["newJobLimit"]),
+            posting_rule_decision=rule_decision,
+            limit=limit,
             cancelled=context.cancelled,
             handoff=settings.get("_assessmentHandoff"),
         )

@@ -120,7 +120,57 @@ class PostgresInterviewSession:
         self.events.append(self.source_context, "InterviewRoundSaved", {"jobId": job, "roundId": identity, "revision": revision},
                            feature="interviews", aggregate_id=job)
 
+    def schedule_index(self, job_id):
+        rows = self.source_context.execute("""
+            SELECT document FROM (
+                SELECT DISTINCT ON (round_id) round_id,starts_at,document
+                FROM interview_schedule_revisions WHERE job_id=? ORDER BY round_id,revision DESC
+            ) latest ORDER BY starts_at,round_id""", (job_id,))
+        keys = ("roundId", "revision", "title", "startsLocal", "timeZone", "status")
+        return [{key: value[key] for key in keys} for (document,) in rows for value in (json.loads(document),)]
+
+    def schedule_document(self, job_id, round_id, revision=None):
+        sql = "SELECT document FROM interview_schedule_revisions WHERE job_id=? AND round_id=?"
+        query = self.source_context
+        if revision is None:
+            row = query.execute(sql + " ORDER BY revision DESC LIMIT 1", (job_id, round_id)).fetchone()
+        else:
+            row = query.execute(sql + " AND revision=?", (job_id, round_id, revision)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def schedule_history(self, job_id, round_id):
+        rows = self.source_context.execute(
+            "SELECT revision FROM interview_schedule_revisions WHERE job_id=? AND round_id=? ORDER BY revision DESC",
+            (job_id, round_id))
+        return [row[0] for row in rows]
+
+    def save_schedule(self, value):
+        self.source_context.execute("INSERT INTO interview_schedule_revisions VALUES(?,?,?,?,?)",
+                                    (value["jobId"], value["roundId"], value["revision"], value["startsAt"], _json(value)))
+        self.events.append(self.source_context, "InterviewScheduleChanged", {"jobId": value["jobId"], "roundId": value["roundId"]},
+                           feature="interviews", aggregate_id=value["jobId"])
+
+    def asked_questions(self, job_id, round_id):
+        rows = self.source_context.execute(
+            "SELECT document FROM interview_asked_questions WHERE job_id=? AND round_id=? ORDER BY recorded_at, occurrence_id",
+            (job_id, round_id))
+        return [json.loads(row[0]) for row in rows]
+
+    def asked_question(self, job_id, round_id, occurrence_id):
+        row = self.source_context.execute(
+            "SELECT document FROM interview_asked_questions WHERE job_id=? AND round_id=? AND occurrence_id=?",
+            (job_id, round_id, occurrence_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_asked_question(self, value):
+        self.source_context.execute("INSERT INTO interview_asked_questions VALUES(?,?,?,?,?,?)",
+                                    (value["jobId"], value["roundId"], value["occurrenceId"], value["scheduleRevision"],
+                                     value["recordedAt"], _json(value)))
+        self.events.append(self.source_context, "InterviewScheduleChanged", {"jobId": value["jobId"], "roundId": value["roundId"]},
+                           feature="interviews", aggregate_id=value["jobId"])
+
     def delete_job_data(self, job_id):
+        self.source_context.execute("DELETE FROM interview_schedule_revisions WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_rounds WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_notes WHERE job_id=?", (job_id,))
         self.source_context.execute("DELETE FROM interview_preparations WHERE job_id=?", (job_id,))

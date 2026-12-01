@@ -2,8 +2,13 @@ import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { interviewKeys } from "./queryKeys.js";
 
 export const interviewEvents: FeatureEventHandler = {
-  eventTypes: ["InterviewRehearsalChanged", "InterviewDebriefSaved", "InterviewRoundReviewChanged", "InterviewRoundSaved", "InterviewPrepGenerated", "InterviewPrepFailed", "InterviewQuestionNoteSaved", "ProfileUpdated", "ProfileSourceUpdated", "JobSourceObserved", "JobUpdated", "RequirementsUpdated", "RequirementBindingCorrected", "FitAssessed", "FitCorrected", "FitRequirementCorrected"],
+  eventTypes: ["InterviewScheduleChanged", "ContactCreated", "ContactUpdated", "ContactDeleted", "InterviewRehearsalChanged", "InterviewDebriefSaved", "InterviewRoundReviewChanged", "InterviewRoundSaved", "InterviewPrepGenerated", "InterviewPrepFailed", "InterviewQuestionNoteSaved", "ProfileUpdated", "ProfileSourceUpdated", "JobSourceObserved", "JobUpdated", "RequirementsUpdated", "RequirementBindingCorrected", "FitAssessed", "FitCorrected", "FitRequirementCorrected"],
   handle(event, invalidate) {
+    if (["ContactCreated", "ContactUpdated", "ContactDeleted"].includes(event.eventType)) {
+      // Unscoped Contacts can appear on any job's interviewer picker.
+      invalidate(interviewKeys.jobs(event.tenantId));
+      return;
+    }
     if (event.eventType === "ProfileUpdated" || event.eventType === "ProfileSourceUpdated") {
       invalidate(interviewKeys.evidence(event.tenantId));
       invalidate(interviewKeys.jobs(event.tenantId));
@@ -11,6 +16,10 @@ export const interviewEvents: FeatureEventHandler = {
     }
     const payload = event.payload;
     const jobId = payload && typeof payload === "object" && "jobId" in payload && typeof payload.jobId === "string" ? payload.jobId : null;
+    if (jobId && event.eventType === "InterviewScheduleChanged") {
+      invalidate(interviewKeys.timeline(event.tenantId, jobId));
+      return;
+    }
     if (jobId && event.eventType === "InterviewRoundSaved") {
       invalidate(interviewKeys.rounds(event.tenantId, jobId));
       return;

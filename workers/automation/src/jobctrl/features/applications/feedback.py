@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import getaddresses, parsedate_to_datetime
 import hashlib
 import json
@@ -33,6 +33,11 @@ OutcomeKind = Literal["applied_confirmation", "recruiter_reply", "interview", "a
 REPLY_KINDS = frozenset({"recruiter_reply", "interview", "assessment", "offer", "rejection"})
 INTERVIEW_KINDS = frozenset({"interview", "assessment", "offer"})
 ANCHOR_KINDS = REPLY_KINDS | {"applied_confirmation", "bounced"}
+RECRUITING_SCAN = "applications.recruiting_mail_scan"
+_RECRUITING_PAGE_SIZE = 10
+_RECRUITING_EVIDENCE_LIMIT = 20
+_MAX_COMPETING_ANCHORS = 100
+_ANCHOR_AGE = timedelta(days=180)
 LINK_INSTRUCTIONS = (
     "Determine which, if any, bounded application this message concerns, using only the supplied message metadata "
     "and exact application records. Recipient and time-window checks already passed. A sender domain or similar "
@@ -74,6 +79,14 @@ def _datetime(value: object) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _first_reply(outcomes, applied_at):
+    if applied_at is None:
+        return None
+    observed = ((stamp, row["outcome_id"]) for row in outcomes if row["kind"] in REPLY_KINDS
+                and (stamp := _datetime(row["occurred_at"])) is not None and stamp >= applied_at)
+    return min(observed, default=None)
 
 
 class _Command(BaseModel):
@@ -134,11 +147,89 @@ class _Decision(_TimedCommand):
         return self
 
 
+class _Replacement(_TimedCommand):
+    kind: OutcomeKind
+    occurredAt: StrictStr
+    note: StrictStr | None = Field(max_length=4000)
+
+
+class _Correction(_Command):
+    requestId: StrictStr = Field(max_length=36)
+    expectedHeadId: StrictStr | None = Field(max_length=36)
+    action: Literal["void", "supersede"]
+    reason: StrictStr
+    replacement: _Replacement | None = None
+
+    @field_validator("requestId", "expectedHeadId")
+    @classmethod
+    def canonical_id(cls, value):
+        if value is not None and str(UUID(value)) != value:
+            raise ValueError("A canonical UUID is required.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def required_reason(cls, value):
+        reason = value.strip()
+        if not 1 <= len(reason) <= 400:
+            raise ValueError("A correction reason is required and limited to 400 characters.")
+        return reason
+
+    @model_validator(mode="after")
+    def complete_action(self):
+        if self.action == "supersede" and self.replacement is None:
+            raise ValueError("A replacement is required for supersession.")
+        if self.action == "void" and "replacement" in self.model_fields_set:
+            raise ValueError("Voiding cannot provide a replacement.")
+        return self
+
+
 class _Scan(_Command):
     recipientEmail: StrictStr | None = None
     limit: StrictInt = Field(default=20, ge=1, le=100)
     maxResultsPerAnchor: StrictInt = Field(default=10, ge=1, le=20)
     windowDays: StrictInt = Field(default=45, ge=1, le=180)
+
+
+class _RecruitingScan(_Command):
+    jobId: StrictStr = Field(min_length=1, max_length=160)
+    mailboxEmail: StrictStr = Field(min_length=1, max_length=254)
+    recipientEmail: StrictStr | None = Field(default=None, min_length=1, max_length=254)
+    startDate: StrictStr
+    endDate: StrictStr
+
+    @field_validator("mailboxEmail", "recipientEmail")
+    @classmethod
+    def email(cls, value):
+        if value is not None:
+            try:
+                return validate_recipient(value).lower()
+            except AppError:
+                raise ValueError("Supply one email address.") from None
+        return value
+
+    @field_validator("startDate", "endDate")
+    @classmethod
+    def calendar_day(cls, value):
+        if len(value) != 10 or date.fromisoformat(value).isoformat() != value:
+            raise ValueError("Use an ISO calendar date.")
+        return value
+
+    @model_validator(mode="after")
+    def bounded_window(self):
+        first, last = date.fromisoformat(self.startDate), date.fromisoformat(self.endDate)
+        if first.year < 1970 or last == date.max or not 0 <= (last - first).days < 45:
+            raise ValueError("Choose up to 45 inclusive UTC calendar dates.")
+        return self
+
+    def window(self):
+        first = datetime.combine(date.fromisoformat(self.startDate), time.min, tzinfo=UTC)
+        last = datetime.combine(date.fromisoformat(self.endDate), time(23, 59, 59, 999000), tzinfo=UTC)
+        return first, last
+
+
+def recruiting_scan_scope(payload):
+    return _parse(_RecruitingScan, payload, "invalid_scan_options").jobId
 
 
 class _Citation(_Command):
@@ -185,6 +276,16 @@ class _Anchor:
     occurred_at: str
     posting: dict
     context: dict
+    scoped_dates: tuple[tuple[datetime, str], ...] = ()
+
+    def for_received(self, received: datetime, max_age: timedelta) -> _Anchor | None:
+        if not self.scoped_dates:
+            stamp = _datetime(self.occurred_at)
+            return self if stamp is not None and timedelta(0) <= received - stamp <= max_age else None
+        for stamp, kind in self.scoped_dates:
+            if timedelta(0) <= received - stamp <= max_age:
+                return _Anchor(self.job_id, _iso(stamp), self.posting, {**self.context, "anchorKind": kind})
+        return None
 
     def source(self) -> dict:
         return {"source_id": "application:" + self.job_id,
@@ -197,12 +298,17 @@ class _Anchor:
                                "anchor_at": self.occurred_at, "anchor_kind": self.context.get("anchorKind")})}
 
 
+def _eligible_at(anchors: list[_Anchor], received: datetime, max_age: timedelta) -> dict[str, _Anchor]:
+    return {anchor.job_id: match for anchor in anchors if (match := anchor.for_received(received, max_age)) is not None}
+
+
 class FeedbackService:
     def __init__(self, repository: FeedbackStore, *, jobs: FeedbackJobs, profile: FeedbackProfile, mail: FeedbackMail,
                  model: FeedbackModel, confirmed_anchors=None, interview_preparation=None):
         self.repository, self.jobs, self.profile, self.mail, self.model = repository, jobs, profile, mail, model
         self.confirmed_anchors = confirmed_anchors
         self.interview_preparation = interview_preparation
+        self.job_scan_reader = None
 
     def set_confirmed_anchors(self, reader) -> None:
         self.confirmed_anchors = reader
@@ -210,23 +316,32 @@ class FeedbackService:
     def set_interview_preparation(self, reader) -> None:
         self.interview_preparation = reader
 
-    def _anchors(self, tenant_id: str, *, limit: int = 100, connection=None) -> list[_Anchor]:
-        contexts = self.confirmed_anchors(tenant_id=tenant_id) if self.confirmed_anchors else []
+    def _anchors(self, tenant_id: str, *, limit: int = 100, connection=None,
+                 window: tuple[datetime, datetime] | None = None, job_id=None) -> list[_Anchor]:
         anchors = {}
-        for item in contexts:
-            stamp = _datetime(item.get("occurredAt"))
-            job_id = item.get("jobId")
-            if isinstance(job_id, str) and stamp is not None:
-                old = anchors.get(job_id)
-                if old is None or stamp < _datetime(old["occurredAt"]):
-                    anchors[job_id] = {**item, "occurredAt": _iso(stamp), "applicationOccurredAt": _iso(stamp),
-                                       "anchorKind": "confirmed_submission"}
+        scoped_dates: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
+        scope_start = window[0] - _ANCHOR_AGE if window is not None else None
         with self.repository.read(connection) as conn:
+            contexts = self.confirmed_anchors(tenant_id=tenant_id, connection=conn) if self.confirmed_anchors else []
+            for item in contexts:
+                stamp = _datetime(item.get("occurredAt"))
+                candidate_id = item.get("jobId")
+                if isinstance(candidate_id, str) and stamp is not None and (job_id is None or candidate_id == job_id):
+                    if window is not None and scope_start <= stamp <= window[1]:
+                        scoped_dates[candidate_id].append((stamp, "confirmed_submission"))
+                    old = anchors.get(candidate_id)
+                    if old is None or stamp < _datetime(old["occurredAt"]):
+                        anchors[candidate_id] = {**item, "occurredAt": _iso(stamp), "applicationOccurredAt": _iso(stamp),
+                                                 "anchorKind": "confirmed_submission"}
             rows = self.repository.outcome_anchors(tenant_id, ANCHOR_KINDS, conn)
             for row in rows:
+                if job_id is not None and row["job_id"] != job_id:
+                    continue
                 stamp = _datetime(row["anchor_at"])
                 if stamp is None:
                     continue
+                if window is not None and scope_start <= stamp <= window[1]:
+                    scoped_dates[row["job_id"]].append((stamp, row["kind"]))
                 old = anchors.get(row["job_id"])
                 if old is None:
                     mode = "manual_marked" if row["source"] == "manual" and row["created_by"] == "user" else "external_confirmed"
@@ -242,12 +357,22 @@ class FeedbackService:
                     if applied is None or stamp < applied:
                         current["applicationOccurredAt"] = _iso(stamp)
             output = []
-            for item in sorted(anchors.values(), key=lambda value: value["occurredAt"], reverse=True)[:limit]:
+            candidates = sorted(anchors.values(), key=lambda value: value["occurredAt"], reverse=True)
+            if window is not None:
+                # Keep the earliest application evidence for provenance. A
+                # later effective outcome can independently cover this scan.
+                candidates = [item for item in candidates if item["jobId"] in scoped_dates]
+            else:
+                candidates = candidates[:limit]
+            for item in candidates:
                 try:
                     posting = self.jobs.get_posting_snapshot(item["jobId"], connection=conn)
                 except NotFoundError:
                     continue
-                output.append(_Anchor(item["jobId"], item["occurredAt"], posting, item))
+                dates = tuple(sorted(scoped_dates[item["jobId"]])) if window is not None else ()
+                output.append(_Anchor(item["jobId"], item["occurredAt"], posting, item, dates))
+                if len(output) == limit:
+                    break
         return output
 
     def _receipt(self, *, value: dict, provenance: dict, sources: list[dict], operation: str,
@@ -332,22 +457,53 @@ class FeedbackService:
         except (NotFoundError, AttributeError, TypeError):
             raise AppError("invalid_recipient", "Supply the recipient email for this bounded scan.") from None
 
-    async def scan(self, payload: dict, tenant_id="local", *, cancelled=None, heartbeat=None) -> dict:
+    async def scan_recruiting_mail(self, payload: dict, *, cancelled=None, heartbeat=None) -> dict:
+        scope = _parse(_RecruitingScan, payload, "invalid_scan_options")
+        return await self.scan({"recipientEmail": scope.recipientEmail or scope.mailboxEmail}, scope=scope,
+                               cancelled=cancelled, heartbeat=heartbeat)
+
+    async def scan(self, payload: dict, tenant_id="local", *, cancelled=None, heartbeat=None,
+                   scope: _RecruitingScan | None = None) -> dict:
         input_ = _parse(_Scan, payload, "invalid_scan_options")
         summary = {"ok": True, "scannedAnchorCount": 0, "searchedMessageCount": 0, "linkedEvidenceCount": 0,
                    "suggestionsCreatedCount": 0, "duplicateMessageCount": 0, "unlinkedCandidateCount": 0,
                    "evidence": [], "suggestions": []}
+        if scope is not None:
+            summary.update(jobId=scope.jobId, startDate=scope.startDate, endDate=scope.endDate, coverage="unscanned")
         try:
+            if cancelled and cancelled():
+                raise AppError("action_cancelled", "The scan was cancelled.", 409)
             recipient = self._recipient(input_.recipientEmail, tenant_id)
-            anchors = self._anchors(tenant_id, limit=input_.limit)
+            mailbox = None
+            if scope is None:
+                anchors = self._anchors(tenant_id, limit=input_.limit)
+                search_anchors = anchors
+            else:
+                window = scope.window()
+                anchors = self._anchors(tenant_id, limit=_MAX_COMPETING_ANCHORS + 1, window=window)
+                search_anchors = [anchor for anchor in anchors if anchor.job_id == scope.jobId]
+                if len(anchors) > _MAX_COMPETING_ANCHORS:
+                    raise AppError("recruiting_scan_window_too_broad", "Too many applications overlap these dates. Choose a narrower window.", 409)
+                if not search_anchors:
+                    raise AppError("recruiting_scan_requires_anchor", "Choose dates within 180 days of a recorded application or outcome.", 409)
+                mailbox = await self.mail.open_feedback_mailbox(scope.mailboxEmail)
             observed = set()
-            for anchor in anchors:
+            anchor_age = _ANCHOR_AGE if scope is not None else timedelta(days=input_.windowDays)
+            for anchor in search_anchors:
                 if cancelled and cancelled():
                     raise AppError("action_cancelled", "The scan was cancelled.", 409)
                 after = _datetime(anchor.occurred_at)
-                before = after + timedelta(days=input_.windowDays)
-                items = await self.mail.search_feedback_emails(to_email=recipient, after=after, before=before,
-                                                               max_results=input_.maxResultsPerAnchor)
+                if scope is None:
+                    before = after + timedelta(days=input_.windowDays)
+                    items = await self.mail.search_feedback_emails(to_email=recipient, after=after, before=before,
+                                                                   max_results=input_.maxResultsPerAnchor)
+                else:
+                    earliest, latest = anchor.scoped_dates[0][0], anchor.scoped_dates[-1][0]
+                    before = window[1] if window[1] - latest <= _ANCHOR_AGE else latest + _ANCHOR_AGE
+                    after = max(earliest, window[0])
+                    items, more = await mailbox.page(to_email=recipient, after=after, before=before,
+                                                     max_results=_RECRUITING_PAGE_SIZE)
+                    summary["coverage"] = "page_limited" if more else "scanned"
                 summary["scannedAnchorCount"] += 1
                 summary["searchedMessageCount"] += len(items)
                 for metadata in items:
@@ -364,14 +520,19 @@ class FeedbackService:
                         summary["duplicateMessageCount"] += 1
                         continue
                     observed.add(message_id)
-                    eligible = {item.job_id: item for item in anchors
-                                if _datetime(item.occurred_at) <= received <= _datetime(item.occurred_at) + timedelta(days=input_.windowDays)}
+                    eligible = _eligible_at(anchors, received, anchor_age)
+                    if scope is not None and scope.jobId not in eligible:
+                        # The bounded search can span a gap between outcomes.
+                        summary["unlinkedCandidateCount"] += 1
+                        continue
                     # The provider's snippet/body is deliberately excluded from
                     # this metadata-only linkage determination.
                     headers = {key: metadata.get(key, "") for key in ("id", "threadId", "from", "to", "subject", "date", "internalDate")}
                     sources = [{"source_id": "message_headers", "text": _json(headers)},
                                *(item.source() for item in sorted(eligible.values(), key=lambda value: value.job_id))]
                     context = {"entity_id": message_id, "application_ids": sorted(eligible), "tenant_id": tenant_id}
+                    if scope is not None:
+                        context["mailbox_key"] = _hash(["gmail", scope.mailboxEmail])
                     link, linked = await self._determine(schema=_Link, operation="applications.message_link", sources=sources,
                                                          context=context, instructions=LINK_INSTRUCTIONS, prompt_version="message-link-v3")
                     if (link.decision == "linked") != (link.application_id is not None):
@@ -383,9 +544,12 @@ class FeedbackService:
                             != {"message_headers", "application:" + link.application_id}):
                         raise AppError("source_binding_failed", "The message linkage is not bound to one supplied application.", 502)
                     selected = eligible[link.application_id]
+                    if scope is not None and selected.job_id != scope.jobId:
+                        summary["unlinkedCandidateCount"] += 1
+                        continue
                     if cancelled and cancelled():
                         raise AppError("action_cancelled", "The scan was cancelled.", 409)
-                    full = await self.mail.read_email(message_id=message_id)
+                    full = await (mailbox if mailbox is not None else self.mail).read_email(message_id=message_id)
                     if full.get("id") != message_id or full.get("threadId", "") != metadata.get("threadId", ""):
                         raise AppError("message_identity_changed", "The message identity changed during the scan.", 409)
                     if recipient not in self._recipients(full) or self._message_time(full) != received:
@@ -407,9 +571,16 @@ class FeedbackService:
                         if self._known_message(message_id, tenant_id, conn):
                             summary["duplicateMessageCount"] += 1
                             continue
-                        current = self.jobs.get_posting_snapshot(selected.job_id, connection=conn)
-                        if current["revision"] != selected.posting["revision"] or current["source_hash"] != selected.posting["source_hash"]:
-                            raise ConflictError("The linked posting changed during the scan.")
+                        if scope is None:
+                            current = self._anchors(tenant_id, limit=1, connection=conn, job_id=selected.job_id)
+                            if not current or current[0].source() != selected.source():
+                                raise ConflictError("The linked application or posting changed during the scan.")
+                        else:
+                            current = self._anchors(tenant_id, limit=_MAX_COMPETING_ANCHORS + 1, connection=conn, window=window)
+                            eligible_now = _eligible_at(current, received, _ANCHOR_AGE)
+                            eligible_sources = [eligible_now[job_id].source() for job_id in sorted(eligible_now)]
+                            if len(current) > _MAX_COMPETING_ANCHORS or eligible_sources != sources[1:]:
+                                raise ConflictError("The applications or postings eligible for this message changed during the scan.")
                         self._receipt(value=linked.value, provenance=linked.provenance, sources=sources,
                             operation="applications.message_link", schema=_Link, instructions=LINK_INSTRUCTIONS,
                             prompt_version="message-link-v3", context=context, connection=conn)
@@ -447,6 +618,8 @@ class FeedbackService:
                         heartbeat({key: value for key, value in summary.items() if key.endswith("Count")})
             return summary
         except Exception as error:
+            if scope is not None:
+                summary["coverage"] = "partial" if summary["scannedAnchorCount"] else "unavailable"
             return {**summary, **self._scan_failure(error)}
 
     @staticmethod
@@ -459,7 +632,8 @@ class FeedbackService:
                    "spend_accounting_unresolved", "spend_limit_reached", "model_provider_failed", "model_cancelled",
                    "provider_unavailable", "provider_failed", "schema_violation",
                    "outcome_determination_unavailable", "message_identity_changed", "message_recipient_changed",
-                   "revision_conflict", "action_cancelled"}
+                   "revision_conflict", "action_cancelled", "gmail_mailbox_mismatch",
+                   "recruiting_scan_requires_anchor", "recruiting_scan_window_too_broad"}
         code = getattr(error, "code", "gmail_scan_failed")
         if code not in allowed:
             code = "gmail_scan_failed"
@@ -478,7 +652,8 @@ class FeedbackService:
         if code in {"spend_limit_reached", "model_budget_exhausted", "model_lane_busy", "model_budget_busy"}:
             return 429
         if code in {"message_identity_changed", "message_recipient_changed", "revision_conflict", "action_cancelled",
-                    "outcome_determination_unavailable", "spend_accounting_unresolved", "ai_disabled"}:
+                    "outcome_determination_unavailable", "spend_accounting_unresolved", "ai_disabled", "gmail_mailbox_mismatch",
+                    "recruiting_scan_requires_anchor", "recruiting_scan_window_too_broad"}:
             return 409
         if code in {"gmail_auth_required", "gmail_timeout", "gmail_transport_error", "gmail_rate_limited",
                     "gmail_provider_error", "gmail_boundary_invalid", "synthetic_boundary_unowned", "model_unavailable",
@@ -539,10 +714,12 @@ class FeedbackService:
             if job_id is not None:
                 self.jobs.get_posting_snapshot(job_id, connection=conn)
             outcomes = [self._outcome(row) for row in self.repository.outcomes(tenant_id, job_id, connection=conn)]
+            history = self._correction_history(job_id, tenant_id, conn) if job_id else []
+            correctable = self.repository.correctable_outcomes(job_id, tenant_id, conn) if job_id else []
             suggestions = [self._suggestion(row, conn) for row in self.repository.suggestions(tenant_id, job_id, connection=conn)]
         unavailable = any(item["determination"] is None for item in suggestions)
         return {"ok": True, **({"jobId": job_id, "jobKey": job_id} if job_id else {}),
-                "outcomes": outcomes, "suggestions": suggestions,
+                "outcomes": outcomes, "suggestions": suggestions, "correctionHistory": history, "correctableOutcomeIds": correctable,
                 "interpretationStatus": {"status": "unavailable" if unavailable else "available",
                                          "failureCode": "outcome_determination_unavailable" if unavailable else None}}
 
@@ -631,25 +808,125 @@ class FeedbackService:
                     "bodyStoredAt": row["linked_at"], "linkReceiptId": row["link_receipt_id"]})
         return {"ok": True, "jobId": job_id, "evidence": evidence}
 
+    def recruiting_mail(self, job_id: str, tenant_id="local") -> dict:
+        """Bound the private reader to exact linked evidence and verified quotes."""
+        messages, unavailable = [], 0
+        with self.repository.read() as conn:
+            self.jobs.get_posting_snapshot(job_id, connection=conn)
+            rows = self.repository.evidence_for_job(job_id, tenant_id, conn, limit=_RECRUITING_EVIDENCE_LIMIT + 1)
+            run_id = (self.job_scan_reader(job_id, None, (RECRUITING_SCAN,), connection=conn)
+                      if self.job_scan_reader is not None else None)
+            for row in rows[:_RECRUITING_EVIDENCE_LIMIT]:
+                try:
+                    suggestion = self.repository.suggestion_for_evidence(row["evidence_id"], tenant_id, conn)
+                    if suggestion is None or suggestion["job_id"] != job_id:
+                        raise ValueError
+                    result = self._suggestion(suggestion, conn)
+                    quote = next((cite["quote"] for cite in result["citations"] if cite["source_id"] == "message"), None)
+                    if not result["determination"] or not quote:
+                        raise ValueError
+                    mailbox = row["link_sources"]["context"].get("mailbox_key")
+                    thread = row["provider_thread_id"]
+                    thread_key = _hash([mailbox, thread]) if mailbox and thread else row["evidence_id"]
+                    messages.append({
+                        "threadKey": thread_key, "evidenceId": row["evidence_id"],
+                        "suggestionId": result["suggestionId"], "receivedAt": row["received_at"],
+                        "subject": (row["headers"].get("subject") or "")[:160], "excerpt": quote[:360],
+                        "excerptTruncated": len(quote) > 360, "kind": result["suggestedKind"], "reviewStatus": result["status"],
+                        "linkReceiptId": row["link_receipt_id"], "outcomeReceiptId": result["determination"]["receipt_id"],
+                    })
+                except (AppError, AttributeError, KeyError, TypeError, ValueError):
+                    unavailable += 1
+        return {"ok": True, "jobId": job_id, "latestScanRunId": run_id, "messages": messages,
+                "hasMore": len(rows) > _RECRUITING_EVIDENCE_LIMIT, "unavailableEvidenceCount": unavailable}
+
     def delete_job_data(self, job_id, connection=None, tenant_id="local") -> None:
         """Participate in the Jobs owner's already-authorized deletion transaction."""
         self.repository.delete_job_data(job_id, tenant_id, connection)
 
     def _insert_outcome(self, conn, *, job_id, kind, source, note, occurred_at, tenant_id,
-                        suggestion_id=None, evidence_id=None, interview_prep_generation=None, created_by="user", owned_intent_id=None) -> dict:
+                        suggestion_id=None, evidence_id=None, interview_prep_generation=None, created_by="user",
+                        owned_intent_id=None, emit_event=True) -> dict:
         outcome_id, recorded = str(uuid4()), _now()
         self.repository.store_outcome({"tenant_id": tenant_id, "outcome_id": outcome_id, "job_id": job_id, "kind": kind,
             "source": source, "note": note, "occurred_at": occurred_at, "recorded_at": recorded, "suggestion_id": suggestion_id,
             "evidence_id": evidence_id, "interview_prep_generation": interview_prep_generation, "created_by": created_by,
             "owned_intent_id": owned_intent_id}, conn)
-        self.repository.append_event(conn, "ApplicationOutcomeRecorded", {
-            "jobId": job_id, "outcomeId": outcome_id, "kind": kind, "source": source,
-            "suggestionId": suggestion_id, "evidenceId": evidence_id,
-            "interviewPrepGeneration": interview_prep_generation,
-            "submissionIntentId": owned_intent_id,
-            "recordedBy": created_by,
-        }, job_id)
+        if emit_event:
+            self.repository.append_event(conn, "ApplicationOutcomeRecorded", {
+                "jobId": job_id, "outcomeId": outcome_id, "kind": kind, "source": source,
+                "suggestionId": suggestion_id, "evidenceId": evidence_id,
+                "interviewPrepGeneration": interview_prep_generation,
+                "submissionIntentId": owned_intent_id,
+                "recordedBy": created_by,
+            }, job_id)
         return self._outcome_by_id(conn, outcome_id, tenant_id)
+
+    @staticmethod
+    def _correction(row, replacement) -> dict:
+        return {"jobId": row["job_id"], "correctionId": row["correction_id"], "originalOutcomeId": row["original_outcome_id"],
+                "priorCorrectionId": row["prior_correction_id"], "previousOutcomeId": row["previous_outcome_id"],
+                "action": row["action"], "reason": row["reason"], "recordedAt": row["recorded_at"],
+                "recordedBy": row["actor"], "requestId": row["request_id"], "replacement": replacement}
+
+    def _correction_history(self, job_id, tenant_id, conn) -> list[dict]:
+        corrections = self.repository.corrections(tenant_id, job_id, conn)
+        if not corrections:
+            return []
+        facts = {row["outcome_id"]: self._outcome(row) for row in
+                 self.repository.outcomes(tenant_id, job_id, connection=conn, include_replaced=True)}
+        history = {}
+        for row in corrections:
+            original_id = row["original_outcome_id"]
+            if original_id not in history:
+                history[original_id] = {"original": facts[original_id], "corrections": []}
+            history[original_id]["corrections"].append(self._correction(row, facts.get(row["replacement_outcome_id"])))
+        return list(history.values())
+
+    def correct_outcome(self, job_id, outcome_id, payload, tenant_id="local") -> dict:
+        command = _parse(_Correction, payload)
+        binding = _hash({"jobId": job_id, "originalOutcomeId": outcome_id, "command": command.model_dump()})
+        with self.repository.transaction() as conn:
+            self.jobs.get_posting_snapshot(job_id, connection=conn)
+            original = self.repository.correctable_outcome(outcome_id, job_id, tenant_id, conn)
+            if original is None:
+                raise NotFoundError("The correctable manual outcome was not found.")
+            receipt = self.repository.correction_receipt(tenant_id, command.requestId, conn)
+            if receipt is not None:
+                if receipt["request_hash"] != binding:
+                    raise AppError("outcome_correction_request_conflict", "This correction request already confirms different values.", 409)
+                replacement = self._outcome_by_id(conn, receipt["replacement_outcome_id"], tenant_id)
+                return {"ok": True, "disposition": "replayed", "correction": self._correction(receipt, replacement)}
+
+            head = self.repository.correction_head(tenant_id, job_id, outcome_id, conn)
+            prior_id = head["correction_id"] if head is not None else None
+            previous_id = head["replacement_outcome_id"] if head is not None else outcome_id
+            if command.expectedHeadId != prior_id or (command.action == "void" and previous_id is None):
+                raise AppError("outcome_correction_head_changed", "Review the current outcome before confirming a correction.", 409)
+
+            replacement = None
+            if command.replacement is not None:
+                generation = original["interview_prep_generation"]
+                if generation is not None and command.replacement.kind != "interview":
+                    raise AppError("invalid_outcome_request", "A replacement reflection must stay an interview outcome.")
+                replacement = self._insert_outcome(
+                    conn, job_id=job_id, kind=command.replacement.kind, source="manual", note=command.replacement.note,
+                    occurred_at=command.replacement.occurredAt, tenant_id=tenant_id,
+                    interview_prep_generation=generation, emit_event=False,
+                )
+            correction = {"tenant_id": tenant_id, "job_id": job_id, "correction_id": str(uuid4()),
+                          "original_outcome_id": outcome_id, "revision": head["revision"] + 1 if head is not None else 1,
+                          "prior_correction_id": prior_id, "previous_outcome_id": previous_id,
+                          "replacement_outcome_id": replacement["outcomeId"] if replacement is not None else None,
+                          "action": command.action, "actor": "user", "reason": command.reason, "recorded_at": _now(),
+                          "request_id": command.requestId, "request_hash": binding}
+            self.repository.store_correction(correction, conn)
+            self.repository.append_event(conn, "ApplicationOutcomeCorrected", {
+                "jobId": job_id, "originalOutcomeId": outcome_id, "correctionId": correction["correction_id"],
+                "priorCorrectionId": prior_id, "previousOutcomeId": previous_id,
+                "replacementOutcomeId": correction["replacement_outcome_id"], "action": command.action,
+            }, job_id)
+            return {"ok": True, "disposition": "applied", "correction": self._correction(correction, replacement)}
 
     def _record(self, conn, job_id, input_, tenant_id) -> dict:
         self.jobs.get_posting_snapshot(job_id, connection=conn)
@@ -796,6 +1073,27 @@ class FeedbackService:
         return {"n": n, **counts, **{key + "Rate": counts[key] / n if n >= 5 else None
                                    for key in ("reply", "interview", "offer", "rejection")}}
 
+    def response_history(self, job_ids, *, connection=None, tenant_id="local") -> list[dict]:
+        """Project private response intervals from effective application facts."""
+        by_job = defaultdict(list)
+        for row in self.repository.effective_outcome_times(tenant_id, job_ids, connection=connection):
+            by_job[row["job_id"]].append(row)
+        history = []
+        for job_id in job_ids:
+            outcomes = by_job[job_id]
+            applications = ((stamp, row["outcome_id"]) for row in outcomes if row["kind"] == "applied_confirmation"
+                            and (stamp := _datetime(row["occurred_at"])) is not None)
+            applied = min(applications, default=None)
+            if applied is None:
+                continue
+            applied_at, applied_id = applied
+            reply = _first_reply(outcomes, applied_at)
+            history.append({"jobId": job_id, "appliedAt": _iso(applied_at), "appliedOutcomeId": applied_id,
+                            "firstResponseAt": _iso(reply[0]) if reply else None,
+                            "firstResponseOutcomeId": reply[1] if reply else None,
+                            "responseMinutes": (reply[0] - applied_at).total_seconds() / 60 if reply else None})
+        return history
+
     def analytics(self, tenant_id="local") -> dict:
         # Public snapshots supply grouping context. Missing score/fit/template
         # authority stays unknown; private sibling tables are never inspected.
@@ -818,10 +1116,9 @@ class FeedbackService:
                         "tailoringPolicyVersion": context.get("tailoringPolicyVersion"), "policyLabel": context.get("policyLabel", "Unknown")}
                 items.append(item)
                 applied_at = _datetime(context.get("applicationOccurredAt"))
-                times = [_datetime(row["occurred_at"]) for row in outcomes if row["kind"] in REPLY_KINDS]
-                times = [value for value in times if applied_at is not None and value is not None and value >= applied_at]
-                if times:
-                    response_times.append((min(times) - applied_at).total_seconds() / 60)
+                reply = _first_reply(outcomes, applied_at)
+                if reply is not None:
+                    response_times.append((reply[0] - applied_at).total_seconds() / 60)
             statuses = self.repository.suggestion_counts(tenant_id, conn)
         def groups(*keys):
             grouped = defaultdict(list)

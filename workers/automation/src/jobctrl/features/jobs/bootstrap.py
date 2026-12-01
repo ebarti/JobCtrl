@@ -13,6 +13,10 @@ from jobctrl.app.errors import AppError
 from jobctrl.features.jobs.adapters.acquisition import SourceBoundPostingAcquirer
 from jobctrl.features.jobs.adapters.role_analysis import SourceBoundRoleAnalysis
 from jobctrl.features.jobs.repository import PostgresJobsRepository
+from jobctrl.features.jobs.review import SCHEMA as REVIEW_SCHEMA, JobReview
+from jobctrl.features.jobs.review_comparison import ACTION as COMPARE_EXAMPLE
+from jobctrl.features.jobs.review_comparison import VERSION as COMPARE_EXAMPLE_VERSION
+from jobctrl.features.jobs.review_comparison import ReviewComparison, scope as comparison_scope
 from jobctrl.features.jobs.schema import RECOVER_DISCOVERY_DETAILS, SCHEMA
 from jobctrl.features.jobs.service import JobsService
 from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlImports
@@ -22,8 +26,11 @@ def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs", SCHEMA)
     runtime.database.initialize_feature("jobs_recover_discovery_details_v1", RECOVER_DISCOVERY_DETAILS)
     runtime.database.initialize_feature("jobs_url_imports_v1", URL_IMPORT_SCHEMA)
+    runtime.database.initialize_feature("jobs_review_v1", REVIEW_SCHEMA)
     imports = UrlImports(runtime.database)
     repository = PostgresJobsRepository(runtime.database, runtime.events)
+    review = JobReview(runtime.database, runtime.events)
+    comparison = ReviewComparison(runtime.database, runtime.model)
     fetcher = ports.get("posting_fetcher")
     if os.environ.get("JOBCTRL_POSTING_PROVIDER_ENDPOINT"):
         from jobctrl.features.jobs.adapters.http_posting import HttpPostingFetcher
@@ -56,6 +63,12 @@ def build_feature(runtime, **ports):
 
     async def recent_imports(request):
         return JSONResponse({"imports": imports.recent(request.app.state.application.action_run)})
+
+    async def review_queue(request):
+        return JSONResponse(review.list(request.query_params))
+
+    async def review_decision(request):
+        return JSONResponse(review.decide(request.path_params["job_id"], await json_object(request)))
 
     async def detail(request):
         job_id = request.path_params["job_id"]
@@ -195,6 +208,8 @@ def build_feature(runtime, **ports):
         Route("/v1/jobs/capture", capture, methods=["POST"]),
         Route("/v1/jobs/import-url", import_url, methods=["POST"]),
         Route("/v1/jobs/url-imports", recent_imports, methods=["GET"]),
+        Route("/v1/jobs/review-queue", review_queue, methods=["GET"]),
+        Route("/v1/jobs/{job_id}/review-decision", review_decision, methods=["PUT"]),
         Route("/v1/jobs/permanent-delete-selection", delete_selection, methods=["POST"]),
         *(
             Route("/v1/jobs/bulk-" + action, bulk, methods=["POST"])
@@ -217,12 +232,14 @@ def build_feature(runtime, **ports):
         name="jobs",
         service=service,
         routes=routes,
-        capabilities=("jobs.url_import_queue",),
-        action_scopes={"jobs.capture_url": imports.scope},
-        action_admissions={"jobs.capture_url": imports.admit},
+        capabilities=("jobs.url_import_queue", "jobs.curated_review", "jobs.compare_example"),
+        action_scopes={"jobs.capture_url": imports.scope, COMPARE_EXAMPLE: comparison_scope},
+        action_admissions={"jobs.capture_url": imports.admit, COMPARE_EXAMPLE: comparison.admit},
+        action_versions={COMPARE_EXAMPLE: COMPARE_EXAMPLE_VERSION},
         action_finalizers={"jobs.capture_url": imports.finish},
         actions={
             "jobs.capture_url": capture_action,
+            COMPARE_EXAMPLE: comparison.execute,
             "jobs.refresh": refresh_action,
             "jobs.analyze": analyze_action,
             "jobs.check_availability": availability_action,

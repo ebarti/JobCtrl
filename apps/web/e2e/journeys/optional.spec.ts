@@ -1,5 +1,6 @@
 import { indeedPage } from "./indeed-data.js";
 import { randomUUID } from "node:crypto";
+import type { ApplicationOutcome, JobApplicationOutcomeListResponse } from "@jobctrl/contracts";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -1985,6 +1986,7 @@ test("automatic compensation refreshes only changed postings with source text", 
 test("interview preparation honors an explicit empty evidence selection and retains the accepted preparation on failure", async ({
   app,
   api,
+  page,
 }) => {
   const { profile } = await createBaseline(api);
   const job = await createPosting(api, "interview-preparation");
@@ -2246,6 +2248,46 @@ test("interview preparation honors an explicit empty evidence selection and reta
       (item) => item.body?.["operation"] === "interviews.preparation",
     ),
   ).toHaveLength(callsBeforeInvalid + 1);
+
+  const outcomes = `/v1/jobs/${job.job_id}/outcomes`;
+  const note = "Synthetic reflection before correction.";
+  const { outcome: original } = await json<{ outcome: ApplicationOutcome }>(api, "post", outcomes, {
+    requestId: randomUUID(), kind: "interview", interviewPrepGeneration: accepted.generation, note,
+  });
+  const correctionPath = `${outcomes}/${original.outcomeId}/corrections`;
+  const invalidCorrection = await api.post(correctionPath, { data: {
+    requestId: randomUUID(), expectedHeadId: null, action: "supersede", reason: "Synthetic rejected review.",
+    replacement: { kind: "offer", occurredAt: original.occurredAt, note },
+  } });
+  expect(invalidCorrection.status()).toBe(400);
+  expect((await json<JobApplicationOutcomeListResponse>(api, "get", outcomes)).outcomes).toEqual([original]);
+
+  await page.goto(`/jobs/${job.job_id}?jobTab=application`);
+  const corrections = page.getByRole("region", { name: "Manual outcome corrections" });
+  await corrections.locator("summary").filter({ hasText: "Correct Interview" }).click();
+  await corrections.getByLabel("Correction action").selectOption("supersede");
+  await expect(corrections.getByLabel("Replacement outcome", { exact: true })).toHaveCount(0);
+  const changedNote = "Synthetic reviewed replacement reflection.";
+  await corrections.getByLabel("Replacement note").fill(changedNote);
+  await corrections.getByLabel("Correction reason").fill("Synthetic reflection correction.");
+  await corrections.getByRole("button", { name: "Review correction" }).click();
+  await expect(corrections.getByRole("region", { name: "Review outcome correction" }).getByText(changedNote)).toBeVisible();
+  await corrections.getByRole("button", { name: "Confirm correction" }).click();
+  await expect(corrections.locator("summary")).toContainText("Superseded");
+  await expect.poll(async () => (await json<JobApplicationOutcomeListResponse>(api, "get", outcomes)).outcomes[0]?.note).toBe(changedNote);
+  const superseded = await json<JobApplicationOutcomeListResponse>(api, "get", outcomes);
+  expect(superseded.outcomes[0]).toMatchObject({ kind: "interview", interviewPrepGeneration: accepted.generation });
+  expect(superseded.correctionHistory?.[0]?.original).toEqual(original);
+
+  await corrections.getByLabel("Correction reason").fill("Synthetic reflection withdrawn.");
+  await corrections.getByRole("button", { name: "Review correction" }).click();
+  await corrections.getByRole("button", { name: "Confirm correction" }).click();
+  await expect(corrections.locator("summary")).toContainText("Voided");
+  const final = await json<JobApplicationOutcomeListResponse>(api, "get", outcomes);
+  expect(final.outcomes).toEqual([]);
+  expect(final.correctionHistory?.[0]?.corrections).toHaveLength(2);
+  expect(final.correctionHistory?.[0]?.corrections[0]?.replacement).toEqual(superseded.outcomes[0]);
+  expect((await json<{ prep: Prep }>(api, "get", latestPath)).prep.generation).toBe(latest.generation);
 });
 
 test.describe("without optional Discovery and Companies", () => {

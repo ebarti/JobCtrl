@@ -49,6 +49,16 @@ exact output and recomputed request fingerprint. Candidate confirmation also
 checks the exact candidate index/spans from that recorded result. Missing or
 mismatched authority disables confirmation without deleting the retained review.
 
+The optional Companies port supplies only an explicitly confirmed canonical
+company identity and the job’s link revision. Contacts owns resulting review
+history; matching saved labels merely displays candidates. Any changed contact
+or original company link makes a previous confirmation stale. Local pasted
+replies retain the exact quote, reviewed contact revision and capture time.
+Reply corrections are append-only and exact retries reuse the captured ID.
+Permanent job deletion removes the job's pasted replies. Contact decisions
+retain their recorded provenance and require review if their original job is
+unavailable.
+
 Only this feature's adapter reads its `contacts_*` tables. Values and page/model
 content remain private canonical state; events carry IDs, revisions and status
 invalidations. The synthetic page adapter is available only with the shared

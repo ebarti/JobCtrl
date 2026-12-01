@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../shared/ui/tab
 import { DebriefPanel } from "./DebriefPanel.js";
 import { RehearsalPanel } from "./RehearsalPanel.js";
 import { RoundSheets } from "./RoundSheets.js";
+import { RoundTimeline } from "./RoundTimeline.js";
 
 type WorkbookProps = { job: string; catalog: InterviewCatalog; location: RoundLocation; navigate: (next: RoundLocation) => void };
 
@@ -35,7 +36,7 @@ function LocalRoundWorkbooks({ job, catalog, location, navigate }: WorkbookProps
   const editor = useRoundEditors((state) => state.drafts[key]);
   const put = useRoundEditors((state) => state.put);
   function choose(id: string) { navigate({ round: id, edition: undefined, activity: "workbook", session: undefined }); }
-  return <section className="card full grid gap-4 min-w-0 break-words p-4 sm:p-6" aria-label="Round workbooks">
+  return <><RoundTimeline job={job} /><section className="card full grid gap-4 min-w-0 break-words p-4 sm:p-6" aria-label="Round workbooks">
     <h2 data-typography="section-title">Round workbooks</h2>
     {index.error || detail.error ? <div role="alert">Saved workbooks could not be refreshed. <Button variant="outline" onClick={() => void (index.error ? index.refetch() : detail.refetch())}>Retry workbooks</Button></div> : null}
     {editor ? <RoundEditor key={editor.id} job={job} draft={editor} draftKey={key} catalog={catalog}
@@ -62,5 +63,5 @@ function LocalRoundWorkbooks({ job, catalog, location, navigate }: WorkbookProps
         </Tabs>
       </> : null}
     </>}
-  </section>;
+  </section></>;
 }

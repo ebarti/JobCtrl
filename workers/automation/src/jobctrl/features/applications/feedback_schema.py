@@ -44,3 +44,23 @@ CREATE TABLE application_feedback_receipts (
  FOREIGN KEY(tenant_id,outcome_id) REFERENCES application_feedback_outcomes(tenant_id,outcome_id)
 );
 """
+
+CORRECTION_SCHEMA = """
+CREATE TABLE application_feedback_corrections (
+ tenant_id TEXT NOT NULL, job_id TEXT NOT NULL, correction_id TEXT NOT NULL,
+ original_outcome_id TEXT NOT NULL, revision BIGINT NOT NULL CHECK(revision > 0),
+ prior_correction_id TEXT, previous_outcome_id TEXT, replacement_outcome_id TEXT,
+ action TEXT NOT NULL CHECK(action IN ('void','supersede')),
+ actor TEXT NOT NULL, reason TEXT NOT NULL, recorded_at TEXT NOT NULL,
+ request_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+ PRIMARY KEY(tenant_id,correction_id), UNIQUE(tenant_id,request_id),
+ UNIQUE(tenant_id,original_outcome_id,revision), UNIQUE(tenant_id,previous_outcome_id),
+ UNIQUE(tenant_id,replacement_outcome_id),
+ CHECK((action='supersede')=(replacement_outcome_id IS NOT NULL)),
+ FOREIGN KEY(tenant_id,original_outcome_id) REFERENCES application_feedback_outcomes(tenant_id,outcome_id),
+ FOREIGN KEY(tenant_id,previous_outcome_id) REFERENCES application_feedback_outcomes(tenant_id,outcome_id),
+ FOREIGN KEY(tenant_id,replacement_outcome_id) REFERENCES application_feedback_outcomes(tenant_id,outcome_id),
+ FOREIGN KEY(tenant_id,prior_correction_id) REFERENCES application_feedback_corrections(tenant_id,correction_id)
+);
+CREATE INDEX application_feedback_corrections_job ON application_feedback_corrections(tenant_id,job_id,original_outcome_id,revision);
+"""

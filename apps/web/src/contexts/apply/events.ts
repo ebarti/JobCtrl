@@ -7,6 +7,7 @@ export const applicationsEvents: FeatureEventHandler = {
     "ApplicationSubmitIntentRecorded",
     "ApplicationSubmitted",
     "ApplicationOutcomeRecorded",
+    "ApplicationOutcomeCorrected",
     "OutcomeSuggestionDecided",
     "ScreeningAnswerUpdated",
     "ActionQueued",

@@ -31,11 +31,23 @@ const locale = z.object({ locale_id: z.string(), source_locale: z.string(), targ
 const resume = z.object({ resume_id: z.string(), job_id: z.string(), version: z.number(), current_revision: z.string(),
   composition_freshness: z.object({ current: z.boolean(), stale_reasons: z.array(z.string()), revision_id: z.string() }).optional(),
   accepted_revision_id: z.string().nullable(), revisions: z.array(revision),
-  acceptances: z.array(z.object({ revision_id: z.string(), review_status: z.string(), review_override: z.boolean() }).passthrough()),
+  acceptances: z.array(z.object({ acceptance_id: z.string().min(1).optional(), revision_id: z.string(),
+    review_status: z.string(), review_override: z.boolean() }).passthrough()),
   locales: z.array(locale),
 }).passthrough();
 const wrapper = z.object({ ok: z.literal(true), resume });
 const list = z.object({ ok: z.literal(true), resumes: z.array(resume) });
+const acceptedMaterials = z.object({
+  ok: z.literal(true), jobId: z.string(), resumeId: z.string(), revisionId: z.string(),
+  acceptanceId: z.string(), revisionNumber: z.number().int().positive(),
+  sourceStatus: z.enum(["current", "stale", "unknown"]),
+  sections: z.array(z.object({ id: z.string(), label: z.string(), text: z.string() })),
+});
+
+export type AcceptedMaterialIdentity = {
+  jobId: string; resumeId: string; revisionId: string; acceptanceId: string;
+};
+export type PacketFile = "pdf" | "txt";
 export type ResumeDocument = z.infer<typeof documentSchema>;
 export type Resume = z.infer<typeof resume>;
 export type ResumeRevision = z.infer<typeof revision>;
@@ -89,6 +101,35 @@ export function useResumeHtml(saved: Resume | null) {
       return html;
     }, meta: { suppressGlobalErrorToast: true },
   });
+}
+export function useAcceptedMaterials(identity: AcceptedMaterialIdentity) {
+  const tenantId = useTenantId();
+  const { http, blobDownload } = usePorts();
+  const { jobId, resumeId, revisionId, acceptanceId } = identity;
+  const path = `/v1/resumes/${encodeURIComponent(resumeId)}/accepted-materials`;
+  const pin = { revision_id: revisionId, acceptance_id: acceptanceId };
+  const materials = useQuery({
+    queryKey: [...resumeKeys.all(tenantId), "accepted-materials", resumeId, revisionId, acceptanceId],
+    queryFn: async () => {
+      const { data } = acceptedMaterials.safeParse(await http.json<unknown>("GET", path, { query: pin }));
+      if (!data || data.jobId !== jobId || data.resumeId !== resumeId
+          || data.revisionId !== revisionId || data.acceptanceId !== acceptanceId) {
+        throw new Error("The accepted materials could not be verified.");
+      }
+      return data;
+    },
+    retry: false,
+    meta: { suppressGlobalErrorToast: true },
+  });
+  const packet = useMutation({
+    mutationFn: async (include: readonly PacketFile[]) => {
+      const blob = await http.blob("GET", path, { query: { ...pin, format: "zip", include: include.join(",") } });
+      if (blob.type !== "application/zip") throw new Error("The application packet response is invalid.");
+      blobDownload.save(blob, "application-packet.zip");
+    },
+    meta: { suppressGlobalErrorToast: true },
+  });
+  return { materials, packet };
 }
 export function useResumeActions(jobId: string) {
   const tenantId = useTenantId(); const { http, blobDownload } = usePorts(); const client = useQueryClient();

@@ -29,3 +29,11 @@ CREATE TABLE companies_refresh_runs (
  result_json TEXT, error_code TEXT
 );
 """
+
+
+EMPLOYER_WORKSPACE_SCHEMA = """
+CREATE TABLE companies_watch_intent (
+  company_id TEXT PRIMARY KEY, watched BOOLEAN NOT NULL, revision BIGINT NOT NULL
+);
+CREATE INDEX companies_links_company_recent ON companies_links(company_id, revision DESC);
+"""

@@ -50,6 +50,22 @@ quotes and private rationale. Failed scans retain committed prior progress and
 previous accepted records. A controlled-provider proof does not establish live
 Gmail authentication or delivery.
 
+Reviewed corrections append a new record under the original manual outcome.
+The command binds the job and expected correction head together with its
+stable request ID. The correction, any replacement, and the identifier-only
+event commit in one transaction. Private history retains the original fact
+and each reviewed replacement. Current timeline and funnel projections,
+outcome analytics, repeat-prevention facts and Gmail scan anchors read the
+effective outcomes. Independent submission receipts and ambiguous attempts
+retain their original authority.
+
+The selected job's recruiting-mail panel reads saved, verified excerpts and
+the latest scoped scan status. Scan admission carries the selected job,
+expected Gmail mailbox, recipient and UTC date range. The mail adapter holds
+one verified read credential for the provider calls. If metadata links to
+another application, its body remains unread in that scan. The result remains
+a suggestion until the user reviews it in Applications.
+
 ## Interview Preparation And Notes
 
 Interviews owns its catalog, source-bound preparation and independently

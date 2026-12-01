@@ -51,6 +51,11 @@ test("Apply restores the exact failed rehearsal after a browser reload", async (
   const controls = page.getByRole("region", { name: "Application execution controls", exact: true });
   const rehearse = page.getByRole("button", { name: "Run application rehearsal", exact: true });
   await expect(rehearse).toBeEnabled();
+  const review = page.getByRole("region", { name: "Application status and next action" });
+  await expect(review).toContainText("Review and rehearse the prepared application.");
+  await expect(review).toContainText("hiring@example.com");
+  await expect(review).toContainText("resume.pdf");
+  await expect(review.getByText("Reviewed answers in the payload", { exact: true })).toBeVisible();
 
   // The preserved payload binds the old Profile revision. A rehearsal of it
   // must fail without submission after a legitimate change to that source.
@@ -70,6 +75,8 @@ test("Apply restores the exact failed rehearsal after a browser reload", async (
   await page.reload();
   await expect(controls).toContainText(runId);
   await expect(controls).toContainText("Action failed: application_resume_sources_changed");
+  await expect(review).toContainText("Prepare a new application using the current sources.");
+  await expect(review).toContainText("Blocked by the current sources");
   expect(app.external.sends).toHaveLength(0);
 
   await page.goto(route(peer.job_id));
@@ -303,6 +310,11 @@ test("uncertain submission keeps one durable intent and never sends twice after 
   ).toBe(createHash("sha256").update(pdf).digest("hex"));
   await page.goto(`/jobs/${posting.job_id}?jobTab=application`);
   await expect(
-    page.getByText(/needs.verification|Needs verification/i).first(),
+    page.getByText("Submission requires verification", { exact: true }),
   ).toBeVisible();
+  const review = page.getByRole("region", { name: "Application status and next action" });
+  await expect(review).toContainText("Check the actual submission before taking another action.");
+  await expect(review).toContainText("hiring@example.com");
+  await expect(review).not.toContainText("Review the recorded outcome.");
+  await expect(page.getByRole("button", { name: "Send approved application email", exact: true })).toHaveCount(0);
 });

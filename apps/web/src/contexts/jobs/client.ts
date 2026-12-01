@@ -21,6 +21,7 @@ export const jobsKeys = {
   all: (tenantId: string) => ["tenant", tenantId, "jobs"] as const,
   lists: (tenantId: string) => [...jobsKeys.all(tenantId), "list"] as const,
   urlImports: (tenantId: string) => [...jobsKeys.all(tenantId), "url-imports"] as const,
+  review: (tenantId: string) => [...jobsKeys.all(tenantId), "review"] as const,
   list: (tenantId: string, q: string, offset: number, limit: number, status: string, sort: string, direction: string) => [...jobsKeys.lists(tenantId), { q, offset, limit, status, sort, direction }] as const,
   detail: (tenantId: string, jobId: string) => [...jobsKeys.all(tenantId), "detail", jobId] as const,
 };
@@ -132,8 +133,12 @@ export function useJobBulkActions() {
   return { bulk, previewDelete, permanentDelete };
 }
 export const jobsInvalidation: FeatureEventHandler = {
-  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
+  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "JobReviewChanged", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
   handle(event, invalidate) {
+    if (event.eventType === "JobReviewChanged") {
+      invalidate(jobsKeys.review(event.tenantId));
+      return;
+    }
     if (event.eventType.startsWith("Action")) {
       if (event.payload && typeof event.payload === "object" && "action" in event.payload && event.payload.action === "jobs.capture_url")
         invalidate(jobsKeys.urlImports(event.tenantId));
