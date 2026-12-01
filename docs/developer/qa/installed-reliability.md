@@ -77,8 +77,11 @@ separate staged copy after adding the byte-identical source-owned capability
 policy. The copy also returned matching CLI doctor and setup-API statuses
 with the worker absent, healthy, killed and replaced. This yields 280 passes
 on the exact stage across the original and repaired shard runs, plus the
-Settings pass on the separately identified copy. Release archive verification
-requires the final manifest and archive.
+Settings pass on the separately identified copy. The staged directory gained
+809 Python bytecode cache entries during a separate local credential probe
+and one host metadata entry. All 5,657 original staged paths, modes and file
+digests still matched the recorded inventory exactly. Release archive
+verification requires the final manifest and archive.
 
 ### Provider packs and credential readiness
 
