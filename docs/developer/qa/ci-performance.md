@@ -25,6 +25,12 @@ Ubuntu 24.04 with two Playwright workers per shard. The six- and eight-shard
 runs have the same required contexts and runner labels. The product revisions,
 case inventories, caches and scheduling conditions can differ.
 
+An expanded lookup compared the Git trees of 24 successful six-shard run heads
+and 20 successful eight-shard run heads. None shared identical tracked inputs
+across the layouts, even after excluding documentation and the browser workflow
+file. This was a head-tree screen. A potential match would still need
+verification against the actual merged candidate and checked-out base.
+
 | Cohort | Runs | Wall | Required | Queue median / max | Browser setup / slowest build-and-run | Browser / all runner time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Six shards, less queued | 7 | 15:02 | 14:50 | 0:16 / 2:35 | 1:16 / 11:48 | 63:27 / 96:03 |
@@ -121,6 +127,100 @@ Measure any static, native or release optimization with its own unchanged
 command and scope. The present browser data do not establish a 30% improvement
 for those gates.
 
+### Fixed-source browser comparison
+
+Two simultaneous standalone browser workflow dispatches compare the four- and
+eight-shard layouts on standard GitHub-hosted Ubuntu 24.04 runners with two
+Playwright workers per shard. The eight-shard run used main revision
+`875b5886b9d051c6e5dd2c72ec09e25f150a045c`. The four-shard run used its direct
+child `3e388ade22898431e39f09c60a3f6181519cbf0c`. The complete Git tree diff
+changes only the shard matrix list in `.github/workflows/ci-e2e.yml`. Both runs
+retain the same lockfiles, predecessor revisions, test configuration and install
+steps. A Playwright 1.64.1 listing on the fixed source matched the full inventory
+of 275 cases exactly once for each layout.
+
+| Cases assigned | Shards in order |
+| --- | --- |
+| [Four shards](https://github.com/ebarti/JobCtrl/actions/runs/46647251450) | 78, 62, 69, 66 |
+| [Eight shards](https://github.com/ebarti/JobCtrl/actions/runs/46647250627) | 35, 43, 32, 30, 35, 34, 34, 32 |
+
+All 12 shard logs identify image `20261122.23.1` and pnpm and uv cache hits.
+Retained reports and job metadata show the following first-attempt results.
+
+| Metric | Four shards | Eight shards |
+| --- | ---: | ---: |
+| Workflow creation through terminal browser gate | 26:35 | 26:30 |
+| Shard queue, median / maximum | 9:54 / 11:24 | 8:54 / 16:23 |
+| Successful preparation to build-and-run step, median / maximum | 1:26 / 2:36 | 1:43 / 2:16 |
+| Median web build in retained shard reports | 22.9s | 22.9s |
+| Playwright elapsed, median / maximum in retained reports | 12:01.3 / 12:01.7 | 7:49.8 / 9:34.4 |
+| Total runner occupancy including browser gate | 57:10 | 80:24 |
+| Passed / incomplete cases | 206 / 69 | 232 / 43 |
+
+All four shards reached the 720-second Playwright deadline. Their four
+reports list 275 unique case identities and zero unexpected test outcomes.
+Seven eight-shard reports contain 232 unique passing cases, all in the
+four-shard inventory. The eighth job's browser/PDF preparation timed out
+after eight minutes. It did not start its 43 assigned cases or emit a
+Playwright artifact. That job spent 9:01 from job start through the
+failed setup. Both browser gates failed. The pair measures four-shard
+capacity exhaustion and eight-shard execution where setup succeeded.
+It provides no whole-suite speedup estimate or all-green PR timing.
+
+The [browser setup failure](https://github.com/ebarti/JobCtrl/actions/runs/46647250627/job/142641660352)
+and a separate [Linux Secret Service setup failure](https://github.com/ebarti/JobCtrl/actions/runs/46649466803/job/142652620254)
+showed the same transport pattern. The Azure mirror's metadata probe succeeded
+while the archive and security HTTPS probes timed out. APT kept the accepted
+mirror configuration, then spent minutes retrying archive requests. Both jobs
+hit their independent setup deadlines during package fetches. The point probe
+and intermittent Azure metadata responses do not establish package-level
+availability. Keep setup failures distinct from suite capacity and product
+assertions.
+
+The standalone workflow measures the browser gate in isolation. It omits the
+other PR admission and required workflows. Concurrent submission permits
+queue observation under the same time window, while the two arms can compete
+for the same runner capacity. A repository snapshot at 12:38:44 UTC showed
+12 unrelated Ubuntu browser jobs and two macOS native jobs running.
+Account-wide occupancy remains unknown. The two temporary source refs were
+deleted after the runs finished, and the workflow and artifact links remain.
+
+### Discovery shard capacity
+
+[Profile PR #1562](https://github.com/ebarti/JobCtrl/actions/runs/46646381268)
+hit the 720-second Playwright deadline in shard 2 of 8. The report recorded 39
+passes, zero unexpected assertions and four incomplete cases. The original
+main, Profile and Models candidates assigned the same 43 case identities to
+that shard. The added Profile cases run in shard 5. The three persisted
+LinkedIn retry cases consumed 190.8s in recorded case time in the failed
+Profile run, spanning 224.1s on one worker. Six throttle continuation cases
+consumed another 170.1s. The separate [Models cancellation assertion](https://github.com/ebarti/JobCtrl/actions/runs/46646580803/job/142639445435)
+is behavioral evidence outside the shard timeout.
+
+An unchanged-file rename to `persisted-linkedin-retry-progress.spec.ts`
+separates those two bundles with the existing eight shards and two workers.
+The shard listings compare case identity by project, source location, and
+title after mapping the one renamed path. The file's Git blob and all three
+case bodies are identical. The full-stack candidate
+`aef80fbe3af5c3c97a4329dd5c9e0b328fd09d42` lists all 283 cases exactly once.
+Only the three renamed cases move, from shard 2 to shard 4. The resulting
+counts are 39, 40, 32, 32, 36, 34, 38, and 32. Main
+(`875b5886b`, 275 cases) and the later Profile head (`161abab5f`, 277 cases)
+also keep complete and unique inventories. On both, the same three cases
+move from shard 2 (43 to 40 cases) to shard 4 (30 to 33).
+The two-tick opt-in schedule
+journey remains in shard 1. Its real scheduler observations and all assertions
+are retained. A ten-shard listing of the original full stack kept both heavy
+retry files together.
+
+The fixed-source benchmark recorded 390.2 seconds of Playwright execution
+for shard 4 before the regrouping. Adding the 224.1-second observed retry
+file span in series would leave about 106 seconds under the 720-second cap,
+before differences in candidate content, setup or runner conditions. This
+supports placement on shard 4 and still requires hosted requalification of
+the regrouped candidate. Full-stack shard 4 changes two Models cases and
+three title-pay cases relative to the main benchmark.
+
 ## Release publication
 
 The latest published release as of this audit is [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
@@ -155,7 +255,12 @@ and moved installed qualification to four macOS jobs on one prepared archive.
 The protected signer needs the complete archive-bound reports, and the
 distribution, stable transition and public verification gates still apply.
 The distribution dispatch history contains no later execution as of this audit,
-so there is no published comparison for the revised qualification path. Use the
+so there is no published comparison for the revised qualification path. The
+earlier [unsigned qualification benchmark](https://github.com/ebarti/JobCtrl/actions/runs/44588540457)
+completed all four shard jobs in 22:26 from bundle build start to the last
+shard finishing. The final coverage-verifier job failed on its `ajv` import.
+That benchmark measures the pre-sign segment and leaves protected signing,
+stable transition and public channel timing open. Use the
 next authorized release to record unsigned build and four shard timings, signing
 approval and scheduling, public promotion and channel verification, plus all
 rerun occupancy. For comparison, one-third of the v0.5.0 dispatch-to-success
