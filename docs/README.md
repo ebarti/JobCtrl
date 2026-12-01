@@ -122,6 +122,8 @@ has one defining page; other pages summarize it briefly and link to that owner.
   runtime before treating its results as current.
 - [`developer/qa/regression-catalog.md`](developer/qa/regression-catalog.md):
   risk families, invariants, and regression proof.
+- [`developer/qa/installed-reliability.md`](developer/qa/installed-reliability.md):
+  installed runtime incident qualification and remaining evidence.
 - [`developer/qa/doctor-diagnostics.md`](developer/qa/doctor-diagnostics.md):
   CLI diagnostic coverage, status meaning, platform modes, and verification limits.
 - [`developer/qa/browser-smoke.md`](developer/qa/browser-smoke.md): browser smoke

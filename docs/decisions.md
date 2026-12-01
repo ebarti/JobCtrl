@@ -1482,6 +1482,13 @@ Decision: record local LLM token usage into `llm_spend` and enforce a daily
 budget before workflows that can spend tokens begin their heavy activity.
 `dailyBudgetUsd` defaults to `25`; `0` means unlimited.
 
+On 30 November 2026 the model gateway added an opt-in weekly account threshold
+for Codex subscription billing. A provider-reported weekly window can establish
+total account usage. Per-thread credit estimates cannot establish JobCtrl's
+percentage of the included allowance without a total in the same units.
+Requiring that percentage therefore pauses new subscription calls. Dollar and
+lane-token policies continue to apply independently. [Quota observation and admission](architecture/observability.md#model-receipts-and-spend).
+
 Rationale:
 
 - local automation can issue many LLM calls after a broad discovery run
@@ -3822,3 +3829,15 @@ capture and explicit exploratory query overrides retain their original scopes.
 **Accepted.** JobStreaming supplies the list of boards, their native query operations, pagination and posting details. JobCtrl stores the user’s selections, per-board state, run checkpoints and admitted jobs. A saved target search uses the source-bound role determination before admission and sends new jobs to person Fit.
 
 A workspace upgrade keeps its previous jobs, run receipts and board selections. An unfinished request that selected an active employer feed from an earlier version reports the retired source and requires a new search. **Import posting URL** belongs to Jobs and uses its durable request receipt when model capacity is occupied. The browser extension supports user-initiated capture and form assistance.
+
+## 2026-12-01: Structured Certifications and Licenses
+
+JobCtrl stores authored credentials as distinct Profile records and retains them
+in baseline and tailored resumes. A later extraction wire captures explicitly
+sought credentials as job-local demands with exact posting evidence. A direct
+match binds one saved credential source and its revision. Credential records
+cannot be synthesized from possession of a skill or from experience. These
+demands use section evidence and do not enter the reusable catalog or
+achievement wording generation. Retained earlier extraction wires keep their
+recorded scope. The requirements view identifies snapshots that lack the
+credential check and allows a new extraction.

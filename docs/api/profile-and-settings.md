@@ -27,6 +27,14 @@ four-section templates remain valid and render Languages without rewriting the
 saved template. An absent/empty default does not advance an older Profile
 revision or change a prior accepted document projection.
 
+The saved document also supports `resume.credential_entries`. Older Profiles
+may omit this field. Profile forms show an empty list in that case.
+Each row has a stable `id`, a nonblank `name`, and authored `issuer`, `status`
+and `validity` text. Empty optional values mean unknown. Its source is
+`kind: credential` at `["resume", "credential_entries", id]`. The public
+baseline document projects nonempty rows as `certifications`; the renderer
+includes that section for existing templates.
+
 | Route | Contract |
 | --- | --- |
 | `GET /v1/profile` | `{ok, profileVersion, profile, style, templateText}`; initialized profiles also expose `factSemanticsVersion` and `wordingRevision`. |
@@ -156,6 +164,22 @@ Model operations use the configured provider/model through the shared gateway.
 Lane/spend preflight, strict source-bound response validation and provenance are
 required. A provider being configured is not proof that a specific model or
 operation is available. Failure or invalid output has no lexical fallback.
+
+`PATCH /v1/settings` accepts `codexSharedWeeklyMaxUsedPercent` and
+`codexJobCtrlWeeklyMaxUsedPercent`, and `codexEstimatedJobCtrlWeeklyMaxUsedPercent`
+with the ordinary `expectedRevision` fence.
+Each accepts an integer from 1 through 100. A JSON `null` disables that limit
+and is the default.
+
+`GET /v1/providers/codex/subscription-usage` reads the workspace's last local
+observation. `POST` to the same path explicitly refreshes the account reading.
+Both return `billingMode` and separate `sharedAccount`, `jobctrl`, and `jobctrlEstimate` objects
+with the saved limit, usage percentage, source, reason, timestamps and status.
+The estimate uses the high end of comparable calibration samples for the
+same verified weekly window and counts only receipts in this JobCtrl
+workspace. It stops new work when the estimate reaches the configured threshold or attribution is incomplete. The exact policy remains
+separate. Unavailable percentages are `null`. A check and a settings save each leave the
+decision to retry an interrupted task with the caller. [Weekly limits](../user/configuration.md#codex-weekly-limits).
 
 ## Discovery Controls
 

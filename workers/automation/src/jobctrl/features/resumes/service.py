@@ -575,7 +575,7 @@ class ResumesService:
             artifact = revision["renders"][-1]
             if artifact.get("layout_conflicts"):
                 raise ResumeError("resume_layout_conflict")
-            self.renderer.read_pdf(artifact)
+            self.renderer.verify_for_acceptance(artifact, revision)
             status = revision["review"]["status"]
             if status == "running":
                 raise ResumeError("resume_review_running")
@@ -654,7 +654,7 @@ class ResumesService:
             recorded_source(path=["resume", "executive_profile"])
         for role in pinned["roles"]:
             recorded_source(role_id=role["role_id"])
-        for section in ("education_entries", "skill_categories", "language_entries"):
+        for section in ("education_entries", "skill_categories", "language_entries", "credential_entries"):
             for row in resume.get(section, []):
                 recorded_source(path=["resume", section, row["id"]])
         for ident in refs:

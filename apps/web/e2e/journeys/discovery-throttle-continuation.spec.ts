@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page, Response } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, Response } from "@playwright/test";
 
 import { action, completed, expect, json, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
@@ -77,6 +77,12 @@ async function throttleEvents(api: APIRequestContext, runId: string) {
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`);
   // Activity history is newest first. Compare waits in request order.
   return events.reverse().map((event) => event.payload);
+}
+
+async function expectLinkedInRetryDeadline(progress: Locator, deadlineMs: number) {
+  const retryTime = progress.getByText(/^LinkedIn paused this search\./).getByRole("time");
+  await expect(retryTime).toBeVisible();
+  await expect(retryTime).toHaveAttribute("datetime", new Date(deadlineMs).toISOString());
 }
 
 function plannedWaitMs(throttle: Throttle) {
@@ -232,8 +238,7 @@ test("a long source cooldown survives worker replacement while one failed Fit ca
   expect(pids.current).not.toBe(pids.previous);
   await page.goto("/jobs");
   const progress = page.getByRole("region", { name: "Job search progress" });
-  await expect(progress).toContainText("LinkedIn paused this search");
-  await expect(progress.locator("time")).toHaveAttribute("datetime", new Date(throttle!.retryAtEpochSeconds * 1000).toISOString());
+  await expectLinkedInRetryDeadline(progress, throttle!.retryAtEpochSeconds * 1000);
   await expect(page.getByRole("button", { name: "Continue LinkedIn search", exact: true })).toHaveCount(0);
   expect((await recorded()).status).toBe("running");
   await page.goto(`/jobs/${failed}`);
@@ -306,8 +311,7 @@ test.describe("search timer handoff", () => {
     const deadline = throttle!.retryAtEpochSeconds * 1000;
     expect(plannedWaitMs(throttle!)).toBe(18_000);
     const progress = page.getByRole("region", { name: "Job search progress" });
-    const visibleTime = progress.locator("time");
-    await expect(visibleTime).toHaveAttribute("datetime", new Date(deadline).toISOString());
+    await expectLinkedInRetryDeadline(progress, deadline);
     await info.attach("local-retry-time", { contentType: "image/png", body: await progress.screenshot() });
     await page.close();
 

@@ -12,9 +12,10 @@ import time
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.features.discovery.coverage import posting_summary, run_coverage
 from jobctrl.features.discovery.domain import (
     BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
-    fingerprint, now, posting_receipt_key, public_board_failure, search_units, validate_settings,
+    fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
 )
 from jobctrl.features.discovery.qualification import posting_role_evidence, role_binding
 from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
@@ -43,6 +44,7 @@ class DiscoveryRepository:
             "ok": True,
             "revision": row[0] if row else 0,
             "settings": settings,
+            **({"scheduleIssue": "invalid_cron"} if not valid_schedule_cron(settings["scheduleCron"]) else {}),
             "policyRevision": policy["revision"] if policy is not None else None,
             "effectiveSettings": {
                 k: {
@@ -82,6 +84,10 @@ class DiscoveryRepository:
                 raise AppError("expected_revision_required", "Supply the saved Discovery settings revision.", 428)
             if expected is not None and expected != previous["revision"]:
                 raise ConflictError()
+            if ("scheduleCron" in changes or changes.get("schedulingEnabled") is True) and not valid_schedule_cron(
+                changes.get("scheduleCron", previous["settings"]["scheduleCron"])
+            ):
+                raise AppError("invalid_discovery_schedule", "Enter a valid five-field cron expression for the UTC new-job schedule.")
             if changes.get("applyApprovalRequired") is False:
                 raise AppError(
                     "exact_application_approval_required", "Exact application approval cannot be disabled.", 409
@@ -628,10 +634,7 @@ class DiscoveryRepository:
                 waits.setdefault(row["run_id"], []).append({
                     "board": row["board"], "retryAtEpochSeconds": row["retry_at"],
                     "retryAfterSeconds": max(0, ceil(row["retry_at"] - time.time()))})
-            counts = {}
-            for run_id, status, count in conn.execute(
-                    "SELECT run_id,status,COUNT(*) FROM discovery_postings WHERE run_id=ANY(?) GROUP BY run_id,status", (ids,)):
-                counts.setdefault(run_id, {})[status] = count
+            coverage = run_coverage(conn, rows)
             return {
                 "ok": True,
                 "runs": [
@@ -641,8 +644,7 @@ class DiscoveryRepository:
                         "newJobs": r["new_jobs"],
                         "observedJobs": r["observed_jobs"],
                         "cooldowns": waits.get(r["run_id"], []),
-                        **({"postings": self._posting_summary(counts.get(r["run_id"], {}))}
-                           if r["run_id"] in counts or json.loads(r["request_json"]).get("pageWorkflowVersion") else {}),
+                        **coverage[r["run_id"]],
                         **({"resumeFromRunId": r["parent"]} if r["parent"] else {}),
                         **({"continuedByRunId": r["child"]} if r["child"] else {}),
                         "failureCode": r["failure_code"],
@@ -1125,12 +1127,7 @@ class DiscoveryRepository:
     def posting_counts(self, run_id, connection=None):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             items = dict(conn.execute("SELECT status,COUNT(*) FROM discovery_postings WHERE run_id=? GROUP BY status", (run_id,)))
-        return self._posting_summary(items)
-
-    @staticmethod
-    def _posting_summary(items):
-        return {"received": sum(items.values()), **{key: items.get(key, 0) for key in
-                ("saved","duplicate","excluded","pending","operator_deleted","beyond_limit")}}
+        return posting_summary(items)
 
     def record_board_failure(self, lease, unit, error, *, board=None):
         """Persist the safe unit and source outcome together, before SDK acknowledgement."""

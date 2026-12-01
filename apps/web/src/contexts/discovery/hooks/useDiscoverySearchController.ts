@@ -25,6 +25,11 @@ const SearchActionSchema = z.object({
 const ActionPageSchema = z.object({ runs: z.array(SearchActionSchema) });
 const StartReceiptSchema = z.object({ runId: z.string().min(1), workflowId: z.string().min(1), status: z.enum([...ACTIVE, ...TERMINAL]) });
 const SourceFailureSchema = z.object({ boards: z.array(z.string()).optional(), sourceId: z.string().optional(), sourceFamily: z.string().optional(), unitId: z.string().optional(), code: z.string(), message: z.string().optional() });
+const PostingCounts = z.object({
+  received: z.number(), duplicate: z.number(), excluded: z.number(), pending: z.number(),
+  saved: z.number().optional(), beyond_limit: z.number().optional(), operator_deleted: z.number().optional(),
+});
+const OutcomeCounts = z.record(z.string(), z.number().int().positive());
 const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   runId: z.string().min(1), status: z.string(), newJobs: z.number().int().nonnegative(),
   failures: z.array(SourceFailureSchema).optional(), observedJobs: z.number().int().nonnegative(), failureCode: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
@@ -32,7 +37,12 @@ const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   cooldowns: z.array(z.object({
     board: z.string(), retryAfterSeconds: z.number().nonnegative(), retryAtEpochSeconds: z.number().optional(),
   })).optional(),
-  postings: z.object({ received: z.number(), duplicate: z.number(), excluded: z.number(), pending: z.number() }).optional(),
+  postings: PostingCounts.optional(), newJobLimit: z.number().int().positive().optional(),
+  boardCoverage: z.array(z.object({
+    sourceId: z.string(), sourceStateAtStart: z.string().optional(), lastUnitUpdatedAt: z.string().optional(),
+    outcomes: OutcomeCounts, additionalProviderStops: OutcomeCounts.optional(),
+    rateLimitCount: z.number().int().nonnegative(), postings: PostingCounts.optional(),
+  })).optional(),
 }).passthrough()) });
 const ResultSchema = z.object({ failures: z.array(SourceFailureSchema).optional(), status: z.string().optional(), acquisitionStatus: z.string().optional(),
   preparationAvailable: z.boolean().optional(), preparation: z.object({ status: z.string(), assessedJobs: z.number().int().nonnegative(), failedJobs: z.number().int().nonnegative(),
@@ -259,7 +269,7 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
     assessmentAvailable: result.success ? result.data.preparationAvailable : undefined,
     assessment: result.success ? result.data.preparation : undefined,
     acquisitionStatus: result.success ? result.data.acquisitionStatus : undefined,
-    action, counts, status, cooldowns, postings: recorded?.postings, sourceFailures, statusUnavailable, countsStale: Boolean(runs.error || statusUnavailable),
+    action, counts, status, cooldowns, recorded, postings: recorded?.postings, sourceFailures, statusUnavailable, countsStale: Boolean(runs.error || statusUnavailable),
     blockedReason, canStart: !blockedReason && !start.isPending && !recoverySourceRunId, isPending: Boolean(memory?.busy || start.isPending),
     linkedInPaused, resumeFromRunId, canContinue, recoveringContinuation: Boolean(recoverySourceRunId),
     pendingBody: pending && !("resumeFromRunId" in pending.body) ? pending.body : undefined,

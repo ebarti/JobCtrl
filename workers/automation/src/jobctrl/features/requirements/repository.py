@@ -88,7 +88,7 @@ class PostgresRequirementStore(NormalizationStore, CohortStorage):
             if any(revision != heads.get(ident) for ident, revision in accepted):
                 reasons.append("requirement_revised")
             direct = [{"requirement_id": item["requirement_id"], "requirement_revision": item["revision"]}
-                      for field in ("education", "languages") for item in snapshot.get(field, [])] if current_contract(snapshot) else []
+                      for field in ("education", "languages", "credentials") for item in snapshot.get(field, [])] if current_contract(snapshot) else []
             try:
                 job_demands = snapshot_demand_fingerprints(snapshot)
             except (RequirementError, AppError):

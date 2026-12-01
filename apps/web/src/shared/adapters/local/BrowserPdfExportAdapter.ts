@@ -151,7 +151,7 @@ export type PdfPageRasterizer = (
   options: PdfRasterizationOptions,
 ) => Promise<readonly PdfRasterizedPage[]>;
 
-export function pdfInvisibleTextOptions(
+function pdfInvisibleTextOptions(
   naturalWidthMm: number,
   measuredWidthMm: number,
 ): PdfInvisibleTextOptions {
@@ -165,8 +165,14 @@ export function pdfInvisibleTextOptions(
   };
 }
 
-async function createPdfDocument(page: PdfPageGeometry): Promise<PdfDocument> {
-  const { jsPDF } = await import("jspdf");
+export async function createPdfDocument(
+  page: PdfPageGeometry,
+  receiveBlob?: (blob: Blob, pageCount: number) => void,
+): Promise<PdfDocument> {
+  const [{ jsPDF }, { default: fontDataUrl }] = await Promise.all([
+    import("jspdf"),
+    import("../../../../../../workers/automation/src/jobctrl/assets/fonts/geist-400.ttf?inline"),
+  ]);
   const pdf = new jsPDF({
     compress: true,
     format: page.format,
@@ -174,6 +180,9 @@ async function createPdfDocument(page: PdfPageGeometry): Promise<PdfDocument> {
     putOnlyUsedFonts: true,
     unit: "mm",
   });
+  pdf.addFileToVFS("Geist.ttf", fontDataUrl.slice(fontDataUrl.indexOf(",") + 1));
+  pdf.addFont("Geist.ttf", "Geist", "normal");
+  pdf.setFont("Geist", "normal");
   return {
     addPage: () => {
       pdf.addPage(page.format, "portrait");
@@ -191,7 +200,6 @@ async function createPdfDocument(page: PdfPageGeometry): Promise<PdfDocument> {
       );
     },
     addSearchableText: (fragment) => {
-      pdf.setFont("helvetica", "normal");
       pdf.setFontSize(fragment.fontSizePt);
       const naturalWidthMm = pdf.getTextWidth(fragment.text);
       pdf.text(
@@ -202,7 +210,8 @@ async function createPdfDocument(page: PdfPageGeometry): Promise<PdfDocument> {
       );
     },
     save: (filename) => {
-      pdf.save(filename);
+      if (receiveBlob) receiveBlob(pdf.output("blob"), pdf.getNumberOfPages());
+      else pdf.save(filename);
     },
     setPage: (pageNumber) => {
       pdf.setPage(pageNumber);
@@ -788,9 +797,8 @@ function normalizedSearchableText(element: HTMLElement): string {
 function normalizedSearchableFragmentText(text: string): string {
   return text
     .replace(/\u00a0/g, " ")
-    .replace(/[•·]/g, "|")
     .replace(/\s+/g, " ")
-    .trim();
+    .normalize("NFC");
 }
 
 function visibleRangeRects(range: Range): readonly DOMRect[] {
@@ -908,31 +916,36 @@ export function collectSearchableTextFragments(
     if (!parent || parent.closest(`${EDITOR_CHROME_SELECTOR}, html2canvaspseudoelement`) || !nodeText.trim()) {
       continue;
     }
+    // Preserve literal spaces within each visual line. Reconstructing them from
+    // the distance between individual word boxes varies across PDF readers.
+    let lineStart: number | undefined;
+    let lineEnd = 0;
+    let lineTop = 0;
+    const firstWord = nodeText.search(/\S/u);
     for (const match of nodeText.matchAll(/\S+/gu)) {
-      const startOffset = match.index;
-      const endOffset = startOffset + match[0].length;
-      range.setStart(node, startOffset);
-      range.setEnd(node, endOffset);
+      const start = match.index;
+      const end = start + match[0].length;
+      range.setStart(node, start);
+      range.setEnd(node, end);
       const rects = visibleRangeRects(range);
-      if (rects.length <= 1) {
-        appendMeasuredTextFragment(
-          fragments,
-          range,
-          node,
-          startOffset,
-          endOffset,
-          sourceRect,
-        );
-      } else {
-        appendWrappedTokenFragments(
-          fragments,
-          range,
-          node,
-          startOffset,
-          endOffset,
-          sourceRect,
-        );
+      const first = rects[0];
+      if (!first) continue;
+      const wraps = rects.some((rect) => Math.abs(rect.top - first.top) > 0.75);
+      if (lineStart !== undefined && (wraps || Math.abs(first.top - lineTop) > 0.75)) {
+        appendMeasuredTextFragment(fragments, range, node, lineStart, lineEnd, sourceRect);
+        lineStart = undefined;
       }
+      if (wraps) {
+        appendWrappedTokenFragments(fragments, range, node, start, end, sourceRect);
+      } else {
+        lineStart ??= start === firstWord ? 0 : start;
+        lineEnd = end;
+        lineTop = first.top;
+      }
+    }
+    if (lineStart !== undefined) {
+      const end = nodeText.trimEnd().length === lineEnd ? nodeText.length : lineEnd;
+      appendMeasuredTextFragment(fragments, range, node, lineStart, end, sourceRect);
     }
   }
   return fragments;

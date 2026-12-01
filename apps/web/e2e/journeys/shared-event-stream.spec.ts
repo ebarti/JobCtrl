@@ -83,10 +83,15 @@ test("more than six Jobs tabs share one upstream and recover peer updates after 
 });
 
 test("Jobs tabs reconnect to the same database and require reload when the workspace changes at the same URL", async ({
-  page, context, api, app,
+  page, context, api, app, allowResponseError,
 }) => {
   const peer = await context.newPage();
-  const health = () => json<{ databaseInstanceId: string }>(api, "get", "/v1/health");
+  const health = () => json<{ workspaceId: string; databaseInstanceId: string }>(api, "get", "/v1/health");
+  const discoveryRunsPath = "/v1/discovery/runs";
+  const discoveryRunsURL = `${app.baseURL}${discoveryRunsPath}`;
+  const discoveryRuns = (databaseInstanceId: string) => api.get(discoveryRunsPath, {
+    headers: { "Expected-Database-Instance-Id": databaseInstanceId },
+  });
   const jobs = () => json<{ total: number }>(api, "get", "/v1/jobs");
   const job = (tab: Page, title: string) => tab.getByRole("table", { name: "Jobs table", exact: true })
     .getByRole("link", { name: title, exact: true });
@@ -97,34 +102,59 @@ test("Jobs tabs reconnect to the same database and require reload when the works
   // Hold unrelated page reads through the intentional listener gap. The real
   // EventSource is left free to disconnect from and reconnect to the real API.
   const jobsReads = new Set(["/v1/health", "/v1/preparation/runs", "/v1/jobs/query", "/v1/jobs",
-    "/v1/jobs/url-imports", "/v1/digest", "/v1/discovery/runs"]);
+    "/v1/jobs/url-imports", "/v1/digest", discoveryRunsPath]);
+  const searchActionReads = new Set([
+    "/v1/action-runs?action=discovery.search&limit=1",
+    ...["pending", "start_failed", "queued", "running"]
+      .map((status) => `/v1/action-runs?action=discovery.search&status=${status}&limit=1`),
+  ]);
+  const isSearchActionRead = (url: URL) => searchActionReads.has(url.pathname + url.search);
+  const before = await health();
   const inFlightReads = new Set<Request>();
+  let releaseStaleRead!: () => void;
+  const resumeStaleRead = new Promise<void>((resolve) => { releaseStaleRead = resolve; });
+  let staleRead: Request | undefined;
   let releaseReads: () => void;
   let readGate: Promise<void> | undefined;
+  let sameWorkspaceRestart = false;
   const finishRead = (request: Request) => inFlightReads.delete(request);
   context.on("requestfinished", finishRead);
   context.on("requestfailed", finishRead);
-  await context.route((url) => url.origin === app.baseURL && jobsReads.has(url.pathname), async (route) => {
-    if (route.request().method() === "GET") {
-      if (readGate) await readGate;
-      inFlightReads.add(route.request());
+  await context.route((url) => url.origin === app.baseURL && (jobsReads.has(url.pathname) || isSearchActionRead(url)), async (route) => {
+    const request = route.request();
+    const searchActionRead = isSearchActionRead(new URL(request.url()));
+    if (request.method() === "GET" && (!searchActionRead
+      || request.headers()["expected-database-instance-id"] === before.databaseInstanceId)) {
+      // Hold the original browser request with its original database header.
+      if (!staleRead && request.url() === discoveryRunsURL && request.frame() === page.mainFrame()) {
+        staleRead = request;
+        await resumeStaleRead;
+      } else if (readGate && (!searchActionRead || sameWorkspaceRestart)) {
+        // A tab can fan out the five search status reads after the health
+        // response but during Stop. The same workspace can serve them on return.
+        await readGate;
+      }
+      inFlightReads.add(request);
     }
     await route.continue();
   });
   const restart = async (freshWorkspace = false) => {
+    sameWorkspaceRestart = !freshWorkspace;
     readGate = new Promise<void>((resolve) => { releaseReads = resolve; });
     try {
       await expect.poll(() => inFlightReads.size).toBe(0);
       await app.restartApi({ freshWorkspace });
     } finally {
       readGate = undefined;
+      sameWorkspaceRestart = false;
       releaseReads();
     }
   };
   try {
     await Promise.all([page.goto("/jobs"), peer.goto("/jobs")]);
     for (const tab of [page, peer]) await expect(tab.locator(".connection-pill")).toHaveText("Live");
-    const before = await health();
+    await expect.poll(() => staleRead?.headers()["expected-database-instance-id"]).toBe(before.databaseInstanceId);
+    expect((await discoveryRuns(before.databaseInstanceId)).status()).toBe(200);
     await capture("before-restart", "Synthetic Before Restart Engineer");
     for (const tab of [page, peer]) await expect(job(tab, "Synthetic Before Restart Engineer")).toBeVisible();
 
@@ -138,7 +168,14 @@ test("Jobs tabs reconnect to the same database and require reload when the works
 
     await restart(true);
     const after = await health();
+    expect(after.workspaceId).not.toBe(before.workspaceId);
     expect(after.databaseInstanceId).not.toBe(before.databaseInstanceId);
+    const staleResponse = page.waitForResponse((response) => response.request() === staleRead);
+    releaseStaleRead();
+    await allowResponseError(await staleResponse, {
+      method: "GET", path: discoveryRunsPath, status: 409, code: "workspace_changed", databaseInstanceId: before.databaseInstanceId,
+    });
+    expect((await discoveryRuns(after.databaseInstanceId)).status()).toBe(200);
     expect((await jobs()).total).toBe(0);
     for (const tab of [page, peer]) {
       await expect(tab.locator(".connection-pill")).toHaveText("Workspace changed", { timeout: 15_000 });
@@ -165,6 +202,7 @@ test("Jobs tabs reconnect to the same database and require reload when the works
     await expect(job(page, "Synthetic Before Restart Engineer")).toHaveCount(0);
     await expect(peer.locator(".connection-pill")).toHaveText("Workspace changed");
   } finally {
+    releaseStaleRead();
     await peer.close();
   }
 });

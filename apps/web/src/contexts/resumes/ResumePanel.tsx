@@ -15,6 +15,16 @@ import { useResumeActions, useResumeHtml, useResumes, type Resume, type ResumeDo
 import { resumeEditorDraftKey, useResumeEditorDraftStore } from "./editorDrafts.js";
 import "../../styles/resume-workspace.css";
 
+const pdfFailureMessages: Record<string, string> = {
+  resume_pdf_source_text_missing: "Some source text is missing or changed in the PDF.",
+  resume_pdf_unexpected_text: "The PDF contains extra text or lost a word boundary.",
+  resume_pdf_reading_order_changed: "The PDF changed the order of the source text.",
+  resume_pdf_unicode_text_changed: "The PDF exposes different text when copied.",
+  resume_pdf_hidden_text: "The PDF contains invisible text.",
+  resume_renderer_invalid_pdf: "The renderer produced an unreadable PDF.",
+  resume_pdf_audit_unavailable: "The exported text could not be verified.",
+};
+
 function reviewStatusLabel(status: string) {
   return status === "pending" ? "not requested" : status.replaceAll("_", " ");
 }
@@ -169,7 +179,7 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
       <Button type="button" variant="outline" disabled={!docx.available || busy || !session.accepted_revision_id} onClick={() => { if (session.accepted_revision_id) exportFile.mutate({ resumeId: session.resume_id, revisionId: session.accepted_revision_id, format: "docx" }); }}>Export accepted DOCX</Button>
     </div>
     {!docx.available ? <p>{docx.reason}</p> : null}
-    {renderFailure?.status === "failed" ? <p role="alert">Render failed{renderFailure.failure_code ? `: ${renderFailure.failure_code}` : ""}. The accepted resume is unchanged.</p> : null}
+    {renderFailure?.status === "failed" ? <p role="alert">Render failed. {renderFailure.failure_code ? (pdfFailureMessages[renderFailure.failure_code] ?? renderFailure.failure_code) : ""} The accepted resume is unchanged.</p> : null}
     {rendered?.layout_conflicts?.length ? <p role="alert">The rendered document has {rendered.layout_conflicts.length} layout conflict(s). Resolve them before acceptance.</p> : null}
     <ResumeLocales resume={session} disabled={busy || dirty || latestChanged} translationAvailable={translation.available} translationReason={translation.reason} docxAvailable={docx.available} run={run} exportLocale={(localeId, format) => exportFile.mutate({ resumeId: session.resume_id, localeId, format })} />
     {actionError ? <p role="alert">{actionError} Your existing accepted resume remains available.</p> : null}
@@ -254,6 +264,7 @@ function TranslatedResume({ document }: { document: ResumeDocument }) {
     })}
     <p>{document.summary}</p>
     {document.experience.map((role) => <section key={role.id}><h6>{role.title} · {role.company}</h6><p>{role.location} {role.date_range}</p><p>{role.summary}</p><ul>{role.bullets.map((bullet) => <li key={bullet.id}>{bullet.text}</li>)}</ul></section>)}
+    {document.certifications?.map((entry) => <p key={entry.id}>{[entry.name, entry.issuer, entry.status, entry.validity].filter(Boolean).join(" · ")}</p>)}
     {document.education.map((entry) => <p key={entry.id}>{[entry.degree, entry.institution, entry.location, entry.date, entry.details].filter(Boolean).join(" · ")}</p>)}
     {document.skills.map((item, index) => { const category = item as { label?: unknown; items?: unknown };
       return <p key={index}>{typeof category.label === "string" ? category.label : ""}: {Array.isArray(category.items) ? category.items.filter((value): value is string => typeof value === "string").join(", ") : ""}</p>;

@@ -40,12 +40,45 @@ def partition_group_handles(context):
             "demands": [f"demand:{index + 1}" for index in range(len(context["occurrences"]))]}
 
 
-def _citation_type(name, source_ids, context):
+def _ordinal_pattern(low: str, high: str) -> str:
+    """Cover an inclusive decimal interval without an enum of every ID."""
+    if low == high:
+        return low
+    places = len(low)
+    if low == "0" * places and high == "9" * places:
+        return "[0-9]" * places
+    if low[0] == high[0]:
+        return low[0] + _ordinal_pattern(low[1:], high[1:])
+    first, last = int(low[0]), int(high[0])
+    lower = str(first) + _ordinal_pattern(low[1:], "9" * (places - 1))
+    upper = str(last) + _ordinal_pattern("0" * (places - 1), high[1:])
+    middle = [f"[{first + 1}-{last - 1}]" + "[0-9]" * (places - 1)] if last - first > 1 else []
+    return "(?:" + "|".join([lower, *middle, upper]) + ")"
+
+
+def _segment_field(catalog):
+    # The citation generator allocates contiguous ordinals. Check that premise
+    # before using an interval to describe an exact set of offered references.
+    offered = {segment for segments in catalog.values() for segment in segments}
+    maximum = len(offered)
+    if not maximum or offered != {f"c{i:04d}" for i in range(1, maximum + 1)}:
+        raise RequirementError("citation_segment_catalog_invalid")
+    patterns = []
+    for width in range(4, max(4, len(str(maximum))) + 1):
+        first = 1 if width == 4 else 10 ** (width - 1)
+        last = min(maximum, 10 ** width - 1)
+        patterns.append(_ordinal_pattern(str(first).zfill(width), str(last).zfill(width)))
+    return Field(pattern="^c(?:" + "|".join(patterns) + ")$", max_length=max(5, 1 + len(str(maximum))))
+
+
+def _citation_type(name, source_ids, context, *, segment_field=None):
     catalog = context["citation_segments"]
     if not source_ids or not set(source_ids).issubset(catalog):
         raise RequirementError("citation_segment_catalog_invalid")
-    return create_model(name + "Citation", __base__=(CitationSelection, SlotValue),
-        source_id=(_id_type(name + "SourceId", source_ids), ...))
+    fields = {"source_id": (_id_type(name + "SourceId", source_ids), ...)}
+    if segment_field is not None:
+        fields["segment_id"] = (StrictStr, segment_field)
+    return create_model(name + "Citation", __base__=(CitationSelection, SlotValue), **fields)
 
 
 def _demand_evidence_sources(context):
@@ -63,6 +96,11 @@ def _demand_evidence_sources(context):
 
 def partition_selection_schema(context):
     return _partition_selection_schema(context, offered_citations=True)
+
+
+def bounded_consolidation_schema(context):
+    return _partition_selection_schema(context, offered_citations=True,
+        segment_field=_segment_field(context["citation_segments"]))
 
 
 def refresh_partition_schema(context):
@@ -128,7 +166,7 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
@@ -147,8 +185,8 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
         reuse_id = _id_type("RetainedCapabilityId", retained) | None if retained else type(None)
     capability_fields = {"reuse_requirement_id": (reuse_id, ...)}
     if offered_citations:
-        citation = _citation_type("Offered", tuple(context["citation_segments"]), context)
-        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context)
+        citation = _citation_type("Offered", tuple(context["citation_segments"]), context, segment_field=segment_field)
+        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context, segment_field=segment_field)
         capability_fields["citations"] = (list[citation], Field(min_length=1))
         demand = (_demand_choice_schema(context, demand_citation) if demand_choices else
                   create_model("DemandGroup", __base__=(DemandGroup, SlotValue), citations=(list[demand_citation], Field(min_length=1))))

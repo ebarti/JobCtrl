@@ -19,6 +19,16 @@ const actionRunSchema = z.object({
   result: z.unknown(), errorCode: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(), cancellationRequested: z.boolean(),
   cancellationDelivery: cancellationDeliverySchema,
+  modelUsage: z.object({
+    inputTokens: z.number().nonnegative().nullable(),
+    outputTokens: z.number().nonnegative().nullable(),
+    codexSubscriptionObserved: z.boolean(),
+    codexWeeklyEstimate: z.object({
+      estimatedPercent: z.number().nonnegative(), sampleMinPercent: z.number().nonnegative(),
+      sampleMaxPercent: z.number().nonnegative(), sampleCount: z.number().int().min(2),
+      resetsAt: z.string(), source: z.literal("codex_account_calibrated_estimate"),
+    }).nullable(),
+  }).nullish(),
 });
 const runsPageSchema = z.object({ runs: z.array(actionRunSchema), nextCursor: z.string().nullable(), hasMore: z.boolean() });
 const summarySchema = z.object({ counts: z.record(z.string(), z.number()), total: z.number(), active: z.number(), pendingCancellation: z.number() });
@@ -105,6 +115,29 @@ export function ActionRunsPage({ filters, onFilterChange }: { readonly filters: 
   </div>;
 }
 
+const formatTokens = new Intl.NumberFormat(undefined);
+const formatPercent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+
+function ModelUsage({ usage }: { readonly usage: NonNullable<ActionRun["modelUsage"]> }) {
+  const tokens = (value: number | null) => value === null ? "Unavailable" : formatTokens.format(value);
+  const percent = (value: number) => value > 0 && value < 0.001 ? "<0.001%" : `${formatPercent.format(value)}%`;
+  const estimate = usage.codexWeeklyEstimate;
+  return <section aria-label="Model usage">
+    <dl className="operational-metadata">
+      <div><dt>Input tokens</dt><dd>{tokens(usage.inputTokens)}</dd></div>
+      <div><dt>Output tokens</dt><dd>{tokens(usage.outputTokens)}</dd></div>
+      {usage.codexSubscriptionObserved ? <div>
+        <dt>Estimated share of Codex weekly allowance</dt>
+        <dd>{estimate ? `About ${percent(estimate.estimatedPercent)}` : "Unavailable"}</dd>
+      </div> : null}
+      {estimate ? <div><dt>Weekly window reset</dt><dd><time dateTime={estimate.resetsAt}>{new Date(estimate.resetsAt).toLocaleString()}</time></dd></div> : null}
+    </dl>
+    {estimate ? <p>{estimate.sampleCount} comparable samples gave {percent(estimate.sampleMinPercent)} to {percent(estimate.sampleMaxPercent)} for this run.
+      Other clients can affect the account readings used here. The estimate does not enforce a limit.</p> : usage.codexSubscriptionObserved ?
+      <p>A percentage needs attributable Codex usage and comparable account readings in one weekly window.</p> : null}
+  </section>;
+}
+
 export function ActionRunDetail({ runId, renderFeatureDetail }: { readonly runId: string; readonly renderFeatureDetail?: (run: ActionRun) => ReactNode }) {
   const tenantId = useTenantId(); const { http } = usePorts(); const client = useQueryClient();
   const health = useRuntimeHealth();
@@ -127,6 +160,7 @@ export function ActionRunDetail({ runId, renderFeatureDetail }: { readonly runId
         <p>{run.cancellationDelivery === "pending" ? "The workflow service has not confirmed receipt. Retry stop when it is available." : "Waiting for this run to settle."}</p>
       </div> : null}
       <dl className="operational-metadata"><div><dt>Run</dt><dd>{run.runId}</dd></div><div><dt>Workflow</dt><dd>{run.workflowId}</dd></div><div><dt>Created</dt><dd>{run.createdAt}</dd></div><div><dt>Updated</dt><dd>{run.updatedAt}</dd></div>{run.errorCode ? <div><dt>Error code</dt><dd>{run.errorCode}</dd></div> : null}</dl>
+      {run.modelUsage ? <ModelUsage usage={run.modelUsage} /> : null}
       {canCancel ? <div className="operational-actions">
       <Button type="button" variant="outline" disabled={cancel.isPending || query.isError}
         onClick={() => cancel.mutate({ selectedRunId: run.runId, databaseInstanceId: health.data?.databaseInstanceId })}>

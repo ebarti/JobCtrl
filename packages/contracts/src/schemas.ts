@@ -638,6 +638,7 @@ export const RESUME_TEMPLATE_SECTIONS = [
   "education",
   "skills",
   "languages",
+  "certifications",
 ] as const;
 export type ResumeTemplateSection = (typeof RESUME_TEMPLATE_SECTIONS)[number];
 
@@ -1959,6 +1960,13 @@ const ProfileResumeMasterSchema = z.object({
   education_entries: z.array(ProfileEducationEntrySchema).default([]),
   skill_categories: z.array(ProfileSkillCategorySchema).default([]),
   language_entries: z.array(ProfileLanguageEntrySchema).default([]),
+  credential_entries: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().trim().min(1),
+    issuer: z.string().default(""),
+    status: z.string().default(""),
+    validity: z.string().default(""),
+  }).passthrough()).default([]),
   tailoring_rules: ProfileTailoringRulesSchema.default({}),
 }).passthrough();
 
@@ -4864,6 +4872,7 @@ const inactiveDiscoveryLimitSchema = z.object({
 
 export const DiscoverySettingsResponseSchema = z
   .object({
+    scheduleIssue: z.literal("invalid_cron").optional(),
     ok: z.literal(true),
     revision: z.number().int().nonnegative(),
     policyRevision: z.number().int().positive(),
@@ -4904,6 +4913,7 @@ export const DiscoverySettingsResponseSchema = z
   .passthrough();
 
 export interface DiscoverySettingsResponse {
+  scheduleIssue?: "invalid_cron" | undefined;
   ok: true;
   revision: number;
   policyRevision: number;
@@ -5339,15 +5349,17 @@ export type SourceStatePatch = z.infer<typeof SourceStatePatchSchema>;
 export interface DiscoveryPreviewLead {
   candidateUrl: string;
   title: string;
-  company: string;
-  location: string;
-  estimatedConfidence: number;
+  company: string | null;
+  location: string | null;
+  observedAt?: string | null;
+  estimatedConfidence: number | null;
 }
 
 export interface DiscoveryPreviewResponse {
   ok: true;
   sourceId: string;
   leads: DiscoveryPreviewLead[];
+  sampleLimit?: number;
   generatedAt: string;
 }
 

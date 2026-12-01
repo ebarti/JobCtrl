@@ -13,7 +13,7 @@ from .repository import PostgresRequirementStore
 from .schema import ATTEMPT_REFUSAL_SCHEMA, SCHEMA
 from .normalization_schema import REFRESH_TRANSPORT_SCHEMA, SCHEMA as NORMALIZATION_SCHEMA
 from .cohort_storage import SCHEMA as COHORT_SCHEMA
-from .normalization_domain import NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION
+from .normalization_domain import BOUNDED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION
 from .service import RequirementsService
 
 
@@ -59,7 +59,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
                 "The skills catalog changed before this request started. Review the current catalog and try again.",
                 409, {"currentCatalogRevision": current_revision},
             )
-        admit_manual(run_id, payload, connection)
+        store.admit_catalog_prompt(run_id, BOUNDED_CONSOLIDATION_PROMPT, connection)
 
     async def consolidate(context, payload):
         body = consolidation_request(payload)

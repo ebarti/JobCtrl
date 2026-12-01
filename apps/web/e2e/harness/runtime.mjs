@@ -372,6 +372,7 @@ export async function applicationStack(
     env.PYTHONPATH = process.env.JOBCTRL_E2E_SOURCE_PATH;
   }
   const renderFailure = path.join(directory, "fail-chromium-launch");
+  const printResponse = path.join(directory, "synthetic-print-response.pdf");
   const services = [];
   let worker;
   let server;
@@ -501,7 +502,9 @@ export async function applicationStack(
       const chromiumWrapper = path.join(directory, "chromium");
       await writeFile(
         chromiumWrapper,
-        `#!/bin/sh\nif [ -e ${shellQuote(renderFailure)} ]; then exit 79; fi\nexec ${shellQuote(browser.stdout.trim())} "$@"\n`,
+        `#!/bin/sh\nif [ -e ${shellQuote(renderFailure)} ]; then exit 79; fi\n` +
+        `if [ -e ${shellQuote(printResponse)} ]; then exec ${shellQuote(process.execPath)} ${shellQuote(path.join(repo, "apps/web/e2e/harness/pdf-print-boundary.mjs"))} ${shellQuote(printResponse)} ${shellQuote(browser.stdout.trim())} "$@"; fi\n` +
+        `exec ${shellQuote(browser.stdout.trim())} "$@"\n`,
         { mode: 0o700, flag: "wx" },
       );
       env.JOBCTRL_CHROMIUM_EXECUTABLE = chromiumWrapper;
@@ -772,6 +775,10 @@ print(json.dumps(result, sort_keys=True))
           mode: 0o600,
         });
       },
+      async supplyPrintedPdf(bytes) {
+        if (bytes === null) await rm(printResponse);
+        else await writeFile(printResponse, bytes, { flag: "wx", mode: 0o600 });
+      },
       async restoreRendering() {
         await rm(renderFailure);
       },
@@ -836,7 +843,7 @@ with psycopg.connect(os.environ['JOBCTRL_DATABASE_URL']) as connection:
           throw error;
         }
       },
-      async inspectPdf(bytes, { selectWithPdfKit = false } = {}) {
+      async inspectPdf(bytes, { selectWithPdfKit = false, pasteFromPreview = false } = {}) {
         const pdf = path.join(directory, `export-${randomUUID()}.pdf`);
         await writeFile(pdf, bytes, { flag: "wx", mode: 0o600 });
         const inspected = await execFile(
@@ -875,6 +882,14 @@ for index in 0..<document.pageCount {
             { timeout: 30_000, maxBuffer: 2_000_000 },
           );
           result.pdfKitSelection = selected.stdout;
+        }
+        if (pasteFromPreview) {
+          if (process.platform !== "darwin") throw new Error("The Preview clipboard journey requires macOS.");
+          const selected = await execFile("/usr/bin/swift", [
+            "-module-cache-path", path.join(directory, "swift-cache"),
+            fileURLToPath(new URL("preview-clipboard.swift", import.meta.url)), pdf,
+          ], { timeout: 60_000, maxBuffer: 2_000_000 });
+          result.previewPaste = selected.stdout;
         }
         return { ...result, images };
       },

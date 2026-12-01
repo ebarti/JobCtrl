@@ -2,7 +2,7 @@ import { test, expect, json, modelCall, completed } from "../harness/fixtures.js
 import { acceptBaseline, createBaseline } from "./core-data.js";
 import { captureReusePosting } from "./reuse-data.js";
 import { catalogMatching, citationSelections, CITATION_BINDER_VERSION, memberRoots, PARTITION_BINDER_VERSION,
-  NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, NORMALIZATION_PROMPT_VERSION,
+  NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
   typedExtraction, type CatalogContext } from "./requirements-data.js";
 import { acceptedPdf, authoredPartition, NORMALIZATION_VERSION, readCatalog, requirementsPath,
   type NormalizedSnapshot, type ReconciliationReport } from "./consolidation-data.js";
@@ -35,7 +35,7 @@ test("consolidation keeps original receipts across worker restart and binds new 
   oldCall.reply(oldSelection);
   const oldAction = await completed(api, run.runId);
   expect(oldAction["result"]).toMatchObject({ normalization_version: NORMALIZATION_VERSION,
-    receipt: { prompt_version: NORMALIZATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(oldSelection) } });
+    receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(oldSelection) } });
   const oldAudit = await app.requirementsReconciliation(run.runId);
   expect(oldAudit.selection).toEqual(oldSelection);
   expect(oldAudit.authority_receipt.value).toEqual(oldSelection);
@@ -69,7 +69,7 @@ test("consolidation keeps original receipts across worker restart and binds new 
   const publishing = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: retained.catalog_revision } });
   const current = await modelCall(app, "requirements.match_catalog");
   const input = current.body["context"] as CatalogContext;
-  expect(current.body["prompt_version"]).toBe(NORMALIZATION_PROMPT_VERSION);
+  expect(current.body["prompt_version"]).toBe(BOUNDED_CONSOLIDATION_PROMPT_VERSION);
   const selection = catalogMatching(current, {});
   const member = input.members.find((row) => row.member_id === rootId)!;
   const familyRef = citationSelections(current, [{ sourceId: member.source_id, valuePath: ["retained_members", 0, "definition"] }])[0]!;
@@ -79,7 +79,7 @@ test("consolidation keeps original receipts across worker restart and binds new 
   expect(published.status(), await published.text()).toBe(200);
   const report = await published.json() as ReconciliationReport;
   expect(report).toMatchObject({ normalization_version: NORMALIZATION_VERSION,
-    receipt: { prompt_version: NORMALIZATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(selection) },
+    receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(selection) },
     partition_binding: { binder_version: PARTITION_BINDER_VERSION, raw_selection_fingerprint: normalizationFingerprint(selection) },
     citation_binding: { binder_version: CITATION_BINDER_VERSION, selection_fingerprint: report.partition_binding.intermediate_fingerprint } });
   const recordedMember = report.citation_binding.source_context.members.find((row) => row.member_id === rootId)!;
