@@ -27,6 +27,14 @@ four-section templates remain valid and render Languages without rewriting the
 saved template. An absent/empty default does not advance an older Profile
 revision or change a prior accepted document projection.
 
+The saved document also supports `resume.credential_entries`. Older Profiles
+may omit this field. Profile forms show an empty list in that case.
+Each row has a stable `id`, a nonblank `name`, and authored `issuer`, `status`
+and `validity` text. Empty optional values mean unknown. Its source is
+`kind: credential` at `["resume", "credential_entries", id]`. The public
+baseline document projects nonempty rows as `certifications`; the renderer
+includes that section for existing templates.
+
 | Route | Contract |
 | --- | --- |
 | `GET /v1/profile` | `{ok, profileVersion, profile, style, templateText}`; initialized profiles also expose `factSemanticsVersion` and `wordingRevision`. |
@@ -71,7 +79,7 @@ experience role or any source/approval authority. Saving an initialized baseline
 requires at least one authored role. GET/HEAD readers never enter write paths,
 and preview HEAD returns format headers without launching the renderer.
 
-Every mutation compares and writes under the same SQLite transaction as its
+Every mutation compares and writes under the same PostgreSQL transaction as its
 committed invalidation. Conflicts return `409 revision_conflict`, with the safe
 reason such as `stale_profile_version`, `stale_source_revision` or
 `stale_wording_revision`. Validation returns `400`; provider/output failures use
@@ -144,7 +152,7 @@ and canonical feature services, rather than independent business writers.
 ## Shared Settings Fields {#config-json-field-reference}
 
 Configuration field names and defaults are determined by the integrated Python
-settings adapter and revisioned `app_settings` in SQLite. The historical anchor
+settings adapter and revisioned `app_settings` in PostgreSQL. The historical anchor
 is retained for deep links; `config.json` is not a second current authority.
 Consult the implementation before relying on an old field or restart claim.
 Settings and credentials have different storage and disclosure
@@ -156,6 +164,22 @@ Model operations use the configured provider/model through the shared gateway.
 Lane/spend preflight, strict source-bound response validation and provenance are
 required. A provider being configured is not proof that a specific model or
 operation is available. Failure or invalid output has no lexical fallback.
+
+`PATCH /v1/settings` accepts `codexSharedWeeklyMaxUsedPercent` and
+`codexJobCtrlWeeklyMaxUsedPercent`, and `codexEstimatedJobCtrlWeeklyMaxUsedPercent`
+with the ordinary `expectedRevision` fence.
+Each accepts an integer from 1 through 100. A JSON `null` disables that limit
+and is the default.
+
+`GET /v1/providers/codex/subscription-usage` reads the workspace's last local
+observation. `POST` to the same path explicitly refreshes the account reading.
+Both return `billingMode` and separate `sharedAccount`, `jobctrl`, and `jobctrlEstimate` objects
+with the saved limit, usage percentage, source, reason, timestamps and status.
+The estimate uses the high end of comparable calibration samples for the
+same verified weekly window and counts only receipts in this JobCtrl
+workspace. It stops new work when the estimate reaches the configured threshold or attribution is incomplete. The exact policy remains
+separate. Unavailable percentages are `null`. A check and a settings save each leave the
+decision to retry an interrupted task with the caller. [Weekly limits](../user/configuration.md#codex-weekly-limits).
 
 ## Discovery Controls
 

@@ -20,6 +20,7 @@ class PageInterpretation(DeterminationModel):
 
 
 class DescriptionQuality(DeterminationModel):
+    verdict: Literal["sufficient", "insufficient", "uncertain"]
     confidence: Literal["high", "medium", "low"]
     citations: list[Citation] = Field(min_length=1, max_length=8)
     rationale: StrictStr = Field(min_length=1, max_length=1000)

@@ -13,7 +13,7 @@ installed availability, not a source build or demo illustration.
 
 Shared non-secret runtime settings are revisioned `app_settings` records in
 `jobctrl.db`. Profile, Discovery, Compensation and other features retain their
-own SQLite settings. Secrets use the native credential/provider boundary.
+own PostgreSQL settings. Secrets use the native credential/provider boundary.
 Appearance and presentation preferences save in this browser. The historical
 `config.json` file is not an alternate current Python settings authority.
 
@@ -58,8 +58,8 @@ newer revision; failed saves retain the draft and previous saved state.
 
 | Surface | Authority | When it applies |
 | --- | --- | --- |
-| Connections, Budgets and shared Automation policy | Revisioned SQLite settings plus separate credential/capability owners | New work or owning reconciliation, as labeled; process-start capacity is explicit. |
-| Profile and Search preferences | Profile or Discovery's versioned SQLite records | Next explicitly admitted task; reads/saves launch no search or matching. |
+| Connections, Budgets and shared Automation policy | Revisioned PostgreSQL settings plus separate credential/capability owners | New work or owning reconciliation, as labeled; process-start capacity is explicit. |
+| Profile and Search preferences | Profile or Discovery's versioned PostgreSQL records | Next explicitly admitted task; reads/saves launch no search or matching. |
 | Compensation-source permissions | Compensation-owned records | Next explicitly authorized refresh or enabled reconciliation. |
 | Appearance | Browser UI preferences | Immediately in this browser; no Profile/document mutation. |
 
@@ -88,7 +88,7 @@ bytes stay under the document owner, independent from app appearance.
 | `~/.jobctrl/.env` | Legacy plaintext provider keys until migration, plus runtime environment configuration. |
 | repo `.env` | Development-only overrides for the current checkout. |
 | shell environment | Ephemeral overrides for commands, CI, and headless operation; not the normal persistent credential store. |
-| JobStreaming board catalog | The installed SDK supplies the boards. Discovery stores selected board IDs, availability and versioned settings in SQLite. |
+| JobStreaming board catalog | The installed SDK supplies the boards. Discovery stores selected board IDs, availability and versioned settings in PostgreSQL. |
 
 The development launcher loads `$JOBCTRL_DIR/.env` (default `~/.jobctrl/.env`),
 repo `.env`, and `JOBCTRL_USER_ENV_PATH` (default `~/JobCtrl/.env`) before
@@ -96,10 +96,10 @@ starting local services.
 
 **Settings → Connections** is the preferred guided provider setup. It stores
 API keys in macOS Keychain, Windows Credential Manager, or Linux Secret Service.
-Non-secret provider-mode settings are stored in revisioned SQLite settings. Codex uses an
+Non-secret provider-mode settings are stored in revisioned PostgreSQL settings. Codex uses an
 authenticated Codex CLI, and AWS, Google, and Azure credentials stay in their native CLI-managed stores; JobCtrl records only
 the activation flags and non-secret identifiers needed to select those routes
-in revisioned SQLite settings.
+in revisioned PostgreSQL settings.
 
 The in-progress Python target resolves native-store credentials for each new
 provider execution. A nonempty value in the launch environment takes precedence
@@ -160,18 +160,21 @@ never truncated. Migration refuses such a value and preserves its source.
 
 ### Migrating legacy plaintext secrets
 
-Migration is an explicit one-time operation. Stop JobCtrl before running it and
-restart after completion: already running services can retain values inherited
-from their old launch environment. Startup and status reads do not migrate
-files silently.
+Start JobCtrl once to initialize the selected workspace. Stop it before
+migrating, since running services can retain credentials inherited from their
+launch environment. The migration temporarily starts the workspace's private
+PostgreSQL server to record the credential change. The API, worker, and
+scheduled jobs stay stopped. PostgreSQL shuts down when the command finishes.
+Restart JobCtrl after migration completes.
 
-For the installed app, migrate the active JobCtrl-owned environment file:
+Use the installed launcher to migrate the selected workspace's environment file.
 
 ```bash
+jobctrl stop
 jobctrl credentials migrate
 ```
 
-The installed command defaults to the active runtime's owned `.env` file and
+The installed command defaults to the selected workspace's `.env` file and
 does not search the current directory. To include another persistent file,
 repeat `--env-file /absolute/path/to/file` in the intended precedence order;
 later assignments win. Select the complete source set on the first run. The
@@ -191,13 +194,17 @@ interrupted and leaves its lock behind, confirm that it has stopped and inspect
 the recovery state before removing only that stale migration lock; elapsed
 time alone does not establish that a migration is inactive.
 
-From a source checkout, use `uv --project workers/automation run --locked
---all-extras jobctrl credentials migrate` with the same workspace selection as
-the development stack. Without explicit `--env-file` arguments, it considers the
-workspace-owned environment file, the checkout's `.env`, and the configured
-user environment file. Select the complete intended set explicitly when those
-defaults differ from your launch configuration. The [source guide](../local-development.md#native-credential-migration)
-describes the credential context and QA isolation boundary.
+From a source checkout, use the same `JOBCTRL_DIR` as the development stack.
+
+```bash
+scripts/dev stop
+scripts/dev migrate-credentials
+```
+
+The source command considers the workspace `.env`, the checkout `.env`, then
+the file selected by `JOBCTRL_USER_ENV_PATH` (default `~/JobCtrl/.env`). Later
+assignments win. Use the same checkout and environment as the development
+stack. [Source credential configuration](../local-development.md#native-credential-migration)
 
 Only the guided secret allowlist moves: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, and `CAPSOLVER_API_KEY`. Other settings and secret families,
@@ -225,7 +232,7 @@ Most users should leave this location unchanged. Advanced users can set
 `JOBCTRL_DIR` before starting JobCtrl to relocate the entire local data
 directory. See
 [Data, Privacy & Safety](data-and-safety.md) for what stays local and what may
-leave the machine. Contributors who need custom data paths, ports, Temporal
+leave the machine. Contributors who need custom data paths, ports, PostgreSQL
 settings, API/Vite proxy targets, or isolated stacks should use
 [Local Development → Runtime Overrides](../local-development.md#runtime-overrides).
 
@@ -257,7 +264,7 @@ provider runtimes that execute the work: Codex App Server `model/list`, Claude
 Agent SDK initialization metadata, and the Google SDK model list. JobCtrl does
 not maintain a second hard-coded model registry. The picker shows the exact
 runtime model ID alongside a friendly name when they differ. Only provider and
-model IDs are written to revisioned SQLite settings; credentials remain on the credential
+model IDs are written to revisioned PostgreSQL settings; credentials remain on the credential
 boundary. A model absent from the active runtime catalog is intentionally not
 selectable, even if that model exists in the provider's broader product lineup.
 Use **Refresh model catalog** to check current provider availability. A saved ID
@@ -345,10 +352,12 @@ The explicit reuse action refreshes JobCtrl's private auth cache from valid
 local CLI credentials, including when an older cache already exists. It writes
 and validates a private temporary file before replacing the cache. Missing or
 invalid source credentials leave an existing login intact; write failures report
-failure without exposing credentials. Status checks do not import credentials,
-and ordinary generation only enrolls them when JobCtrl has no cache. Verification
-checks CLI login status; a later provider request can still report expired or
-revoked credentials.
+failure without exposing credentials. Status checks do not import credentials.
+Before opening a generation thread, JobCtrl checks its saved account. If the
+account is unavailable, the native CLI can try one managed refresh. If the
+account is still unavailable, JobCtrl stops before sending the prompt. Verify
+the Codex sign-in in Settings to reuse an active CLI login, or sign in again
+if needed. Use **Check connections** to check model access.
 
 Advanced operators can set `JOBCTRL_CODEX_BIN` to override the Codex runtime.
 By default, JobCtrl uses its pinned, bundled `openai-codex-cli-bin` binary.
@@ -390,9 +399,38 @@ officially loadable ADC types (including `authorized_user`) remain supported.
 
 ## LLM Spend Budgets
 
+### Codex weekly limits
+
+In **Settings → Budgets → Codex weekly limits**, select **Limit shared account
+usage** and enter the percentage **used** at which JobCtrl should pause. For
+example, entering `80` reserves roughly the final 20% of the shared weekly
+allowance for other uses. The setting starts off. The daily dollar budget and
+each lane's token limit remain independent.
+
+**Check weekly usage** asks Codex for the current account reading and shows
+when it was checked and when the provider expects the window to reset. Opening
+Budgets reads the last observation locally. During model work JobCtrl checks the
+weekly window reported by Codex before dispatch and checks again during long
+calls. When the threshold is reached, or the account or window cannot be
+verified, new Codex subscription work pauses. An in-flight call or another app
+can still consume allowance before a pause takes effect. After checking usage or
+turning the limit off, retry the task you want to continue.
+
+**JobCtrl-only allowance** requires a percentage attributable solely to this app.
+The current Codex sign-in exposes account-wide percentages and per-thread credit
+estimates, with no comparable weekly total in credits. JobCtrl displays this
+measure as unavailable. Requiring it pauses subscription work until you turn it
+off or the measurement becomes available. API-key sessions use their monetary
+and token settings. JobCtrl leaves credit purchases and fallback permissions with
+the account owner. [Manage usage in ChatGPT](https://chatgpt.com/settings/usage).
+
+OpenAI also documents provider-managed app caps on eligible plans. A separate
+JobCtrl registration would require initial user consent and an issued client ID.
+This integration uses the existing Codex sign-in. [App usage limits](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) · [Open-source client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+
 ### Daily LLM budget {#runtime-setting-daily-llm-budget}
 
-The daily LLM budget is stored in revisioned SQLite settings and edited in **Settings →
+The daily LLM budget is stored in revisioned PostgreSQL settings and edited in **Settings →
 Budgets** (`dailyBudgetUsd`, default `25`; `0` means unlimited). Workflows that spend LLM tokens run a
 budget preflight before their heavy activities and stop with a non-retryable
 budget error once the estimated daily spend reaches the ceiling.
@@ -477,8 +515,8 @@ draft; choose **Save changes** to retry, or edit it to schedule another attempt.
 
 **Concurrent applications** (`applyConcurrency`, default `1`) limits how many
 application jobs the standing Apply loop may process at the same time. The loop
-re-reads the saved value from revisioned SQLite settings on its next poll. It does not control
-Score, Tailor, or the number of Temporal activities the worker can run.
+re-reads the saved value from revisioned PostgreSQL settings on its next poll. It does not control
+Score, Tailor, or the number of durable tasks the worker can run.
 
 ### Pipeline internal concurrency {#runtime-setting-pipeline-internal-concurrency}
 
@@ -491,21 +529,21 @@ Existing admitted work retains its own captured input and allowance.
 
 ### Worker activity slots {#runtime-setting-worker-activity-slots}
 
-**Worker activity slots** (`workerActivitySlots`, default `4`) is the desired
-total Temporal activity capacity for the Python worker. A saved change requires
-a worker restart. The saved value is desired capacity; use the loaded worker's
-readiness/diagnostic evidence to establish active capacity. Saving alone cannot
-prove that a running worker adopted it.
+**Worker activity slots** (`workerActivitySlots`, default `4`) sets how many
+ordinary actions and per-posting search assessments can execute at the same
+time. Restart the worker to load a changed value.
 
-This capacity is distinct from **Pipeline internal concurrency**:
-activity slots bound how many activities can execute at once, while internal
-concurrency bounds parallel work inside an activity or batch. Temporal queues
-work above the active slot count.
+Search assessments use a separate DBOS queue. With the default four slots, up
+to three assessments can run at once, leaving one slot available for actions
+such as a manual URL import. Ordinary actions can use all four slots when
+capacity is available. With a single slot, an import waits for the current
+action to release it. The worker queues excess work. Per-host access rules,
+model lane capacity and spend limits continue to apply inside each action.
 
 ## Compensation Sources
 
 **Settings → Automation → Compensation sources** stores source and
-access-policy choices in Compensation-owned SQLite records. Saving the setting changes policy only;
+access-policy choices in Compensation-owned PostgreSQL records. Saving the setting changes policy only;
 it does not connect to a provider or fetch a feed.
 
 [Compensation Evidence](compensation-evidence.md) owns the source modes,
@@ -529,3 +567,23 @@ requires the separate `JOBCTRL_TRACE_CONTENT` opt-in above. Credentials, arbitra
 parameters, runtime paths, logs, database content and exception messages remain
 excluded; captured input/output text can itself contain private user data. See
 [Telemetry](data-and-safety.md#telemetry) for the destination and retention boundary.
+
+The **Run detail** page shows recorded input and output tokens. For Codex
+subscription calls, it can also estimate that run's share of the weekly
+allowance after JobCtrl has enough comparable account readings and
+provider-estimated thread usage. The range shows how the calibration
+samples differed. Other clients can affect the estimate. The shared
+account reserve uses the usage reported by Codex, and exact JobCtrl-only
+enforcement still requires a provider-issued weekly denominator.
+
+Use **Limit estimated JobCtrl weekly usage** for an optional stop based on
+Codex usage recorded in this JobCtrl workspace. The setting has no authority
+over other installs and does not provide exact global enforcement. When
+calibrated, JobCtrl converts thread usage using the highest rate in the
+qualifying samples.
+Other clients and provider rounding can skew those samples. A running model
+call can also exceed the threshold before its usage settles. The setting is
+off by default and separate from the shared reserve and the exact allowance.
+New calls pause if the current window lacks enough calibration or a call
+that might count toward it has no usable usage record. Each weekly reset requires two new calibration intervals. Leave the
+setting off while JobCtrl gathers evidence, then turn it back on.

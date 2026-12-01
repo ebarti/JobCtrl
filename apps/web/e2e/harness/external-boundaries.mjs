@@ -51,6 +51,7 @@ export async function externalBoundaries(token) {
   };
   let closed = false;
   const server = http.createServer(async (request, response) => {
+    const receivedAtMs = Date.now();
     try {
       if (request.headers.authorization !== `Bearer ${token}`) {
         response.writeHead(401);
@@ -67,6 +68,7 @@ export async function externalBoundaries(token) {
       }
       const body = Buffer.concat(parts).toString("utf8");
       const call = {
+        receivedAtMs,
         method: request.method,
         path: request.url,
         body: body ? JSON.parse(body) : null,
@@ -100,6 +102,10 @@ export async function externalBoundaries(token) {
         disconnect() {
           response.destroy();
         },
+        holdResponseBody() {
+          response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+          response.flushHeaders();
+        },
         invalidJson() {
           response.writeHead(200, { "Content-Type": "application/json" });
           response.end("{invalid");
@@ -129,7 +135,8 @@ export async function externalBoundaries(token) {
         item.closed = true;
         inFlight.delete(item);
       });
-      if (waiters.length) waiters.shift().resolve(item);
+      const index = waiters.findIndex((waiter) => waiter.match(item));
+      if (index >= 0) waiters.splice(index, 1)[0].resolve(item);
       else pending.push(item);
     } catch (error) {
       response.writeHead(400, { "Content-Type": "application/json" });
@@ -153,11 +160,13 @@ export async function externalBoundaries(token) {
     setCatalog(value) {
       catalog = value;
     },
-    async next({ timeout = 15_000 } = {}) {
+    async next({ timeout = 15_000, match = () => true } = {}) {
       if (closed) throw new Error("External boundary is closed");
-      if (pending.length) return pending.shift();
+      const index = pending.findIndex(match);
+      if (index >= 0) return pending.splice(index, 1)[0];
       return new Promise((resolve, reject) => {
         const waiter = {
+          match,
           resolve(value) {
             clearTimeout(timer);
             resolve(value);

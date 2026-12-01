@@ -21,7 +21,7 @@ const assessmentSchema = z.object({ assessment_id: z.string(), requirement_id: z
   achievement_ids: z.array(z.string()), evidence_refs: z.array(evidenceSchema),
   kind: z.enum(["matched", "transferable", "missing", "blocked", "not_assessed"]),
   origin: z.enum(["model", "manual", "revalidated", "bundled_synthetic_example"]), rationale: z.string(), confidence: z.string(),
-  category: z.enum(["skill", "professional_experience", "education", "language"]).optional(), name: z.string().optional(),
+  category: z.enum(["skill", "professional_experience", "education", "language", "credential"]).optional(), name: z.string().optional(),
   wording_support: z.enum(["section", "achievement", "none"]).optional(),
   demand_fingerprint: z.string().min(1).optional(), qualification_semantics_version: z.string().min(1).optional(),
   determination_id: z.string(), provenance: z.record(z.string(), z.unknown()), ...freshness,

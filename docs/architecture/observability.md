@@ -21,9 +21,26 @@ null. A transport interruption can leave provider execution or spend uncertain;
 the gateway retains that uncertainty rather than inventing zero cost.
 A call known to fail before dispatch is distinct from a call with unknown
 provider execution. Unresolved accounting can block subsequent budgeted work.
+Before opening a Codex generation thread, the native adapter checks the
+workspace's saved account and requests one managed refresh if the account is
+absent. An unavailable account stops before dispatch. The explicit credential
+verification action remains available to reuse a supported Codex CLI login.
+When the provider adapter supplies a sanitized failure, the local gateway log
+records the receipt ID, error category and code, HTTP status when available,
+and whether provider execution started. The log excludes raw exception text
+and does not resolve uncertain accounting.
 Consult `app/model.py` and [settings](../user/configuration.md) for current
 availability and policy; controlled-provider tests do not prove actual provider
 billing or semantic accuracy.
+
+For a Codex subscription with a weekly limit, the gateway binds account
+observations to the workspace, the account binding and the provider's actual
+weekly window. Admission stores the settings revision and its observation with
+the model receipt. One workspace serializes affected Codex dispatches. A check
+during a running call can request interruption. Any usage still unsettled
+retains that status across restart. Per-thread credit estimates and total
+account usage have different units and ownership. The public usage read
+exposes each policy's measurement status. [Codex weekly limits](../user/configuration.md#codex-weekly-limits).
 
 ## Local operations telemetry
 
@@ -52,3 +69,38 @@ redacted operations and configured export through real target entry points with
 owned synthetic state. Separately verify live provider and installed-runtime
 behavior before making those claims. See [Python journey ledger](../developer/qa/python-journeys.md)
 and [security](../developer/security.md).
+
+### Codex run usage estimates
+
+The activity run detail joins model receipts by the durable run ID recorded
+at admission. A receipt reused from an earlier run adds no tokens or quota
+usage to the new run. Historical runs without these links have no run-level
+meter. An unresolved token component stays unavailable.
+
+For a signed-in Codex subscription, JobCtrl can collect read-only weekly
+account observations around a run's model calls using the existing login.
+The provider's estimated thread microcredits supply the JobCtrl numerator.
+Calibration uses at least two nonoverlapping intervals from other successful
+local calls within the same verified account and Codex weekly window. Each
+interval includes the credits for contiguous calls even when the displayed
+percentage stays flat. An interval needs at least two percentage points of
+movement below 100% and excludes any other recorded Codex calls. The median
+observed percentage change per microcredit supplies the estimate. The
+displayed spread is the range across those samples.
+Outside clients, quota reporting delay and rounding can still affect all
+samples. The estimate never supplies the exact allowance denominator or a
+value for enforcement.
+
+Credential refresh preserves a subscription binding when the saved workspace
+account and user are unchanged. Neither raw identifier nor credential
+material appears in run details or the usage ledger. A running Codex call
+checks for policy changes even when it started with the reserve disabled.
+It requests best-effort interruption if the newly enabled policy blocks it.
+
+The optional estimated weekly stop uses the same calibration intervals,
+with the highest observed conversion rather than the median used in Run
+detail. The gateway counts each eligible receipt once for the verified
+account and weekly window and serializes protected calls. Unknown receipts
+that could belong to the window, missing estimates, and missing calibration
+block admission. Conversion changes and provider reporting lag affect the
+estimate. No provider-side reservation applies to an in-flight turn.

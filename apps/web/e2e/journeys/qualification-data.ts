@@ -7,7 +7,7 @@ export type QualificationBinding = {
   requirement_revision: string;
   demand_fingerprint: string | null;
   source_id: string;
-  category: "skill" | "professional_experience" | "education" | "language";
+  category: "skill" | "professional_experience" | "education" | "language" | "credential";
   permitted_evidence_ids: string[];
 };
 export type QualificationChoice = {
@@ -103,11 +103,11 @@ function qualificationResponse(call: ExternalCall, choose: (binding: Qualificati
   return { requirements: context.requirements.map((binding, index) => {
     expect(sources.some((row) => row.source_id === binding.source_id)).toBe(true);
     if (withDemand) {
-      if (binding.category === "education" || binding.category === "language") expect(binding.demand_fingerprint).toBeNull();
+      if (binding.category === "education" || binding.category === "language" || binding.category === "credential") expect(binding.demand_fingerprint).toBeNull();
       else expect(binding.demand_fingerprint).toEqual(expect.any(String));
     }
     const { kind = "matched", strength = "direct", achievementIds = [], evidenceSourceIds = [], keywords = [], evidenceRoute = null,
-      wordingSupport = kind === "matched" || kind === "transferable" ? (binding.category === "education" || binding.category === "language" || !achievementIds.length ? "section" : "achievement") : "none" } = choose(binding, index);
+      wordingSupport = kind === "matched" || kind === "transferable" ? (binding.category === "education" || binding.category === "language" || binding.category === "credential" || !achievementIds.length ? "section" : "achievement") : "none" } = choose(binding, index);
     return {
       requirement_id: binding.requirement_id,
       requirement_revision: binding.requirement_revision,

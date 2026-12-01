@@ -10,21 +10,21 @@ from jobctrl.app.errors import ConflictError
 
 from .domain import CONTRACT_VERSION, MEANING_KEYS, ModelCallBudget, RequirementError, canonical_json, fingerprint, meaning_data, now
 from .normalization_domain import (
-    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS,
+    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
-    demand_fingerprint, validate_normalization,
+    SOURCE_SLOT_INSTRUCTION, demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
-from .normalization_demand_choices import CITED_OCCURRENCE_PROMPT, DEMAND_CHOICE_PROMPT, add_demand_choice_context
-from .normalization_partitions import (cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
-                                       partition_selection_schema, partition_selection_schema_v5)
+from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context
+from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT, bound_capability_reuse_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
+                                       partition_selection_schema, partition_selection_schema_v5, source_slot_partition_schema)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
 from .cohort_transport import (
     COHORT_INSTRUCTIONS, COHORT_PROMPT_VERSION, REFRESH_CATALOG_INSTRUCTIONS, REFRESH_CATALOG_PROMPT_VERSION,
     expand_catalog_sources, pack_catalog_sources,
 )
-from .catalog_transport import TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
+from .catalog_transport import RANGE_CATALOG_FORMAT_INSTRUCTIONS, RANGE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
 
 
 PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
@@ -34,7 +34,11 @@ PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
                      NORMALIZATION_PARTITION_V4_PROMPT_VERSION: partition_selection_schema_v4,
                      COHORT_PROMPT_VERSION: cohort_partition_schema}
 PARTITION_SCHEMAS.update({prompt: PARTITION_SCHEMAS[wire] for prompt, wire in BACKGROUND_TRANSPORTS.items()})
-PARTITION_SCHEMAS.update({DEMAND_CHOICE_PROMPT: demand_choice_partition_schema, CITED_OCCURRENCE_PROMPT: cited_occurrence_partition_schema})
+PARTITION_SCHEMAS[BOUNDED_CONSOLIDATION_PROMPT] = bounded_consolidation_schema
+PARTITION_SCHEMAS[DEMAND_CHOICE_PROMPT] = demand_choice_partition_schema
+PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrence_partition_schema))
+PARTITION_SCHEMAS[BOUND_CAPABILITY_REUSE_PROMPT] = bound_capability_reuse_schema
+PARTITION_SCHEMAS[SOURCE_SLOT_PROMPT] = source_slot_partition_schema
 
 
 def _catalog_sources(prepared):
@@ -47,7 +51,7 @@ def _catalog_sources(prepared):
         if prepared["context"].get("normalization_prompt_version") != prepared["prompt_version"]:
             raise RequirementError("requirements_citation_wire_changed")
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            return expand_catalog_tables(prepared["context"], sources)
+            return expand_catalog_tables(prepared["context"], sources, ranges=version in RANGE_CATALOG_PROMPTS)
         return expand_catalog_sources(prepared["context"], sources)
     return prepared["context"], sources
 
@@ -158,7 +162,7 @@ class CatalogNormalizationService:
         operation_id = operation_id or str(uuid.uuid4())
         if catalog_prompt_version is None:
             catalog_prompt_version = self.store.admit_consolidation_prompt(
-                operation_id, BACKGROUND_MANUAL_PROMPT, NORMALIZATION_PROMPT_VERSION)
+                operation_id, BOUNDED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION)
         action = fingerprint({"action": "consolidate", "normalization_version": NORMALIZATION_VERSION,
                               "normalization_prompt_version": catalog_prompt_version,
                               "expected_catalog_revision": expected_catalog_revision})
@@ -306,7 +310,7 @@ class CatalogNormalizationService:
             NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION)
         if transport not in allowed_transports:
             raise RequirementError("requirements_citation_wire_changed")
-        if version in (DEMAND_CHOICE_PROMPT, CITED_OCCURRENCE_PROMPT):
+        if version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
             add_demand_choice_context(context, sources, NORMALIZATION_VERSION)
         context["normalization_prompt_version"] = version
         context["partition_group_handles"] = partition_group_handles(context)
@@ -317,15 +321,34 @@ class CatalogNormalizationService:
         context["citation_source_context_fingerprint"] = fingerprint(citation_source_context(context, sources))
         schema = PARTITION_SCHEMAS[version](context).model_json_schema()
         instructions = {DEMAND_CHOICE_PROMPT: DEMAND_CHOICE_INSTRUCTION,
-                        CITED_OCCURRENCE_PROMPT: CITED_OCCURRENCE_PARTITION_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
+                        **dict.fromkeys(CITED_OCCURRENCE_PROMPTS, CITED_OCCURRENCE_PARTITION_INSTRUCTION),
+                        BOUND_CAPABILITY_REUSE_PROMPT: BOUND_CAPABILITY_REUSE_INSTRUCTION,
+                        SOURCE_SLOT_PROMPT: SOURCE_SLOT_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
+        if version == BOUNDED_CONSOLIDATION_PROMPT:
+            instructions += "\nCopy each segment_id exactly as supplied, including leading zeroes."
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            context, sources = pack_catalog_tables(context, sources)
-            instructions += TABLE_CATALOG_INSTRUCTIONS
+            ranges = version in RANGE_CATALOG_PROMPTS
+            context, sources = pack_catalog_tables(context, sources, ranges=ranges)
+            if version == SOURCE_SLOT_PROMPT:
+                instructions += RANGE_CATALOG_FORMAT_INSTRUCTIONS
+            else:
+                instructions += RANGE_CATALOG_INSTRUCTIONS if ranges else TABLE_CATALOG_INSTRUCTIONS
         elif transport in (COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION):
             context, sources = pack_catalog_sources(context, sources)
             instructions += COHORT_INSTRUCTIONS if cohort else REFRESH_CATALOG_INSTRUCTIONS
+        if version in OPTIONAL_SCOPE_PROMPTS:
+            instructions += (
+                "\nINCOMPLETE OPTIONAL PREFERENCES. When the posting labels a preference optional and its cited "
+                "clause supplies a complete, independently assessable demand before an unfinished modifier, "
+                "normalize that demand at the exact supported scope. Treat the unfinished optional modifier as "
+                "outside the demand. For example, a preference for operating cloud services that ends "
+                "with 'across distributed' still supports operating cloud services. Do not infer a distributed "
+                "environment or mark that otherwise complete preference unresolved solely because the optional "
+                "tail is missing. Keep needs_review for an incomplete mandatory qualification, a fragment without "
+                "an independently supported demand, or evidence that leaves the stated demand materially unclear."
+            )
         return {"operation": "requirements.match_catalog", "prompt_version": version,
                 "instructions": instructions, "response_schema": schema,
                 "context": context, "sources": [{"source_id": ident, "text": text} for ident, text in sources.items()]}
@@ -349,13 +372,15 @@ class CatalogNormalizationService:
         return result.model_dump()
 
     @staticmethod
-    def bind_catalog_consolidation(value, prepared):
-        if prepared["prompt_version"] not in PARTITION_SCHEMAS:
+    def bind_catalog_consolidation(value, prepared, *, allow_ordinal_alias=False):
+        """Validate a detached receipt. The optional alias is for legacy audit only."""
+        version = prepared["prompt_version"]
+        if version not in PARTITION_SCHEMAS or (allow_ordinal_alias and version != BACKGROUND_MANUAL_PROMPT):
             raise RequirementError("requirements_citation_wire_changed")
         context, sources = _catalog_sources(prepared)
-        selection = PARTITION_SCHEMAS[prepared["prompt_version"]](context).model_validate(value)
+        selection = PARTITION_SCHEMAS[version](context).model_validate(value)
         derived, intermediate, partition_binding, citation_binding = bind_normalization_slots(
-            selection, context=context, sources=sources, prompt_version=prepared["prompt_version"])
+            selection, context=context, sources=sources, prompt_version=version, allow_ordinal_alias=allow_ordinal_alias)
         return {"selection": selection.model_dump(), "intermediate_selection": intermediate.model_dump(),
                 "derived_decision": derived.model_dump(), "partition_binding": partition_binding,
                 "citation_binding": citation_binding}

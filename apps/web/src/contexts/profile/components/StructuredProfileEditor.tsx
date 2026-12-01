@@ -151,7 +151,7 @@ function editorControlId(
 }
 
 export type ProfileActiveSection =
-  "experience" | "skills" | "education" | "languages" | "personal" | "resume";
+  "experience" | "skills" | "education" | "languages" | "credentials" | "personal" | "resume";
 
 /** Peer Profile content remains mounted, without a whole-section disclosure. */
 function ProfileSection({
@@ -440,6 +440,7 @@ export function StructuredProfileEditor({
         "resume.education_entries",
         "resume.skill_categories",
         "resume.language_entries",
+        "resume.credential_entries",
       ]) {
         for (const entry of recordArrayAt(draft, entryPath)) {
           reservedRepeatIdsRef.current.add(textFrom(entry["id"]));
@@ -1689,6 +1690,7 @@ export function StructuredProfileEditor({
   const experienceEntries = recordArrayAt(profile, "resume.experience_entries");
   const educationEntries = recordArrayAt(profile, "resume.education_entries");
   const skillCategories = recordArrayAt(profile, "resume.skill_categories");
+  const credentialEntries = recordArrayAt(profile, "resume.credential_entries");
   const languageEntries = recordArrayAt(profile, "resume.language_entries");
   const showProvinceStateField = isUnitedStatesAddressCountry(
     textAt(profile, "personal.country"),
@@ -2276,6 +2278,40 @@ export function StructuredProfileEditor({
               ))}
               <Button onClick={() => addRepeatItem("resume.language_entries")} size="sm" type="button" variant="secondary">
                 <IconPlus size={14} aria-hidden="true" /> Add language
+              </Button>
+            </FieldGroup>
+          </ProfileSection>
+
+          <ProfileSection
+            className="profile-disclosure profile-disclosure--credentials"
+            collapsedSummary={`${credentialEntries.length} ${credentialEntries.length === 1 ? "credential" : "credentials"}`}
+            defaultOpen={false}
+            description="Saved credentials appear on your resume. Leave details blank if unknown."
+            headingLevel={3}
+            id="profile-credentials"
+            hidden={activeSection !== "credentials"}
+            title="Certifications and licenses"
+          >
+            <FieldGroup className="repeat-list">
+              {credentialEntries.map((entry, index) => (
+                <FieldSet className="repeat-section" key={textFrom(entry["id"])} aria-label={`Credential ${index + 1}`}>
+                  <AdaptiveFieldGrid>
+                    {textField(`resume.credential_entries.${index}.name`, "Credential name")}
+                    {textField(`resume.credential_entries.${index}.issuer`, "Issuer")}
+                    {textField(`resume.credential_entries.${index}.status`, "Status")}
+                    {textField(`resume.credential_entries.${index}.validity`, "Validity", "text", { placeholder: "For example, valid through December 2028" })}
+                  </AdaptiveFieldGrid>
+                  <div className="repeat-controls">
+                    <Button
+                      aria-label={`Remove credential ${index + 1}`}
+                      onClick={() => removeRepeatItem("resume.credential_entries", index)}
+                      size="sm" type="button" variant="outline"
+                    >Remove credential</Button>
+                  </div>
+                </FieldSet>
+              ))}
+              <Button onClick={() => addRepeatItem("resume.credential_entries")} size="sm" type="button" variant="secondary">
+                <IconPlus size={14} aria-hidden="true" /> Add credential
               </Button>
             </FieldGroup>
           </ProfileSection>

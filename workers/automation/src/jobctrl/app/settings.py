@@ -14,6 +14,9 @@ DEFAULTS = {
     "providerModels": {"codex": "gpt-6", "claude": "claude-opus-4-8", "google": "gemini-3.1-pro-preview"},
     "modelPricingQuotes": {},
     "dailyBudgetUsd": 25,
+    "codexSharedWeeklyMaxUsedPercent": None,
+    "codexJobCtrlWeeklyMaxUsedPercent": None,
+    "codexEstimatedJobCtrlWeeklyMaxUsedPercent": None,
     "laneTokenLimits": {},
     "laneConcurrency": {},
     "providerConfiguration": {},
@@ -41,18 +44,22 @@ PROVIDER_CONFIGURATION_KEYS = frozenset({
 
 
 class Settings:
-    def __init__(self, database: Database, events: EventStore):
+    def __init__(self, database: Database, events: EventStore, *, initialize: bool = True):
         self.database = database
         self.events = events
-        with database.transaction() as connection:
-            connection.execute("INSERT OR IGNORE INTO app_settings VALUES(1,1,?)", (json.dumps(DEFAULTS),))
+        if initialize and not database.read_only:
+            with database.transaction() as connection:
+                connection.execute("INSERT INTO app_settings VALUES(1,1,?) ON CONFLICT(id) DO NOTHING", (json.dumps(DEFAULTS),))
 
     def snapshot(self, connection=None) -> dict:
         if connection is None:
             with self.database.connect() as owned:
                 return self.snapshot(owned)
         row = connection.execute("SELECT revision,value_json FROM app_settings WHERE id=1").fetchone()
-        return {**json.loads(row["value_json"]), "revision": row["revision"]}
+        if row is None:
+            raise AppError("settings_uninitialized", "Finish initial JobCtrl startup before changing workspace settings.", 409)
+        return {"codexSharedWeeklyMaxUsedPercent": None, "codexJobCtrlWeeklyMaxUsedPercent": None,
+                "codexEstimatedJobCtrlWeeklyMaxUsedPercent": None, **json.loads(row["value_json"]), "revision": row["revision"]}
 
     def get(self, key: str, default=None):
         return self.snapshot().get(key, default)
@@ -103,6 +110,10 @@ class Settings:
         budget = value["dailyBudgetUsd"]
         if type(budget) not in {float, int} or not 0 <= budget <= 100000:
             raise AppError("invalid_budget", "The daily budget must be a nonnegative amount.")
+        for key in ("codexSharedWeeklyMaxUsedPercent", "codexJobCtrlWeeklyMaxUsedPercent", "codexEstimatedJobCtrlWeeklyMaxUsedPercent"):
+            limit = value.get(key)
+            if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+                raise AppError("invalid_codex_weekly_limit", "Choose a whole percentage from 1 to 100, or disable the limit.")
         for key, minimum, maximum in (("laneConcurrency", 1, 32), ("laneTokenLimits", 0, 1000000000)):
             limits = value[key]
             if not isinstance(limits, dict) or any(

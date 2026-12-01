@@ -24,9 +24,10 @@ then pin each job's final requirement and posting versions. Only accepted
 normalization operations from this same cohort may advance its earlier
 requirement checkpoint; unrelated source changes remain conflicts. Replays keep
 those pins, stable stage identities and terminal failures. After every Fit stage,
-a final currentness check is required before reporting assessment success. A
-concurrent change produces an explicit partial outcome and preserves the
-accepted score; it never starts a convergence loop or extra model work.
+a final check confirms the exact posting and current Fit score before reporting
+assessment success. A catalog revision that preserves the score’s validity
+keeps the success recorded. A source change that invalidates the assessment
+produces an explicit partial outcome and preserves the accepted score.
 The frozen cohort contains only newly committed job IDs; it never scans
 unrelated pending jobs or automatically reassesses prior scores. Coverage,
 wording and resume stages are excluded. Preparation's explicit `assess` recipe
@@ -38,7 +39,10 @@ All-source failure after accepted new jobs does not abandon their initial
 assessment: Preparation consumes the exact committed acquisition outcome and
 reports composite partial status while retaining failed acquisition authority.
 Terminal failed/blocked job stages are immutable on same-run worker replay;
-explicit retries get a new admitted identity. Action finalization seals
+explicit retries get a new admitted identity. An independent search retry
+carries forward completed stages and derives current inputs and new operation
+IDs for unfinished stages. It refuses admission while an earlier provider
+call has an unresolved outcome. Action finalization seals
 interrupted preparation state transactionally without touching model accounting.
 
 ## Detail Enrichment

@@ -21,8 +21,8 @@ export const DiscoveryPreviewSchema = z.object({
   ok: z.literal(true), sourceId: z.string(),
   leads: z.array(z.object({
     candidateUrl: z.string(), title: z.string(), company: z.string().nullable(),
-    location: z.string().nullable(), estimatedConfidence: z.number().nullable().optional(),
+    location: z.string().nullable(), observedAt: z.string().nullish(), estimatedConfidence: z.number().nullable().optional(),
   }).passthrough()),
-  generatedAt: z.string().optional(),
+  sampleLimit: z.number().int().positive().optional(), generatedAt: z.string().optional(),
 }).passthrough();
 export type DiscoveryPreview = z.infer<typeof DiscoveryPreviewSchema>;

@@ -11,6 +11,7 @@ import { useApplicationSettings } from "../../contexts/settings/index.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import { Button } from "../../shared/ui/button.js";
+import { StatusBadge, type StatusBadgeProps } from "../../shared/ui/status-badge.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs.js";
 import { JobDescription } from "./JobDescription.js";
 
@@ -33,6 +34,14 @@ export interface JobDetailDrawerProps {
   readonly onTabChange?: (tab: JobWorkspaceTab) => void;
   readonly preparationControls?: (input: { defaultMode: "baseline" | "tailored" | null; profileVersion: number | null; blockedByDraft: boolean; onReviewReady: (resumeId?: string, runId?: string) => void }) => ReactNode;
 }
+
+const POSTING_AVAILABILITY_LABELS: Readonly<Record<string, string>> = {
+  active: "Active",
+  closed: "Closed",
+  expired: "Expired",
+  removed: "Removed",
+  location_incompatible: "Location mismatch",
+};
 
 export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", optionalSections = [], optionalHeaderActions, affectedMatches, activeTab, onTabChange, preparationControls }: JobDetailDrawerProps) {
   const [localTab, setLocalTab] = useState<JobWorkspaceTab>("fit");
@@ -69,6 +78,23 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
   const resumeState = latestResume
     ? `${latestResume.accepted_revision_id === latestResume.current_revision ? "Accepted copy available" : acceptedResumeAvailable ? "Draft available · accepted copy retained" : "Draft available"}${latestResume.composition_freshness?.current === false ? " · update needed" : ""}`
     : resumes.error ? "State unavailable" : resumes.isPending ? "Loading…" : "Not prepared";
+  const score = fit.data?.score;
+  const unsupportedLanguage = currentRequirements?.status === "unsupported_language";
+  const availability = posting?.active_state ?? "unknown";
+  const availabilityLabel = POSTING_AVAILABILITY_LABELS[availability] ?? "Unverified";
+  const availabilityTone = availability === "active" ? "ok" : availabilityLabel === "Unverified" ? "warn" : "danger";
+  let fitTone: StatusBadgeProps["tone"] = "muted";
+  if (!unsupportedLanguage) {
+    if (fit.error || reason?.state === "failed") fitTone = "danger";
+    else if (reason?.state === "progress") fitTone = "info";
+    else if (score && (!fit.data?.current || fit.data.requirements_current === false)) fitTone = "warn";
+    else if (score?.fit_band === "excellent" || score?.fit_band === "strong") fitTone = "ok";
+    else if (score?.fit_band === "poor") fitTone = "danger";
+    else if (score?.fit_band === "stretch") fitTone = "warn";
+  }
+  const resumeTone = resumes.error ? "warn" : !latestResume ? "muted"
+    : latestResume.composition_freshness?.current === false ? "warn"
+    : latestResume.accepted_revision_id === latestResume.current_revision ? "ok" : "info";
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (posting) headingRef.current?.focus(); }, [posting?.job_id]);
   const sections = (ids: readonly string[]) => optionalSections.filter((section) => ids.includes(section.id));
@@ -92,9 +118,9 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
         <div className="job-workspace-header__return"><Button type="button" variant="ghost" onClick={onClose}>{returnLabel}</Button><a href={posting.url} target="_blank" rel="noreferrer">Original posting ↗</a></div>
         <h1 data-typography="page-title" tabIndex={-1} ref={headingRef}>{posting.title}</h1><p data-typography="body" className="job-workspace-header__company">{[posting.company, posting.location].filter(Boolean).join(" · ") || "Employer and location not recorded"}</p>
         <dl className="job-workspace-state">
-          <div><dt data-typography="metadata">Availability</dt><dd data-typography="strong-body">{posting.active_state && posting.active_state !== "unknown" ? posting.active_state : "Unverified"}</dd></div>
-          <div><dt data-typography="metadata">Person fit</dt><dd data-typography="strong-body">{currentRequirements?.status === "unsupported_language" ? "Skipped · non-English posting" : fit.data?.score ? fit.data.score.score === null ? "No score · no eligible demands" : `${fit.data.score.score}/10${fit.data.current ? "" : fit.data.stale_reasons.includes("contract_changed") ? " · historical" : " · stale"}${fit.error ? " · last saved" : ""}` : fit.error ? "Unavailable" : fit.isPending ? "Loading…" : reason?.label ?? "Not assessed"}</dd></div>
-          <div><dt data-typography="metadata">Latest resume</dt><dd data-typography="strong-body">{resumeState}</dd></div>
+          <div><dt data-typography="metadata">Availability</dt><dd><StatusBadge tone={availabilityTone}>{availabilityLabel}</StatusBadge></dd></div>
+          <div><dt data-typography="metadata">Person fit</dt><dd><StatusBadge tone={fitTone}>{unsupportedLanguage ? "Skipped · non-English posting" : score ? score.score === null ? "No score · no eligible demands" : `${score.score}/10${fit.data?.current && fit.data.requirements_current !== false ? "" : fit.data?.stale_reasons.includes("contract_changed") ? " · historical" : " · stale"}${fit.error ? " · last saved" : ""}` : fit.error ? "Unavailable" : fit.isPending ? "Loading…" : reason?.label ?? "Not assessed"}</StatusBadge></dd></div>
+          <div><dt data-typography="metadata">Latest resume</dt><dd><StatusBadge tone={resumeTone}>{resumeState}</StatusBadge></dd></div>
         </dl>
         {preparationControls?.({ defaultMode: settings.data?.resumeMode ?? null, profileVersion: profile.error ? null : profile.data?.profileVersion ?? null, blockedByDraft: resumeDirty, onReviewReady: openResume })}
         {optionalHeaderActions}
@@ -105,6 +131,9 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
       <Tabs value={tab} onValueChange={(value) => { const next = visibleTabs.find((item) => item.id === value); if (next) selectTab(next.id); }} className="job-workspace-tabs">
         <TabsList aria-label="Job workspace" className="job-workspace-tabs__list">{visibleTabs.map((item) => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}</TabsList>
         <TabsContent value="fit" forceMount>
+          {currentRequirements?.status === "complete" && currentRequirements.credentials === undefined
+            ? <p>Credential demands were unchecked in the saved extraction. Refresh requirements to include certifications and licenses in Fit.</p>
+            : null}
           <PersonFitPanel jobId={jobId} sources={sources.data?.sources ?? []} achievements={wording.data?.roles.flatMap((role) => role.achievements) ?? []} defaultMode={settings.data?.resumeMode ?? null} managedPreparation={Boolean(preparationControls)} requirementsStatus={currentRequirements?.status}
             preparationNotice={reason && (currentRequirements?.status !== "unsupported_language" || reason.runId) ? <p role="status">
               {currentRequirements?.status !== "unsupported_language" ? reason.detail + " " : null}

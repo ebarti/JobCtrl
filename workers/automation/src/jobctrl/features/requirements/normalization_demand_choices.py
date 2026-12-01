@@ -5,10 +5,16 @@ from copy import deepcopy
 import json
 
 from .domain import RequirementError
+from .normalization_partitions import BOUND_CAPABILITY_REUSE_PROMPTS
 
 
 DEMAND_CHOICE_PROMPT = "requirements-capability-demand-partition-v10-demand-choices"
 CITED_OCCURRENCE_PROMPT = "requirements-capability-demand-partition-v11-cited-occurrences"
+RANGE_CITED_OCCURRENCE_PROMPT = "requirements-capability-demand-partition-v12-citation-ranges"
+OPTIONAL_SCOPE_PROMPT = "requirements-capability-demand-partition-v13-optional-scope"
+OPTIONAL_SCOPE_PROMPTS = (OPTIONAL_SCOPE_PROMPT, *BOUND_CAPABILITY_REUSE_PROMPTS)
+RANGE_CATALOG_PROMPTS = (RANGE_CITED_OCCURRENCE_PROMPT, *OPTIONAL_SCOPE_PROMPTS)
+CITED_OCCURRENCE_PROMPTS = (CITED_OCCURRENCE_PROMPT, *RANGE_CATALOG_PROMPTS)
 CITED_OCCURRENCE_INSTRUCTION = (
     "Assign each member to one offered capability_group_id or mark it unresolved. In each occurrence slot choose cited or unresolved. "
     "Assign a cited occurrence by selecting its own source_id and an offered segment in exactly one demand group's citations. "

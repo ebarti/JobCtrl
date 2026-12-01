@@ -21,9 +21,9 @@ those purposes.
   Education records; an explicitly offered equivalent-experience alternative
   may use professional experience, with that route recorded without asserting a
   degree. Languages use structured Language / Proficiency records only.
-- Personal traits, certifications and licenses, job conditions and detailed
-  years-of-experience analysis are excluded from this iteration. Structured
-  certification support is tracked separately.
+- Certifications and licenses are job-local demands supported by the matching
+  structured Profile credential record. Personal traits, job conditions and
+  detailed years-of-experience analysis remain excluded.
 - Non-English postings are identified by a source-bound model decision before
   requirement extraction. They are skipped, not translated or given zero fit.
 - Retain source excerpts, source-bound notes and meaningful alternatives. Do not
