@@ -96,7 +96,8 @@ export function defaultRepeatItem(path: string, existingIds: Iterable<string> = 
   const prefix = path === "resume.experience_entries" ? "experience"
     : path === "resume.education_entries" ? "education"
       : path === "resume.skill_categories" ? "skill"
-        : path === "resume.language_entries" ? "language" : null;
+        : path === "resume.language_entries" ? "language"
+        : path === "resume.credential_entries" ? "credential" : null;
   if (prefix === null) {
     return {};
   }
@@ -122,6 +123,9 @@ export function defaultRepeatItem(path: string, existingIds: Iterable<string> = 
   }
   if (path === "resume.skill_categories") {
     return { id, label: "", items: [""] };
+  }
+  if (path === "resume.credential_entries") {
+    return { id, name: "", issuer: "", status: "", validity: "" };
   }
   if (path === "resume.language_entries") {
     return { id, language: "", proficiency: "" };

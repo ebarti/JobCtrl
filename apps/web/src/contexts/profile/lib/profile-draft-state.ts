@@ -94,6 +94,7 @@ const recoveryProjection = object({
         object({ ...scalars("id label"), items: strings }),
       ),
       language_entries: list(object(scalars("id language proficiency"))),
+      credential_entries: list(object(scalars("id name issuer status validity"))),
       tailoring_rules: object({
         required_experience_entry_ids: strings,
         required_education_entry_ids: strings,

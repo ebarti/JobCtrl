@@ -47,6 +47,8 @@ def _spans(document, theme):
             prefix = ("|",)
         elif key.startswith("language:") and key.endswith(":proficiency"):
             prefix = ("—",)
+        elif key.startswith("credential:") and not key.endswith(":name"):
+            prefix = ("—",)
         elif key.startswith("skills:"):
             if key.endswith(":label"):
                 text = text.rstrip() + ":"

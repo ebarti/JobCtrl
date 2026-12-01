@@ -264,6 +264,7 @@ function TranslatedResume({ document }: { document: ResumeDocument }) {
     })}
     <p>{document.summary}</p>
     {document.experience.map((role) => <section key={role.id}><h6>{role.title} · {role.company}</h6><p>{role.location} {role.date_range}</p><p>{role.summary}</p><ul>{role.bullets.map((bullet) => <li key={bullet.id}>{bullet.text}</li>)}</ul></section>)}
+    {document.certifications?.map((entry) => <p key={entry.id}>{[entry.name, entry.issuer, entry.status, entry.validity].filter(Boolean).join(" · ")}</p>)}
     {document.education.map((entry) => <p key={entry.id}>{[entry.degree, entry.institution, entry.location, entry.date, entry.details].filter(Boolean).join(" · ")}</p>)}
     {document.skills.map((item, index) => { const category = item as { label?: unknown; items?: unknown };
       return <p key={index}>{typeof category.label === "string" ? category.label : ""}: {Array.isArray(category.items) ? category.items.filter((value): value is string => typeof value === "string").join(", ") : ""}</p>;

@@ -7,7 +7,7 @@ from jobctrl.app.errors import AppError, ConflictError
 
 from .cohort_storage import COHORT_VERSION
 from .cohort_citations import RESPONSE_VERSION
-from .contract import CONTRACT_VERSION, assessment_fields, current_qualification, qualification_key
+from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, assessment_fields, current_qualification, qualification_key
 from .domain import FORMULA_VERSION, calculate_score
 from .models import QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION
 from .qualification import now
@@ -103,7 +103,7 @@ class InitialCohortService:
                         previous = requirements.setdefault(key, row)
                         if previous is not row and (requirement_source(previous) != requirement_source(row)
                                 or qualification_fingerprint(profile, previous, facts) != qualification_fingerprint(profile, row, facts)
-                                or row["category"] in {"education", "language"} and previous["job_id"] != job_id):
+                                or row["category"] in DIRECT_CATEGORIES and previous["job_id"] != job_id):
                             raise ConflictError("A shared qualification binding has different semantic sources or evidence permissions.")
                     if score is None:
                         initial_sources.update(qualification_key(row) for row in rows)

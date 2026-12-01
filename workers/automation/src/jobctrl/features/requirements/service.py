@@ -25,7 +25,8 @@ from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
 from .normalization_partitions import SOURCE_SLOT_PROMPT
 from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION,
-                              V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION, extraction_wire)
+                              V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
+                              V9_EXTRACTION_VERSION, extraction_wire)
 from .normalization_domain import (BACKGROUND_COHORT_PROMPT, BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT,
                                    NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION)
 
@@ -613,6 +614,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         v6_fingerprint = fingerprint({**request, "extraction_version": V6_EXTRACTION_VERSION})
         v7_fingerprint = fingerprint({**request, "extraction_version": V7_EXTRACTION_VERSION})
         v8_fingerprint = fingerprint({**request, "extraction_version": V8_EXTRACTION_VERSION})
+        v9_fingerprint = fingerprint({**request, "extraction_version": V9_EXTRACTION_VERSION})
         retained = self.store.attempt_fingerprint(operation_id) if operation_id else None
         if retained == legacy_fingerprint:
             version, action_fingerprint = LEGACY_EXTRACTION_VERSION, legacy_fingerprint
@@ -622,6 +624,8 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             version, action_fingerprint = V7_EXTRACTION_VERSION, v7_fingerprint
         elif retained == v8_fingerprint:
             version, action_fingerprint = V8_EXTRACTION_VERSION, v8_fingerprint
+        elif retained == v9_fingerprint:
+            version, action_fingerprint = V9_EXTRACTION_VERSION, v9_fingerprint
         else:
             version = EXTRACTION_VERSION
             action_fingerprint = fingerprint({**request, "extraction_version": version})
@@ -635,7 +639,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             raise ConflictError("The accepted requirement snapshot changed.")
         if previous is not None and not force:
             current = self.get_job_requirements(job_id)
-            if not current["stale"]:
+            if not current["stale"] and (version != EXTRACTION_VERSION or "credentials" in current):
                 return current
         source_text = posting.get("text") or posting.get("description") or ""
         source_binding = self._content_source(source_text)
@@ -696,9 +700,12 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             "quotes": [quote.model_dump() for quote in extraction.quotes], "unresolved": [],
             "extraction_provenance": receipt,
         }
-        for field, category in (("education", "education"), ("languages", "language")):
+        for field, category in (("education", "education"), ("languages", "language"), ("credentials", "credential")):
+            items = getattr(extraction, field)
+            if items is None:  # Older extraction generations did not assess credential demands.
+                continue
             direct = []
-            for index, item in enumerate(getattr(extraction, field)):
+            for index, item in enumerate(items):
                 value = item.model_dump()
                 identity = fingerprint({
                     "contract_version": CONTRACT_VERSION, "posting": cls._publication_identity(posting),

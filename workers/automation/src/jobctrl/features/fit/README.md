@@ -126,7 +126,10 @@ missing/blocked judgments with contrary Education evidence. A supported verdict
 always requires a route; unsupported Education with no citations may leave it
 null. The model supplies this route explicitly; readers never infer it.
 
-Personal traits, certifications/licenses, job conditions and detailed years of
+Certifications and licenses bind to one directly supporting saved Profile credential
+record. Other Profile sections cannot supply evidence for these demands.
+
+Personal traits, job conditions and detailed years of
 experience are outside this iteration. The retained compatibility fields are
 strictly `eligibility: unknown`, `blocker_category: null` and
 `warning_category: null`. They cannot adjudicate authorization, citizenship,

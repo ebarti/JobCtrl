@@ -56,11 +56,18 @@ function documentLines(document: Data, theme: Data = {}): Line[] {
   for (const entry of languages) for (const field of ["language", "proficiency"] as const) {
     line(`language:${string(entry.id)}:${field}`, entry[field]);
   }
+  const credentials = rows(document.certifications);
+  section = "certifications";
+  if (credentials.length) line("section:certifications", "Certifications and licenses", "h2", "resume-section-title");
+  for (const entry of credentials) for (const field of ["name", "issuer", "status", "validity"] as const) {
+    line(`credential:${string(entry.id)}:${field}`, entry[field]);
+  }
   if (new Set(lines.map((item) => item.id)).size !== lines.length) throw new Error("The saved document contains duplicate field IDs.");
   const order = Array.isArray(theme.sectionOrder) ? [...theme.sectionOrder] : ["summary", "experience", "education", "skills"];
   const required = ["summary", "experience", "education", "skills"];
-  if (new Set(order).size !== order.length || required.some((value) => !order.includes(value)) || order.some((value) => ![...required, "languages"].includes(String(value))) || Array.isArray(theme.hiddenSections) && theme.hiddenSections.length) throw new Error("A baseline resume must retain every authored section.");
+  if (new Set(order).size !== order.length || required.some((value) => !order.includes(value)) || order.some((value) => ![...required, "languages", "certifications"].includes(String(value))) || Array.isArray(theme.hiddenSections) && theme.hiddenSections.length) throw new Error("A baseline resume must retain every authored section.");
   if (languages.length && !order.includes("languages")) order.push("languages");
+  if (credentials.length && !order.includes("certifications")) order.push("certifications");
   return [...lines.filter((line) => line.section === "personal"), ...order.flatMap((value) => lines.filter((line) => line.section === value))];
 }
 
