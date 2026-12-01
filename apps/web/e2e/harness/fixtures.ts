@@ -343,6 +343,14 @@ export async function json<T = Record<string, unknown>>(
   return result.json() as Promise<T>;
 }
 
+export async function getJsonAfterIdle<T>(api: APIRequestContext, path: string): Promise<T> {
+  // A worker restart can outlast the API socket's keep-alive window.
+  // Playwright retries only ECONNRESET and only once for this read.
+  const response = await api.get(path, { maxRetries: 1 });
+  expect(response.ok(), `GET ${path}: ${await response.text()}`).toBe(true);
+  return response.json() as Promise<T>;
+}
+
 export async function modelCall(
   app: ApplicationStack,
   operation: string,
@@ -382,10 +390,7 @@ export async function terminal(api: APIRequestContext, runId: string) {
   await expect
     .poll(
       async () => {
-        // Recover an idle connection reset on this idempotent status read.
-        const response = await api.get(path, { maxRetries: 1 });
-        expect(response.ok(), `GET ${path}: ${await response.text()}`).toBe(true);
-        result = await response.json() as Record<string, unknown>;
+        result = await getJsonAfterIdle<Record<string, unknown>>(api, path);
         return ["succeeded", "failed", "cancelled"].includes(
           String(result["status"]),
         );
