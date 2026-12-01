@@ -492,3 +492,15 @@ See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determ
 ### Importing a known posting URL
 
 **Jobs → Import job → Import posting URL** fetches the supplied public posting, extracts its job facts and preserves the source snapshot. Importing during an active search queues the request if model capacity is occupied. A retry uses the same receipt. JobStreaming owns the separate board search path. [Discovery](discovery.md#capture-a-known-posting).
+
+## When a recruiter posts for a client
+
+The **Company** column and its filter currently use the company supplied with the posting. A staffing agency may appear there even when the description names a separate hiring employer. The discovery source identifies the board or capture channel. A posting from a recruiting agency on a board does not establish who ultimately employs the candidate. Treat an undisclosed client as unknown.
+
+### Agency-posting investigation
+
+On source revision `875b5886b`, a controlled Indeed response handed the installed JobStreaming adapter two distinct openings advertised by Synthetic North Staffing. The first description named Synthetic Atlas Manufacturing as its client. The second explicitly withheld the client's name. Both descriptions survived Discovery intact under separate Job IDs. Both rows displayed Synthetic North Staffing in the Jobs table. Filtering Company by that agency returned two jobs. Filtering it by the named hiring employer returned zero. This exercised the board adapter, durable search, saved projection, query API and Chromium Jobs table without contacting an actual board.
+
+The capture path has a related limitation. `posting_sources.py` supplies the JSON-LD `hiringOrganization` as one candidate source. The extraction contract in `domain/page_interpretation.py` records a single `employer` field with a quote and source ID. `adapters/acquisition.py` copies that value to `company`. It cannot preserve two different organization roles even when the posting names both. The Jobs read model and Company column read the resulting string. Stable URL and board-native identities are independent of these semantic roles. The full-content identity fallback also uses the original company string.
+
+The minimal proposed change for [#953](https://github.com/ebarti/JobCtrl/issues/953) is to keep the listed company and its existing identity keys, and attach two optional, source-cited roles to a posting snapshot. One identifies the recruiting intermediary and the other identifies the hiring employer. Each known role needs a verbatim name and a citation that establishes the relationship. An unnamed client leaves the hiring employer empty. Existing snapshots without a role determination remain unchecked. A board hostname, advertiser label or URL slug cannot establish either relationship on its own. Show available roles alongside the listed company, name filters by the field they query, and use only a supported hiring-employer claim when preparing an employer-specific briefing. This proposal needs no organization registry or rewrite of saved job identities.
