@@ -47,10 +47,35 @@ The harness script SHA-256 was
 | Credentials | 3 passed in 37.723 s. The stopped migration used a synthetic store and verified a single revision and event, idempotent retry, and cleanup. | `14143da11af8a9b0e6707bf2c2d01ef69d0852d6f898b7c437e7b5c80659a932` |
 
 All three partitions reported zero remaining execution receipts. A separate
-combined run passed 15 individual checks before Stop refused to complete with
-`process census remained inconclusive` at the credential migration
-transition. It did not produce a passing cleanup report. The initial refusal
-remains unresolved despite the passing partitions.
+combined run passed 15 checks before Stop refused at the credential migration
+transition with `process census remained inconclusive`. API, DBOS worker and
+PostgreSQL shut down cleanly, and two execution receipts remained. A public
+Stop retry in the retained workspace verified ownership, recorded both
+completions and retired the receipts.
+
+The original launcher reproduced that refusal in the credential partition
+during bounded unrelated process turnover. A credential command that refused
+a running workspace returned a cleanly drained nonzero result, but the
+controller skipped the completion attestation for ordinary commands with
+nonzero status. Once its coalition was reaped, Stop had no durable completion
+for that scope and could not obtain a stable process census. The regression
+on the original launcher found the execution receipt and failed on its
+missing completion file.
+
+The follow-up launcher build records the same authenticated exit and zero-task
+proof for cleanly drained nonzero results, while preserving the original
+command exit status. The credential partition passed all three checks in
+30.472 seconds under the same turnover load and left zero live receipts.
+It verified the exact refused command's same-boot completion and receipt
+digest before Stop. The patched launcher SHA-256 was
+`1e0f29280465845397bbf118443757008662f12fb7ff77ceb87968d819c26ccf`.
+The corresponding credential fixture archive SHA-256 was
+`05f4a600c491c775d5d3d94a55e364d4d2c47769c26faecadb371ab8994a7728`.
+The custody partition on the same binaries passed all seven checks in 77.418
+seconds, verified eight tracked descendants absent, preserved the unrelated
+control, and left zero live receipts. Its fixture archive hashes were
+`f87688cf77bed83d2b441b520be7f1549c510336a007ec2bf349ee1eafd87857` and
+`7baf4b7f86cb747be654f56f8b58e8b1cf173c3e5dbfc9a92d5aedeb92cab191`.
 
 On 1 December, the separate source-backed Profile and accepted PDF journey passed its text-reader and PDFKit selection checks. The native Preview clipboard attempt reached the GUI guard and stopped with the Mac locked and the display inactive. No clipboard comparison was made. Repeat the two synthetic exports on an unlocked desktop to complete that check.
 
