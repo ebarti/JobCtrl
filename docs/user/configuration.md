@@ -577,11 +577,13 @@ account reserve uses the usage reported by Codex, and exact JobCtrl-only
 enforcement still requires a provider-issued weekly denominator.
 
 Use **Limit estimated JobCtrl weekly usage** for an optional stop based on
-JobCtrl's recorded Codex usage. When calibrated, JobCtrl converts recorded
-scope-matched thread usage using the highest rate in the qualifying samples.
+Codex usage recorded in this JobCtrl workspace. The setting has no authority
+over other installs and does not provide exact global enforcement. When
+calibrated, JobCtrl converts thread usage using the highest rate in the
+qualifying samples.
 Other clients and provider rounding can skew those samples. A running model
 call can also exceed the threshold before its usage settles. The setting is
 off by default and separate from the shared reserve and the exact allowance.
 New calls pause if the current window lacks enough calibration or a call
-that might count toward it has no usable usage record. You can leave this
-setting off to gather evidence, including at the start of a new window.
+that might count toward it has no usable usage record. Each weekly reset requires two new calibration intervals. Leave the
+setting off while JobCtrl gathers evidence, then turn it back on.

@@ -176,8 +176,8 @@ observation. `POST` to the same path explicitly refreshes the account reading.
 Both return `billingMode` and separate `sharedAccount`, `jobctrl`, and `jobctrlEstimate` objects
 with the saved limit, usage percentage, source, reason, timestamps and status.
 The estimate uses the high end of comparable calibration samples for the
-same verified weekly window. It stops new work when the estimate reaches the
-configured threshold or attribution is incomplete. The exact policy remains
+same verified weekly window and counts only receipts in this JobCtrl
+workspace. It stops new work when the estimate reaches the configured threshold or attribution is incomplete. The exact policy remains
 separate. Unavailable percentages are `null`. A check and a settings save each leave the
 decision to retry an interrupted task with the caller. [Weekly limits](../user/configuration.md#codex-weekly-limits).
 

@@ -136,12 +136,13 @@ export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlCont
     </div>
     <div className="codex-account-reading">
       <h4>Estimated JobCtrl weekly budget</h4>
-      <p>Uses the highest conversion observed in JobCtrl’s calibration samples. Other clients can skew those samples, and a call already running can exceed the threshold.</p>
+      <p>Counts only Codex usage recorded in this JobCtrl workspace. It does not enforce an exact limit across other installs.</p>
+      <p>Each weekly reset requires two new calibration intervals. Other clients can skew the estimate, and a running call can exceed the threshold.</p>
       {estimateControl}
       {estimate?.usedPercent != null ? <p role="status"><strong>{estimatedUsageFormat.format(estimate.usedPercent)}% estimated JobCtrl usage</strong>
         {estimate.status === "limit_reached" ? " · Budget reached. New Codex calls are paused." : null}</p> : null}
       {estimate?.status === "unavailable" ? <p role="status"><strong>Estimated budget paused.</strong>{" "}
-        {estimateReasons[estimate.reason ?? ""] ?? "Estimated usage is unavailable."} You can turn off this budget while JobCtrl gathers evidence.</p> : null}
+        {estimateReasons[estimate.reason ?? ""] ?? "Estimated usage is unavailable."} Leave this budget off while JobCtrl gathers evidence, then turn it back on.</p> : null}
       {query.data?.billingMode === "api_key" && estimate?.limitPercent != null ? <p>This estimate budget applies to ChatGPT subscription usage.</p> : null}
     </div>
     <details open={jobCtrlLimitEnabled || undefined}>
