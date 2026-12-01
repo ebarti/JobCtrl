@@ -31,6 +31,101 @@ needs its own evidence at the current owner.
   not establish compatibility of two published archives.
   [Native lifecycle harness](../../../scripts/qa/native-lifecycle-e2e.mjs)
 
+## Landed PostgreSQL/DBOS qualification
+
+Main `020e7ab4a148207be1ac9de6b8263cb3e083d3e9` and tested source
+`988b87fedea8e1fa3f62dc4eb6124ef0bc73e368` have the same Git tree,
+`160d93793e615d6f3430dffa090a39e4744a6862`. These results identify the
+bytes and boundaries exercised.
+
+| Payload and platform | Observation |
+| --- | --- |
+| Published signed v0.5.0 on macOS 27.2.1 arm64 | Ten tagged smoke checks passed in a disposable workspace with a system-only PATH. The official installer acquired the immutable archive through the public channel. Start, status, version, Stop and stopped readback passed. The installer and installed launcher passed strict Apple signature verification, and Stop left zero execution receipts. |
+| Landed tree's staged runtime on macOS 27.2.1 arm64 | All 15 focused Chromium journeys passed in 103.139 s. The harness used staged Python, web, Chromium and PostgreSQL files. It exercised API restart, worker kill and recovery, PostgreSQL outage, database-identity refusal, SQLite workspace import and retry, uncertain submission, and accepted PDF preservation and PDFKit selection. The staged inventory of 5,657 paths had SHA-256 `1067d871019a77fb17404bcca6f45b731ccc4a8c37513a7aca3e78edfdbc97dc`. |
+| Landed tree's compiled synthetic native fixtures on hosted macOS 15 arm64 | Lifecycle passed 15/15, custody 7/7, and reduced-feature and credential migration 5/5. Every partition retired its execution receipts. Custody verified all eight tracked descendants absent and preserved the unrelated process. [Hosted run](https://github.com/ebarti/JobCtrl/actions/runs/46663151600) |
+
+The distribution build stopped before generating a final manifest and archive.
+The staged-runtime and compiled fixture reports establish pre-publication
+behavior at their tested boundaries. Official archive acquisition and signing
+verification for the landed tree, its signed transition from public v0.5.0,
+and its public package lifecycle require a final release artifact.
+
+### Complete staged Chromium inventory
+
+The installed-mode harness attempted all 281 Chromium cases without a
+publisher archive. The source and installed Chromium case inventories were
+identical. The source workflow's 283 also include two Demo cases, which
+exercise the separate static demo project.
+
+| Shard | Observed passes |
+| --- | --- |
+| 1 | 77/78 against the exact stage |
+| 2 | 63/63 against the exact stage |
+| 3 | 69/70 initially, then 70/70 after repairing the workspace-replacement assertion |
+| 4 | 70/70 against the exact stage |
+
+The repaired Profile case verifies a delayed save and, if observed, a single
+follow-up read that the API legitimately refuses once its original database
+ID is stale. The draft stays with its original workspace, and the replacement
+Profile remains intact. A separate control forced two additional real
+conflicts and failed the one-read limit. The repair leaves the staged
+application bytes unchanged.
+
+The remaining Settings layout case received HTTP 500 because the unfinished
+stage lacked `release/capability-policy.json`. The same case passed against a
+separate staged copy after adding the byte-identical source-owned capability
+policy. The copy also returned matching CLI doctor and setup-API statuses
+with the worker absent, healthy, killed and replaced. This yields 280 passes
+on the exact stage across the original and repaired shard runs, plus the
+Settings pass on the separately identified copy. The staged directory gained
+809 Python bytecode cache entries during a separate local credential probe
+and one host metadata entry. All 5,657 original staged paths, modes and file
+digests still matched the recorded inventory exactly. Release archive
+verification requires the final manifest and archive.
+
+### Provider packs and credential readiness
+
+The unchanged staged interpreter refused all three managed pack activations
+because the stage had no manifest-covered provider lock. To exercise the
+offline activation logic, the staged interpreter used a separate metadata
+root containing the checked-in lock. The package installer code fetched,
+verified, extracted and activated the genuine locked wheels in disposable
+state. It reproduced the installed tree digest for each closure and found all
+three runtime entry points executable with the packs active together.
+The Claude and Codex binaries returned their versions offline. Antigravity
+emitted its native help and refused an empty input configuration.
+
+| Provider | Managed pack version | Offline verification |
+| --- | --- | --- |
+| Claude | `claude-agent-sdk` 0.2.186 | Schema 2 installed and available |
+| Codex | `codex-provider-runtime` 0.171.0 | Schema 2 installed and available |
+| Google | `antigravity-provider-runtime` 0.1.24 | Schema 2 installed and available |
+
+Each pack refused missing activation, an unsupported schema, an obsolete
+version and a changed installation identity. Twenty configuration checks
+covered absent credentials, a Codex key awaiting enrollment, a disposable
+enrollment record, Claude and Google keys, and incomplete and complete
+metadata for supported cloud modes. These checks exercised local provider
+status with network access and Keychain commands blocked. A ready local row
+means the configuration metadata and runtime were available.
+
+The staged Python and PostgreSQL passed 50 existing credential journey
+checks with an owned external helper. This covered read/write boundaries,
+stale revision refusal, unknown inspection, rollback, migration replay,
+helper process custody and managed login recovery. It ended with verified
+namespace, API and database cleanup. Separate hosted jobs passed against the
+same source tree and real disposable native credential namespaces, with
+22 checks and cleanup on each OS. [macOS](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201221),
+[Windows](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201214)
+and [Linux](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201049).
+
+The staged pack checks exercise locked bytes and application readiness before
+publication. The actual signed v0.5.0 Python reader refused each of the
+three newer activation records before checking its tree and preserved the
+recorded metadata. The native launcher path using a final authenticated
+provider lock, a signed installed transition and a configured real provider
+request remain separate acceptance checks.
+
 ## Native lifecycle observations
 
 The compiled launcher SHA-256 was
