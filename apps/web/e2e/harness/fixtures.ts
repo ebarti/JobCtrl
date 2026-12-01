@@ -74,6 +74,7 @@ export type ApplicationStack = {
     stored_report: { storage_version?: string; report?: unknown; intermediate_selection?: unknown; partition_binding?: unknown; derived_decision?: unknown;
       citation_binding?: unknown; [key: string]: unknown };
   }>;
+  supplyPrintedPdf(bytes: Buffer | null): Promise<void>;
   failRendering(): Promise<void>;
   restoreRendering(): Promise<void>;
   inspectLogicalBackup(archiveName: string, runId: string): Promise<{
@@ -89,8 +90,8 @@ export type ApplicationStack = {
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   inspectPdf(
     bytes: Buffer,
-    options?: { selectWithPdfKit?: boolean },
-  ): Promise<{ pages: number; text: string; images: Buffer[]; pdfKitSelection?: string }>;
+    options?: { selectWithPdfKit?: boolean; pasteFromPreview?: boolean },
+  ): Promise<{ pages: number; text: string; images: Buffer[]; pdfKitSelection?: string; previewPaste?: string }>;
   inspectDocx(bytes: Buffer): Promise<string>;
   file(relative: string): Promise<Buffer>;
   close(options?: { retainState?: boolean }): Promise<void>;
@@ -129,7 +130,9 @@ type Fixtures = {
     expected:
       | { method: "GET" | "POST"; status: 409; code: string }
       | { method: "GET"; status: 422; code: "legacy_resume_template_requires_selection" }
+      | { method: "PATCH"; status: 400; code: "invalid_discovery_schedule" }
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
+      | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate"; idempotencyKey: string; databaseInstanceId: string },
     forwardedResponse?: APIResponse,
@@ -168,26 +171,30 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         const headers = response.request().headers();
         expect(headers["idempotency-key"]).toBe(expected.idempotencyKey);
         expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
+      } else if (expected.status === 400) {
+        expect(url.pathname).toBe("/v1/discovery/settings");
+        expect(url.search).toBe("");
       } else if (expected.status === 422) {
         expect(url.pathname).toBe("/v1/profile/preview.html");
         expect([...url.searchParams.entries()]).toEqual([["v", "0"]]);
       } else {
         expect(expected.status).toBe(409);
-        if (expected.method === "PATCH") {
+        if (expected.code === "workspace_changed") {
+          if (!("databaseInstanceId" in expected)) throw new Error("A workspace refusal must identify the original database.");
+          expect(url.pathname).toBe(expected.method === "GET" ? expected.path : "/v1/profile");
+          expect(url.search).toBe("");
+          const headers = await response.request().allHeaders();
+          expect(expected.databaseInstanceId).toMatch(/^[a-f0-9]{64}$/);
+          expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
+          const health = await api.get("/v1/health");
+          expect(health.ok()).toBe(true);
+          const current = (await health.json() as { databaseInstanceId?: string }).databaseInstanceId;
+          expect(current).toMatch(/^[a-f0-9]{64}$/);
+          expect(current).not.toBe(expected.databaseInstanceId);
+        } else if (expected.method === "PATCH") {
           expect(url.pathname).toBe("/v1/profile");
           expect(url.search).toBe("");
-          if (expected.code === "workspace_changed") {
-            const headers = await response.request().allHeaders();
-            expect(expected.databaseInstanceId).toMatch(/^[a-f0-9]{64}$/);
-            expect(headers["expected-database-instance-id"]).toBe(expected.databaseInstanceId);
-            const health = await api.get("/v1/health");
-            expect(health.ok()).toBe(true);
-            const current = (await health.json() as { databaseInstanceId?: string }).databaseInstanceId;
-            expect(current).toMatch(/^[a-f0-9]{64}$/);
-            expect(current).not.toBe(expected.databaseInstanceId);
-          } else {
-            expect(expected.code).toBe("revision_conflict");
-          }
+          expect(expected.code).toBe("revision_conflict");
         }
       }
       if (forwardedResponse) {

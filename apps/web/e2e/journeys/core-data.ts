@@ -109,6 +109,7 @@ export type ResumeRevision = {
   renders: {
     artifact_id: string;
     pdf_path?: string;
+    pdf_audit?: Record<string, unknown>;
     sha256?: string;
     layout_conflicts: unknown[];
   }[];
@@ -123,6 +124,7 @@ export type Resume = {
   revisions: ResumeRevision[];
   acceptances: {
     acceptance_id: string;
+    document_sha256: string;
     review_status: string;
     review_override: boolean;
     pdf: unknown;

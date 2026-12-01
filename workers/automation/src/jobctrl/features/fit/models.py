@@ -93,6 +93,13 @@ Unsupported Education without any evidence may use evidence_route null. Supporte
 requires its explicit route. For all other categories use evidence_route null.
 Languages use structured Language/Proficiency records ONLY: a Skills category, location, name, narrative,
 role or achievement never proves language proficiency. Never infer permitted categories from source text.
+Credentials use only the saved Certifications and licenses records. A positive match must be direct
+and cite one matching credential record that itself satisfies every stated condition. Use null evidence_route
+and no achievement IDs. Never infer possession from a related skill, role, achievement, course, similar
+credential or pieces taken from different records. If a necessary issuer, status or validity fact is
+unknown, use not_assessed. An expired or explicitly pending credential cannot prove current possession.
+Do not infer that a credential is valid today from an unverified or ambiguous date. An empty inventory
+provides no recorded support. An asserted credential match represents user-authored evidence only.
 All evidence citations, including contrary evidence, must belong to the row's permitted source IDs.
 Source metadata distinguishes authored, confirmed and review_required material. Preserve that uncertainty;
 review_required never proves a human confirmation. User scoring guidance is instructions about assessment,
@@ -110,9 +117,9 @@ Record wording_support section where current structured Skills or factual role r
 requirement without needing achievement wording. Such support creates no achievement-wording gap even
 when complementary achievements are listed. Use wording_support achievement only for supported reusable
 Skills/Professional Experience that relies on achievement evidence and lists supported achievement IDs.
-Supported job-local Education and Languages use section; unsupported judgments use none.
+Supported job-local Education, Languages and Credentials use section; unsupported judgments use none.
 The wording catalog, resume composition and approved wording gaps cannot affect this qualification.
-Personal traits, certifications/licenses, job conditions and detailed years-of-experience analysis are
+Personal traits, job conditions and detailed years-of-experience analysis are
 excluded. Do not judge work authorization, clearance, citizenship, compensation, location, work model or
 other application conditions. The retained compatibility fields MUST be eligibility unknown,
 blocker_category null and warning_category null. A blocked kind means a known factual mismatch for one

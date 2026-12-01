@@ -7,6 +7,7 @@ import { Checkbox } from "../../../shared/ui/checkbox.js";
 import { Field, FieldLabel } from "../../../shared/ui/field.js";
 import { Textarea } from "../../../shared/ui/textarea.js";
 import { useDiscoverySearchController } from "../hooks/useDiscoverySearchController.js";
+import { DiscoveryBoardCoverage } from "./DiscoveryBoardCoverage.js";
 import { DiscoverySearchFeedback, type DiscoverySearchFeedbackRenderer } from "./DiscoverySearchFeedback.js";
 
 export function DiscoveryRunsPanel({ compact = false, disabledReason, readiness, profileVersion, workspaceIdentity, spendingAction, renderFeedback }: {
@@ -48,7 +49,10 @@ export function DiscoveryRunsPanel({ compact = false, disabledReason, readiness,
     {renderFeedback ? renderFeedback(controller, (progress) => <DiscoverySearchFeedback controller={controller} spendingAction={spendingAction} assessmentProgress={progress} />) : <DiscoverySearchFeedback controller={controller} spendingAction={spendingAction} />}
     <details className="search-run-history"><summary>Recent searches{controller.history.length ? ` (${controller.history.length})` : ""}</summary>
       {!controller.history.length && !controller.historyError ? <p>{controller.historyLoading ? "Loading searches…" : "No searches have been started yet."}</p> : null}
-      <ul>{controller.history.map((run) => <li key={run.runId}>{run.status} · {run.newJobs} new, {run.observedJobs} observed · {run.createdAt}{run.failureCode ? ` · ${run.failureCode}` : ""}</li>)}</ul>
+      <ul>{controller.history.map((run) => <li key={run.runId}><details>
+        <summary>{run.status} · {run.newJobs} new, {run.observedJobs} observed · {run.createdAt}{run.failureCode ? ` · ${run.failureCode}` : ""}</summary>
+        <DiscoveryBoardCoverage run={run} />
+      </details></li>)}</ul>
     </details>
   </section>;
 }

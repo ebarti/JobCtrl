@@ -2,7 +2,7 @@ import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline, acceptBaseline, getResume } from "./core-data.js";
 import { catalogMatching, catalogOccurrenceEvidence, citationSelections, CITATION_BINDER_VERSION, memberRoots, occurrenceRoots,
-  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, NORMALIZATION_PROMPT_VERSION,
+  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
   typedExtraction, type CatalogChoice, type CatalogContext, type ReusableDemand } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { createScoredFit, groupedCoverageDecision, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
@@ -239,7 +239,7 @@ test.describe("retained capability authority", () => {
     expect(runs.runs.map((row) => row.runId)).toEqual([run.runId]);
     const completedRun = await completed(api, run.runId);
     const report = completedRun["result"] as ReconciliationReport;
-    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: NORMALIZATION_PROMPT_VERSION, lane: "requirements" } });
+    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, lane: "requirements" } });
     const root = [saved[0]!.id, saved[1]!.id].sort()[0]!;
     const alias = [saved[0]!.id, saved[1]!.id].find((id) => id !== root)!;
     expect(report.mapping).toMatchObject({ [saved[0]!.id]: root, [saved[1]!.id]: root, [saved[2]!.id]: saved[2]!.id });
@@ -475,7 +475,8 @@ test.describe("retained capability authority", () => {
     };
     const faults = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "member alias", "occurrence alias", "group alias", "missing capability definition", "missing demand definition", "unused capability definition", "unused demand definition",
       "wrong capability assignment", "foreign capability handle", "foreign demand handle", "schema", "uncertain", "uncertain occurrence", "blank normalized definition", "active correction",
-      "foreign occurrence segment", "wrong-source occurrence segment", "legacy quote field", "stale catalogue"] as const;
+      "foreign occurrence segment", "short occurrence segment", "past-end occurrence segment", "duplicate occurrence segment",
+      "wrong-source occurrence segment", "legacy quote field", "stale catalogue"] as const;
     for (const fault of faults) {
       const attempt = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalogBefore.catalog_revision } });
       const call = await modelCall(app, "requirements.match_catalog");
@@ -503,11 +504,20 @@ test.describe("retained capability authority", () => {
       }
       if (fault === "foreign capability handle") invalid.member_slots[members[0]!] = { kind: "assigned", capability_group_id: "capability:foreign" };
       if (fault === "foreign demand handle") invalid.occurrence_slots[occurrences[0]!] = { kind: "assigned", demand_group_id: "demand:foreign" };
-      if (fault === "foreign occurrence segment" || fault === "wrong-source occurrence segment") {
+      if (fault === "foreign occurrence segment" || fault === "short occurrence segment" ||
+          fault === "past-end occurrence segment" || fault === "duplicate occurrence segment" || fault === "wrong-source occurrence segment") {
         const source = multilineSource(call);
-        const citation = occurrenceRoots(invalid).flatMap(({ slot }) => slot.citations).find((row) => row.source_id === source.sourceId)!;
+        const slot = occurrenceRoots(invalid).find(({ slot }) => slot.citations.some((row) => row.source_id === source.sourceId))!.slot;
+        const citation = slot.citations.find((row) => row.source_id === source.sourceId)!;
         expect(citation).toBeTruthy();
         if (fault === "foreign occurrence segment") citation.segment_id = "unowned:occurrence-segment";
+        else if (fault === "short occurrence segment") citation.segment_id = "c001";
+        else if (fault === "past-end occurrence segment") {
+          const context = call.body["context"] as CatalogContext;
+          const all = Object.values(context.citation_segments).flatMap(Object.keys);
+          citation.segment_id = "c" + String(all.length + 1).padStart(4, "0");
+        }
+        else if (fault === "duplicate occurrence segment") slot.citations.push({ ...citation });
         else {
           const other = (call.body["context"] as CatalogContext).occurrences.find((row) => row.occurrence_id !== accepted.requirements[0]!.occurrence_id)!;
           citation.segment_id = citationSelections(call, [{ sourceId: other.source_id, valuePath: ["original", "spans", 0, "quote"] }])[0]!.segment_id;
@@ -555,7 +565,8 @@ test.describe("retained capability authority", () => {
       }
       else call.reply(invalid);
       const response = await attempt;
-      const schemaFault = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "foreign capability handle", "foreign demand handle", "member alias", "occurrence alias", "group alias", "schema", "legacy quote field"].some((value) => value === fault);
+      const schemaFault = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "foreign capability handle", "foreign demand handle", "member alias", "occurrence alias", "group alias", "schema", "legacy quote field",
+        "foreign occurrence segment", "short occurrence segment", "past-end occurrence segment"].some((value) => value === fault);
       expect(response.status(), `${fault}: ${await response.text()}`).toBe(schemaFault ? 502 : fault === "stale catalogue" ? 409 : 422);
       expect(await response.json()).toMatchObject({ error: { code: {
         "omitted member": "model_schema_violation", "foreign member": "model_schema_violation",
@@ -567,7 +578,9 @@ test.describe("retained capability authority", () => {
         "wrong capability assignment": "requirements_demand_partition_invalid",
         schema: "model_schema_violation", uncertain: "requirements_consolidation_uncertain", "uncertain occurrence": "requirements_consolidation_uncertain",
         "blank normalized definition": "blank_requirement_field", "active correction": "requirements_correction_witness_invalid",
-        "foreign occurrence segment": "foreign_citation_segment_id", "wrong-source occurrence segment": "foreign_source_id",
+        "foreign occurrence segment": "model_schema_violation", "short occurrence segment": "model_schema_violation",
+        "past-end occurrence segment": "model_schema_violation", "duplicate occurrence segment": "duplicate_citation_segment_id",
+        "wrong-source occurrence segment": "foreign_source_id",
         "legacy quote field": "model_schema_violation", "stale catalogue": "stale_catalog_revision",
       }[fault] } });
       const retained = await json<RequirementSnapshot>(api, "get", requirementsPath(posting.job_id));
@@ -612,7 +625,7 @@ test.describe("retained capability authority", () => {
         }))),
       ] }],
     };
-    expect(report.receipt).toMatchObject({ prompt_version: NORMALIZATION_PROMPT_VERSION,
+    expect(report.receipt).toMatchObject({ prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION,
       accepted_result_fingerprint: normalizationFingerprint(normalized) });
     expect(report.partition_binding).toMatchObject({ binder_version: PARTITION_BINDER_VERSION,
       raw_selection_fingerprint: normalizationFingerprint(normalized), intermediate_fingerprint: normalizationFingerprint(expectedIntermediate),

@@ -99,6 +99,7 @@ def canonical_profile(value):
     result.setdefault("resume_constraints", {}).setdefault("real_metrics", [])
     resume = result["resume"]
     resume.setdefault("language_entries", [])
+    resume.setdefault("credential_entries", [])
     resume.setdefault("executive_profile", {}).setdefault("baseline_text", "")
     for role in resume.get("experience_entries", []):
         for key in ("date_range", "location", "summary"):

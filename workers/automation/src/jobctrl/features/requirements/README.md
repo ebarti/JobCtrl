@@ -54,13 +54,14 @@ with example tools remains a Skill. Separately requested skills or background
 retain their own evidence. Material doubt about what the source requires
 continues to refuse the complete comparison.
 
-Personal attributes, certifications/licenses, job conditions, benefits and
+Personal attributes, job conditions, benefits and
 application instructions are excluded. Numerical duration/tenure analysis is
 excluded, including empty generic experience residues manufactured by removing
 a duration threshold. Excluded material does not become unresolved work.
 Education retains its qualification, subjects and any explicit equivalent-
 experience alternative. Languages retain the stated proficiency without an
 invented proficiency scale. Offered language classes establish no requirement.
+Credential demands record the explicitly sought credential and posting conditions.
 There are no generated tiers, weights, scopes or importance labels.
 
 The source-bound prompt preserves the reviewed v6 decomposition and equivalence

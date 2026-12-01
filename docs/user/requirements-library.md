@@ -42,12 +42,11 @@ receipts retain their historical records. Permanent deletion cannot be undone
 with **Restore**.
 
 The current `requirements-v2` catalog contains **Skills** and **Professional
-Experience** only. **Education** and **Languages** remain direct demands on the
-job's Fit view, bound to that posting and revision. They do not appear in this
-reusable library, achievement links or wording preparation. Personal traits,
-certifications and licenses, job conditions and detailed tenure analysis are
-excluded from this iteration; structured certification support is tracked in
-[#1476](https://github.com/ebarti/JobCtrl/issues/1476).
+Experience** only. **Education**, **Languages**, and **Certifications and
+licenses** remain direct demands on the job's Fit view, bound to that posting
+and revision. They do not appear in the reusable library, achievement links
+or wording preparation. Personal traits, job conditions and detailed tenure
+analysis remain outside Fit.
 
 A subject mentioned in an interview agenda enters scoring only when the employer
 independently states it as a job responsibility or a candidate qualification.

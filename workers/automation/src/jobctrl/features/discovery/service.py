@@ -68,6 +68,9 @@ class DiscoveryService:
 
     def schedule_definition(self):
         saved = self.get_settings()
+        if saved.get("scheduleIssue"):
+            # Pause an older unexecutable definition while its saved control remains editable.
+            return None
         return {
             "enabled": saved["settings"]["schedulingEnabled"],
             "cron": saved["settings"]["scheduleCron"],
@@ -97,6 +100,7 @@ class DiscoveryService:
 
     def preview_source(self, source_id):
         self.repository.source(source_id)
+        sample_limit = 10
         leads = []
         for snapshot in self.jobs.list_job_snapshots(include_inactive=True):
             if snapshot["source_id"] == source_id:
@@ -111,9 +115,9 @@ class DiscoveryService:
                         "estimatedConfidence": None,
                     }
                 )
-            if len(leads) == 10:
+            if len(leads) == sample_limit:
                 break
-        return {"ok": True, "sourceId": source_id, "leads": leads, "generatedAt": now()}
+        return {"ok": True, "sourceId": source_id, "leads": leads, "sampleLimit": sample_limit, "generatedAt": now()}
 
     async def import_capture(self, item_id, payload):
         item = self.repository.capture_item(item_id)

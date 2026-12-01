@@ -13,7 +13,7 @@ materials remain available. Matching wording or field values never establishes
 authorship. See [Review legacy confirmations](#review-legacy-confirmations).
 
 A Candidate Profile is JobCtrl's canonical, local record of facts about you:
-your experience, education, skills, languages, evidence, application answers, resume
+your experience, education, skills, languages, credentials, evidence, application answers, resume
 baseline, and the preferences that control how those facts may be used. Scoring,
 materials, interview preparation, and Apply consume versioned snapshots of
 this record; they do not rewrite it to suit a job.
@@ -142,7 +142,7 @@ Use the current web routes according to the kind of change you are making:
 | Route | What it owns |
 | --- | --- |
 | `/profile?section=experience` | Default My profile section: editable roles, position summaries, achievements, nearby wording/revision decisions and canonical requirement tags. |
-| `/profile?section=skills`, `education`, `languages`, `personal` | Peer sections for independent skill, education, Language / Proficiency and personal/application fields, including voluntary EEO data. |
+| `/profile?section=skills`, `education`, `languages`, `credentials`, `personal` | Peer sections for independent skill, education, Language / Proficiency, credential and personal/application fields, including voluntary EEO data. |
 | `/profile?section=resume` | The actual Plate baseline editor, document styling and supported export; Profile facts remain the canonical source. |
 | `/profile/import/upload` | The start of the three-step PDF import flow. You choose whether to import profile data, resume style, or both before confirming. |
 | `/preferences` | **Search preferences** combines saved target roles, career tracks/levels, locations/work arrangements and source/limit controls, alongside retained application/writing/template tools. |
@@ -151,7 +151,7 @@ Use the current web routes according to the kind of change you are making:
 | `/evidence-map` | Retained source/usage inspection reached contextually or through diagnostics; it is not a mandatory editing stop. |
 | `/discovery` | The same connected search task and contextual Discovery/source/schedule tools, reached from Jobs. |
 
-Experience, Skills, Education, Languages and Personal details are peer navigation sections,
+Experience, Skills, Education, Languages, Certifications and licenses, and Personal details are peer navigation sections,
 not collapsed content under an Overview. Changes retain each entry's stable
 identity and the normal autosave/conflict boundary. Experience leads with the
 role inventory, followed by **Professional summary** and compact secondary tools.
@@ -170,6 +170,12 @@ undo and conflict handling. JobCtrl does not infer them from Skills groups,
 achievement prose or an attachment. The model may assess a job's language
 demand only against these structured records; it does not write a proficiency
 claim into your Profile.
+In **Certifications and licenses**, add a credential by its name. Record the
+issuer, status and validity as stated on your credential and leave unknown
+details blank. Edit or remove an entry in the same section. Changes follow the
+normal Profile autosave and **Save changes** behavior. Saved credentials appear
+in the baseline editor, tailored resumes and HTML, text, PDF, DOCX and locale
+exports. Credential details carry through locale exports as authored.
 Role summaries remain
 editable even when empty or when the role has no achievements. Remove a role or
 achievement deliberately; **Restore removed experience** restores the requested

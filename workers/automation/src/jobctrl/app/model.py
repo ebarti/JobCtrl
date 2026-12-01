@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -14,14 +15,28 @@ import httpx
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
+from jobctrl.app import model_run_usage
+from jobctrl.app.codex_subscription import ESTIMATED_LIMIT, JOBCTRL_LIMIT, SHARED_LIMIT, CodexSubscription, Observation, auth_generation, verify_admission
 from jobctrl.app.database import Database
 from jobctrl.app.errors import AppError, NotFoundError
 from jobctrl.app.events import now
-from jobctrl.app.model_capacity import ModelCapacityBusy, admit_model_call
+from jobctrl.app.model_capacity import ModelCapacityBusy, admit_model_call, check_model_admission_cancelled
 from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, current_owner
 from jobctrl.app.model_shared_work import SCHEMA as SHARED_WORK_SCHEMA, active_shared_receipt, coordinate_work, share_receipt
+from jobctrl.app.provider_support.errors import ProviderCallError
 from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
 from jobctrl.app.synthetic import synthetic_boundary
+
+
+def _provider_failure(error: BaseException) -> ProviderCallError | None:
+    pending = [error]
+    while pending:
+        candidate = pending.pop()
+        if isinstance(candidate, ProviderCallError):
+            return candidate
+        if isinstance(candidate, BaseExceptionGroup):
+            pending.extend(reversed(candidate.exceptions))
+    return None
 
 
 @dataclass(frozen=True)
@@ -74,6 +89,8 @@ class ModelGateway:
         database.initialize_feature("model_operation_receipts_v1", CUSTODY_SCHEMA)
         database.initialize_feature("shared_model_work_v1", SHARED_WORK_SCHEMA)
         self.synthetic = synthetic_boundary(workspace, os.environ.get("JOBCTRL_E2E_PROVIDER_URL"))
+        self.codex_subscription = CodexSubscription(workspace, database, settings, self.synthetic)
+        database.initialize_feature("model_run_usage_v1", model_run_usage.SCHEMA)
 
     def coordinate_work(self, keys, cancelled):
         return coordinate_work(self.database, keys, cancelled)
@@ -126,17 +143,29 @@ class ModelGateway:
     def accounting_capability(self, model: str | None = None, *, selection: dict | None = None, settings: dict | None = None) -> dict:
         selected = selection or self.selection(model)
         quote = (settings if settings is not None else self.settings.snapshot()).get("modelPricingQuotes", {}).get(f"{selected['provider']}:{selected['model']}")
-        source = "provider_reported" if self.synthetic else "sdk_estimate" if selected["provider"] == "claude" else "configured_pricing_estimate" if quote is not None else None
+        billing = self.codex_subscription.status()["billingMode"] if selected["provider"] == "codex" else None
+        source = None if billing == "chatgpt_subscription" else "provider_reported" if self.synthetic else "sdk_estimate" if selected["provider"] == "claude" else "configured_pricing_estimate" if quote is not None else None
         return {**selected, "available": source is not None,
                 "costSource": source,
-                "pricingQuote": quote}
+                "pricingQuote": quote, "billingMode": billing}
 
     def preflight_cost_accounting(self) -> None:
         """Check monetary capability before a feature begins work that requires the current model."""
         settings = self.settings.snapshot()
-        self._accounting_quote(settings, **self._selection(settings))
+        selected = self._selection(settings)
+        billing = self.codex_subscription.status()["billingMode"] if selected["provider"] == "codex" else None
+        self._accounting_quote(settings, billing_mode=billing, **selected)
 
-    def _accounting_quote(self, settings: dict, *, provider: str, model: str, require_accounting: bool = False):
+    def _accounting_quote(self, settings: dict, *, provider: str, model: str, require_accounting: bool = False,
+                          billing_mode: str | None = None):
+        if provider == "codex" and billing_mode == "chatgpt_subscription":
+            if settings["dailyBudgetUsd"] or require_accounting:
+                raise AppError(
+                    "cost_accounting_unavailable",
+                    "A dollar cap cannot be measured for Codex ChatGPT sign-in. Use API-key billing or explicitly disable the monetary cap.",
+                    409, {"provider": provider, "model": model, "setting": "dailyBudgetUsd"},
+                )
+            return None
         quote = settings["modelPricingQuotes"].get(f"{provider}:{model}")
         if (settings["dailyBudgetUsd"] or require_accounting) and not self.synthetic and provider != "claude" and quote is None:
             raise AppError(
@@ -231,6 +260,7 @@ class ModelGateway:
             settings = self.settings.snapshot(connection)
             budget = settings["dailyBudgetUsd"]
             unlimited = budget <= 0
+            weekly_block = self.codex_subscription.spending_block(connection, settings)
             rows = connection.execute(
                 "SELECT lane,COUNT(*) calls,COALESCE(SUM(CAST(input_tokens AS DOUBLE PRECISION)),0) input_tokens,"
                 "COALESCE(SUM(CAST(output_tokens AS DOUBLE PRECISION)),0) output_tokens,SUM(cost_usd) cost_usd,"
@@ -273,6 +303,7 @@ class ModelGateway:
                                if settings["laneTokenLimits"].get(name, 0) > 0
                                and (row["unresolved"] > 0 or row["unavailable_tokens"] > 0))
         return {"day": day, "lanes": list(lanes.values()), "unlimited": unlimited, "dailyBudgetUsd": budget,
+                "codexWeeklyBlock": weekly_block,
                 "accountingBlocked": monetary_blocked or bool(blocked_lanes),
                 "monetaryAccountingBlocked": monetary_blocked, "tokenAccountingBlockedLanes": blocked_lanes,
                 "costUsd": known_cost if cost_status == "complete" else None, "knownCostUsd": known_cost,
@@ -298,34 +329,85 @@ class ModelGateway:
                 "budgetBusy": settings["dailyBudgetUsd"] > 0 and any(item["active"] for item in lanes.values()),
                 "scope": "recorded model calls and configured lane limits; provider readiness is separate"}
 
-    def _admit(self, payload: dict, *, require_accounting: bool = False, on_admitted=None) -> str | ModelResult:
+    @staticmethod
+    def _needs_weekly_read(settings):
+        return settings.get(SHARED_LIMIT) is not None or settings.get(ESTIMATED_LIMIT) is not None
+
+    def _needs_codex_auth(self, settings, require_accounting=False):
+        return (self._needs_weekly_read(settings) or settings.get(JOBCTRL_LIMIT) is not None
+                or not self.synthetic and bool(settings["dailyBudgetUsd"] or require_accounting))
+
+    def _owned_model_result(self, connection, *, owner, shared, payload, digest):
+        if owner is not None:
+            prior = connection.execute(
+                "SELECT input_fingerprint,receipt_id FROM app_model_operation_receipts WHERE owner_key=? AND operation=?",
+                (owner, payload["operation"])).fetchone()
+            if shared:
+                peer = shared.prior(connection, payload["operation"], digest)
+                if peer is not None and prior is not None and peer["receipt_id"] != prior["receipt_id"]:
+                    raise AppError("model_shared_publication_pending", "The shared requirement is awaiting an earlier publication.",
+                                   409, {"receiptId": peer["receipt_id"]})
+                prior = prior or peer
+            if prior:
+                identity = {"receiptId": prior["receipt_id"]}
+                if prior["input_fingerprint"] != digest:
+                    raise AppError("model_operation_changed", "The inputs or selected model for this operation changed.", 409, identity)
+                recorded = self.receipt(prior["receipt_id"], connection)
+                if shared:
+                    shared.bind(connection, prior["receipt_id"])
+                if recorded["status"] == "succeeded":
+                    return self._recorded_result(recorded)
+                if recorded["status"] in {"running","uncertain"}:
+                    raise AppError("model_operation_unsettled", "The provider outcome for this operation is unresolved.", 409, identity)
+                raise AppError(recorded["error_code"] or "model_operation_failed", "The earlier provider call failed.", 409, identity)
+        return None
+
+    def _check_subscription_reservation(self, payload, digest):
+        with self.database.transaction() as connection:
+            recorded = self._owned_model_result(
+                connection, owner=current_owner(), shared=active_shared_receipt(), payload=payload, digest=digest,
+            )
+            if recorded is not None:
+                return recorded
+            settings = self.settings.snapshot(connection)
+            if not settings["aiExecutionPolicy"]["enabled"]:
+                raise AppError("ai_disabled", "AI execution is disabled in Settings.", 409)
+            if not self._needs_weekly_read(settings):
+                return None
+            latest = self.codex_subscription.fresh(self.codex_subscription.snapshot(connection))
+            if latest is None or latest.billing != "api_key":
+                running = connection.execute(
+                    "SELECT owner_pid FROM app_model_calls WHERE provider='codex' AND status='running'"
+                ).fetchall()
+                if any(_alive(row[0]) for row in running):
+                    raise ModelCapacityBusy("codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.", 429)
+        return None
+
+    async def _admit_with_subscription(self, payload, *, require_accounting, on_admitted):
+        settings = self.settings.snapshot()
+        observation = None
+        if payload["provider"] == "codex" and (
+            self._needs_codex_auth(settings, require_accounting)
+            or not self.synthetic and f"codex:{payload['model']}" in settings["modelPricingQuotes"]
+        ):
+            recorded = self._check_subscription_reservation(payload, hashlib.sha256(_canonical(payload).encode()).hexdigest())
+            if recorded is not None:
+                return recorded
+            observation = await self.codex_subscription.refresh(quota=self._needs_weekly_read(settings))
+            check_model_admission_cancelled(payload["lane"])
+        return self._admit(payload, require_accounting=require_accounting, on_admitted=on_admitted,
+                           observation=observation, observed_settings=settings)
+
+    def _admit(self, payload: dict, *, require_accounting: bool = False, on_admitted=None,
+               observation: Observation | None = None, observed_settings: dict) -> tuple[str, Observation | None] | ModelResult:
         receipt_id = str(uuid.uuid4())
         with self.database.transaction() as connection:
             owner = current_owner()
             shared = active_shared_receipt()
             digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
-            if owner is not None:
-                prior = connection.execute(
-                    "SELECT input_fingerprint,receipt_id FROM app_model_operation_receipts WHERE owner_key=? AND operation=?",
-                    (owner, payload["operation"])).fetchone()
-                if shared:
-                    peer = shared.prior(connection, payload["operation"], digest)
-                    if peer is not None and prior is not None and peer["receipt_id"] != prior["receipt_id"]:
-                        raise AppError("model_shared_publication_pending", "The shared requirement is awaiting an earlier publication.",
-                                       409, {"receiptId": peer["receipt_id"]})
-                    prior = prior or peer
-                if prior:
-                    identity = {"receiptId": prior["receipt_id"]}
-                    if prior["input_fingerprint"] != digest:
-                        raise AppError("model_operation_changed", "The inputs or selected model for this operation changed.", 409, identity)
-                    recorded = self.receipt(prior["receipt_id"], connection)
-                    if shared:
-                        shared.bind(connection, prior["receipt_id"])
-                    if recorded["status"] == "succeeded":
-                        return self._recorded_result(recorded)
-                    if recorded["status"] in {"running","uncertain"}:
-                        raise AppError("model_operation_unsettled", "The provider outcome for this operation is unresolved.", 409, identity)
-                    raise AppError(recorded["error_code"] or "model_operation_failed", "The earlier provider call failed.", 409, identity)
+            recorded = self._owned_model_result(connection, owner=owner, shared=shared, payload=payload, digest=digest)
+            if recorded is not None:
+                return recorded
             settings = self.settings.snapshot(connection)
             if not settings["aiExecutionPolicy"]["enabled"]:
                 raise AppError("ai_disabled", "AI execution is disabled in Settings.", 409)
@@ -333,13 +415,38 @@ class ModelGateway:
             for row in running:
                 if not _alive(row["owner_pid"]):
                     connection.execute("UPDATE app_model_calls SET status='uncertain',error_code='process_interrupted' WHERE receipt_id=?", (row["receipt_id"],))
+            if payload["provider"] == "codex":
+                read_required = self._needs_codex_auth(settings, require_accounting)
+                if self._needs_weekly_read(settings) and not self._needs_weekly_read(observed_settings):
+                    raise ModelCapacityBusy("codex_weekly_observation_changed", "The Codex weekly policy just changed.", 429)
+                observation = self.codex_subscription.fresh(observation)
+                if observation and self._needs_weekly_read(settings):
+                    latest = self.codex_subscription.snapshot(connection)
+                    if latest.started > observation.started:
+                        raise ModelCapacityBusy("codex_weekly_observation_changed", "A newer Codex quota observation superseded this read.", 429)
+                verify_admission(settings, observation, read_required=read_required)
+                if observation and self._needs_weekly_read(settings) and observation.billing == "chatgpt_subscription":
+                    # The workspace transaction serializes all workers through
+                    # the same durable model-call authority. A probe that
+                    # overlaps an earlier call's settlement must be renewed.
+                    active_codex = connection.execute(
+                        "SELECT 1 FROM app_model_calls WHERE provider='codex' AND "
+                        "(status='running' OR EXTRACT(EPOCH FROM CAST(completed_at AS TIMESTAMPTZ))>=?) LIMIT 1",
+                        (observation.started,),
+                    ).fetchone()
+                    if active_codex:
+                        raise ModelCapacityBusy("codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.", 429)
+                model_run_usage.verify_estimated_weekly_policy(connection, settings, observation)
             day = now()[:10]
             lane = payload["lane"]
             budget = settings["dailyBudgetUsd"]
             limit = settings["laneTokenLimits"].get(lane, 0)
             quote = self._accounting_quote(
                 settings, provider=payload["provider"], model=payload["model"], require_accounting=require_accounting,
+                billing_mode=observation.billing if observation else None,
             )
+            if payload["provider"] == "codex" and not self.synthetic and (observation is None or observation.billing != "api_key"):
+                quote = None
             uncertain = connection.execute(
                 "SELECT 1 FROM app_model_calls WHERE created_at>=? AND status!='running' AND "
                 "provider_started IS DISTINCT FROM 0 AND "
@@ -369,6 +476,11 @@ class ModelGateway:
                  payload["prompt_version"], digest, now(), "running", os.getpid(),
                  _canonical(quote) if quote is not None else None),
             )
+            model_run_usage.own_call(connection, receipt_id)
+            if observation is not None:
+                self.codex_subscription.record(connection, receipt_id, settings, observation)
+                if observation.billing == "chatgpt_subscription" and model_run_usage.current_run() is not None:
+                    model_run_usage.sample(connection, receipt_id, observation)
             if owner is not None:
                 connection.execute("INSERT INTO app_model_operation_receipts VALUES(?,?,?,?)",
                                    (owner, payload["operation"], digest, receipt_id))
@@ -377,34 +489,157 @@ class ModelGateway:
             if on_admitted is not None:
                 # The caller's durable phase must own this receipt before external execution can begin.
                 on_admitted(connection, receipt_id)
-        return receipt_id
+        return receipt_id, observation
 
-    async def _external(self, payload: dict, execution: ModelExecution):
+    async def _monitor_codex(self, initial: Observation | None, binding: str | None, receipt_id):
+        last_revision = None
+        next_probe = 0.0
+        while True:
+            await asyncio.sleep(1)
+            settings = self.settings.snapshot()
+            if not self._needs_weekly_read(settings) and settings.get(JOBCTRL_LIMIT) is None:
+                last_revision = None
+                continue
+            policy = (settings.get(SHARED_LIMIT), settings.get(JOBCTRL_LIMIT), settings.get(ESTIMATED_LIMIT))
+            if last_revision is None and initial is not None and initial.reset is not None:
+                last_revision = policy
+                next_probe = asyncio.get_running_loop().time() + (3 if self.synthetic else 15)
+            if last_revision == policy and asyncio.get_running_loop().time() < next_probe:
+                continue
+            observation = await self.codex_subscription.refresh(quota=self._needs_weekly_read(settings))
+            if observation.reason == "stale":
+                observation = self.codex_subscription.snapshot()
+            settings = self.settings.snapshot()
+            if not self._needs_weekly_read(settings) and settings.get(JOBCTRL_LIMIT) is None:
+                last_revision = None
+                continue
+            if (binding is not None and observation.generation != binding) or (
+                initial is not None and observation.billing != initial.billing
+            ):
+                raise AppError("codex_shared_weekly_usage_unavailable", "The Codex account binding changed during the call.", 409,
+                               {"setting": SHARED_LIMIT, "reason": observation.reason or "account_changed"})
+            fresh = self.codex_subscription.fresh(observation)
+            verify_admission(settings, fresh, read_required=True)
+            if settings.get(ESTIMATED_LIMIT) is not None:
+                with self.database.connect() as connection:
+                    model_run_usage.verify_estimated_weekly_policy(connection, self.settings.snapshot(connection), fresh,
+                                                                   exclude_receipt=receipt_id)
+            if initial is not None and initial.reset is not None and observation.reset is not None and observation.reset != initial.reset:
+                raise AppError("codex_shared_weekly_usage_unavailable", "The Codex weekly window changed during the call.", 409,
+                               {"setting": SHARED_LIMIT, "reason": "weekly_window_unavailable"})
+            if initial is None:
+                initial = observation
+                binding = observation.generation
+            last_revision = policy
+            next_probe = asyncio.get_running_loop().time() + (3 if self.synthetic else 15)
+
+    async def _execute_with_subscription(self, payload, execution, receipt_id, observation):
+        if payload["provider"] != "codex":
+            return await self._external(payload, execution, receipt_id, observation)
+        binding = observation.generation if observation is not None else (None if self.synthetic else auth_generation(self.workspace))
+        provider = asyncio.create_task(self._external(payload, execution, receipt_id, observation))
+        monitor = asyncio.create_task(self._monitor_codex(observation, binding, receipt_id))
+        try:
+            done, _ = await asyncio.wait((provider, monitor), return_when=asyncio.FIRST_COMPLETED)
+            if provider not in done:
+                monitor.result()
+            return await provider
+        except BaseException as error:
+            provider.cancel()
+            result, = await asyncio.gather(provider, return_exceptions=True)
+            if isinstance(result, BaseException) and not isinstance(error, asyncio.CancelledError):
+                error.usage = getattr(result, "usage", {})
+                error.provider_started = getattr(result, "provider_started", None)
+            raise
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+
+    def _check_codex_dispatch(self, observation, receipt_id, connection=None):
+        if connection is None:
+            with self.database.connect() as owned:
+                return self._check_codex_dispatch(observation, receipt_id, owned)
+        settings = self.settings.snapshot(connection)
+        latest = self.codex_subscription.snapshot(connection)
+        read_required = self._needs_codex_auth(settings)
+        if observation is not None:
+            observed = self.codex_subscription.fresh(observation)
+            if latest.started > observation.started:
+                newer = self.codex_subscription.fresh(latest)
+                if newer is not None and newer.billing == observation.billing and newer.generation == observation.generation:
+                    verify_admission(settings, newer, read_required=read_required)
+                    model_run_usage.verify_estimated_weekly_policy(connection, settings, newer, exclude_receipt=receipt_id)
+                else:
+                    raise AppError("codex_shared_weekly_usage_unavailable",
+                                   "The Codex account binding could not be verified just before dispatch.", 409,
+                                   {"setting": SHARED_LIMIT, "reason": latest.reason or "account_changed"})
+            if observed is not None and observed.reason == "account_changed":
+                raise AppError("codex_shared_weekly_usage_unavailable",
+                               "The Codex account changed just before dispatch.", 409,
+                               {"setting": SHARED_LIMIT, "reason": "account_changed"})
+            observation = observed
+        verify_admission(settings, observation, read_required=read_required)
+        model_run_usage.verify_estimated_weekly_policy(connection, settings, observation, exclude_receipt=receipt_id)
+
+    async def _external(self, payload: dict, execution: ModelExecution, receipt_id, observation):
+        before_turn = (lambda: self._check_codex_dispatch(observation, receipt_id)) if payload["provider"] == "codex" else None
         if self.synthetic:
+            if before_turn is not None:
+                try:
+                    before_turn()
+                except AppError as error:
+                    error.provider_started = False
+                    raise
             url = os.environ.get("JOBCTRL_E2E_PROVIDER_URL")
             if not url:
                 raise AppError("model_unavailable", "The controlled external model provider is not configured.", 503)
             synthetic_boundary(self.workspace, url)
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=120) as client:
-                async with client.stream("POST", url, json=payload, headers={"Authorization": f"Bearer {self.synthetic['token']}"}) as response:
-                    response.raise_for_status()
-                    chunks = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        chunks.extend(chunk)
-                        if len(chunks) > 2 * 1024 * 1024:
-                            raise AppError("model_output_too_large", "The provider output exceeds its limit.", 502)
-                    result = json.loads(chunks)
+            try:
+                async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=120) as client:
+                    async with client.stream("POST", url, json=payload, headers={"Authorization": f"Bearer {self.synthetic['token']}"}) as response:
+                        response.raise_for_status()
+                        chunks = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            chunks.extend(chunk)
+                            if len(chunks) > 2 * 1024 * 1024:
+                                raise AppError("model_output_too_large", "The provider output exceeds its limit.", 502)
+                        result = json.loads(chunks)
+            except BaseException as error:
+                error.provider_started = True
+                raise
             return result["value"], result.get("usage", {})
         from jobctrl.app.model_providers import execute_provider
 
+        measurement = observation
+        if payload["provider"] == "codex" and (
+            measurement is None and self.codex_subscription.can_sample_native()
+        ):
+            try:
+                async with asyncio.timeout(4):
+                    measurement = await self.codex_subscription.refresh()
+                if measurement.billing == "chatgpt_subscription":
+                    with self.database.transaction() as connection:
+                        model_run_usage.sample(connection, receipt_id, measurement)
+                        if measurement.used is not None:
+                            self.codex_subscription.record(connection, receipt_id, self.settings.snapshot(connection), measurement)
+            except Exception:
+                measurement = None
+        capture = measurement is not None and measurement.billing == "chatgpt_subscription" and measurement.used is not None
         result = await execute_provider(
             workspace=self.workspace, provider=payload["provider"], model=payload["model"],
             instructions=payload["instructions"], payload={"sources": payload["sources"], "context": payload["context"]},
             response_schema=payload["response_schema"], configuration=execution.configuration(),
+            before_codex_turn=before_turn,
+            record_codex_turn=(lambda thread, turn: self.codex_subscription.identify(receipt_id, thread, turn))
+                if capture else None,
+            record_codex_estimate=(lambda micros: self.codex_subscription.estimate(
+                receipt_id, micros, generation=measurement.generation,
+            )) if capture else None,
         )
         return result.value, dict(input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                                  cost_usd=result.cost_usd, cost_source=result.cost_source,
-                                 cost_provenance=getattr(result, "cost_provenance", None))
+                                 cost_provenance=getattr(result, "cost_provenance", None),
+                                 quota_measurement=measurement)
 
     async def determine(self, *, operation: str, instructions: str, sources, response_schema: dict,
                         context: dict | None = None, prompt_version: str = "1", lane: str = "interactive",
@@ -416,14 +651,15 @@ class ModelGateway:
         payload = self._payload(operation=operation, instructions=instructions, sources=sources,
                                 response_schema=response_schema, context=context, prompt_version=prompt_version,
                                 lane=lane, execution=execution)
-        receipt_id = await admit_model_call(
-            lane, lambda: self._admit(payload, require_accounting=require_accounting, on_admitted=on_admitted)
+        admission = await admit_model_call(
+            lane, lambda: self._admit_with_subscription(payload, require_accounting=require_accounting, on_admitted=on_admitted)
         )
-        if isinstance(receipt_id, ModelResult):
-            return receipt_id
+        if isinstance(admission, ModelResult):
+            return admission
+        receipt_id, observation = admission
         usage = {}
         try:
-            value, usage = await self._external(payload, execution)
+            value, usage = await self._execute_with_subscription(payload, execution, receipt_id, observation)
             if not isinstance(value, dict):
                 raise AppError("model_schema_violation", "The provider did not return a JSON object.", 502)
             Draft202012Validator(payload["response_schema"]).validate(value)
@@ -440,14 +676,61 @@ class ModelGateway:
             # Even transport failure can follow provider execution. Preserve an
             # uncertain receipt instead of reporting unobserved spend as zero.
             started = getattr(error, "provider_started", None)
-            self._settle(receipt_id, "failed" if usage or started is False else "uncertain", usage,
-                         error_code=code, provider_started=started)
+            policy_error = isinstance(error, AppError) and code.startswith(("codex_shared_weekly_", "codex_jobctrl_weekly_", "codex_estimated_jobctrl_weekly_"))
+            protected_cancellation = payload["provider"] == "codex" and isinstance(error, asyncio.CancelledError)
+            uncertain = started is not False and (policy_error or protected_cancellation or not usage)
+            self._settle(receipt_id, "uncertain" if uncertain else "failed", usage, error_code=code, provider_started=started)
+            provider_failure = _provider_failure(error)
+            if provider_failure is not None:
+                details = provider_failure.envelope
+                logging.getLogger(__name__).warning(
+                    "Model provider failure receipt=%s category=%s code=%s http_status=%s provider_started=%s",
+                    receipt_id, details.category, details.code, details.http_status,
+                    started if type(started) is bool else None,
+                )
             if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                 raise
+            if policy_error or (isinstance(error, AppError) and code == "model_credentials_unavailable" and started is False):
+                raise AppError(code, error.message, error.status_code,
+                               {**(error.details or {}), "receiptId": receipt_id}) from None
             raise AppError(code, "The model determination was not accepted; previous accepted work is preserved.", 502,
                            {"receiptId": receipt_id}) from None
         self._settle(receipt_id, "succeeded", usage, result_json=encoded, provider_started=True)
+        if payload["provider"] == "codex" and (model_run_usage.current_run() is not None or self.synthetic):
+            try:
+                await self._capture_usage_sample(receipt_id, observation, usage)
+            except Exception:
+                pass
         return self._recorded_result(self.receipt(receipt_id))
+
+    async def _capture_usage_sample(self, receipt_id, observation, usage):
+        before = observation if self.synthetic else usage.get("quota_measurement")
+        if before is None or before.billing != "chatgpt_subscription" or before.used is None:
+            return
+        micros = usage.get("estimated_credits_micros") if self.synthetic else None
+        if not self.synthetic:
+            with self.database.connect() as connection:
+                row = connection.execute(
+                    "SELECT estimated_credits_micros FROM app_codex_subscription_calls WHERE receipt_id=?", (receipt_id,),
+                ).fetchone()
+                micros = row[0] if row else None
+        if type(micros) is not int or not 0 <= micros <= 2**63 - 1:
+            micros = None
+        after = None
+        if micros is not None:
+            try:
+                async with asyncio.timeout(4):
+                    after = await self.codex_subscription.refresh()
+            except Exception:
+                pass
+        with self.database.transaction() as connection:
+            if self.synthetic and micros is not None:
+                connection.execute(
+                    "UPDATE app_codex_subscription_calls SET estimated_credits_micros=?,attribution_source=? "
+                    "WHERE receipt_id=? AND estimated_credits_micros IS NULL",
+                    (micros, "owned_synthetic_thread_estimate", receipt_id),
+                )
+            model_run_usage.sample(connection, receipt_id, before, after, micros)
 
     @staticmethod
     def _recorded_result(receipt):

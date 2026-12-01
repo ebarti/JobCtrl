@@ -352,11 +352,12 @@ The explicit reuse action refreshes JobCtrl's private auth cache from valid
 local CLI credentials, including when an older cache already exists. It writes
 and validates a private temporary file before replacing the cache. Missing or
 invalid source credentials leave an existing login intact; write failures report
-failure without exposing credentials. Status checks do not import credentials,
-and ordinary generation only enrolls them when JobCtrl has no cache. Verification
-checks the Codex sign-in and clears its previous connection result. Use
-**Check connections** to check model access.
-A later provider request can still report expired or revoked credentials.
+failure without exposing credentials. Status checks do not import credentials.
+Before opening a generation thread, JobCtrl checks its saved account. If the
+account is unavailable, the native CLI can try one managed refresh. If the
+account is still unavailable, JobCtrl stops before sending the prompt. Verify
+the Codex sign-in in Settings to reuse an active CLI login, or sign in again
+if needed. Use **Check connections** to check model access.
 
 Advanced operators can set `JOBCTRL_CODEX_BIN` to override the Codex runtime.
 By default, JobCtrl uses its pinned, bundled `openai-codex-cli-bin` binary.
@@ -397,6 +398,35 @@ Otherwise JobCtrl checks the standard local gcloud ADC location, whose
 officially loadable ADC types (including `authorized_user`) remain supported.
 
 ## LLM Spend Budgets
+
+### Codex weekly limits
+
+In **Settings → Budgets → Codex weekly limits**, select **Limit shared account
+usage** and enter the percentage **used** at which JobCtrl should pause. For
+example, entering `80` reserves roughly the final 20% of the shared weekly
+allowance for other uses. The setting starts off. The daily dollar budget and
+each lane's token limit remain independent.
+
+**Check weekly usage** asks Codex for the current account reading and shows
+when it was checked and when the provider expects the window to reset. Opening
+Budgets reads the last observation locally. During model work JobCtrl checks the
+weekly window reported by Codex before dispatch and checks again during long
+calls. When the threshold is reached, or the account or window cannot be
+verified, new Codex subscription work pauses. An in-flight call or another app
+can still consume allowance before a pause takes effect. After checking usage or
+turning the limit off, retry the task you want to continue.
+
+**JobCtrl-only allowance** requires a percentage attributable solely to this app.
+The current Codex sign-in exposes account-wide percentages and per-thread credit
+estimates, with no comparable weekly total in credits. JobCtrl displays this
+measure as unavailable. Requiring it pauses subscription work until you turn it
+off or the measurement becomes available. API-key sessions use their monetary
+and token settings. JobCtrl leaves credit purchases and fallback permissions with
+the account owner. [Manage usage in ChatGPT](https://chatgpt.com/settings/usage).
+
+OpenAI also documents provider-managed app caps on eligible plans. A separate
+JobCtrl registration would require initial user consent and an issued client ID.
+This integration uses the existing Codex sign-in. [App usage limits](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) · [Open-source client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
 
 ### Daily LLM budget {#runtime-setting-daily-llm-budget}
 
@@ -537,3 +567,23 @@ requires the separate `JOBCTRL_TRACE_CONTENT` opt-in above. Credentials, arbitra
 parameters, runtime paths, logs, database content and exception messages remain
 excluded; captured input/output text can itself contain private user data. See
 [Telemetry](data-and-safety.md#telemetry) for the destination and retention boundary.
+
+The **Run detail** page shows recorded input and output tokens. For Codex
+subscription calls, it can also estimate that run's share of the weekly
+allowance after JobCtrl has enough comparable account readings and
+provider-estimated thread usage. The range shows how the calibration
+samples differed. Other clients can affect the estimate. The shared
+account reserve uses the usage reported by Codex, and exact JobCtrl-only
+enforcement still requires a provider-issued weekly denominator.
+
+Use **Limit estimated JobCtrl weekly usage** for an optional stop based on
+Codex usage recorded in this JobCtrl workspace. The setting has no authority
+over other installs and does not provide exact global enforcement. When
+calibrated, JobCtrl converts thread usage using the highest rate in the
+qualifying samples.
+Other clients and provider rounding can skew those samples. A running model
+call can also exceed the threshold before its usage settles. The setting is
+off by default and separate from the shared reserve and the exact allowance.
+New calls pause if the current window lacks enough calibration or a call
+that might count toward it has no usable usage record. Each weekly reset requires two new calibration intervals. Leave the
+setting off while JobCtrl gathers evidence, then turn it back on.

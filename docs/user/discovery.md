@@ -85,6 +85,22 @@ The run's `newJobs` counts newly created job identities. `observedJobs` includes
 accepted observations of previously saved jobs. `roleTargetObservations` shows
 the number of role checks by verdict and the count missing a posting description.
 Filtered listings are recorded separately from observations admitted to Jobs.
+
+Open **Search details** on Jobs or expand a run in **Recent searches** to see
+what each board returned. The run shows its start, last update and new-job limit.
+Each board shows the last update to its recorded search units and how many
+query/location combinations reached each outcome. **Provider confirmed
+exhaustion** with zero received means that board finished that particular
+search empty. A missing unit means JobCtrl has no board result for that search.
+An SDK page or result limit, a provider cap and a filled new-job limit each have
+their own outcome. If the board finished listing postings on the same page that
+filled the new-job limit, both the listing outcome and the intake limit appear.
+A partial search can show jobs from one board alongside
+another board's failure or rate limit. Listing counts distinguish newly saved,
+already saved, excluded, pending and beyond-limit postings.
+
+The board registry summarizes up to 100 recorded searches per board. Its
+preview reads up to ten saved postings and shows their observation times.
 During a saved-role search, JobCtrl finishes checking each page of LinkedIn
 keyword matches before requesting the next page. While one role check runs,
 JobCtrl can retrieve the next description on that page when at least two
@@ -209,6 +225,11 @@ reuse accepted work for the same source content, normalized demand and Profile
 evidence. Changed inputs get their own determination. The same model lanes and
 spending limits apply while other jobs run.
 
+If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
+check the account reading or change the limit. Then retry the unfinished
+assessment from the job. Saved postings and earlier accepted assessments stay
+available. [Codex weekly limits](configuration.md#codex-weekly-limits).
+
 The Jobs table and job details show when Fit is queued, when the worker is
 checking the posting and requirements, and when it is assessing Fit. These
 statuses appear while the search is still finding jobs. Select a job in **Jobs**
@@ -330,10 +351,14 @@ unsupported combinations are reported explicitly.
 
 <a id="runtime-setting-enable-scheduled-discovery"></a>
 <a id="runtime-setting-schedule-cron"></a>
-**Scheduled discovery.** Disabled until explicitly enabled. A saved cron/schedule
-change is reconciled by the owning worker. Inspect reported saved/effective
-state rather than assuming a successful acknowledgement; ordinary schedule
-editing is not a worker-restart flow.
+**Scheduled discovery.** Enable this control to search for new jobs on a
+five-field UTC cron schedule. For example, `0 7 * * *` runs daily at 07:00 UTC.
+The running worker picks up saved changes. If an expression is invalid, the
+form keeps your draft and the previous schedule stays in effect. An invalid
+expression saved by an older version appears in the same control for correction.
+Turn off scheduled discovery to stop future triggers. Use **Start search** on
+Jobs for a manual search. Refresh a saved posting through its **Check availability**
+control when you want to check its availability.
 
 ### Canonical identity and repeat applications
 

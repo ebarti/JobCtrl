@@ -9,7 +9,7 @@ from .serialization import encoded
 
 CONTRACT_VERSION = "requirements-v2"
 REUSABLE_CATEGORIES = frozenset({"skill", "professional_experience"})
-DIRECT_CATEGORIES = frozenset({"education", "language"})
+DIRECT_CATEGORIES = frozenset({"education", "language", "credential"})
 
 
 def current_contract(value):

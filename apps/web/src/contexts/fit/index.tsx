@@ -25,7 +25,7 @@ export type { RequirementLibrary, RequirementLibraryEntry, RequirementAssociatio
 const evidenceSchema = z.object({ source_id: z.string(), revision: z.union([z.number(), z.string()]), quote: z.string() }).passthrough();
 const assessmentSchema = z.object({
   assessment_id: z.string(), requirement_id: z.string(), requirement_revision: z.number(), text: z.string(),
-  definition: z.string(), contract_version: z.string().optional(), category: z.enum(["skill", "professional_experience", "education", "language"]).optional(), name: z.string().optional(),
+  definition: z.string(), contract_version: z.string().optional(), category: z.enum(["skill", "professional_experience", "education", "language", "credential"]).optional(), name: z.string().optional(),
   scope: z.string().optional(), tier: z.string().optional(), weight: z.number().optional(),
   evidence_route: z.enum(["education", "equivalent_experience"]).nullable().optional(),
   wording_support: z.enum(["section", "achievement", "none"]).optional(), source_note: z.string().nullable().optional(),
@@ -146,7 +146,7 @@ function useFitActions(jobId: string) {
 
 function fitStatusLabel(value: string): string {
   const labels: Record<string, string> = { must_have: "Must-have", nice_to_have: "Nice-to-have", skill: "Skill", professional_experience: "Professional experience",
-    language: "Language", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed" };
+    language: "Language", credential: "Certification or license", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed" };
   const words = value.replaceAll("_", " ");
   return labels[value] ?? (words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words);
 }
@@ -154,9 +154,13 @@ function fitStatusLabel(value: string): string {
 const educationDefinitionSchema = z.object({ qualification: z.string(), subjects: z.array(z.string()), alternative: z.string().nullable(), source_note: z.string().nullable() });
 const languageDefinitionSchema = z.object({ language: z.string(), proficiency: z.string().nullable(), source_note: z.string().nullable() });
 function requirementDefinitionText(assessment: z.infer<typeof assessmentSchema>): string {
-  if (assessment.category !== "education" && assessment.category !== "language") return assessment.definition;
+  if (assessment.category !== "education" && assessment.category !== "language" && assessment.category !== "credential") return assessment.definition;
   let value: unknown;
   try { value = JSON.parse(assessment.definition); } catch { return assessment.definition; }
+  if (assessment.category === "credential") {
+    const credential = z.object({ credential: z.string(), conditions: z.string().nullable() }).safeParse(value);
+    return credential.success ? [credential.data.credential, credential.data.conditions].filter(Boolean).join(" · ") : assessment.definition;
+  }
   const parsed = assessment.category === "education" ? educationDefinitionSchema.safeParse(value) : languageDefinitionSchema.safeParse(value);
   if (!parsed.success) return assessment.definition;
   const demand = parsed.data;
@@ -280,6 +284,7 @@ function evidenceSection(source: EvidenceOption | undefined) {
     if (path[1] === "skill_categories") return "Profile · Skills";
     if (path[1] === "education_entries") return "Profile · Education";
     if (path[1] === "language_entries") return "Profile · Languages / Proficiency";
+    if (path[1] === "credential_entries") return "Profile · Certifications and licenses";
     if (path[1] === "experience_entries") return "Profile · Professional experience";
   }
   if (source?.kind === "authored_achievement") return "Profile · Experience achievement";
@@ -345,7 +350,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
       </details> : null}
       <details className="fit-audit"><summary>Assessment source versions</summary><p className="muted">Profile revision {fit.score.source_binding.profile_revision} · requirements revision {fit.score.source_binding.requirements_revision} · posting revision {fit.score.source_binding.posting_revision} · scoring policy {fit.score.formula_version ?? "unrecorded"}</p></details>
       <ul className="fit-requirements" aria-label="Requirement assessments">{fit.score.assessments.map((assessment, index) => {
-        const direct = assessment.category === "education" || assessment.category === "language";
+        const direct = assessment.category === "education" || assessment.category === "language" || assessment.category === "credential";
         const definition = requirementDefinitionText(assessment);
         return <li key={assessment.assessment_id}>
           <article className="fit-requirement" aria-label={`Requirement ${index + 1}`}>
@@ -367,7 +372,8 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
             <details className="fit-requirement__details"><summary>Evidence and assessment details</summary>
               {assessment.evidence_route === "equivalent_experience" ? <p>Matched through the posting’s equivalent-experience alternative. This does not assert a degree.</p>
               : assessment.evidence_route === "education" ? <p>Evidence route: Profile Education.</p>
-              : assessment.category === "language" ? <p>Evidence section: Profile Languages / Proficiency. Other Profile sections do not establish language proficiency.</p> : null}
+              : assessment.category === "language" ? <p>Evidence section: Profile Languages / Proficiency. Other Profile sections do not establish language proficiency.</p>
+              : assessment.category === "credential" ? <p>Evidence section: Profile Certifications and licenses.</p> : null}
               {assessment.wording_support === "section" && !direct ? <p>Supported from a Profile section. Achievement wording is not needed for this support.</p> : null}
               {evidence(assessment.evidence_refs)}
               <p>Requirement {assessment.requirement_id}, revision {assessment.requirement_revision}; determination {assessment.determination_id}; {fitStatusLabel(assessment.origin)}; confidence {fitStatusLabel(assessment.confidence)}.</p>

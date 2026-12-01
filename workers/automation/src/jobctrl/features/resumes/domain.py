@@ -425,6 +425,8 @@ def baseline_document(snapshot: dict) -> dict:
     skills = [{"id": row.get("id", f"skills:{index}"), "label": str(row.get("label", "Skills")),
                "items": deepcopy(row.get("items", []))}
               for index, row in enumerate(resume.get("skill_categories", []))]
+    credentials = [{key: row.get(key, "") for key in ("id", "name", "issuer", "status", "validity")}
+                   for row in resume.get("credential_entries", [])]
     languages = [{"id": row["id"], "language": str(row.get("language", "")),
                   "proficiency": str(row.get("proficiency", ""))}
                  for row in resume.get("language_entries", [])]
@@ -435,9 +437,11 @@ def baseline_document(snapshot: dict) -> dict:
             "summary": str(summary.get("baseline_text", "")) if isinstance(summary, dict) else str(summary),
             "experience": experience, "education": education, "skills": skills,
             **({"languages": languages} if languages else {}),
+            **({"certifications": credentials} if credentials else {}),
             "section_labels": {"summary": "Executive Profile", "experience": "Experience",
                                "education": "Education", "skills": "Skills",
-                               **({"languages": "Languages"} if languages else {})}}
+                               **({"languages": "Languages"} if languages else {}),
+                               **({"certifications": "Certifications and licenses"} if credentials else {})}}
 
 
 def assemble(snapshot: dict, selected: list[dict]) -> dict:
@@ -505,13 +509,14 @@ def compose(snapshot: dict, coverage: dict, *, mode: str = "tailored", cancelled
             "coverage_manifest": manifest, "mechanical": mechanical_check(snapshot, document, selected)}
 
 
-def document_lines(document: dict) -> list[dict]:
+def document_lines(document: dict, *, print_sections=None) -> list[dict]:
     """Literal renderer projection; these IDs are also translation/review sources."""
-    result = []
+    sections = {}
+    target = sections["personal"] = []
 
     def add(identity, value):
         if isinstance(value, str) and value.strip():
-            result.append({"source_id": identity, "text": value})
+            target.append({"source_id": identity, "text": value})
 
     personal = document.get("personal", {})
     for field in ("full_name", "address"):
@@ -523,29 +528,46 @@ def document_lines(document: dict) -> list[dict]:
         for index, text in enumerate(personal.get("contact", [])):
             add(f"personal:contact:{index}", text)
     labels = document.get("section_labels", {})
+    target = sections["summary"] = []
     add("heading:summary", labels.get("summary", "Executive Profile"))
     add("summary", document.get("summary", ""))
+    target = sections["experience"] = []
     add("heading:experience", labels.get("experience", "Experience"))
     for role in _document_roles(document):
         identity = role.get("id", role.get("role_id"))
-        for field in ("title", "company", "location", "date_range", "summary"):
+        fields = ("title", "company", "location", "date_range", "summary") if print_sections is None else (
+            "company", "location", "title", "date_range", "summary")
+        for field in fields:
             add(f"role:{identity}:{field}", role.get(field, ""))
         for bullet in role.get("bullets", role.get("achievements", [])):
             add(f"achievement:{bullet.get('achievement_id', bullet.get('id'))}", bullet.get("text", ""))
+    target = sections["education"] = []
     add("heading:education", labels.get("education", "Education"))
     for index, row in enumerate(document.get("education", [])):
         identity = row.get("id", str(index))
-        for field in ("degree", "institution", "location", "date", "details"):
+        fields = ("degree", "institution", "location", "date", "details") if print_sections is None else (
+            "institution", "location", "date", "degree", "details")
+        for field in fields:
             add(f"education:{identity}:{field}", row.get(field, ""))
+    target = sections["skills"] = []
     add("heading:skills", labels.get("skills", "Skills"))
     for index, row in enumerate(document.get("skills", [])):
         identity = row.get("id", str(index))
-        add(f"skills:{identity}:label", row.get("label", ""))
+        label = row.get("label", "")
+        add(f"skills:{identity}:label", (label or "Skills") if print_sections is not None else label)
         for item, text in enumerate(row.get("items", [])):
             add(f"skills:{identity}:{item}", text)
+    target = sections["certifications"] = []
+    if document.get("certifications"):
+        add("heading:certifications", labels.get("certifications", "Certifications and licenses"))
+        for row in document["certifications"]:
+            for field in ("name", "issuer", "status", "validity"):
+                add(f"credential:{row['id']}:{field}", row.get(field, ""))
+    target = sections["languages"] = []
     if document.get("languages"):
         add("heading:languages", labels.get("languages", "Languages"))
         for row in document["languages"]:
             for field in ("language", "proficiency"):
                 add(f"language:{row['id']}:{field}", row.get(field, ""))
-    return result
+    order = sections if print_sections is None else ("personal", *print_sections)
+    return [row for section in order for row in sections[section]]

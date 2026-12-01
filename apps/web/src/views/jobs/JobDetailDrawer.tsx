@@ -131,6 +131,9 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
       <Tabs value={tab} onValueChange={(value) => { const next = visibleTabs.find((item) => item.id === value); if (next) selectTab(next.id); }} className="job-workspace-tabs">
         <TabsList aria-label="Job workspace" className="job-workspace-tabs__list">{visibleTabs.map((item) => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}</TabsList>
         <TabsContent value="fit" forceMount>
+          {currentRequirements?.status === "complete" && currentRequirements.credentials === undefined
+            ? <p>Credential demands were unchecked in the saved extraction. Refresh requirements to include certifications and licenses in Fit.</p>
+            : null}
           <PersonFitPanel jobId={jobId} sources={sources.data?.sources ?? []} achievements={wording.data?.roles.flatMap((role) => role.achievements) ?? []} defaultMode={settings.data?.resumeMode ?? null} managedPreparation={Boolean(preparationControls)} requirementsStatus={currentRequirements?.status}
             preparationNotice={reason && (currentRequirements?.status !== "unsupported_language" || reason.runId) ? <p role="status">
               {currentRequirements?.status !== "unsupported_language" ? reason.detail + " " : null}

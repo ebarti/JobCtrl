@@ -14,6 +14,9 @@ DEFAULTS = {
     "providerModels": {"codex": "gpt-6", "claude": "claude-opus-4-8", "google": "gemini-3.1-pro-preview"},
     "modelPricingQuotes": {},
     "dailyBudgetUsd": 25,
+    "codexSharedWeeklyMaxUsedPercent": None,
+    "codexJobCtrlWeeklyMaxUsedPercent": None,
+    "codexEstimatedJobCtrlWeeklyMaxUsedPercent": None,
     "laneTokenLimits": {},
     "laneConcurrency": {},
     "providerConfiguration": {},
@@ -55,7 +58,8 @@ class Settings:
         row = connection.execute("SELECT revision,value_json FROM app_settings WHERE id=1").fetchone()
         if row is None:
             raise AppError("settings_uninitialized", "Finish initial JobCtrl startup before changing workspace settings.", 409)
-        return {**json.loads(row["value_json"]), "revision": row["revision"]}
+        return {"codexSharedWeeklyMaxUsedPercent": None, "codexJobCtrlWeeklyMaxUsedPercent": None,
+                "codexEstimatedJobCtrlWeeklyMaxUsedPercent": None, **json.loads(row["value_json"]), "revision": row["revision"]}
 
     def get(self, key: str, default=None):
         return self.snapshot().get(key, default)
@@ -106,6 +110,10 @@ class Settings:
         budget = value["dailyBudgetUsd"]
         if type(budget) not in {float, int} or not 0 <= budget <= 100000:
             raise AppError("invalid_budget", "The daily budget must be a nonnegative amount.")
+        for key in ("codexSharedWeeklyMaxUsedPercent", "codexJobCtrlWeeklyMaxUsedPercent", "codexEstimatedJobCtrlWeeklyMaxUsedPercent"):
+            limit = value.get(key)
+            if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+                raise AppError("invalid_codex_weekly_limit", "Choose a whole percentage from 1 to 100, or disable the limit.")
         for key, minimum, maximum in (("laneConcurrency", 1, 32), ("laneTokenLimits", 0, 1000000000)):
             limits = value[key]
             if not isinstance(limits, dict) or any(

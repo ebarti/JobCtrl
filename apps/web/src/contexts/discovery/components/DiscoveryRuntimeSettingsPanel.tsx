@@ -81,7 +81,7 @@ const RUNTIME_SETTING_HELP = {
   scheduleCron: {
     title: "Schedule cron",
     description:
-      "Use a five-field cron expression to set when recurring searches start. The worker picks up changes while it is running.",
+      "Use a five-field cron expression in UTC to set when recurring searches start. The worker picks up changes while it is running.",
     href: `${DISCOVERY_GUIDE_URL}#runtime-setting-schedule-cron`,
   },
 } satisfies Record<string, DiscoverySettingHelpContent>;
@@ -284,6 +284,9 @@ export function DiscoveryRuntimeSettingsForm({ initial, includeSearchSettings = 
             </Field>
           )}
         </form.Field>
+        {initial.scheduleIssue === "invalid_cron" ? <Alert className="inline" variant="destructive">
+          <AlertDescription>The saved cron expression cannot run. Enter a valid five-field cron expression in UTC and save changes.</AlertDescription>
+        </Alert> : null}
         <form.Field name="scheduleCron">
           {(field) => (
             <Field className="field">

@@ -43,6 +43,8 @@ FEATURE_SCHEMAS = (
 TARGET_ONLY_SCHEMAS = (
     ("model_operation_receipts_v1", "app.model_custody", "SCHEMA"),
     ("shared_model_work_v1", "app.model_shared_work", "SCHEMA"),
+    ("codex_subscription_v1", "app.codex_subscription", "SCHEMA"),
+    ("model_run_usage_v1", "app.model_run_usage", "SCHEMA"),
     ("contacts_research_execution_v1", "features.contacts.schema", "RESEARCH_EXECUTION_SCHEMA"),
     ("companies_refresh_execution_v1", "features.companies.schema", "REFRESH_EXECUTION_SCHEMA"),
 )
