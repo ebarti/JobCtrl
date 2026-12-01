@@ -50,6 +50,47 @@ behavior at their tested boundaries. Official archive acquisition and signing
 verification for the landed tree, its signed transition from public v0.5.0,
 and its public package lifecycle require a final release artifact.
 
+### Provider packs and credential readiness
+
+The unchanged staged interpreter refused all three managed pack activations
+because the stage had no manifest-covered provider lock. To exercise the
+offline activation logic, the staged interpreter used a separate metadata
+root containing the checked-in lock. The package installer code fetched,
+verified, extracted and activated the genuine locked wheels in disposable
+state. It reproduced the installed tree digest for each closure and found all
+three runtime entry points executable with the packs active together.
+
+| Provider | Managed pack version | Offline verification |
+| --- | --- | --- |
+| Claude | `claude-agent-sdk` 0.2.186 | Schema 2 installed and available |
+| Codex | `codex-provider-runtime` 0.171.0 | Schema 2 installed and available |
+| Google | `antigravity-provider-runtime` 0.1.24 | Schema 2 installed and available |
+
+Each pack refused missing activation, an unsupported schema, an obsolete
+version and a changed installation identity. Twenty configuration checks
+covered absent credentials, a Codex key awaiting enrollment, a disposable
+enrollment record, Claude and Google keys, and incomplete and complete
+metadata for supported cloud modes. These checks exercised local provider
+status with network access and Keychain commands blocked. A ready local row
+means the configuration metadata and runtime were available.
+
+The staged Python and PostgreSQL passed 50 existing credential journey
+checks with an owned external helper. This covered read/write boundaries,
+stale revision refusal, unknown inspection, rollback, migration replay,
+helper process custody and managed login recovery. It ended with verified
+namespace, API and database cleanup. Separate hosted jobs passed against the
+same source tree and real disposable native credential namespaces on
+[macOS](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201221),
+[Windows](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201214)
+and [Linux](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201049).
+
+The staged pack checks exercise locked bytes and application readiness before
+publication. The actual signed v0.5.0 Python reader refused each of the
+three newer activation records before checking its tree and preserved the
+recorded metadata. The native launcher path using a final authenticated
+provider lock, a signed installed transition and a configured real provider
+request remain separate acceptance checks.
+
 ## Native lifecycle observations
 
 The compiled launcher SHA-256 was
