@@ -21,9 +21,11 @@ const active = (run: PreparationRun) => ["pending", "queued", "running"].include
 function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPreparationReason | null {
   const { job, currentRequirements } = input;
   const ongoing = candidates.filter(({ run }) => active(run));
+  const owned = ongoing.filter(({ searchAssessment }) => searchAssessment?.postingRevision === job.revision &&
+    searchAssessment.sourceHash === job.source_hash);
   // A bounded history is insufficient to choose between unrelated attempts.
   // Prefer an explicit active owner or the job projection's recorded run ID.
-  const selected = ongoing.length ? (ongoing.length === 1 ? ongoing[0] : undefined)
+  const selected = ongoing.length ? (ongoing.length === 1 ? ongoing[0] : owned.length === 1 ? owned[0] : undefined)
     : input.latestRunId ? candidates.find(({ run }) => run.runId === input.latestRunId)
     : candidates.length === 1 ? candidates[0] : undefined;
   const steps = selected?.steps;
@@ -59,20 +61,27 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
     if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) return null;
     return { state: "failed", label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };
   }
-  if (languageFromRun || !active(run) || run.recipe !== "search") return null;
+  if (languageFromRun || !active(run)) return null;
   const searchAssessment = selected.searchAssessment;
-  if (run.executionPolicy?.version === "search-jobs-v1" && run.pendingSearchAssessments) {
+  if (run.pendingSearchAssessments) {
     if (!searchAssessment) return null;
     const sameHandoff = searchAssessment.postingRevision === job.revision && searchAssessment.sourceHash === job.source_hash;
     const acceptedByRun = enrich?.status === "succeeded" && enrich.result?.revision === job.revision;
     if (!sameHandoff && !acceptedByRun) return null;
+    const retryAt = enrich?.result?.retryAtEpochSeconds;
+    if (sameHandoff && enrich?.status === "pending" && enrich.result?.reason === "linkedin_rate_limited" && typeof retryAt === "number") {
+      const deadline = new Date(retryAt * 1000);
+      const when = Number.isFinite(deadline.getTime()) ? ` after ${deadline.toLocaleString()}` : "";
+      return { state: "progress", label: "Posting check paused",
+        detail: `LinkedIn paused this posting check. JobCtrl will retry automatically${when}.`, runId: run.runId };
+    }
     if (searchAssessment.status === "queued") {
       return { state: "progress", label: "Fit queued", detail: "This job is in the assessment queue.", runId: run.runId };
     }
     if (!fit) {
-      return { state: "progress", label: "Checking the job", detail: "The search is checking the posting and requirements for this job.", runId: run.runId };
+      return { state: "progress", label: "Checking the job", detail: "JobCtrl is checking the posting and requirements for this job.", runId: run.runId };
     }
-  } else if (!run.cohortFrozen || !["per_job", "cohort"].includes(run.targetRoute ?? "")) return null;
+  } else if (run.recipe !== "search" || !run.cohortFrozen || !["per_job", "cohort"].includes(run.targetRoute ?? "")) return null;
   if (recorded && !matchesPosting || upstreamRevision !== undefined && upstreamRevision !== job.revision) return null;
   for (const step of steps.values()) {
     if (["pending", "running"].includes(step.status) && step.postingRevision !== undefined && step.postingRevision !== job.revision) return null;
@@ -81,7 +90,7 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   if (fit) return fit.status === "running"
     ? { state: "progress", label: "Assessing fit", detail: "The search is assessing fit for this job.", runId: run.runId }
     : { state: "progress", label: "Fit queued", detail: "This search has queued the job’s Fit assessment.", runId: run.runId };
-  if (run.executionPolicy?.version === "search-jobs-v1") {
+  if (run.pendingSearchAssessments || run.executionPolicy?.version === "search-jobs-v1") {
     return { state: "progress", label: "Waiting for job checks", detail: "Fit can start once this job’s posting and requirements checks finish.", runId: run.runId };
   }
   return { state: "progress", label: "Waiting for search checks", detail: "This job is in the active search. Fit scoring waits for posting and requirements checks across the search.", runId: run.runId };

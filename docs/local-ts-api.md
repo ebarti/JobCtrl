@@ -226,10 +226,11 @@ When an earlier request sample is available in that run for the same board,
 and `requestStartIntervalMs` gives the difference between the two dispatches.
 The first request and older records can lack a previous sample. The
 `listing`, `detail` and `other` counts cover JobStreaming. A search that
-checks a posting through its initial assessment also counts observed top-level
-LinkedIn navigation responses under `assessment`. On a 429, that phase identifies
-the accepted intake `receiptKey`, `jobId` and `postingRevision`. The event
-belongs to the search and shares its durable board deadline. SDK requests
+checks a posting through its initial assessment or a selected assessment retry
+also counts observed top-level LinkedIn navigation responses under `assessment`.
+An assessment 429 identifies the `jobId` and `postingRevision`. When that
+revision matches an intake receipt, the search owns the event and the event
+includes the accepted intake `receiptKey`. SDK requests
 carry their `unitId` and `leaseEpoch`. The event omits the posting URL and headers.
 For targeted posting details, `receiptKey` identifies the saved listing.
 `DiscoverySourceRetryResponse` joins the subsequent HTTP response to that
@@ -275,6 +276,15 @@ Cancelled/failed action terminalization seals interrupted preparation in the
 same transaction, including recovery without re-entering the feature handler.
 It never settles model accounting. Completed failed/blocked stages retain their
 original outcome on same-run replay; an explicit new retry admits further work.
+Search-origin `preparation.retry` reuses the saved acquisition and dispatches
+only the selected posting assessments. Its preparation projection includes the
+pending job IDs, posting revisions, and source hashes. A LinkedIn cooldown is
+recorded on the retry run's pending `enrich` step, with its deadline in
+`result.retryAtEpochSeconds`. `DiscoverySourceRateLimited` belongs to the
+original acquisition when its intake receipt matches the posting revision.
+For a newer saved revision, the event belongs to the retry and records the
+current revision without an intake receipt key. Cancelling the retry stops its
+outstanding children and preserves completed stages.
 
 ### Interview round workbooks
 

@@ -72,7 +72,13 @@ at least two slots, assessments may occupy all but one. A manual import can
 therefore reach its own posting fetch and model-capacity checks during a search
 backlog. With one configured slot, these actions run one at a time. A search
 assessment waiting on a LinkedIn cooldown releases its activity slot and keeps
-its original workflow ID through the timer, cancellation and restart. Older
+its original workflow ID through the timer, cancellation and restart. Newly
+admitted selected retries of a search pin each saved posting in the retry run
+and use the same assessment children. Their coordinator also uses
+`-assessments` so it can progress while the original search owns `-search`.
+Both use the same persistent LinkedIn pacing. The original acquisition keeps
+its intake receipts, and a response for a newer posting revision is attributed
+to the retry. Runs admitted before this retry route retain their workflow. Older
 assessments already queued under the one-step action workflow finish under
 that workflow. A build predating the dedicated assessment workflow cannot
 take over a pending assessment admitted on the new route.
