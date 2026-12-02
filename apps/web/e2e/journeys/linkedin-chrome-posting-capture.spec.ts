@@ -45,7 +45,14 @@ for (const outcome of ["captured", "unavailable", "cancelled"] as const) {
     const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
     await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], newJobLimit: 1, hoursOld: 0 });
     const { headers, installationId, claim } = await pairChrome(api);
-    expect((await api.post(claimRoute, { data: { installationId } })).status()).toBe(403);
+    const withoutCapability = await api.post(claimRoute, { data: { installationId } });
+    expect(withoutCapability.status()).toBe(401);
+    expect(await withoutCapability.json()).toMatchObject({ error: { code: "invalid_extension_capability_token" } });
+    const outsideOrigin = await api.post(claimRoute, {
+      headers: { Origin: "https://untrusted.example" }, data: { installationId },
+    });
+    expect(outsideOrigin.status()).toBe(403);
+    expect(await outsideOrigin.json()).toMatchObject({ error: { code: "cross_site_request" } });
     const { databaseInstanceId, task: idle } = await claim();
     expect(idle).toBeNull();
 
