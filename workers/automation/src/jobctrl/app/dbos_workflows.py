@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 import time
 from typing import TYPE_CHECKING
 
 from dbos import DBOS
 
-from jobctrl.app.worker_identity import ACTION_WORKFLOW, READY_WORKFLOW, SCHEDULE_WORKFLOW, SEARCH_WORKFLOW, STOP_TOPIC
+from jobctrl.app.worker_identity import (
+    ACTION_WORKFLOW, ASSESSMENT_ACTION, ASSESSMENT_WORKFLOW, READY_WORKFLOW, SCHEDULE_WORKFLOW, SEARCH_WORKFLOW, STOP_TOPIC,
+)
 
 if TYPE_CHECKING:
     import asyncio
@@ -23,6 +26,7 @@ class WorkerBinding:
     registration: str
     stopping: Callable[[], bool]
     action_slots: asyncio.Semaphore
+    assessment_slots: asyncio.Semaphore
 
 
 binding = WorkerBinding()
@@ -35,8 +39,10 @@ def worker_ready():
 
 @DBOS.step(name="jobctrl.execute.v1", preemptible=True)
 async def action_step(run_id: str):
-    # The assessment and ordinary queues share the configured action capacity.
-    async with binding.action_slots:
+    # Already-enrolled assessments retain the original one-step workflow.
+    is_legacy_assessment = binding.application.action_run(run_id)["action"] == ASSESSMENT_ACTION
+    assessment_capacity = binding.assessment_slots if is_legacy_assessment else nullcontext()
+    async with assessment_capacity, binding.action_slots:
         return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, stopping=binding.stopping)
 
 
@@ -44,6 +50,23 @@ async def action_step(run_id: str):
 async def run_action(run_id: str):
     await action_step(run_id)
     return run_id
+
+
+@DBOS.step(name="jobctrl.assessment.turn.v1", preemptible=True)
+async def assessment_step(run_id: str):
+    async with binding.assessment_slots, binding.action_slots:
+        return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, assessment=True, stopping=binding.stopping)
+
+
+@DBOS.workflow(name=ASSESSMENT_WORKFLOW)
+async def run_assessment(run_id: str):
+    while True:
+        turn = await assessment_step(run_id)
+        if turn["done"]:
+            return run_id
+        # A nonpositive sleep would skip its DBOS checkpoint, shifting step
+        # identities if the deadline passed while the worker was offline.
+        await DBOS.sleep_async(max(0.001, turn["wakeAt"] - time.time()))
 
 
 @DBOS.step(name="jobctrl.search.turn.v1", preemptible=True)

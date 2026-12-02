@@ -167,7 +167,7 @@ class NormalizationStore:
 
     def publish_normalization(self, *, captured, meanings, aliases, replacements, operation_id, input_fingerprint,
                               decision, selection, intermediate_selection, partition_binding, citation_binding,
-                              receipt, authority_receipt, report, guard, cancelled, revision_action=None):
+                              receipt, authority_receipt, report, guard, cancelled, revision_action=None, certify_catalog=True):
         if (canonical_json(authority_receipt["value"]) != canonical_json(selection)
                 or fingerprint(selection) != partition_binding["raw_selection_fingerprint"]
                 or fingerprint(intermediate_selection) != partition_binding["intermediate_fingerprint"]
@@ -240,13 +240,15 @@ class NormalizationStore:
             connection.execute("INSERT INTO requirements_reconciliations VALUES (?,?,?,?,?,?,?,?,?)",
                 (operation_id, input_fingerprint, receipt["input_fingerprint"], captured["catalog_revision"], epoch, canonical_json(selection),
                  canonical_json(authority_receipt), canonical_json(stored_report), now()))
-            connection.execute("INSERT INTO requirements_reconciliation_certificate VALUES (1,?,?,?,?,?) "
-                               "ON CONFLICT(singleton) DO UPDATE SET catalog_revision=excluded.catalog_revision,"
-                               "normalization_version=excluded.normalization_version,input_fingerprint=excluded.input_fingerprint,"
-                               "reconciliation_id=excluded.reconciliation_id,authority_json=excluded.authority_json",
-                (epoch, NORMALIZATION_VERSION, receipt["input_fingerprint"], operation_id, canonical_json(authority)))
+            if certify_catalog:
+                connection.execute("INSERT INTO requirements_reconciliation_certificate VALUES (1,?,?,?,?,?) "
+                                   "ON CONFLICT(singleton) DO UPDATE SET catalog_revision=excluded.catalog_revision,"
+                                   "normalization_version=excluded.normalization_version,input_fingerprint=excluded.input_fingerprint,"
+                                   "reconciliation_id=excluded.reconciliation_id,authority_json=excluded.authority_json",
+                    (epoch, NORMALIZATION_VERSION, receipt["input_fingerprint"], operation_id, canonical_json(authority)))
             if cancelled():
                 raise RequirementError("cancelled")
             self.events.append(connection, "RequirementsConsolidated", {"catalogRevision": epoch,
-                "rootCount": len(report["roots"]), "affectedJobCount": len(affected)}, feature="requirements", aggregate_id="catalog")
+                "rootCount": len(report["roots"]), "affectedJobCount": len(affected),
+                **({"scope": report["scope"]} if "scope" in report else {})}, feature="requirements", aggregate_id="catalog")
             return report

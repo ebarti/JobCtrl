@@ -14,9 +14,12 @@ const V11_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V12_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v12-citation-ranges";
 const V13_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v13-optional-scope";
 const V14_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
+const V15_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
+const V16_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v16-historical-postings";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v17-job-refresh";
+const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
-  V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+  V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, ...SOURCE_SLOT_PROMPTS];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
 export const COHORT_NORMALIZATION_PROMPT_VERSION = v7CohortPrompt + "-background-v1";
 export const PARTITION_V5_PROMPT_VERSION = "requirements-capability-demand-partition-v5";
@@ -132,6 +135,7 @@ type CitationSegment = (string | number)[] | {
   start: number; end: number; preview?: string };
 export type CatalogContext = {
   partition_group_handles: { capabilities: string[]; demands: string[] };
+  matching_scope?: "job_refresh";
   catalog_revision: number;
   catalog_inventory_source_id: string;
   posting?: { model_source_id: string };
@@ -370,7 +374,7 @@ export type DemandChoiceSlot = (
 type UnresolvedSlot = { kind: "unresolved"; reason: string; citations: CitationSelection[] };
 type CapabilitySlot = MemberRootSlot
   | ({ kind: "author" } & Omit<MemberRootSlot, "kind" | "reuse_requirement_id">)
-  | ({ kind: "reuse" } & Pick<MemberRootSlot, "reason" | "citations">);
+  | ({ kind: "reuse"; retained_source_id?: string } & Pick<MemberRootSlot, "reason" | "citations">);
 export type MemberSlot = { kind: "assigned" | "reuse"; capability_group_id: string } | UnresolvedSlot;
 export type OccurrenceSlot = { kind: "assigned"; demand_group_id: string } | { kind: "cited" } | UnresolvedSlot;
 export type CatalogSlots = { status: "complete" | "needs_review"; catalog_revision: number;
@@ -403,10 +407,13 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   expect(call.body["prompt_version"]).toBe(prompt);
   const context = catalogContext(call);
   const handles = context.partition_group_handles;
-  expect(handles.capabilities).toHaveLength(context.members.length);
+  const scoped = context.matching_scope === "job_refresh";
+  const incomingMembers = new Set(context.incoming.map(row => row.member_id));
+  expect(handles.capabilities).toHaveLength(scoped ? incomingMembers.size : context.members.length);
   expect(handles.demands).toHaveLength(context.occurrences.length);
-  const authored = normalizationResponse(call, capabilities, demands, (references) => citationSelections(call, references));
-  const sourceSlots = prompt === REFRESH_NORMALIZATION_PROMPT_VERSION;
+  const chosen = scoped ? capabilities.filter(group => group.memberIds.some(id => incomingMembers.has(id))) : capabilities;
+  const authored = normalizationResponse(call, chosen, demands, (references) => citationSelections(call, references));
+  const sourceSlots = SOURCE_SLOT_PROMPTS.includes(prompt);
   const memberKeys = new Map(context.members.map(row => [row.member_id, row.source_id]));
   const occurrenceKeys = new Map(context.occurrences.map(row => [row.occurrence_id, row.source_id]));
   const member_slots: CatalogSlots["member_slots"] = {};
@@ -418,13 +425,17 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
     const boundReuse = sourceSlots || prompt === V14_NORMALIZATION_PROMPT_VERSION;
     if (boundReuse) {
       capability_groups[groupId] = group.reuse_requirement_id === null
-        ? { kind: "author", ...meaning, ...evidence } : { kind: "reuse", ...evidence };
+        ? { kind: "author", ...meaning, ...evidence } : { kind: "reuse", ...evidence,
+          ...(scoped ? { retained_source_id: memberKeys.get(group.reuse_requirement_id)! } : {}) };
     } else {
       capability_groups[groupId] = { kind: "group", reuse_requirement_id: group.reuse_requirement_id, ...meaning, ...evidence };
     }
-    for (const memberId of group.member_ids) member_slots[sourceSlots ? memberKeys.get(memberId)! : memberId] = {
-      kind: boundReuse && group.reuse_requirement_id === memberId ? "reuse" : "assigned", capability_group_id: groupId,
-    };
+    for (const memberId of group.member_ids) {
+      if (scoped && !incomingMembers.has(memberId)) continue;
+      member_slots[sourceSlots ? memberKeys.get(memberId)! : memberId] = {
+        kind: boundReuse && group.reuse_requirement_id === memberId ? "reuse" : "assigned", capability_group_id: groupId,
+      };
+    }
   });
   const occurrence_slots: CatalogSlots["occurrence_slots"] = {};
   const demand_groups: CatalogSlots["demand_groups"] = Object.fromEntries(handles.demands.map((id) => [id, null]));
@@ -497,7 +508,10 @@ function normalizationResponse<Citation>(call: ExternalCall, capabilities: Capab
   const context = catalogContext(call);
   const members = capabilities.flatMap((group) => group.memberIds);
   expect(members.length).toBe(new Set(members).size);
-  expect([...members].sort()).toEqual(context.members.map((row) => row.member_id).sort());
+  const expectedMembers = context.matching_scope === "job_refresh"
+    ? [...context.incoming.map(row => row.member_id), ...capabilities.flatMap(group => group.reuseRequirementId ? [group.reuseRequirementId] : [])]
+    : context.members.map(row => row.member_id);
+  expect([...members].sort()).toEqual(expectedMembers.sort());
   const occurrences = demands.flatMap((demand) => demand.bindings.flatMap((binding) => binding.occurrenceIds));
   expect(occurrences.length).toBe(new Set(occurrences).size);
   expect([...occurrences].sort()).toEqual(context.occurrences.map((row) => row.occurrence_id).sort());
@@ -620,7 +634,7 @@ function matchingSlots(call: ExternalCall, choices: Record<string, CatalogChoice
   const result = normalize(call, groups, demands);
   const uncertain = context.incoming.filter((row) => choices[row.local_id]!.verdict === "uncertain");
   if (uncertain.length) {
-    const sourceSlots = call.body["prompt_version"] === REFRESH_NORMALIZATION_PROMPT_VERSION;
+    const sourceSlots = SOURCE_SLOT_PROMPTS.includes(String(call.body["prompt_version"]));
     result.status = "needs_review";
     for (const row of uncertain) {
       result.member_slots[sourceSlots ? row.model_source_id : row.member_id] = { kind: "unresolved",

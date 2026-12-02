@@ -3593,15 +3593,17 @@ reconciliation and root-revision provenance. It cannot split current occurrences
 create a one-to-many alias, invent an unspecified subtype or remove a genuine
 job demand. Cases needing a broader source correction remain explicit review.
 
-An explicit repair and every semantic ingestion/correction path use the same
-mandatory whole-catalog consolidation gate. One determination sees the complete
-retained current-generation catalog, including hidden meanings, their original
-source authority, incoming entries and accepted occurrence bindings. Its result
-must exhaustively partition capabilities and account for every job occurrence in
-one combined demand per job/capability. Equivalent demands can share their exact
-normalized signature; materially different demands cannot share qualification
-merely because their capability is the same. An unchanged accepted capability or
-demand is explicitly reused rather than gratuitously rewritten.
+An ordinary job refresh makes one determination over the complete incoming
+batch and every retained canonical capability, including hidden meanings and
+their exact revisions. Retained capabilities and reusable demand definitions
+are read-only candidates. The response accounts for every incoming member and
+occurrence and can select an existing core unchanged or establish a new one.
+The action advances only the selected job's Requirements. It records scoped
+reconciliation authority while preserving the previous full-catalog certificate.
+Explicit consolidation and semantic corrections use the full repair partition
+over retained meanings and accepted occurrences. Equivalent demands can share
+their exact normalized signature. Materially different demands require separate
+qualification even when they share a capability.
 
 Code validates complete partitions, exact source citations, recorded IDs,
 revisions and the captured catalog/snapshot/posting identities. It chooses a
@@ -3830,8 +3832,18 @@ description and the user's authored role criteria. A native detail fetch can
 complete a board card. Missing evidence, an unresolved role and a confirmed
 mismatch are separate outcomes. Candidate career history enters the subsequent
 person Fit workflow. The frozen request, exact sources and model receipt bind
-the decision across worker recovery. Historical run admission, manual job
-capture and explicit exploratory query overrides retain their original scopes.
+the decision across worker recovery. Historical run admission and manual job
+capture retain their original scopes.
+
+**Remote scope for exploratory searches.** An explicit query can search beyond
+the saved role targets. A remote request independently requires affirmative
+source-bound work-location evidence from the posting description or an authored
+or source-verified location field on the accepted posting revision. If the saved
+Profile has Remote rows, a one-run location override also applies the saved
+work-location scope. A local decision must cite a local row in each applicable
+scope. Eligibility is a semantic decision, and receipt validation checks the
+offered source IDs and exact quotes. A prior Remote request without a frozen
+qualification policy must be restarted to admit further jobs.
 
 
 ## 2026-11-20 — JobStreaming owns automatic discovery

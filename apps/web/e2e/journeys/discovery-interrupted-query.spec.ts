@@ -1,24 +1,10 @@
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, expect, json, test as appTest, type ApplicationStack } from "../harness/fixtures.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { action, completed, expect, json, modelCall, test as appTest, type ApplicationStack } from "../harness/fixtures.js";
+import { linkedinCard, testWithUnavailablePostingPages as test } from "./linkedin-data.js";
 import { indeedPage } from "./indeed-data.js";
 
 const listing = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const detail = "/jobstreaming/linkedin/jobs/view/8122";
-
-// These acquisition journeys leave supervised assessments enabled. An admitted
-// assessment that needs its posting page gets a real, terminal HTTP response.
-const test = appTest.extend<{ unavailableAssessmentPages: void }>({
-  unavailableAssessmentPages: [async ({ app }, use) => {
-    const finished = use().then(() => null);
-    while (true) {
-      const page = await Promise.race([finished,
-        app.external.next({ timeout: 95_000, match: (call) => call.path === "/posting-page" })]);
-      if (!page) return;
-      page.raw("This synthetic posting is unavailable.", { status: 404 });
-    }
-  }, { auto: true }],
-});
 
 async function nextLinkedIn(app: ApplicationStack) {
   const call = await app.external.next({ timeout: 35_000, match: (request) => request.path.startsWith("/jobstreaming/linkedin/") });
@@ -69,6 +55,8 @@ test("the interrupted LinkedIn detail gets the next board request and yields one
   expect(new Set([peer.url.searchParams.get("keywords"), other.url.searchParams.get("keywords")])).toEqual(new Set(queries.slice(1)));
   other.call.raw(linkedinCard(8124).replace("Synthetic Systems Engineer", "Final synthetic vacancy"));
 
+  // The committed SDK description goes straight to role analysis.
+  (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
   await completedAcquisition(api, runId);
   const after = await app.discoveryCheckpoint(runId);
   expect(after.request.fingerprint).toBe(before.request.fingerprint);
@@ -160,6 +148,7 @@ test("an interrupted LinkedIn detail can use the last slot when fresh-query allo
   expect(before.receiptKeys.filter(row => row.isNew)).toHaveLength(1);
   retry.call.raw('<div class="show-more-less-html__markup"><p>Accept a distinct recovered position.</p></div>');
 
+  (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
   expect((await completedAcquisition(api, runId)).newJobs).toBe(2);
   const final = await app.discoveryCheckpoint(runId);
   expect(final.receiptKeys.filter(row => row.isNew)).toHaveLength(2);

@@ -10,7 +10,6 @@ import asyncio
 import hashlib
 import time
 from contextlib import nullcontext
-from functools import partial
 
 from jobctrl.app.contracts import ActionContext
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
@@ -42,6 +41,11 @@ SEARCH_JOB_LIMIT = 10_000
 COHORT_JOB_LIMIT = 10
 PREPARATION_OPTIONS = {"recipe", "job_ids", "scope", "discovery", "limit", "force",
                        "min_fit_score", "allow_below_threshold", "resume_mode"}
+
+
+class PostingCooldown(Exception):
+    def __init__(self, retry_at):
+        self.retry_at = retry_at
 
 
 def _operation(run_id: str, job_id: str, stage: str) -> str:
@@ -117,11 +121,11 @@ class PreparationService:
         recipe = raw.get("recipe")
         if recipe != "search":
             if isinstance(recipe, str) and "requirements" in STAGES.get(recipe, ()):
-                self.requirements.admit_manual_catalog_prompt(run_id, connection)
+                self.requirements.admit_refresh_catalog_prompt(run_id, connection)
             return
         request = _validate(raw)
         if request["scope"] != "pending" or request["force"]:
-            self.requirements.admit_manual_catalog_prompt(run_id, connection)
+            self.requirements.admit_refresh_catalog_prompt(run_id, connection)
             return
         request.update(contract_version="requirements-v2",
                        refresh_catalog_prompt_version=self.requirements.refresh_catalog_prompt_version,
@@ -216,6 +220,18 @@ class PreparationService:
                 or policy["version"] != COHORT_POLICY or policy["producer_mode"] not in {"serial", "cross_lane"}):
             raise AppError("action_contract_changed", "The admitted preparation policy is unsupported.", 409)
         return policy
+
+    def _retry_acquisition(self, parent):
+        # Older retries kept only the immediate parent. Follow the persisted
+        # retry chain to recover the exact acquisition, even if it is active.
+        while parent:
+            request = self.checkpoints.request(parent)
+            if request and request.get("execution_policy", {}).get("version") == INDEPENDENT_POLICY:
+                return parent
+            if not request or not request.get("search_retry"):
+                break
+            parent = self.checkpoints.get_run(parent)["parentRunId"]
+        return None
 
     def _owner_reclaimable(self, run_id, connection=None):
         if self.run_reader is None:
@@ -348,7 +364,9 @@ class PreparationService:
             if request.get("_acquisition_run_id") and posting["source_id"] == "jobstreaming:linkedin":
                 if self.discovery.has_acquired_linkedin_detail(request["_acquisition_run_id"], posting):
                     return {"skip": "saved_provider_detail", "revision": posting["revision"]}
-                if request.get("_defer_linkedin_enrichment") or self.discovery.board_cooling_down("linkedin"):
+                if not request.get("_durable_posting_retry") and (
+                    request.get("_defer_linkedin_enrichment") or self.discovery.board_cooling_down("linkedin")
+                ):
                     return {"expected_revision": posting["revision"], "_defer_source_rate_limit": True}
             return {"expected_revision": posting["revision"]}
         if stage == "role_analysis":
@@ -448,16 +466,41 @@ class PreparationService:
         def cancelled():
             return self._work_cancelled(context)
         if stage == "enrich":
-            if inputs.pop("_defer_source_rate_limit", False):
+            auto_retry = request.get("_durable_posting_retry", False)
+            if inputs.pop("_defer_source_rate_limit", False) and not auto_retry:
                 raise AppError("posting_check_deferred_source_rate_limited",
                                "LinkedIn throttled this search. Check the saved posting manually later.", 409)
+            retry_at = None
             if request.get("_acquisition_run_id") or request.get("search_retry"):
                 posting = self.jobs.snapshot(job_id)
                 if posting["source_id"] == "jobstreaming:linkedin":
-                    await self.discovery.reserve_linkedin_detail(cancelled)
+                    if request.get("_acquired_posting") is not None:
+                        inputs["expected_source_hash"] = request["_acquired_posting"]["source_hash"]
+
+                    async def reserve():
+                        try:
+                            await self.discovery.reserve_linkedin_detail(cancelled)
+                        except AppError as error:
+                            if auto_retry and error.code == "posting_check_deferred_source_rate_limited":
+                                raise PostingCooldown(error.details["retryAtEpochSeconds"]) from None
+                            raise
+
+                    inputs["before_acquire"] = reserve
                     if search := request.get("_acquisition_run_id"):
-                        inputs["observe_navigation"] = partial(self.discovery.observe_posting_response, search, job_id, posting["revision"])
-            value = await self.jobs.refresh(job_id, **inputs, receipt_key=op, cancelled=cancelled)
+                        def observe(response):
+                            nonlocal retry_at
+                            retry_at = self.discovery.observe_posting_response(search, job_id, inputs["expected_revision"], response)
+                            return retry_at if auto_retry else None
+
+                        inputs["observe_navigation"] = observe
+            try:
+                value = await self.jobs.refresh(job_id, **inputs, receipt_key=op, cancelled=cancelled)
+            except AppError as error:
+                capture_failure = (error.details or {}).get("captureFailure", {})
+                if (auto_retry and retry_at and error.code == "posting_fetch_blocked"
+                        and capture_failure.get("reason_code") == "rate_limited"):
+                    raise PostingCooldown(retry_at) from None
+                raise
             return {"revision": value["revision"]}
         if stage == "role_analysis":
             value = await self.jobs.analyze(job_id, **inputs, operation_id=op, cancelled=cancelled)
@@ -881,6 +924,13 @@ class PreparationService:
                         status = "warning" if stage == "review" and result.get("review_status") not in {None, "pass", "not_applicable"} else "succeeded"
                         self.checkpoints.finish_step(context.run_id, job_id, stage, status, result=result)
                     previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)
+                except PostingCooldown as wait:
+                    if self._user_cancelled(context):
+                        self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
+                        raise asyncio.CancelledError() from None
+                    self.checkpoints.finish_step(context.run_id, job_id, stage, "pending",
+                        result={"reason": "linkedin_rate_limited", "retryAtEpochSeconds": wait.retry_at})
+                    raise
                 except asyncio.CancelledError:
                     if self._user_cancelled(context):
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
@@ -938,7 +988,9 @@ class PreparationService:
             request["min_fit_score"] = request["min_fit_score"] or settings.get("minFitScore", 7)
         policy = self._cohort_policy(request)
         self.checkpoints.open_run(context.run_id, request, parent)
-        if parent and not policy and not request.get("search_retry"):
+        if parent and request.get("search_retry"):
+            request = {**request, "_acquisition_run_id": self._retry_acquisition(parent)}
+        elif parent and not policy:
             # Successful work from the prior run is evidence, not permission to
             # repeat it. Each later stage still rechecks its current sources.
             self.checkpoints.inherit_retry_steps(context.run_id, parent, request["job_ids"])
@@ -1047,7 +1099,7 @@ class PreparationService:
                                       idempotency_key=_operation(search_id, posting["job_id"], f"assess:{posting['revision']}"))
         self.checkpoints.add_handoff(payload, receipt["runId"], connection)
 
-    async def assess_discovered(self, context, payload):
+    async def assess_discovered(self, context, payload, *, durable=False):
         search, job = payload["search_id"], payload["job_id"]
         if not self.checkpoints.owns_handoff(context.run_id, payload):
             raise ConflictError("This assessment does not own the saved Discovery posting.")
@@ -1056,18 +1108,25 @@ class PreparationService:
                                lambda: context.cancelled() or self.run_reader(search)["cancellationRequested"], context.heartbeat)
         if self._user_cancelled(parent):
             raise AppError("search_cancelled", "The search was stopped.", 409)
-        request = {**request, "_acquisition_run_id": search, "_acquired_posting": payload}
+        request = {**request, "_acquisition_run_id": search, "_acquired_posting": payload, "_durable_posting_retry": durable}
         try:
+            waiting = self.checkpoints.step(search, job, "enrich") if durable else None
+            if waiting and waiting["status"] == "pending":
+                retry_at = (waiting["result"] or {}).get("retryAtEpochSeconds", 0)
+                if retry_at > time.time():
+                    return {"done": False, "wakeAt": min(retry_at, time.time() + 3600)}
             failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
             self._prepare_search_fit(parent, [job], request)
             failed = await self._run_job(parent, job, request) or failed
+        except PostingCooldown as wait:
+            return {"done": False, "wakeAt": min(wait.retry_at, time.time() + 3600)}
         except asyncio.CancelledError:
             if self._user_cancelled(parent):
                 raise AppError("search_cancelled", "The search was stopped.", 409) from None
             raise
         if failed:
             raise AppError("preparation_partial", "This job needs attention. Its completed stages were retained.", 409)
-        return {"searchId": search, "jobId": job}
+        return {"done": True, "result": {"searchId": search, "jobId": job}}
 
     def finalize_discovered(self, run_id, status, error_code, connection):
         self.checkpoints.finish_handoff(run_id, status, error_code, connection)

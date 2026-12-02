@@ -325,7 +325,7 @@ class Application:
                                        feature=action.split(".")[0],
                                        level="info" if status == "succeeded" else "warn" if status == "cancelled" else "error")
 
-    async def execute_turn(self, run_id: str, workflow_id: str, *, search: bool, stopping) -> dict:
+    async def execute_turn(self, run_id: str, workflow_id: str, *, search: bool, assessment: bool = False, stopping) -> dict:
         """Run one checkpointed turn. Only the DBOS worker invokes a feature."""
         if workflow_id != f"{self.identity['taskQueue']}-{run_id}":
             raise AppError("worker_workspace_mismatch", "This workspace does not own this workflow.", 409)
@@ -340,7 +340,8 @@ class Application:
                     raise AppError("worker_workspace_mismatch", "The workflow has no matching admission.", 409)
                 action = row["action"]
                 payload = json.loads(row["payload_json"])
-                if search != search_workflow(action, payload) or row["input_hash"] != self._input_digest(action, payload):
+                if (search != search_workflow(action, payload) or assessment and action != ASSESSMENT_ACTION
+                        or row["input_hash"] != self._input_digest(action, payload)):
                     raise AppError("action_contract_changed", "This action belongs to an incompatible processing contract.", 409)
                 if row["status"] == "succeeded":
                     return {"done": True}
@@ -369,8 +370,10 @@ class Application:
                 if stopping():
                     raise asyncio.CancelledError()
                 with model_usage_run(run_id):
-                    if search:
-                        if action == "preparation.run":
+                    if search or action == ASSESSMENT_ACTION:
+                        if action == ASSESSMENT_ACTION:
+                            turn = await self.services["preparation"].assess_discovered(context, payload, durable=assessment)
+                        elif action == "preparation.run":
                             turn = await self.services["preparation"].search_turn(context, payload, preparation_recipe=True)
                         else:
                             owner = self.services.get("preparation") or self.services["discovery"]

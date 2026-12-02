@@ -41,3 +41,20 @@ export function replyRoleTarget(call: ExternalCall, verdict: "match" | "mismatch
   if (invalid === "extra_field") decision["additional_decision"] = true;
   call.reply(decision);
 }
+
+export function replyExplicitWorkLocation(call: ExternalCall, work_location: WorkLocation, sourceIds: string[] = []) {
+  expect(call.body["prompt_version"]).toBe("explicit-work-location-v1");
+  expect(call.body["lane"]).toBe("discovery");
+  expect(modelSources(call).some((source) => source.source_id === "target:roles")).toBe(false);
+  call.reply({ work_location, work_location_citations: citeSources(call, sourceIds),
+    rationale: "Explicit source-bound choice for this synthetic work-location review." });
+}
+
+export async function serveExplicitRemoteMatch(app: ApplicationStack, count = 1, savedScope = false) {
+  for (let index = 0; index < count; index++) {
+    const call = await modelCall(roleTargetStream(app), "discovery.role_target_match");
+    const sourceIds = ["target:work_locations:1", "posting:description"];
+    if (savedScope) sourceIds.push("target:saved_work_locations:1");
+    replyExplicitWorkLocation(call, "remote_match", sourceIds);
+  }
+}

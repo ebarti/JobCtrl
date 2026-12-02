@@ -64,6 +64,7 @@ async def run_worker(workspace: Path, *, enabled_features=None):
         binding.stopping = stop.is_set
         slots = application.runtime.settings.get("workerActivitySlots", 4)
         binding.action_slots = asyncio.Semaphore(slots)
+        binding.assessment_slots = asyncio.Semaphore(max(1, slots - 1))
         DBOS(config={
             "name": DBOS_APPLICATION, "system_database_engine": application.runtime.database.engine,
             "dbos_system_schema": DBOS_SCHEMA, "serializer": DBOSPortableJSONSerializer(),
@@ -76,9 +77,9 @@ async def run_worker(workspace: Path, *, enabled_features=None):
         # may also be a deliberately restored compatible build.
         if DBOS.get_latest_application_version()["version_name"] != identity["workflowVersion"]:
             DBOS.set_latest_application_version(identity["workflowVersion"])
-        # Leave a slot for interactive actions during a search backlog. With a
-        # configured single slot the two queues share that slot as it frees up.
-        for queue, capacity in (("taskQueue", slots), ("assessmentQueue", max(1, slots - 1)),
+        # DBOS counts a workflow waiting on a timer as pending queue work.
+        # Bound active assessment turns via the step semaphore instead.
+        for queue, capacity in (("taskQueue", slots), ("assessmentQueue", None),
                                 ("searchQueue", 1), ("scheduleQueue", 1)):
             DBOS.register_queue(identity[queue], worker_concurrency=capacity, polling_interval_sec=0.15)
 

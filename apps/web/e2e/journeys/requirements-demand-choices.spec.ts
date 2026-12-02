@@ -37,8 +37,8 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
     ambiguous: "requirements_demand_reuse_invalid", absent: "requirements_demand_reuse_invalid", differentGroup: "requirements_demand_reuse_invalid",
     changedCategory: "requirements_demand_reuse_invalid", foreign: "model_schema_violation", bothDefinitionAndReference: "model_schema_violation",
     missingEvidence: "missing_source_citation", foreignOccurrence: "requirements_demand_source_invalid",
-    missingCapabilityReuse: "requirements_consolidation_reuse_invalid", ambiguousCapabilityReuse: "requirements_consolidation_reuse_invalid",
-    foreignCapabilityReference: "model_schema_violation", reuseOnIncoming: "model_schema_violation",
+    missingCapabilityReuse: "model_schema_violation", ambiguousCapabilityReuse: "requirements_consolidation_reuse_invalid",
+    foreignCapabilityReference: "model_schema_violation", crossRootCitation: "requirements_consolidation_reuse_invalid", reuseOnIncoming: "model_schema_violation",
     foreignMemberSlot: "model_schema_violation", missingOccurrenceSlot: "model_schema_violation",
   } as const;
   for (const choice of [...Object.keys(failures) as (keyof typeof failures)[], "valid"] as const) {
@@ -53,10 +53,9 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
     const proposed = (id: string) => context.incoming.find(row => row.local_id === id)!;
     const shared = retainedCapability(matching, firstRepair.requirement_id, "shared");
     shared.memberIds.push(proposed("repair").member_id);
-    const response = authoredPartition(matching, [shared, retainedCapability(matching, trainer.requirement_id, "trainer"),
+    const response = authoredPartition(matching, [shared,
       { groupId: "new", memberIds: [proposed("record").member_id], category: "skill", name: records, definition: records }], [
-      { groupId: "shared", jobIds: [first.id, second.id, third.job_id], definition: repair, reuseDemandFingerprint: firstRepair.normalized_demand.demand_fingerprint },
-      { groupId: "trainer", jobIds: [first.id], definition: training, reuseDemandFingerprint: trainer.normalized_demand.demand_fingerprint },
+      { groupId: "shared", jobIds: [third.job_id], definition: repair, reuseDemandFingerprint: firstRepair.normalized_demand.demand_fingerprint },
       { groupId: "new", jobIds: [third.job_id], definition: records },
     ]);
     const slots = response.demand_groups;
@@ -66,7 +65,6 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
     const group = (kind: string) => Object.entries(slots).find(([, slot]) => slot?.kind === kind)![0];
     const selected = group("select"), authored = group("author");
     expect(slots[selected]).toMatchObject({ kind: "select", prior_demand_source_id: source.source_id });
-    expect(slots[group("keep")]).not.toHaveProperty("definition");
     expect(slots[authored]).toMatchObject({ kind: "author", definition: records });
     expect(JSON.stringify(response)).not.toContain(firstRepair.normalized_demand.demand_fingerprint);
     const citations = slots[selected]!.citations;
@@ -76,31 +74,35 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
       prior_demand_source_id: choice === "differentGroup" ? other.source_id : context.catalog_inventory_source_id };
     const repairKey = context.members.find(row => row.member_id === firstRepair.requirement_id)!.source_id;
     const trainerKey = context.members.find(row => row.member_id === trainer.requirement_id)!.source_id;
-    const repairAssignment = response.member_slots[repairKey]!;
-    if (repairAssignment.kind !== "reuse") throw new Error("The controlled repair capability must be reused");
+    const repairSlot = proposed("repair").model_source_id;
+    const repairAssignment = response.member_slots[repairSlot]!;
+    if (repairAssignment.kind !== "assigned") throw new Error("The incoming repair member must be assigned");
     const repairGroup = repairAssignment.capability_group_id;
     const retainedCore = response.capability_groups[repairGroup]!;
-    expect(retainedCore).toEqual({ kind: "reuse", reason: expect.any(String), citations: expect.any(Array) });
-    if (choice === "missingCapabilityReuse")
-      response.member_slots[repairKey] = { kind: "assigned", capability_group_id: repairGroup };
-    if (choice === "ambiguousCapabilityReuse")
-      response.member_slots[trainerKey] = { kind: "reuse", capability_group_id: repairGroup };
-    if (choice === "foreignCapabilityReference")
-      Object.assign(retainedCore, { reuse_requirement_id: trainer.requirement_id });
+    if (retainedCore.kind !== "reuse") throw new Error("The accepted repair capability must be selected");
+    expect(retainedCore).toEqual({ kind: "reuse", retained_source_id: repairKey,
+      reason: expect.any(String), citations: expect.any(Array) });
+    if (choice === "missingCapabilityReuse") delete retainedCore.retained_source_id;
+    if (choice === "ambiguousCapabilityReuse") {
+      const record = response.member_slots[proposed("record").model_source_id]!;
+      if (record.kind !== "assigned") throw new Error("The incoming record member must be assigned");
+      response.capability_groups[record.capability_group_id] = { ...retainedCore };
+    }
+    if (choice === "foreignCapabilityReference") retainedCore.retained_source_id = context.catalog_inventory_source_id;
+    if (choice === "crossRootCitation") retainedCore.retained_source_id = trainerKey;
     if (choice === "reuseOnIncoming")
-      response.member_slots[proposed("repair").model_source_id] = { kind: "reuse", capability_group_id: repairGroup };
+      response.member_slots[repairSlot] = { kind: "reuse", capability_group_id: repairGroup };
     if (choice === "foreignMemberSlot") {
-      response.member_slots[context.catalog_inventory_source_id] = repairAssignment;
-      delete response.member_slots[repairKey];
+      response.member_slots[trainerKey] = repairAssignment;
+      delete response.member_slots[repairSlot];
     }
     if (choice === "missingOccurrenceSlot") delete response.occurrence_slots[context.occurrences[0]!.source_id];
     if (choice === "changedCategory") {
       const { name, definition } = catalogMemberMeaning(matching, firstRepair.requirement_id);
-      response.member_slots[repairKey] = { kind: "assigned", capability_group_id: repairGroup };
       response.capability_groups[repairGroup] = { kind: "author", name, definition, category: "professional_experience",
-        reason: retainedCore.reason, citations: retainedCore.citations };
+        reason: retainedCore.reason, citations: retainedCore.citations.filter(row => row.source_id !== repairKey) };
     }
-    if (choice === "foreignOccurrence") citations.push(slots[group("keep")]!.citations.find(row => row.source_id !== context.catalog_inventory_source_id)!);
+    if (choice === "foreignOccurrence") citations.push(slots[authored]!.citations.find(row => row.source_id !== context.catalog_inventory_source_id)!);
     if (choice === "missingEvidence") slots[selected]!.citations = citations.filter(row => row.source_id === context.catalog_inventory_source_id);
     if (choice === "bothDefinitionAndReference") Object.assign(slots[selected]!, { definition: repair });
     matching.reply(response);
@@ -118,17 +120,16 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
     const unchanged = await json<NormalizedSnapshot>(api, "get", requirementsPath(first.id));
     expect(unchanged).toEqual(first.snapshot);
     const updated = await json<NormalizedSnapshot>(api, "get", requirementsPath(second.id));
-    expect(updated.requirements[0]).toMatchObject({ previous_occurrence_id: second.snapshot.requirements[0]!.occurrence_id,
-      extraction_determination_id: second.snapshot.requirements[0]!.extraction_determination_id,
-      normalized_demand: { definition: repair, demand_fingerprint: firstRepair.normalized_demand.demand_fingerprint } });
+    expect(updated).toEqual(second.snapshot);
     const audit = await app.requirementsReconciliation(reused.normalized_demand.provenance.reconciliation_id);
     expect(audit.selection).toEqual(response);
     expect(audit.authority_receipt.value).toEqual(response);
     const intermediate = audit.stored_report.intermediate_selection as { demands: (Omit<OccurrenceRootSlot, "kind"> & {
       bindings: { occurrence_ids: string[] }[] })[] };
     const expanded = structuredClone(response);
-    expanded.member_slots = Object.fromEntries(context.members.map(row =>
-      [row.member_id, response.member_slots[row.source_id]!]));
+    expanded.member_slots = Object.fromEntries(context.incoming.map(row =>
+      [row.member_id, response.member_slots[row.model_source_id]!]));
+    expanded.member_slots[firstRepair.requirement_id] = { kind: "reuse", capability_group_id: repairGroup };
     expanded.occurrence_slots = {};
     for (const row of context.occurrences) {
       expect(response.occurrence_slots[row.source_id]).toEqual({ kind: "cited" });
@@ -145,7 +146,8 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
         const [id] = Object.entries(expanded.member_slots).find(([, assignment]) =>
           assignment.kind === "reuse" && assignment.capability_group_id === group)!;
         const { category, name, definition } = catalogMemberMeaning(matching, id);
-        expanded.capability_groups[group] = { ...capability, kind: "group", category, name, definition, reuse_requirement_id: id };
+        const { retained_source_id: _source, ...selectedCore } = capability;
+        expanded.capability_groups[group] = { ...selectedCore, kind: "group", category, name, definition, reuse_requirement_id: id };
       }
     }
     for (const demand of intermediate.demands) {

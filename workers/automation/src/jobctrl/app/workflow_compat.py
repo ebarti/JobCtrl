@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from jobctrl.app.errors import AppError
 from jobctrl.app.worker_identity import (
-    ACTION_WORKFLOW, ASSESSMENT_ACTION, DBOS_APPLICATION, READY_WORKFLOW, SCHEDULE_ACTIONS, SCHEDULE_WORKFLOW,
+    ACTION_WORKFLOW, ASSESSMENT_ACTION, ASSESSMENT_WORKFLOW, DBOS_APPLICATION, READY_WORKFLOW, SCHEDULE_ACTIONS, SCHEDULE_WORKFLOW,
     SEARCH_WORKFLOW, WORKFLOW_VERSION, action_route,
 )
 
@@ -38,9 +38,9 @@ def inspect_pending(application, connection):
         name, queue = action_route(action, payload)
         routes = {(name, application.identity[queue])}
         if action == ASSESSMENT_ACTION:
-            # Already-enrolled assessments from the original general queue
-            # run the same workflow instructions and retain their identity.
-            routes.add((name, application.identity["taskQueue"]))
+            # Already-enrolled assessments retain their original one-step
+            # workflow and queue. Older builds cannot run the new workflow.
+            routes.update((ACTION_WORKFLOW, application.identity[key]) for key in ("taskQueue", "assessmentQueue"))
         owned[row["workflow_id"]] = routes
         if action not in application.actions or application._input_digest(action, payload) != row["input_hash"]:
             bad_actions += 1
@@ -50,7 +50,7 @@ def inspect_pending(application, connection):
     bad_workflows = 0
     for flow in workflows:
         name = flow["name"]
-        routes = owned.get(flow["workflow_uuid"], ()) if name in (ACTION_WORKFLOW, SEARCH_WORKFLOW) else control_routes
+        routes = owned.get(flow["workflow_uuid"], ()) if name in (ACTION_WORKFLOW, ASSESSMENT_WORKFLOW, SEARCH_WORKFLOW) else control_routes
         if (flow["status"] not in {"ENQUEUED", "DELAYED", "PENDING"} or (name, flow["queue_name"]) not in routes
                 or flow["application_name"] != DBOS_APPLICATION
                 or (flow["application_version"] != WORKFLOW_VERSION

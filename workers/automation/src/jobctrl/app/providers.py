@@ -299,13 +299,35 @@ class ProviderService:
         except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, IndexError):
             raise AppError("provider_models_failed", _CATALOG_FAILURE, 503) from None
 
-    async def status(self) -> dict:
+    async def status(self, *, check_codex_account: bool = False) -> dict:
         if self.synthetic:
             result = await self._synthetic_catalog()
             return {"ok": True, "providers": [{"provider": item["provider"], "configured": item["configured"],
                     "ready": item["ready"], "mode": "controlled_external" if item["configured"] else None,
                     "message": "Controlled external provider runtime."} for item in result["providers"]]}
-        return {"ok": True, "providers": await run_in_threadpool(self._metadata)}
+        providers = await run_in_threadpool(self._metadata)
+        codex = next(item for item in providers if item["provider"] == "codex")
+        if check_codex_account and codex["ready"]:
+            try:
+                codex["ready"] = await self._codex_has_saved_account()
+                codex["message"] = (
+                    "The saved Codex account was verified."
+                    if codex["ready"]
+                    else "Verify or reuse your Codex login before running AI actions."
+                )
+            except Exception:
+                codex.update(ready=False, message="The saved Codex account could not be checked. Try again.")
+        return {"ok": True, "providers": providers}
+
+    async def _codex_has_saved_account(self) -> bool:
+        from jobctrl.app.model_providers import build_codex_factory
+
+        values = await run_in_threadpool(self.credentials.metadata_environment)
+        factory = await run_in_threadpool(build_codex_factory, self.workspace, values)
+        async with asyncio.timeout(20):
+            async with factory() as client:
+                response = await client.account(refresh_token=False)
+        return _field(response, "account") is not None
 
     async def _models(self, provider: str) -> list[dict]:
         values = await run_in_threadpool(self.credentials.execution_environment, provider=provider)
@@ -550,13 +572,7 @@ class ProviderService:
                     self._reuse_codex()
 
             await run_in_threadpool(enroll)
-            values = self.credentials.metadata_environment()
-            from jobctrl.app.model_providers import build_codex_factory
-            factory = await run_in_threadpool(build_codex_factory, self.workspace, values)
-            async with asyncio.timeout(20):
-                async with factory() as client:
-                    response = await client.account(refresh_token=False)
-            connected = _field(response, "account") is not None
+            connected = await self._codex_has_saved_account()
             return {"provider": "codex", "ok": connected, "status": "connected" if connected else "not_configured",
                     "message": "Codex CLI authentication verified." if connected else "Codex CLI is not authenticated."}
         except Exception:
@@ -568,7 +584,7 @@ def build_provider_routes(runtime, *, credential_service: CredentialService | No
     service = ProviderService(runtime, credentials=credential_service)
 
     async def status(request):
-        return JSONResponse(await service.status())
+        return JSONResponse(await service.status(check_codex_account=True))
 
     async def catalog(request):
         return JSONResponse(await service.catalog())

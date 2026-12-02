@@ -13,11 +13,11 @@ from .normalization_domain import (
     BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
-    SOURCE_SLOT_INSTRUCTION, demand_fingerprint, validate_normalization,
+    SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context
-from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT, bound_capability_reuse_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
+from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT, SOURCE_SLOT_PROMPTS, bound_capability_reuse_schema, job_refresh_partition_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5, source_slot_partition_schema)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
 from .cohort_transport import (
@@ -38,7 +38,8 @@ PARTITION_SCHEMAS[BOUNDED_CONSOLIDATION_PROMPT] = bounded_consolidation_schema
 PARTITION_SCHEMAS[DEMAND_CHOICE_PROMPT] = demand_choice_partition_schema
 PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrence_partition_schema))
 PARTITION_SCHEMAS[BOUND_CAPABILITY_REUSE_PROMPT] = bound_capability_reuse_schema
-PARTITION_SCHEMAS[SOURCE_SLOT_PROMPT] = source_slot_partition_schema
+PARTITION_SCHEMAS.update(dict.fromkeys(SOURCE_SLOT_PROMPTS, source_slot_partition_schema))
+PARTITION_SCHEMAS[JOB_REFRESH_PROMPT] = job_refresh_partition_schema
 
 
 def _catalog_sources(prepared):
@@ -54,6 +55,10 @@ def _catalog_sources(prepared):
             return expand_catalog_tables(prepared["context"], sources, ranges=version in RANGE_CATALOG_PROMPTS)
         return expand_catalog_sources(prepared["context"], sources)
     return prepared["context"], sources
+
+
+def _posting_key(job_id, revision, source_hash):
+    return job_id, revision, source_hash
 
 
 def _tokens(postings):
@@ -142,6 +147,30 @@ class CatalogNormalizationService:
             raise ConflictError("A retained job source required for consolidation is unavailable.")
         return postings
 
+    def _normalization_posting_history(self, captured, proposals, source_posting, heads, connection):
+        effective = {row["job_id"]: row for row in captured["snapshots"]}
+        effective.update(proposals)
+        bindings = {_posting_key(row["job_id"], row["posting_revision"], row["posting_hash"])
+                    for row in effective.values()}
+        bindings.update(_posting_key(row["job_id"], row["posting_revision"], row["source_hash"])
+                        for snapshot in effective.values() for row in snapshot["requirements"])
+        for row in captured["members"]:
+            original = row["provenance"].get("posting") or {}
+            # Shared meanings can intentionally outlive permanent removal of
+            # their founding Jobs record. Its retained spans remain evidence.
+            if original.get("job_id") in heads and all(key in original for key in ("revision", "source_hash")):
+                bindings.add(_posting_key(original["job_id"], original["revision"], original["source_hash"]))
+        if source_posting is not None:
+            bindings.add(_posting_key(source_posting["job_id"], source_posting["revision"], source_posting["source_hash"]))
+        revisions = {(row["job_id"], row["revision"]): row for row in heads.values()
+                     if _posting_key(row["job_id"], row["revision"], row["source_hash"]) in bindings}
+        missing = sorted({(job_id, revision) for job_id, revision, _ in bindings} - revisions.keys())
+        for offset in range(0, len(missing), 1000):
+            revisions.update(self.jobs.get_posting_revisions(missing[offset:offset + 1000], connection=connection))
+        if {_posting_key(row["job_id"], row["revision"], row["source_hash"]) for row in revisions.values()} != bindings:
+            raise RequirementError("requirements_historical_posting_unavailable")
+        return revisions
+
     def normalization_status(self, connection=None):
         if connection is None:
             with self.store.read_session() as connection:
@@ -177,7 +206,7 @@ class CatalogNormalizationService:
             action_fingerprint=action, cancelled=cancelled, heartbeat=heartbeat, prompt_version=catalog_prompt_version)
 
     @staticmethod
-    def _normalization_input(captured, proposals, incoming, postings, guidance):
+    def _normalization_input(captured, proposals, incoming, postings, guidance, *, job_refresh=False):
         roots = {row["requirement_id"]: row for row in captured["roots"]}
         alias_map = {row["requirement_id"]: row["root_requirement_id"] for row in captured["aliases"]}
 
@@ -223,10 +252,28 @@ class CatalogNormalizationService:
             incoming_context.append({"local_id": row["original"]["local_id"], "job_id": row["job_id"], "occurrence_id": row["occurrence_id"],
                                      "member_id": row["member_id"], "model_source_id": source_id,
                                      **{key: row.get(key) for key in ("extraction_determination_id", "correction_determination_id", "previous_occurrence_id")}})
-        effective = {row["job_id"]: deepcopy(row) for row in captured["snapshots"]}
+        comparison_snapshots = [] if job_refresh else captured["snapshots"]
+        effective = {row["job_id"]: deepcopy(row) for row in comparison_snapshots}
         effective.update(deepcopy(proposals))
         occurrences = []
         accepted = {}
+
+        def add_demand(row, member_id):
+            demand = row.get("normalized_demand")
+            if not demand or demand.get("normalization_version") != NORMALIZATION_VERSION:
+                return
+            key = demand["demand_fingerprint"]
+            source_id = "demand:" + key
+            text = canonical_json({"normalization_version": NORMALIZATION_VERSION,
+                "definition": demand["definition"], "demand_fingerprint": key})
+            if source_id in sources and sources[source_id] != text:
+                raise RequirementError("requirements_demand_signature_invalid")
+            sources[source_id] = text
+            previous = accepted.setdefault(key, {"source_id": source_id, "demand_fingerprint": key,
+                "normalization_version": NORMALIZATION_VERSION, "group_member_ids": []})
+            if member_id not in previous["group_member_ids"]:
+                previous["group_member_ids"].append(member_id)
+
         accepted_heads = {row["job_id"]: row["revision"] for row in captured.get("accepted_heads", captured["snapshots"])}
         for job_id, snapshot in sorted(effective.items()):
             for row in snapshot["requirements"]:
@@ -254,26 +301,26 @@ class CatalogNormalizationService:
                     | {"correction_determination_id": row.get("correction_determination_id"),
                        "previous_occurrence_id": row.get("previous_occurrence_id"),
                        "resolution_determination_ids": list(row.get("equivalence_determination_ids", []))})
-                demand = row.get("normalized_demand")
-                if demand and demand.get("normalization_version") == NORMALIZATION_VERSION:
-                    key = demand["demand_fingerprint"]
-                    demand_source_id = "demand:" + key
-                    demand_text = canonical_json({"normalization_version": NORMALIZATION_VERSION,
-                        "definition": demand["definition"], "demand_fingerprint": key})
-                    if demand_source_id in sources and sources[demand_source_id] != demand_text:
-                        raise RequirementError("requirements_demand_signature_invalid")
-                    sources[demand_source_id] = demand_text
-                    previous = accepted.setdefault(key, {"source_id": demand_source_id, "demand_fingerprint": key,
-                        "normalization_version": NORMALIZATION_VERSION, "group_member_ids": []})
-                    if member_id not in previous["group_member_ids"]:
-                        previous["group_member_ids"].append(member_id)
-        for job_id, posting in sorted(postings.items()):
+                add_demand(row, member_id)
+        if job_refresh:
+            # Earlier demand decisions are exact reusable definitions. Their
+            # occurrence slots and posting bodies are outside this action.
+            for snapshot in captured["snapshots"]:
+                for row in snapshot["requirements"]:
+                    member_id = root_of(row["requirement_id"])
+                    if member_id in roots and row["requirement_revision"] == roots[member_id]["revision"]:
+                        add_demand(row, member_id)
+
+        posting_rows = [posting for _, posting in sorted(postings.items())]
+        for posting in posting_rows:
+            job_id = posting["job_id"]
             sources[f"posting:{job_id}:{posting['revision']}:{posting['source_hash']}"] = canonical_json({
                 key: posting.get(key) for key in ("job_id", "revision", "source_id", "source_revision", "source_hash", "title", "company")
             } | {"text": posting.get("text") or posting.get("description") or ""})
         inventory = {"normalization_version": NORMALIZATION_VERSION, "catalog_revision": captured["catalog_revision"],
                      "member_heads": captured["member_heads"], "member_ids": [row["member_id"] for row in members],
-                     "snapshot_heads": [{"job_id": row["job_id"], "revision": row["revision"]} for row in captured["snapshots"]],
+                     "snapshot_heads": [{"job_id": row["job_id"], "revision": row["revision"]} for row in captured["snapshots"]
+                                        if not job_refresh or row["job_id"] in proposals],
                      "posting_tokens": _tokens(postings)}
         inventory_id = "catalog-inventory:" + fingerprint(inventory)
         sources[inventory_id] = canonical_json(inventory)
@@ -286,8 +333,11 @@ class CatalogNormalizationService:
                         "posting_hash": row["posting_hash"]} for row in captured["snapshots"]])),
                    "candidates": [{"requirement_id": row["requirement_id"], "revision": row["revision"]} for row in roots.values()],
                    "accepted_demands": list(accepted.values()), "guidance": guidance}
-        context["posting_sources"] = [{"job_id": job_id, "revision": posting["revision"], "source_hash": posting["source_hash"],
-            "source_id": f"posting:{job_id}:{posting['revision']}:{posting['source_hash']}"} for job_id, posting in sorted(postings.items())]
+        context["posting_sources"] = [{"job_id": posting["job_id"], "revision": posting["revision"], "source_hash": posting["source_hash"],
+            "source_id": f"posting:{posting['job_id']}:{posting['revision']}:{posting['source_hash']}"} for posting in posting_rows]
+        if job_refresh:
+            context["matching_scope"] = "job_refresh"
+            context["source_snapshot_heads"] = [row for row in context["source_snapshot_heads"] if row["job_id"] in proposals]
         context, sources = _compact_citation_sources(context, sources)
         return context, sources, effective
 
@@ -299,12 +349,16 @@ class CatalogNormalizationService:
         Callers supply detached complete source DTOs. This performs no reads,
         schema initialization, model admission or writes to any workspace.
         """
-        context, sources, _ = cls._normalization_input(captured, proposals or {}, incoming or [], postings, guidance)
-        context["operation_id"] = operation_id
         if prompt_version is None:
             prompt_version = BACKGROUND_COHORT_PROMPT if cohort else BACKGROUND_MANUAL_PROMPT
         # Earlier cohort builders used the v6 base to request their v7 cohort.
         version = COHORT_PROMPT_VERSION if cohort and prompt_version == NORMALIZATION_PROMPT_VERSION else prompt_version
+        job_refresh = version == JOB_REFRESH_PROMPT
+        if job_refresh and (cohort or not proposals or len(proposals) != 1 or set(postings) != set(proposals)):
+            raise RequirementError("requirements_consolidation_partition_invalid")
+        context, sources, _ = cls._normalization_input(captured, proposals or {}, incoming or [], postings, guidance,
+                                                       job_refresh=job_refresh)
+        context["operation_id"] = operation_id
         transport = BACKGROUND_TRANSPORTS.get(version, version)
         allowed_transports = (COHORT_PROMPT_VERSION,) if cohort else (
             NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION)
@@ -323,7 +377,8 @@ class CatalogNormalizationService:
         instructions = {DEMAND_CHOICE_PROMPT: DEMAND_CHOICE_INSTRUCTION,
                         **dict.fromkeys(CITED_OCCURRENCE_PROMPTS, CITED_OCCURRENCE_PARTITION_INSTRUCTION),
                         BOUND_CAPABILITY_REUSE_PROMPT: BOUND_CAPABILITY_REUSE_INSTRUCTION,
-                        SOURCE_SLOT_PROMPT: SOURCE_SLOT_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
+                        **dict.fromkeys(SOURCE_SLOT_PROMPTS, SOURCE_SLOT_INSTRUCTION),
+                        JOB_REFRESH_PROMPT: JOB_REFRESH_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if version == BOUNDED_CONSOLIDATION_PROMPT:
@@ -331,13 +386,19 @@ class CatalogNormalizationService:
         if transport == TABLE_CATALOG_PROMPT_VERSION:
             ranges = version in RANGE_CATALOG_PROMPTS
             context, sources = pack_catalog_tables(context, sources, ranges=ranges)
-            if version == SOURCE_SLOT_PROMPT:
+            if version in SOURCE_SLOT_PROMPTS:
                 instructions += RANGE_CATALOG_FORMAT_INSTRUCTIONS
             else:
                 instructions += RANGE_CATALOG_INSTRUCTIONS if ranges else TABLE_CATALOG_INSTRUCTIONS
         elif transport in (COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION):
             context, sources = pack_catalog_sources(context, sources)
             instructions += COHORT_INSTRUCTIONS if cohort else REFRESH_CATALOG_INSTRUCTIONS
+        if version == HISTORICAL_POSTING_PROMPT:
+            instructions += (
+                "\nPosting sources are exact immutable revisions pinned by accepted occurrences, retained members or this action. "
+                "Several revisions of one job may be supplied. Join by job_id, revision and source_hash together. "
+                "Historical revisions establish their own original evidence only and do not describe the current posting."
+            )
         if version in OPTIONAL_SCOPE_PROMPTS:
             instructions += (
                 "\nINCOMPLETE OPTIONAL PREFERENCES. When the posting labels a preference optional and its cited "
@@ -390,23 +451,31 @@ class CatalogNormalizationService:
                                  required_bindings=None, source_posting=None, cohort_state=None, cohort_guard=None,
                                  prompt_version=NORMALIZATION_PROMPT_VERSION):
         self._check_cancel(cancelled)
+        job_refresh = prompt_version == JOB_REFRESH_PROMPT
         with self.store.read_session() as connection:
             self.store.assert_normalization_capture(captured, connection)
             for proposal in proposals.values():
                 self.jobs.assert_posting_current(proposal["job_id"], proposal["posting_revision"], proposal["posting_hash"], connection=connection)
             if source_posting is not None:
                 self.jobs.assert_posting_current(source_posting["job_id"], source_posting["revision"], source_posting["source_hash"], connection=connection)
-            postings = self._normalization_postings([row["job_id"] for row in captured["snapshots"]] + list(proposals)
-                + ([source_posting["job_id"]] if source_posting is not None else []), connection)
-            original_jobs = {row["provenance"].get("posting", {}).get("job_id") for row in captured["members"]}
-            optional_jobs = sorted(original_jobs - set(postings) - {None})
-            for offset in range(0, len(optional_jobs), 1000):
-                postings.update(self.jobs.get_job_snapshots(optional_jobs[offset:offset + 1000], connection=connection, include_deleted=True))
+            posting_ids = list(proposals)
+            if not job_refresh:
+                posting_ids.extend(row["job_id"] for row in captured["snapshots"])
+                if source_posting is not None:
+                    posting_ids.append(source_posting["job_id"])
+            postings = self._normalization_postings(posting_ids, connection)
+            if not job_refresh:
+                original_jobs = {row["provenance"].get("posting", {}).get("job_id") for row in captured["members"]}
+                optional_jobs = sorted(original_jobs - set(postings) - {None})
+                for offset in range(0, len(optional_jobs), 1000):
+                    postings.update(self.jobs.get_job_snapshots(optional_jobs[offset:offset + 1000], connection=connection, include_deleted=True))
+            source_postings = (self._normalization_posting_history(captured, proposals, source_posting, postings, connection)
+                               if prompt_version == HISTORICAL_POSTING_PROMPT else postings)
         prepared = self.prepare_catalog_consolidation(captured=captured, proposals=proposals, incoming=incoming,
-            postings=postings, guidance=guidance, operation_id=operation_id, cohort=cohort_state is not None, prompt_version=prompt_version)
+            postings=source_postings, guidance=guidance, operation_id=operation_id, cohort=cohort_state is not None, prompt_version=prompt_version)
         context, sources = _catalog_sources(prepared)
         version = prepared["prompt_version"]
-        effective = {row["job_id"]: deepcopy(row) for row in captured["snapshots"]}
+        effective = {} if job_refresh else {row["job_id"]: deepcopy(row) for row in captured["snapshots"]}
         effective.update(deepcopy(proposals))
 
         def guard(connection):
@@ -448,6 +517,11 @@ class CatalogNormalizationService:
             raise RequirementError("model_cache_binding_invalid")
         mappings, roots, new_meanings = self._normalization_roots(captured, context, decision, receipt, operation_id, effective,
                                                                binding_summary, partition_summary)
+        if job_refresh:
+            retained = {row["requirement_id"]: row for row in captured["roots"]}
+            if set(retained).intersection(row["requirement_id"] for row in new_meanings):
+                raise RequirementError("requirements_consolidation_reuse_invalid")
+            roots = {**retained, **roots}
         if any(mappings[member] != mappings[target] for member, target in (required_bindings or {}).items()):
             raise RequirementError("binding_not_equivalent")
         replacements = self._normalization_replacements(captured, effective, proposals, mappings, roots, decision, receipt,
@@ -461,12 +535,15 @@ class CatalogNormalizationService:
                       "category": row["category"], "name": row["name"], "definition": row["definition"]} for row in roots.values()]}
         old_aliases = {row["requirement_id"]: row["root_requirement_id"] for row in captured["aliases"]}
         aliases = {}
-        for row in captured["members"]:
-            ident = row["requirement_id"]
-            previous_root = ident
-            while previous_root in old_aliases:
-                previous_root = old_aliases[previous_root]
-            aliases[ident] = mappings[previous_root]
+        if job_refresh:
+            report["scope"] = "job_refresh"
+        else:
+            for row in captured["members"]:
+                ident = row["requirement_id"]
+                previous_root = ident
+                while previous_root in old_aliases:
+                    previous_root = old_aliases[previous_root]
+                aliases[ident] = mappings[previous_root]
         mappings.update(aliases)
         if revision_action is not None:
             revised_root = mappings[revision_action["requirement_id"]]
@@ -477,7 +554,7 @@ class CatalogNormalizationService:
             partition_binding=partition_binding, citation_binding=citation_binding,
             receipt=receipt, authority_receipt=self.model.receipt(receipt["receipt_id"]),
             report=report, guard=guard, cancelled=cancelled,
-            revision_action=revision_action)
+            revision_action=revision_action, certify_catalog=not job_refresh)
 
     @staticmethod
     def _normalization_roots(captured, context, decision, receipt, operation_id, effective, citation_binding, partition_binding):

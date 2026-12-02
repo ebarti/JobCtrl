@@ -1,7 +1,7 @@
 import type { APIResponse, Request, Response, Route } from "@playwright/test";
-import { expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
+import { completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { acceptBaseline } from "./core-data.js";
-import { acceptedPdf, readCatalog, requirementsPath } from "./consolidation-data.js";
+import { acceptedPdf, authoredPartition, readCatalog, requirementsPath, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 import { createScoredFit } from "./fit-data.js";
 
 const action = "requirements.consolidate";
@@ -89,8 +89,19 @@ for (const legacy of [false, true]) {
     }
 
     const seed = await createScoredFit(api, app, legacy ? "legacy-consolidation-recovery" : "consolidation-recovery");
+    const scoped = await readCatalog(api);
+    expect(scoped.catalog_revision).toBeGreaterThan(original.catalog_revision);
+    expect(scoped.normalization.ready).toBe(false);
+    const authored = await json<NormalizedSnapshot>(api, "get", requirementsPath(seed.posting.job_id));
+    const prior = authored.requirements[0]!;
+    const consolidation = await json<{ runId: string }>(api, "post", startPath, { expected_catalog_revision: scoped.catalog_revision });
+    const partition = await modelCall(app, "requirements.match_catalog");
+    partition.reply(authoredPartition(partition, [retainedCapability(partition, prior.requirement_id, "retained")], [{
+      groupId: "retained", jobIds: [seed.posting.job_id], definition: prior.normalized_demand.definition,
+      reuseDemandFingerprint: prior.normalized_demand.demand_fingerprint,
+    }]));
+    await completed(api, consolidation.runId);
     const current = await readCatalog(api);
-    expect(current.catalog_revision).toBeGreaterThan(original.catalog_revision);
     expect(current.normalization.ready).toBe(true);
     const accepted = await acceptBaseline(api, seed.posting.job_id, seed.profile.profileVersion);
     const pdf = await acceptedPdf(api, accepted.resume_id);

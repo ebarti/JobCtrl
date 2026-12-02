@@ -1,6 +1,6 @@
-import { action, completed, expect, json, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, modelCall } from "../harness/fixtures.js";
 import { indeedPage } from "./indeed-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, testWithUnavailablePostingPages as test } from "./linkedin-data.js";
 
 const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const detailPath = "/jobstreaming/linkedin/jobs/view/8411";
@@ -50,6 +50,9 @@ for (const phase of ["detail", "listing"] as const) {
     const replay = await nextBoard();
     expect(replay.path).toBe(limited.path);
     replay.raw(phase === "detail" ? '<div class="show-more-less-html__markup"><p>Replayed distinct duties.</p></div>' : linkedinCard(8412));
+    if (phase === "detail") {
+      (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
+    }
     await completed(api, runId);
     const after = await app.discoveryCheckpoint(runId);
     expect(after.request.fingerprint).toBe(before.request.fingerprint);
@@ -84,6 +87,7 @@ test("an interrupted detail can commit a peer query's saved description without 
   const peerDetail = await next();
   expect(peerDetail.path).toBe(detailPath);
   peerDetail.raw('<div class="show-more-less-html__markup"><p>Shared authoritative detail.</p></div>');
+  (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
   await completed(api, runId);
 
   const events = (type: string) => json<{ events: { payload: { unitId: string; receiptKey: string; sourceReceiptKey?: string; httpStatus?: number } }[] }>(api, "get",

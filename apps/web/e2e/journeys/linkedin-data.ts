@@ -1,3 +1,19 @@
+import { test as appTest } from "../harness/fixtures.js";
+
+// Keep the full search workflow active while acquisition tests exercise its
+// external request ordering. A posting-page lookup gets a terminal response.
+export const testWithUnavailablePostingPages = appTest.extend<{ unavailableAssessmentPages: void }>({
+  unavailableAssessmentPages: [async ({ app }, use) => {
+    const finished = use().then(() => null);
+    while (true) {
+      const page = await Promise.race([finished,
+        app.external.next({ timeout: 95_000, match: call => call.path === "/posting-page" })]);
+      if (!page) return;
+      page.raw("This synthetic posting is unavailable.", { status: 404 });
+    }
+  }, { auto: true }],
+});
+
 export function linkedinCard(id: number) {
   return linkedinLocatedCard(id, "");
 }

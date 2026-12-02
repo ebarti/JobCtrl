@@ -71,13 +71,13 @@ test.describe("literal search and downstream model budgeting", () => {
 
   test("an explicit query keeps the captured posting when Fit reaches the monetary cap", async ({ api, app }) => {
     await createBaseline(api, { ...baseline, experience: {
-      target_role: "Unrelated saved role", target_locations: "Madrid", target_work_models: "remote",
+      target_role: "Unrelated saved role", target_locations: "Madrid",
     } });
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 1 });
     const row = posting(201);
     const search = await action(api, "discovery.search", {
-      queries: ["Explicit synthetic query"], locations: [{ location: "Madrid", remote: true }],
+      queries: ["Explicit synthetic query"], locations: ["Madrid"],
       boards: ["indeed"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1,
     });
     const board = await app.external.next();

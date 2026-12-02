@@ -14,6 +14,7 @@ export interface DiscoveryAssessmentProgress {
   phase: "acquiring" | "assessing" | null;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
   checkpoint: { postingsChecked: number | null; requirementsChecked: number | null; phase: "checking" | "checking_each_job" | "normalizing" | "qualifying" } | null;
+  postingRetryAt: number | null;
   skippedJobs: number | null;
   skipped: readonly { jobId: string; reason: string }[];
   failures: readonly { jobId: string; stage: string; code: string | null }[];
@@ -64,6 +65,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const failedJobs = controller.assessment?.failedJobs ?? assessmentProgress?.failedJobs ?? null;
   const skippedJobs = controller.assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
   const checkpoint = active && !action?.cancellationRequested && !controller.assessment && !assessmentProgress?.unavailable ? assessmentProgress?.checkpoint : null;
+  const postingRetryAt = active && !action?.cancellationRequested ? assessmentProgress?.postingRetryAt : null;
   const skipped = controller.assessment?.skipped ?? assessmentProgress?.skipped ?? [];
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
@@ -100,6 +102,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
       {active ? <Progress value={null} aria-label="Job search progress" className="discovery-search-progress" /> : null}
     </div>
     {controller.cooldowns.map((wait) => <p key={wait.board}>{boardLabel(wait.board)} paused this search. {controller.linkedInPaused ? "You can continue in" : "JobCtrl will retry automatically in"} {Math.ceil(wait.retryAfterSeconds)} seconds{retryTime(wait.retryAtEpochSeconds)}.</p>)}
+    {postingRetryAt != null ? <p role="status">LinkedIn paused posting checks. JobCtrl will retry automatically{retryTime(postingRetryAt)}.</p> : null}
     {checkpoint && assessmentProgress?.totalJobs != null ? <p aria-label="Fit preparation progress">
       {checkpoint.postingsChecked !== null ? `${checkpoint.postingsChecked} of ${assessmentProgress.totalJobs} postings checked. ` : ""}
       {checkpoint.requirementsChecked !== null ? `Requirements checked for ${checkpoint.requirementsChecked} of ${assessmentProgress.totalJobs} jobs. ` : ""}

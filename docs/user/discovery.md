@@ -82,7 +82,9 @@ query/location overrides so older explicit Discovery target rows do not take
 precedence in that path. Existing explicit targets are retained for their
 supported contextual/CLI uses, not rewritten. **Search-only overrides** can
 supply literal queries and locations for one request without replacing saved
-preferences. The displayed effective summary names the inputs used.
+preferences. When your saved work locations include Remote, the posting must
+also meet those saved work-location preferences. The displayed effective
+summary names the inputs used.
 
 A new search from saved role preferences checks each provider candidate before it
 uses one of the new-job places. It compares the offered role with the roles,
@@ -95,9 +97,14 @@ evidence of a fully remote option. A LinkedIn card without a description receive
 request before the role check. A missing description leaves role scope unresolved. Model or source failures remain visible
 in the search result. A durable search waits when the model lane is occupied.
 If the worker stops during a paid role check, recovery uses a completed receipt
-or reports that its outcome is unresolved. Person Fit runs later and checks your qualifications
-against the job's requirements. A search using explicit one-run query overrides
-can still explore other roles.
+or reports that its outcome is unresolved. A one-run query can explore other
+roles. When it requests Remote, Discovery checks work location against the
+posting description or a verified work-location field on the accepted posting.
+A board's Remote filter can
+return onsite or hybrid listings. Those listings and postings with unresolved
+remote eligibility stay outside the new-job count. For exact saved matches,
+Discovery can use the accepted description and retain the saved revision.
+Person Fit runs later and checks your qualifications against the job's requirements.
 
 When multiple board queries share a finite new-job limit, each query gets a
 share of the remaining places. Previously saved jobs, duplicates and exclusions
@@ -136,10 +143,10 @@ When several queries in one search return the same LinkedIn posting, JobCtrl
 reuses a description it already fetched for that posting, even after a worker
 restart. Each query still records its result. A new search can fetch fresh details.
 
-Saved role titles are sent to the board as written. Model-backed role checks
-begin when the search receives candidate postings. Before starting a new search
-from saved roles, JobCtrl checks that the selected model can account for monetary
-cost under a positive daily budget. If a pricing quote is missing, review
+Saved role titles are sent to the board as written. Model-backed checks begin
+when the search receives candidate postings. Before starting a search that
+needs a role or work-location check, JobCtrl verifies that the selected model
+can account for cost under a positive daily budget. If a pricing quote is missing, review
 **Budgets** from the search feedback and start again after saving.
 Remote and posting age remain valid search preferences. Each board runs with
 its own supported request and checkpoint. Indeed Remote requests retain Remote
@@ -411,14 +418,17 @@ deadline once the four-second minimum has passed.
 
 The activity log records when LinkedIn returns HTTP 429 to a listing, a
 targeted detail, or the posting-page check for a newly found job. It shows
-separate response counts and the requested delay. A posting-page throttle
-keeps the saved job and records its failed check for an explicit retry. Later
-LinkedIn board requests wait for the same deadline. The Jobs page
+separate response counts and the requested delay. A LinkedIn 429 on a posting
+page keeps the saved job and pauses its search assessment. The same assessment
+automatically resumes the posting check when the shared cooldown allows another
+request. LinkedIn board requests and other search-owned checks honor that
+deadline. The Jobs page
 shows the next retry in your local time. JobCtrl honors a positive
 `Retry-After`, including waits longer than two minutes. When the header is
 missing, invalid or zero, JobCtrl picks a random delay for each retry. The
 first wait is 4–8 seconds, then 8–16, 16–32, 32–64 and finally 60–120 seconds
-for each further retry. Closing the Jobs browser tab leaves the search running.
+for each further retry. A posting page with no valid header also observes the
+browser's 60-second minimum cooldown. Closing the Jobs browser tab leaves the search running.
 If you quit JobCtrl or turn off the computer, that time counts toward the wait.
 When the worker starts again, it waits only until the saved deadline. If the
 deadline has passed, it resumes the same search as soon as it is ready, with

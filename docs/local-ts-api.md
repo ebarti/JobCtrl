@@ -253,11 +253,11 @@ see the [Discovery reference](../workers/automation/src/jobctrl/features/discove
 for cutoff, checkpoint and restart behavior.
 
 `GET /v1/discovery/runs/{run_id}/jobs/{job_id}/role-target` reads the current
-saved job's judgment against that run's frozen role preferences. A missing
-decision is `null`. `POST` on the same route takes `expectedPostingRevision`
-and can assess a saved job from an earlier run that recorded a target plan.
-The response identifies the posting revision, source hash, plan, verdict,
-source citations and model receipt. Review preserves the job, its original
+saved job's judgment against that run's frozen role or work-location criteria.
+A missing decision is `null`. `POST` on the same route takes
+`expectedPostingRevision` and can assess a saved job from an earlier run that
+recorded the relevant criteria. The response identifies the posting revision,
+source hash, plan, verdict, source citations and model receipt. Review preserves the job, its original
 admission and its Fit score. Foreign run membership, absent frozen targets and
 stale writes are refused. Repeating a POST for the same revision returns its
 recorded decision or failure. An in-flight or interrupted role call returns
