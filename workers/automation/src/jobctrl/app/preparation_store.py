@@ -283,13 +283,14 @@ class PreparationStore:
                 "FROM preparation_steps WHERE run_id=? ORDER BY storage_order", (run_id,),
             ).fetchall()
             request = json.loads(row["request_json"])
-            independent_search = request.get("execution_policy", {}).get("version") == "search-jobs-v1"
+            independent_search = (request.get("execution_policy", {}).get("version") == "search-jobs-v1"
+                                  or request.get("retry_acquisition_run_id"))
             pending_search = conn.execute(
                 "SELECT h.job_id,h.posting_revision,h.source_hash,a.status FROM preparation_search_jobs h "
                 "JOIN app_action_runs a ON a.run_id=h.action_run_id "
                 "WHERE h.search_id=? AND h.status='pending' AND a.status IN ('queued','running') "
                 "ORDER BY h.admitted_order", (run_id,),
-            ).fetchall() if independent_search and row["status"] in ("queued", "running") else []
+            ).fetchall() if independent_search and row["status"] in ("pending", "queued", "running") else []
             failed_handoffs = sorted(self.failed_handoffs(run_id, conn))
             job_ids = (json.loads(row["targets_json"]) if row["targets_json"] is not None else
                        [job[0] for job in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? ORDER BY admitted_order", (run_id,))])

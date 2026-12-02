@@ -22,7 +22,7 @@ from jobctrl.app.events import now
 from jobctrl.app.execution import ExecutionCustody
 from jobctrl.app.worker_identity import (
     ASSESSMENT_ACTION, DBOS_APPLICATION, DBOS_SCHEMA, SEARCH_WORKFLOW, STOP_TOPIC, WORKER_QUEUES, WORKFLOW_VERSION,
-    SCHEMA as WORKER_IDENTITY_SCHEMA, action_route, process_identity, search_workflow,
+    SCHEMA as WORKER_IDENTITY_SCHEMA, action_route, process_identity,
 )
 
 
@@ -154,7 +154,7 @@ class Application:
         )
         if admission := self.action_admissions.get(action):
             admission(run_id, payload, connection)
-        workflow_name, queue = action_route(action, payload)
+        workflow_name, queue = self.workflow_route(action, payload, run_id, connection)
         self.dbos.enqueue_in_transaction(
             connection.sa_connection, {
                 "workflow_name": workflow_name,
@@ -295,19 +295,29 @@ class Application:
 
     def _pending_children(self, row, connection):
         preparation = self.services.get("preparation")
-        if preparation is None or row["action"] not in {"discovery.search", "preparation.run"}:
+        if preparation is None or row["action"] not in {"discovery.search", "preparation.run", "preparation.retry"}:
             return []
         return preparation.pending_child_actions(row["run_id"], connection)
 
+    def workflow_route(self, action, payload, run_id, connection):
+        preparation = self.services.get("preparation")
+        if (action == "preparation.retry" and preparation is not None
+                and preparation.uses_durable_retry(run_id, connection)):
+            # A selected retry can finish while its original search is still
+            # waiting in the single-consumer search queue.
+            return SEARCH_WORKFLOW, "assessmentQueue"
+        return action_route(action, payload)
+
     def _finish(self, row, status, code, connection, *, result=None):
         run_id, action = row["run_id"], row["action"]
-        if action in {"discovery.search", "preparation.run"}:
+        if action in {"discovery.search", "preparation.run", "preparation.retry"}:
             # A Stop can arrive while a page or its assessments are executing.
             # Only the child's feature finalizer settles its handoff, after its
             # provider call has returned or unwound and its receipts are saved.
             current = connection.execute("SELECT cancellation_requested,payload_json FROM app_action_runs WHERE run_id=?",
                                          (run_id,)).fetchone()
-            if current["cancellation_requested"] and search_workflow(action, json.loads(current["payload_json"])):
+            if (current["cancellation_requested"] and self.workflow_route(
+                    action, json.loads(current["payload_json"]), run_id, connection)[0] == SEARCH_WORKFLOW):
                 if self._pending_children(row, connection):
                     return
                 status, code = "cancelled", "action_cancelled"
@@ -340,7 +350,8 @@ class Application:
                     raise AppError("worker_workspace_mismatch", "The workflow has no matching admission.", 409)
                 action = row["action"]
                 payload = json.loads(row["payload_json"])
-                if (search != search_workflow(action, payload) or assessment and action != ASSESSMENT_ACTION
+                workflow, _ = self.workflow_route(action, payload, run_id, connection)
+                if (search != (workflow == SEARCH_WORKFLOW) or assessment and action != ASSESSMENT_ACTION
                         or row["input_hash"] != self._input_digest(action, payload)):
                     raise AppError("action_contract_changed", "This action belongs to an incompatible processing contract.", 409)
                 if row["status"] == "succeeded":
@@ -375,6 +386,8 @@ class Application:
                             turn = await self.services["preparation"].assess_discovered(context, payload, durable=assessment)
                         elif action == "preparation.run":
                             turn = await self.services["preparation"].search_turn(context, payload, preparation_recipe=True)
+                        elif action == "preparation.retry":
+                            turn = await self.services["preparation"].retry_search_turn(context, payload)
                         else:
                             owner = self.services.get("preparation") or self.services["discovery"]
                             turn = await owner.search_turn(context, payload)
