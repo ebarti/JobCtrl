@@ -90,7 +90,7 @@ const firstFit = (api: APIRequestContext, jobId: string) =>
 const modelCount = (app: ApplicationStack, operation: string) =>
   app.external.calls.filter(call => call.body["operation"] === operation).length;
 
-test("an unresolved posting demand retains its extraction receipt and blocks Fit", async ({ api, app }) => {
+test("preparation retains the extraction receipt and leaves entirely undetermined Fit unscored", async ({ api, app }) => {
   await createBaseline(api);
   const source = { ...posting(1), description: "Review incident reports using the protocol named in the appendix." };
   const job = await json<CapturedPosting>(api, "post", "/v1/jobs/capture", {
@@ -99,26 +99,33 @@ test("an unresolved posting demand retains its extraction receipt and blocks Fit
   const run = await action(api, "preparation.run", { recipe: "assess", job_ids: [job.job_id], scope: "selected" });
   respondProducer(await modelCall(app, "jobs.role_analysis"), [source]);
   const extraction = await modelCall(app, "requirements.extract");
-  const decision = typedExtraction(extraction, { status: "needs_review" });
-  extraction.reply({ ...decision, unresolved: [{
-    question: "Which review protocol is required?", reason: "The source does not include the referenced appendix.",
-    evidence_refs: decision.language.evidence_refs,
-  }] });
-  expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: "preparation_partial" });
+  const reason = "The source does not include the referenced appendix.";
+  extraction.reply(typedExtraction(extraction, { status: "needs_review", undetermined: [{
+    text: source.description, question: "Which review protocol is required?", reason,
+  }] }));
+  expect(await terminal(api, run.runId)).toMatchObject({ status: "succeeded", errorCode: null });
   const preparation = await json(api, "get", `/v1/preparation/runs/${run.runId}`);
   expect(preparation).toMatchObject({ steps: expect.arrayContaining([
-    expect.objectContaining({ jobId: job.job_id, stage: "requirements", status: "failed",
-      postingRevision: job.revision, errorCode: "extraction_uncertain" }),
-    expect.objectContaining({ jobId: job.job_id, stage: "fit", status: "blocked", errorCode: "upstream_stage_failed" }),
+    expect.objectContaining({ jobId: job.job_id, stage: "requirements", status: "succeeded",
+      postingRevision: job.revision, result: expect.objectContaining({ status: "partial" }) }),
+    expect.objectContaining({ jobId: job.job_id, stage: "fit", status: "succeeded",
+      result: expect.objectContaining({ score: null, undeterminedCount: 1 }) }),
   ]) });
   const receipts = await app.requirementsExtractionReceipts();
   expect(receipts).toMatchObject([{ status: "succeeded", inputFingerprint: normalizationFingerprint(extraction.body) }]);
   const attempt = await requirementsAttempt(api, job.job_id);
   expect(attempt).toMatchObject({ job_id: job.job_id, posting_revision: job.revision,
-    expected_revision: 0, state: "blocked", failure_code: "extraction_uncertain" });
-  expect(attempt.failure_details).toEqual({ receiptId: receipts[0]!.receiptId });
-  expect(await json(api, "get", `/v1/jobs/${job.job_id}/requirements`)).toBeNull();
-  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({ score: null });
+    expected_revision: 0, state: "accepted", failure_code: null });
+  const unresolved = [expect.objectContaining({ stage: "extraction", reason,
+    spans: [expect.objectContaining({ quote: source.description })],
+    provenance: expect.objectContaining({ receipt_id: receipts[0]!.receiptId }) })];
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/requirements`)).toMatchObject({
+    status: "partial", requirements: [], unresolved,
+  });
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({ current: true,
+    score: { score: null, assessments: [], summary: { assessed_count: 0, undetermined_count: 1 },
+      undetermined_requirements: unresolved },
+  });
   expect(app.external.calls.filter(call => call.path === "/model").map(call => call.body["operation"]))
     .toEqual(["jobs.role_analysis", "requirements.extract"]);
 });
