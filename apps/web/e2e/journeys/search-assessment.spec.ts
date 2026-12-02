@@ -381,6 +381,7 @@ test("stopping a selected LinkedIn retry cancels a paused check of a revised lis
   const revised = await json<{ revision: number; url: string }>(api, "patch", `/v1/jobs/${jobId}`,
     { expectedRevision: 1, title: "Synthetic Revised Posting" });
   expect(revised).toMatchObject({ revision: 2, content_state: "listing_only", needs_enrichment: true });
+  const savedRevision = await json(api, "get", `/v1/jobs/${jobId}`);
   const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [jobId] });
   const posting = await app.external.next({ timeout: 18_000 });
   expect(posting.path).toBe("/posting-page");
@@ -402,7 +403,7 @@ test("stopping a selected LinkedIn retry cancels a paused check of a revised lis
     jobId, stage: "enrich", status: "cancelled", postingRevision: revised.revision, errorCode: "action_cancelled",
   })]) });
   expect(await assessmentRun(api, search.runId)).toEqual(original);
-  expect(await json(api, "get", `/v1/jobs/${jobId}`)).toMatchObject(revised);
+  expect(await json(api, "get", `/v1/jobs/${jobId}`)).toEqual(savedRevision);
   expect(postingChecks(app)).toHaveLength(2);
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
 });
