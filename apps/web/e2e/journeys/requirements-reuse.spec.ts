@@ -131,7 +131,7 @@ test("Requirements exact content reuse keeps extraction destination bindings and
 test.describe("complete retained catalog after the supported SQLite import", () => {
   test.use({ sqlitePredecessor: true });
 
-  test("one complete single-job comparison binds all 100 original postings and every occurrence slot", async ({ api, app }, info) => {
+  test("one complete single-job comparison sends all 100 canonical roots and only the incoming posting and occurrence slots", async ({ api, app }, info) => {
     test.setTimeout(240_000);
     await createBaseline(api);
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
@@ -144,7 +144,7 @@ test.describe("complete retained catalog after the supported SQLite import", () 
       return `${body}\n${note.repeat(12).trimEnd()}`;
     };
     const demand = requirement[0]!.text;
-    const historical = Array.from({ length: 99 }, (_, offset) => ({
+    const historical = Array.from({ length: 98 }, (_, offset) => ({
       ...cohortPosting(offset + 1), description: description(offset + 1), demand,
     }));
     const jobIds = new Set<string>();
@@ -192,7 +192,7 @@ test.describe("complete retained catalog after the supported SQLite import", () 
     }
 
     const { jobs } = await json<{ jobs: (CapturedPosting & { url: string })[] }>(api, "get", "/v1/jobs?limit=100");
-    expect(jobIds.size).toBe(99);
+    expect(jobIds.size).toBe(98);
     expect(jobs.map((row) => row.job_id).sort()).toEqual([...jobIds].sort());
     const offered = new Map(historical.map((row) => [row.url, row.description]));
     for (const row of jobs) expect(row.description).toBe(offered.get(row.url));
@@ -208,8 +208,18 @@ test.describe("complete retained catalog after the supported SQLite import", () 
     expect(postingSources(imported.jobs)).toEqual(postingSources(jobs));
     expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(callsBeforeImport);
 
+    const peer = imported.jobs[0]!;
+    const peerScorePath = `/v1/jobs/${peer.job_id}/fit`;
+    const peerScore = await json(api, "get", peerScorePath);
+    const additionalRoots = Array.from({ length: 99 }, (_, index) => ({
+      localId: `document-${index + 1}`, text: `Operate the documented synthetic fixture ${index + 1} under its own acceptance policy.`,
+    }));
+    const distinct = await captureReusePosting(api, "tables-distinct-root-seed", additionalRoots.map(row => row.text).join("\n"));
+    const seeded = await acceptReuseRequirements(api, app, distinct, additionalRoots,
+      Object.fromEntries(additionalRoots.map(row => [row.localId, { verdict: "new" }])));
+    const roots = new Set([canonicalId, ...seeded.snapshot.requirements.map(row => row.requirement_id)]);
+    expect(roots.size).toBe(100);
     const last = await captureReusePosting(api, "tables-division-100", description(100));
-    const postings = new Map([...imported.jobs, last].map((row) => [row.job_id, row]));
     const before = app.external.calls.length;
     const result = await acceptReuseRequirements(api, app, last, requirement, {
       recovery: { verdict: "equivalent", requirementId: canonicalId },
@@ -218,19 +228,24 @@ test.describe("complete retained catalog after the supported SQLite import", () 
     const call = result.matching!;
     const context = catalogContext(call);
     expect(app.external.calls.slice(before).map(row => row.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
-    expect(context.posting_sources.map(row => row.job_id).sort()).toEqual([...postings.keys()].sort());
-    for (const row of context.posting_sources) {
-      const original = postings.get(row.job_id)!;
-      expect(catalogSource(call, row.source_id)).toMatchObject({ job_id: original.job_id, source_hash: original.source_hash, text: original.description });
-    }
-    const schema = call.body["response_schema"] as { $defs: { OccurrenceSlots: { properties: Record<string, unknown>; required: string[] } } };
-    expect(context.occurrences).toHaveLength(100);
-    expect(schema.$defs.OccurrenceSlots.required.slice().sort()).toEqual(context.occurrences.map(row => row.source_id).sort());
-    expect(new Set(Object.values(schema.$defs.OccurrenceSlots.properties).map(value => JSON.stringify(value))).size).toBe(1);
+    expect(context.matching_scope).toBe("job_refresh");
+    expect(context.candidates).toHaveLength(100);
+    expect(new Set(context.candidates.map(row => row.requirement_id))).toEqual(roots);
+    expect(context.members).toHaveLength(101);
+    expect(context.posting_sources).toEqual([{ job_id: last.job_id, revision: last.revision,
+      source_hash: last.source_hash, source_id: expect.any(String) }]);
+    expect(catalogSource(call, context.posting_sources[0]!.source_id)).toMatchObject({
+      job_id: last.job_id, revision: last.revision, source_hash: last.source_hash, text: last.description,
+    });
+    const schema = call.body["response_schema"] as { $defs: { OccurrenceSlots: { required: string[] }; MemberSlots: { required: string[] } } };
+    expect(context.occurrences.map(row => row.job_id)).toEqual([last.job_id]);
+    expect(schema.$defs.OccurrenceSlots.required).toEqual(context.occurrences.map(row => row.source_id));
+    expect(schema.$defs.MemberSlots.required).toEqual(context.incoming.map(row => row.model_source_id));
+    expect(await json(api, "get", peerScorePath)).toEqual(peerScore);
     const sentBytes = Buffer.byteLength(JSON.stringify(call.body));
     expect(sentBytes).toBeLessThan(1024 * 1024);
     await info.attach("100-posting-comparison", { contentType: "application/json", body: JSON.stringify({
-      postingCount: context.posting_sources.length, occurrenceCount: context.occurrences.length, sentBytes,
+      canonicalRoots: context.candidates.length, postingCount: context.posting_sources.length, occurrenceCount: context.occurrences.length, sentBytes,
     }) });
   });
 });

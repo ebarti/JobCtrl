@@ -6,7 +6,7 @@ import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-
 import type { FitState } from "./fit-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, modelSources, NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 
 // Source pages and independent Fit actions may be at external boundaries simultaneously.
@@ -54,6 +54,41 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   expect(app.external.calls.filter((call) => call.path.includes("/jobstreaming/linkedin/jobs/view/")).map((call) => call.path))
     .toEqual(["/jobstreaming/linkedin/jobs/view/1235"]);
   expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(1);
+});
+
+test("explicit LinkedIn search assesses exact provider detail acquired during duplicate review", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const existing = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url: "https://example.com/synthetic-existing-posting", title: "Synthetic Systems Engineer",
+    company: "Synthetic Board Company", description: "Maintain the separate synthetic inventory.",
+  });
+  const search = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 1 });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(1243));
+  const detail = await app.external.next();
+  expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1243");
+  const description = "Maintain durable workflow recovery.";
+  detail.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
+  await serveSavedAssessment(app, library);
+  const result = (await completed(api, search.runId)).result as { newJobIds: string[] };
+  expect(result).toMatchObject({ preparation: { assessedJobs: 1, failedJobs: 0 } });
+  const [job] = result.newJobIds;
+  expect(job).toBeTruthy();
+  expect(job).not.toBe(existing.job_id);
+  expect(await json(api, "get", `/v1/jobs/${job}`)).toMatchObject({
+    active_state: "unknown", content_state: "provider_detail", needs_enrichment: true, full_description: description,
+    provenance: { sourceKind: "provider_detail", detailMethod: "jobstreaming.fetch_job_detail" },
+  });
+  expect(await json(api, "get", `/v1/jobs/${existing.job_id}`)).toMatchObject({
+    revision: existing.revision, description: "Maintain the separate synthetic inventory.",
+  });
+  const run = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
+  expect(run.steps).toContainEqual(expect.objectContaining({ jobId: job, stage: "enrich", status: "skipped",
+    result: { skip: "saved_provider_detail", revision: 1 } }));
+  expect(await json<FitState>(api, "get", `/v1/jobs/${job}/fit`)).toMatchObject({ current: true, score: { score: 10 } });
+  expect(app.external.calls.filter((call) => call.path === "/posting-page")).toHaveLength(0);
 });
 
 test("search assesses the exact saved LinkedIn detail after a later posting is throttled", async ({ api, app }) => {
@@ -163,49 +198,152 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.query_plan")).toHaveLength(0);
 });
 
-test("search retains a listing and defers its posting check while LinkedIn is throttling", async ({ api, app }) => {
-  await createBaseline(api);
-  const started = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+function throttlePosting(call: ExternalCall, retryAfter: string | null, finalUrl = String(call.body["url"])) {
+  call.respond({ finalUrl, statusCode: 429, html: "", navigation: {
+    requestedAt: new Date(call.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter,
+  } });
+}
+
+type AssessmentRun = {
+  jobIds: string[];
+  status: string;
+  steps: { jobId: string; stage: string; status: string; result: { reason?: string; retryAtEpochSeconds?: number } | null }[];
+};
+type AssessmentAction = { runId: string; workflowId: string; status: string };
+type AssessmentCooldown = { phase: string; jobId: string; postingRevision: number; receivedAt: string;
+  retryAfterSeconds: number | null; retryAtEpochSeconds: number };
+
+const assessmentRun = (api: Parameters<typeof json>[0], runId: string) =>
+  json<AssessmentRun>(api, "get", `/v1/preparation/runs/${runId}`);
+const assessmentActions = async (api: Parameters<typeof json>[0]) =>
+  (await json<{ runs: AssessmentAction[] }>(api, "get", "/v1/action-runs?action=preparation.assess_discovered")).runs;
+const sourceThrottles = async (api: Parameters<typeof json>[0], runId: string) =>
+  (await json<{ events: { payload: AssessmentCooldown }[] }>(api, "get",
+    `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
+const postingChecks = (app: ApplicationStack) => app.external.calls.filter(call => call.path === "/posting-page");
+
+test("LinkedIn posting checks release the assessment slot and retry the exact posting after restart", async ({ api, app, page }, testInfo) => {
+  const { library } = await createBaseline(api);
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 1 });
+  await app.restartWorker();
+  await page.goto("/jobs");
+  const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
     boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
   const listing = await app.external.next();
-  expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
-  listing.raw(linkedinCard(1236) + '<div class="base-search-card"></div>'.repeat(9));
-  let next = await app.external.next({ timeout: 20_000 });
-  const earlierPostingCheck = next.path === "/posting-page";
-  if (earlierPostingCheck) {
-    // An independent child can reach its external read while the source is healthy.
-    next.respond({}, 503);
-    next = await app.external.next({ timeout: 20_000 });
-  }
-  expect(new URL(next.path, "http://localhost").searchParams.get("start")).toBe("10");
-  next.raw("Too many requests", { status: 429, headers: { "Retry-After": "0" } });
-  const resumed = await app.external.next();
-  expect(resumed.path).toBe(next.path);
-  resumed.raw(linkedinCard(1236));
-  const result = (await completed(api, started.runId)).result as { newJobIds: string[] };
-  const job = result.newJobIds[0]!;
-  expect(result).toMatchObject({ status: "partial", acquisitionStatus: "completed", failures: [], newJobs: 1,
-    preparation: { assessedJobs: 0, failedJobs: 1, failures: [
-      { jobId: job, stage: "enrich", code: earlierPostingCheck ? "posting_fetch_unavailable" : "posting_check_deferred_source_rate_limited" },
-    ] } });
-  const run = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
-  expect(run.steps).toContainEqual(expect.objectContaining({ jobId: job, stage: "enrich", status: "failed", postingRevision: 1 }));
-  expect(app.external.calls.filter((call) => call.path === "/posting-page")).toHaveLength(Number(earlierPostingCheck));
-  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
-  const throttle = await json<{ events: { payload: unknown }[] }>(api, "get",
-    `/v1/events?aggregateId=${started.runId}&type=DiscoverySourceRateLimited`);
-  expect(throttle.events.map((event) => event.payload)).toEqual([expect.objectContaining({
-    phase: "listing", responses: { listing: 2, detail: 0, other: 0 }, retryAfterSeconds: 0,
-  })]);
-  await expect.poll(async () => {
-    const state = await json<{ runs: { runId: string; cooldowns: unknown[] }[] }>(api, "get", "/v1/discovery/runs");
-    return state.runs.find((row) => row.runId === started.runId)?.cooldowns;
-  }, { timeout: 15_000 }).toEqual([]);
-  const retry = await action(api, "preparation.retry", { run_id: started.runId, job_ids: [job] });
-  const manual = await app.external.next();
-  expect(manual.path).toBe("/posting-page");
-  manual.respond({}, 503);
-  expect(await terminal(api, retry.runId)).toMatchObject({ status: "failed", errorCode: "preparation_partial" });
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(1236) + linkedinCard(1237).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+  const first = await app.external.next();
+  expect(first.path).toBe("/posting-page");
+  throttlePosting(first, "14");
+
+  // Both jobs defer with one activity slot. The second could not reach its
+  // checkpoint if the first held the slot across the wait.
+  const pending = () => assessmentRun(api, runId);
+  await expect.poll(async () => (await pending()).steps.filter(step => step.stage === "enrich" &&
+    step.status === "pending" && step.result?.reason === "linkedin_rate_limited")).toHaveLength(2);
+  const [observed] = await sourceThrottles(api, runId);
+  expect(observed).toMatchObject({ phase: "assessment", postingRevision: 1, retryAfterSeconds: 14 });
+  const deadline = observed!.retryAtEpochSeconds;
+  const before = await pending();
+  expect(before.steps.filter(step => step.stage === "enrich").map(step => step.result?.retryAtEpochSeconds))
+    .toEqual([deadline, deadline]);
+  const actions = await assessmentActions(api);
+  expect(actions).toHaveLength(2);
+  expect(actions.every(item => item.status === "running")).toBe(true);
+  expect(postingChecks(app)).toHaveLength(1);
+  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(0);
+  const progress = page.getByRole("region", { name: "Job search progress", exact: true });
+  const waiting = progress.getByText(/^LinkedIn paused posting checks\. JobCtrl will retry automatically/);
+  await expect(waiting).toBeVisible();
+  await expect(waiting.locator("time")).toHaveAttribute("datetime", new Date(deadline * 1000).toISOString());
+  await testInfo.attach("linkedin-posting-cooldown", { contentType: "image/png", body: await progress.screenshot() });
+
+  const firstJob = observed!.jobId;
+  const secondJob = before.jobIds.find(job => job !== firstJob)!;
+  const posting = await json<{ url: string; title: string; company: string }>(api, "get", `/v1/jobs/${firstJob}`);
+  const { revision, description, source_hash } = await json<{ revision: number; description: string; source_hash: string }>(
+    api, "patch", `/v1/jobs/${secondJob}`, { expectedRevision: 1, description: "Maintain the independently edited posting." },
+  );
+  expect(Date.now()).toBeLessThan(deadline * 1000);
+  const replacement = await app.restartWorker();
+  expect(replacement.current).not.toBe(replacement.previous);
+
+  const retry = await app.external.next({ timeout: 28_000 });
+  expect(retry.path).toBe("/posting-page");
+  expect(retry.body).toEqual({ url: posting.url });
+  expect(retry.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(deadline * 1000));
+  throttlePosting(retry, "3");
+  await expect.poll(async () => (await sourceThrottles(api, runId)).length).toBe(2);
+  const repeated = (await sourceThrottles(api, runId)).find(event => event.retryAfterSeconds === 3);
+  expect(repeated).toMatchObject({ phase: "assessment", jobId: firstJob, postingRevision: 1, retryAfterSeconds: 3 });
+
+  const resumed = await app.external.next({ timeout: 22_000 });
+  expect(resumed.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(repeated!.retryAtEpochSeconds * 1000));
+  await servePostingAssessment(assessments(app), library,
+    { ...posting, description: "Maintain durable workflow recovery." }, { pageRequest: resumed });
+  expect((await completed(api, runId)).result).toMatchObject({ status: "partial", acquisitionStatus: "completed", failures: [], newJobs: 2,
+    preparation: { assessedJobs: 1, failedJobs: 1, failures: [expect.objectContaining({ jobId: secondJob, stage: "enrich", code: "revision_conflict" })] } });
+  await expect(waiting).toHaveCount(0);
+  expect(await json(api, "get", `/v1/jobs/${secondJob}`)).toMatchObject({ revision, description, source_hash });
+  expect(await json<FitState>(api, "get", `/v1/jobs/${firstJob}/fit`)).toMatchObject({ current: true, score: { score: 10 } });
+  const history = await json<{ attempts: { failure_code: string; data: unknown }[] }>(api, "get", `/v1/jobs/${firstJob}/snapshots`);
+  expect(history.attempts.filter(attempt => attempt.failure_code === "posting_fetch_blocked").map(attempt => attempt.data))
+    .toEqual(Array(2).fill(expect.objectContaining({
+      captureFailure: { stage: "posting_fetch", kind: "blocked", reason_code: "rate_limited" },
+    })));
+  expect((await assessmentActions(api)).map(({ runId, workflowId }) => ({ runId, workflowId })))
+    .toEqual(actions.map(({ runId, workflowId }) => ({ runId, workflowId })));
+  expect(postingChecks(app).map(call => call.body["url"])).toEqual([posting.url, posting.url, posting.url]);
+  expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
+});
+
+for (const { retryAfter, minimumSeconds } of [{ retryAfter: "120", minimumSeconds: 120 }, { retryAfter: null, minimumSeconds: 60 }]) {
+  test(`stopping LinkedIn posting cooldown cancels the original assessment promptly (${retryAfter ?? "no header"})`, async ({ api, app }) => {
+    const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+      boards: ["linkedin"], hoursOld: 0, newJobLimit: 1 });
+    (await app.external.next()).raw(linkedinCard(1236));
+    const first = await app.external.next();
+    expect(first.path).toBe("/posting-page");
+    throttlePosting(first, retryAfter);
+    await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "enrich")?.status)
+      .toBe("pending");
+    const [child] = await assessmentActions(api);
+    expect(child).toMatchObject({ status: "running" });
+    const [throttle] = await sourceThrottles(api, runId);
+    expect(throttle!.retryAtEpochSeconds).toBeGreaterThanOrEqual(Date.parse(throttle!.receivedAt) / 1000 + minimumSeconds);
+    expect(throttle!.retryAfterSeconds).toBe(retryAfter === null ? null : Number(retryAfter));
+    await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
+    expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
+    expect(await terminal(api, child!.runId)).toMatchObject({ status: "cancelled", workflowId: child!.workflowId });
+    expect(Date.now()).toBeLessThan(throttle!.retryAtEpochSeconds * 1000);
+    const run = await assessmentRun(api, runId);
+    expect(run.steps).toContainEqual(expect.objectContaining({ stage: "enrich", status: "cancelled", postingRevision: 1 }));
+    expect(await json(api, "get", `/v1/jobs/${run.jobIds[0]}`)).toMatchObject({ revision: 1, content_state: "listing_only" });
+    expect(postingChecks(app)).toHaveLength(1);
+  });
+}
+
+test("a posting transport throttle or another host's 429 cannot pause LinkedIn assessment", async ({ api, app }) => {
+  const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
+  (await app.external.next()).raw(linkedinCard(1236) + linkedinCard(1237).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+  const transport = await app.external.next();
+  expect(transport.path).toBe("/posting-page");
+  transport.respond({}, 429);
+  const crossOrigin = await app.external.next({ timeout: 18_000 });
+  expect(crossOrigin.path).toBe("/posting-page");
+  throttlePosting(crossOrigin, "120", "https://example.com/redirected-posting");
+  const result = await completed(api, runId);
+  expect(result.result).toMatchObject({ status: "partial", acquisitionStatus: "completed", failures: [], newJobs: 2,
+    preparation: { assessedJobs: 0, failedJobs: 2 } });
+  const run = await assessmentRun(api, runId);
+  expect(run.steps.filter(step => step.stage === "enrich")).toEqual(Array(2).fill(expect.objectContaining({
+    status: "failed", errorCode: "posting_fetch_blocked", postingRevision: 1,
+  })));
+  expect(await sourceThrottles(api, runId)).toEqual([]);
+  expect(postingChecks(app)).toHaveLength(2);
 });
 
 test("search reports a saved job's refused person fit separately from successful source acquisition", async ({ api, app, page }) => {
@@ -213,7 +351,7 @@ test("search reports a saved job's refused person fit separately from successful
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1 });
   await page.goto("/jobs");
-  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   const posting = { job_key: "refused-fit", url: "https://www.indeed.com/viewjob?jk=refused-fit", title: "Synthetic Refused Fit Engineer", company: "Synthetic Refusal Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
@@ -243,7 +381,7 @@ test("search reports a saved job's refused person fit separately from successful
 test("a selected-job retry owns a new Requirements attempt and reuses its accepted extraction", async ({ api, app, page }) => {
   const { library } = await createBaseline(api);
   const search = await action(api, "discovery.search", { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
-    queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+    queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const posting = { job_key: "retry-requirements", url: "https://www.indeed.com/viewjob?jk=retry-requirements",
     title: "Synthetic Retry Engineer", company: "Synthetic Test Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
@@ -284,7 +422,7 @@ test("a selected-job retry owns a new Requirements attempt and reuses its accept
 test("search finalization keeps a current Fit after an equivalent Requirements revision", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const search = await action(api, "discovery.search", { boards: ["indeed"], hoursOld: 0, newJobLimit: 3,
-    queries: ["Synthetic first job", "Synthetic second job"], locations: [{ location: "Madrid", remote: true }] });
+    queries: ["Synthetic first job", "Synthetic second job"], locations: ["Madrid"] });
   const posting = { job_key: "equivalent-fit-requirements", url: "https://www.indeed.com/viewjob?jk=equivalent-fit-requirements",
     title: "Synthetic Workflow Engineer", company: "Synthetic Test Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
@@ -321,7 +459,7 @@ test("a refused first posting check explains unassessed Fit only for the revisio
   await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"] });
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   const job = { job_key: "refused-first-check", url: "https://www.indeed.com/viewjob?jk=refused-first-check",
@@ -412,7 +550,7 @@ test("explicit saved-job assessment recovers fit without acquisition and preserv
   await expect(runRows.nth(0).getByRole("button", { name: /^Assess selected jobs/ })).toHaveAttribute("aria-expanded", "false");
   expect(app.external.calls.some((call) => call.path === "/jobstreaming/indeed" || call.path === "/posting-page")).toBe(false);
   expect(app.external.calls.filter(call => call.body["operation"] === "requirements.match_catalog")
-    .map(call => call.body["prompt_version"])).toEqual([NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION]);
+    .map(call => call.body["prompt_version"])).toEqual([REFRESH_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION]);
   const operations = app.external.calls.filter((call) => call.path === "/model").map((call) => String(call.body["operation"]));
   expect(operations.filter((operation) => operation === "fit.qualification-batch")).toHaveLength(1);
   expect(operations.some((operation) => operation.startsWith("fit.coverage") || operation.startsWith("profile.wording") || operation.startsWith("resumes."))).toBe(false);
@@ -441,7 +579,7 @@ test("search cancellation after a worker kill during fit seals preparation and r
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   const posting = { job_key: "cancelled-fit", url: "https://www.indeed.com/viewjob?jk=cancelled-fit", title: "Synthetic Cancelled Fit Engineer", company: "Synthetic Cancellation Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
@@ -476,7 +614,7 @@ test("search replay preserves a failed job while a replacement worker finishes t
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const first = { job_key: "replay-failed", url: "https://www.indeed.com/viewjob?jk=replay-failed", title: "Synthetic First Replay Engineer", company: "Synthetic Replay Company", description: "Maintain first-job workflow recovery.", location: "Madrid" };
   const second = { job_key: "replay-later", url: "https://www.indeed.com/viewjob?jk=replay-later", title: "Synthetic Later Replay Engineer", company: "Synthetic Replay Company", description: "Maintain later-job workflow recovery.", location: "Madrid" };
   const source = await app.external.next();
@@ -585,7 +723,7 @@ test("search assesses retained new jobs after every source fails and preserves t
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 5, resultsPerSite: 5 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const posting = { job_key: "retained-after-source-failure", url: "https://www.indeed.com/viewjob?jk=retained-after-source-failure", title: "Synthetic Retained Engineer", company: "Synthetic Retained Company", description: "Maintain retained-job workflow recovery.", location: "Madrid" };
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");

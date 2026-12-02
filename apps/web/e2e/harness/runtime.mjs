@@ -670,6 +670,39 @@ print(json.dumps(counts))
           catch (error) { if (error.code === "ENOENT") return false; throw error; }
         }, "owned predecessor debugger pause");
       },
+      async renderLinkedInGuestFixture(url, document) {
+        const result = await execFile(pythonExecutable, ["-c", `
+import asyncio, json, sys
+
+from playwright.async_api import async_playwright
+from jobctrl.features.jobs.adapters.page_fetcher import _collect_posting_content, _collect_status_html
+
+async def main():
+    url, document = sys.argv[1:]
+    async with async_playwright() as driver:
+        browser = await driver.chromium.launch(headless=True)
+        page = await browser.new_page()
+        async def route_request(route):
+            if route.request.url == url and route.request.is_navigation_request():
+                await route.fulfill(status=200, content_type="text/html", body=document)
+            else:
+                await route.abort()
+        await page.route("**/*", route_request)
+        await page.goto(url)
+        title = await page.title()
+        html, recovered = await _collect_posting_content(page)
+        visibility = []
+        status, complete, _ = await _collect_status_html(page, visibility_out=visibility)
+        stale_root = await page.locator("main").get_attribute("aria-hidden") == "true"
+        print(json.dumps({"finalUrl": page.url, "title": title, "html": status if complete and not recovered else html,
+                          "statusCode": 200, "evidenceComplete": complete and not recovered,
+                          "visibilityVerified": bool(visibility), "staleRootUnchanged": stale_root}))
+        await browser.close()
+
+asyncio.run(main())
+`, url, document], { env, timeout: 12_000 });
+        return JSON.parse(result.stdout);
+      },
       async fitRefreshCheckpoint(operationId) {
         const result = await execFile(pythonExecutable, ["-c", `
 import json, os, pathlib, sys

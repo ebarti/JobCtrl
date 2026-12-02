@@ -65,7 +65,6 @@ test("one capability preserves distinct job demands, reuses identical demand rec
   const secondNormalization = await modelCall(app, "requirements.match_catalog");
   const existing = retainedCapability(secondNormalization, canonicalId, "recovery");
   secondNormalization.reply(authoredPartition(secondNormalization, [{ ...existing, memberIds: [canonicalId, "incoming:aircraft"] }], [
-    { groupId: "recovery", definition: sharedDemand, jobIds: [first.job_id], reuseDemandFingerprint: sharedFingerprint },
     { groupId: "recovery", definition: constrainedDemand, jobIds: [second.job_id] },
   ]));
   expect((await constrained).status()).toBe(200);
@@ -118,8 +117,7 @@ test("one capability preserves distinct job demands, reuses identical demand rec
   peerExtraction.reply(typedExtraction(peerExtraction, { requirements: [{ localId: "peer", text: sharedDemand, category: "skill" }] }));
   const peerNormalization = await modelCall(app, "requirements.match_catalog");
   peerNormalization.reply(authoredPartition(peerNormalization, [{ ...retainedCapability(peerNormalization, canonicalId, "recovery"), memberIds: [canonicalId, "incoming:peer"] }], [
-    { groupId: "recovery", definition: sharedDemand, jobIds: [first.job_id, third.job_id], reuseDemandFingerprint: sharedFingerprint },
-    { groupId: "recovery", definition: constrainedDemand, jobIds: [second.job_id], reuseDemandFingerprint: secondFingerprint },
+    { groupId: "recovery", definition: sharedDemand, jobIds: [third.job_id], reuseDemandFingerprint: sharedFingerprint },
   ]));
   expect((await peer).status()).toBe(200);
   const beforeReuse = app.external.calls.length;
@@ -218,7 +216,7 @@ test.describe("retained capability authority", () => {
     await json(api, "post", `/v1/jobs/${saved[1]!.posting.job_id}/delete`, {});
     const beforeConsolidation = app.external.calls.length;
     const before = await readCatalog(api);
-    expect(before.normalization.ready).toBe(true);
+    expect(before.normalization.ready).toBe(false);
     expect(before.requirements.map((row) => row.requirement_id).sort()).toEqual([saved[0]!.id, saved[2]!.id].sort());
     const run = await action(api, "requirements.consolidate", { expected_catalog_revision: before.catalog_revision });
     const call = await modelCall(app, "requirements.match_catalog");

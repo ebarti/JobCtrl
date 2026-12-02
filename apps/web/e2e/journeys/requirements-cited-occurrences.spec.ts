@@ -1,9 +1,9 @@
-import { expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
+import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
 import { authoredPartition, requirementsPath, type NormalizedSnapshot } from "./consolidation-data.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
-import { catalogContext, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
-import { captureReusePosting } from "./reuse-data.js";
+import { catalogContext, catalogMatching, catalogSource, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { acceptReuseRequirements, captureReusePosting, type CapturedPosting } from "./reuse-data.js";
 
 test("a refused dual occurrence assignment stays refused on replay and a new source-cited partition supplies both Fit criteria", async ({ api, app }) => {
   await createBaseline(api, structuredClone(baseline));
@@ -83,4 +83,76 @@ test("a refused dual occurrence assignment stays refused on replay and a new sou
   expect((await pending).status()).toBe(200);
   expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({ current: true, qualifications_current: true, score: { summary: { assessed_count: 2 } } });
   expect(app.external.calls.filter(c => c.body.operation === "requirements.extract")).toHaveLength(1);
+});
+
+test("scoped refresh uses the complete catalog and rejects retained mutations while fencing its own posting", async ({ api, app }) => {
+  const priorText = "Inspect maintenance work and communicate the verified findings to customers.";
+  const prior = await captureReusePosting(api, "scoped-accepted-peer", priorText);
+  await acceptReuseRequirements(api, app, prior, [{ localId: "inspection", text: priorText }],
+    { inspection: { verdict: "new" } });
+  const retainedPath = requirementsPath(prior.job_id);
+  const old = await json<NormalizedSnapshot>(api, "get", retainedPath);
+  const oldRoot = old.requirements[0]!.requirement_id;
+  await json(api, "patch", `/v1/jobs/${prior.job_id}`, { expectedRevision: prior.revision,
+    description: "Current unrelated revision asks for French fluency." });
+  const text = "Maintain independent fixture scheduling records.";
+  const first = await captureReusePosting(api, "scoped-catalog-incoming", text);
+  const targetPath = requirementsPath(first.job_id);
+  const refresh = (posting: CapturedPosting) => action(api, "requirements.refresh", { job_id: posting.job_id,
+    expected_posting_revision: posting.revision, expected_revision: 0 });
+  const extract = async (value: string) => {
+    const call = await modelCall(app, "requirements.extract");
+    call.reply(typedExtraction(call, { requirements: [{ localId: "scheduling", text: value }] }));
+  };
+  const compare = async (posting: CapturedPosting) => {
+    const call = await modelCall(app, "requirements.match_catalog");
+    expect(call.body.prompt_version).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
+    const context = catalogContext(call);
+    expect(context.matching_scope).toBe("job_refresh");
+    expect(context.candidates).toEqual([{ requirement_id: oldRoot, revision: old.requirements[0]!.requirement_revision }]);
+    expect(context.occurrences.map(row => row.job_id)).toEqual([posting.job_id]);
+    expect(context.posting_sources).toHaveLength(1);
+    expect(catalogSource(call, context.posting_sources[0]!.source_id)).toMatchObject({
+      job_id: posting.job_id, revision: posting.revision, source_hash: posting.source_hash, text: posting.description,
+    });
+    const retained = context.members.find(row => row.requirement_id === oldRoot)!;
+    expect(catalogSource(call, retained.source_id)).toMatchObject({ canonical: { requirement_id: oldRoot } });
+    return { call, retained };
+  };
+
+  const invalid = await refresh(first);
+  await extract(text);
+  const refusal = await compare(first);
+  const value = catalogMatching(refusal.call, { scheduling: { verdict: "new" } });
+  const authored = Object.values(value.member_slots)[0]!;
+  value.member_slots[refusal.retained.source_id] = authored;
+  refusal.call.reply(value);
+  expect(await terminal(api, invalid.runId)).toMatchObject({ status: "failed", errorCode: "model_schema_violation" });
+
+  const race = await refresh(first);
+  const held = await compare(first);
+  const editedText = "Maintain independent fixture scheduling and capacity records.";
+  const revised = await json<CapturedPosting>(api, "patch", `/v1/jobs/${first.job_id}`, {
+    expectedRevision: first.revision, description: editedText,
+  });
+  held.call.reply(catalogMatching(held.call, { scheduling: { verdict: "new" } }));
+  expect(await terminal(api, race.runId)).toMatchObject({ status: "failed", errorCode: "revision_conflict" });
+  expect(await json(api, "get", targetPath)).toBeNull();
+
+  const accepted = await refresh(revised);
+  await extract(editedText);
+  const matching = await compare(revised);
+  matching.call.reply(catalogMatching(matching.call, { scheduling: { verdict: "new" } }));
+  await completed(api, accepted.runId);
+  const after = await json<NormalizedSnapshot>(api, "get", retainedPath);
+  expect(after.requirements).toEqual(old.requirements);
+  expect(after).toMatchObject({ revision: old.revision, posting_revision: prior.revision, stale: true });
+  expect(await json(api, "get", targetPath)).toMatchObject({
+    posting_revision: revised.revision, requirements: [expect.objectContaining({ name: expect.any(String) })],
+  });
+  const comparison = await app.requirementsReconciliation(accepted.runId);
+  expect(comparison.stored_report.report).toMatchObject({
+    scope: "job_refresh", affected_jobs: [{ job_id: revised.job_id, revision: 1 }],
+  });
+  expect(await json(api, "get", "/v1/requirements")).toMatchObject({ normalization: { ready: false }, aliases: {} });
 });

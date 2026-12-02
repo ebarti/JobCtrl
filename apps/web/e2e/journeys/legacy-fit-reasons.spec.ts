@@ -8,7 +8,7 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 11, resultsPerSite: 11 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"] });
   const target = { ...posting(1200), description: "Maintain durable workflows. Mantener la recuperación de los flujos de trabajo." };
   const siblings = Array.from({ length: 10 }, (_, i) => posting(1201 + i));
   const source = await app.external.next();

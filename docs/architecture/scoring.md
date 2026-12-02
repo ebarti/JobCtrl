@@ -41,15 +41,16 @@ every task. An alternatives group represents one demand.
 
 ## Requirements catalog matching
 
-Requirements extracts the posting's typed demands, then passes every semantic
-publication through one mandatory capability/demand consolidation determination.
-It sees the complete retained current-generation catalog, including meanings
-hidden by soft-deleted jobs, original source authority, incoming entries and
-accepted occurrence bindings. Existing catalog entries are reconciled with one
-another as well as with new entries. Ordinary phases, audiences, checks and
-outcomes share one capability identity; materially different expertise and
-independently demanded named technologies remain distinct. There is no target
-count, retrieval subset, catalog paging, chunk loop or separate novelty judge.
+Requirements extracts the posting's typed demands, then compares the complete
+incoming batch with the complete retained current-generation catalog in one
+determination, including canonical meanings hidden by soft-deleted jobs.
+Ordinary refresh treats retained meanings and prior demand definitions as
+read-only candidates and resolves every incoming occurrence. Explicit
+consolidation reconsiders retained memberships and occurrence bindings.
+Ordinary phases, audiences, checks and outcomes share one capability identity.
+Materially different expertise and independently demanded technologies remain
+distinct. Retrieval subsets, catalog paging and separate novelty calls provide
+no matching authority.
 
 The result exhaustively partitions capability members and binds every occurrence
 to one combined source-established demand per job/capability. The capability's
@@ -60,14 +61,14 @@ exact source evidence remain intact. Education and Languages remain job-local
 and absent from this catalog and achievement-wording authoring.
 
 Publication validates complete partitions, source citations, revision/epoch and
-all affected accepted snapshot/posting heads. One transaction appends capability
-revisions, recorded aliases, the reconciliation certificate and replacement
-Requirements snapshots. Historical IDs/revisions remain exact history; alias
-navigation never makes their previous assessments current. An uncertain,
-incomplete, cancelled, stale or refused result publishes no partial change.
-The separately versioned normalization policy fences old operations and
-unnormalized accepted snapshots. Explicit existing-only repair uses the same
-gate; ordinary reads perform no model work.
+all affected accepted snapshot/posting heads. An ordinary refresh publishes
+the selected Requirements snapshot and any new capability meanings with its
+scoped reconciliation receipt. A full consolidation can revise meanings and
+aliases, replace affected snapshots and advance the full-catalog certificate.
+Historical IDs retain exact revisions, and alias navigation does not make
+previous assessments current. An uncertain, incomplete, cancelled, stale or
+refused result publishes no partial change. Versioned admissions preserve the
+original model request during recovery. Ordinary reads perform no model work.
 
 Extraction's quote-selection model wire selects exact source IDs and unique verbatim quotes.
 Requirements derives their numeric character ranges from the frozen posting;

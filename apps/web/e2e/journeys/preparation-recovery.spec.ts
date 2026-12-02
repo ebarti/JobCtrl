@@ -188,7 +188,7 @@ test("the job pane recovers a dropped selected-job retry without changing its si
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 10 });
   const workspace = await json<{ workspaceId: string; databaseInstanceId: string }>(api, "get", "/v1/health");
   const started = await action(api, "discovery.search", {
-    queries: ["Synthetic retry engineer"], locations: [{ location: "Madrid", remote: true }], boards: ["indeed"], newJobLimit: 2,
+    queries: ["Synthetic retry engineer"], locations: ["Madrid"], boards: ["indeed"], newJobLimit: 2,
   });
   const postings = [posting(451), posting(452)];
   const source = await app.external.next();

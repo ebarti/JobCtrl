@@ -53,7 +53,7 @@ test("a search waiting for the Requirements lane survives worker replacement, ca
   const held = await modelCall(app, "requirements.extract");
   const target = posting(951);
   const search = await action(api, "discovery.search", {
-    queries: ["Synthetic reliability engineer"], locations: [{ location: "Madrid", remote: true }],
+    queries: ["Synthetic reliability engineer"], locations: ["Madrid"],
     boards: ["indeed"], newJobLimit: 1,
   });
   const source = await app.external.next();
@@ -93,7 +93,7 @@ test("a large search completes every independently queued assessment without dep
     ...posting(972 + index), description: `Gestionar el equipo de recuperación número ${index + 1}.`, unsupported: true,
   }))];
   const run = await action(api, "discovery.search", {
-    queries: ["Synthetic reliability engineer"], locations: [{ location: "Madrid", remote: true }],
+    queries: ["Synthetic reliability engineer"], locations: ["Madrid"],
     boards: ["indeed"], newJobLimit: rows.length, resultsPerSite: rows.length,
   });
   const source = await app.external.next();

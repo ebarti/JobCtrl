@@ -10,7 +10,7 @@ export async function preferences(api: APIRequestContext) {
   return createBaseline(api, { ...baseline, experience: { target_role: "Synthetic Reliability Engineer", target_locations: "Madrid", target_work_models: "remote" } });
 }
 export function posting(key: string, datePublished: number | null) {
-  return { job: { key, title: `Synthetic ${key} Engineer`, description: { html: "<p>Maintain durable services.</p>" },
+  return { job: { key, title: `Synthetic ${key} Engineer`, description: { html: "<p>Maintain durable services. This position is fully remote from anywhere in Spain.</p>" },
     employer: { name: "Synthetic Hiring Company" }, location: { city: "Madrid", countryCode: "ES" },
     ...(datePublished === null ? {} : { datePublished }), attributes: [{ key: "DSQF7", label: "Remote" }] } };
 }

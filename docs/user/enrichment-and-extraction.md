@@ -139,6 +139,10 @@ and source URL remain available as provenance. Capture includes up to eight visi
 public embedded pages, such as an employer's hosted application frame. Each
 source keeps its observed URL in the receipt, and relative links resolve against
 that source. Short fields retain verbatim-value and citation validation.
+On a public LinkedIn posting, closing the site's optional guest dialog can
+leave its visually rendered posting panel marked hidden for accessibility.
+JobCtrl can copy that visible content after the dialog closes. Controls and
+subtrees that are still hidden are excluded, and availability stays unknown.
 
 A retryable subresource timeout or DNS failure can retain readable posting
 content for interpretation and quality review in both manual intake and

@@ -66,6 +66,22 @@ class PostgresJobsRepository:
         posting = json.loads(row["data_json"])
         return posting.get("text") or posting.get("description")
 
+    def posting_revisions(self, identities, *, connection):
+        if not identities:
+            return {}
+        if len(identities) > 1000:
+            raise AppError("invalid_job_batch", "Read at most 1,000 posting revisions per batch.")
+        values = ",".join("(?,?)" for _ in identities)
+        rows = connection.execute(
+            "SELECT p.job_id,p.revision,p.data_json,j.deleted_at FROM jobs_postings p "
+            "JOIN jobs_jobs j USING(job_id) WHERE (p.job_id,p.revision) IN (" + values + ")",
+            [value for identity in identities for value in identity],
+        )
+        return {(row["job_id"], row["revision"]): {
+            **json.loads(row["data_json"]), "job_id": row["job_id"], "revision": row["revision"],
+            "source_revision": row["revision"], "deleted": row["deleted_at"] is not None,
+        } for row in rows}
+
     def snapshots(self, job_ids, *, connection=None, include_deleted=False):
         ids = list(dict.fromkeys(job_ids))
         if len(ids) > 1000 or not all(isinstance(job_id, str) for job_id in ids):

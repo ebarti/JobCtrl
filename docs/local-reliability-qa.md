@@ -123,10 +123,11 @@ Inspect `requirement-fit-v3-equal`, equal-item contributions, duplicate-occurren
 invariance, alternatives counted once and no-score behavior for an empty set.
 
 For `requirements-capability-demand-v2`, exercise existing-only consolidation
-from a real predecessor-created catalog and the same mandatory gate during
-ingestion/correction. Include hidden retained members, complete existing-existing
-and incoming partitions, original-source preservation, stable aliases and exact
-historical reads. Ordinary facets share a capability; independently demanded
+from a real predecessor-created catalog, including hidden retained members,
+complete retained partitions, original-source preservation, stable aliases and
+exact historical reads. For an ordinary refresh, verify one complete canonical
+inventory and every incoming slot, exact source and reuse bindings, unchanged
+unrelated accepted snapshots and Fit, and no new full-catalog certificate. Ordinary facets share a capability; independently demanded
 technologies remain distinct. Same-capability jobs with different source demands
 must not share qualification, while identical normalized demands reuse the exact
 current assessment. A repeated occurrence contributes no extra score item.

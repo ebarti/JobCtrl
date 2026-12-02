@@ -33,8 +33,17 @@ escape hatch.
   and specialization sources. Only a source-supported match spends new-job
   capacity. A filtered observation retains the source and decision, and an
   accepted job records the receipt and frozen plan identity. A listing without
-  a description requires native detail or records a missing source. Explicit query
-  overrides and earlier runs retain their respective acquisition contracts.
+  a description requires native detail or records a missing source. An explicit
+  query can explore other roles. Remote one-run controls freeze work-location
+  scope independently of role targets. When saved Profile locations include
+  Remote, one-run location overrides also retain that saved scope. A local match
+  needs exact evidence from a local row in each applicable scope. A remote match
+  needs a permitted workplace in each applicable scope and affirmative evidence
+  from the posting description or an authored or source-verified location field
+  on the accepted revision. A board listing location field carries no such authority. These searches can reuse the current accepted
+  description of an exact known posting and record the result without replacing
+  the saved revision. A pending pre-policy Remote run reports that it needs a
+  new search before admitting further postings.
   An exact saved LinkedIn card records an observation at the existing Jobs
   revision before targeted detail or role qualification. It uses no new-job
   slot and provides no role verdict for the current run.
@@ -175,11 +184,14 @@ that already saved jobs. Preparation assesses only those recorded new IDs and
 does not repeat acquisition to recover them. Source failure with no new jobs
 remains failed. Its action finalizer seals interrupted preparation, and worker
 replay preserves failed job stages until an explicit retry.
-The initial assessment can reuse a complete targeted LinkedIn detail from that
-acquisition when its accepted intake receipt matches the current posting
-revision. An initial check that needs another LinkedIn fetch during the
-cooldown records `posting_check_deferred_source_rate_limited`.
-An explicit retry or selected-job assessment can check those postings later.
+An assessment and its explicit search retries can reuse a complete targeted
+LinkedIn detail from the original acquisition when its accepted intake receipt
+matches the current posting revision. This applies to details fetched for
+saved-role review or duplicate detection. Reuse makes no new availability
+observation. A search-owned check that needs to fetch during a cooldown retains
+its pending enrichment checkpoint and its absolute retry time. Its DBOS
+workflow releases the activity slot and can resume the same posting revision
+after the shared cooldown.
 The LinkedIn transport records each observed HTTP 429 and its effective Unix
 retry timestamp together. The `DiscoverySourceRateLimited` activity event and
 the run's `cooldowns` expose the same deadline.
@@ -187,7 +199,11 @@ An initial assessment can observe a 429 on the top-level LinkedIn posting
 itself. Its accepted intake receipt binds the response to the search, job and
 posting revision even after acquisition has finished. Discovery counts these
 responses under `assessment` and applies the shared board cooldown and spacing.
-The assessment keeps the ordinary Jobs refresh failure and explicit retry.
+Jobs records the failed fetch attempt. A receipt-bound LinkedIn 429 leaves the
+assessment active for automatic retry. An unrelated host, transport throttle or
+policy refusal keeps its ordinary Jobs refresh outcome.
+If the posting response lacks a usable `Retry-After`, the shared deadline also
+honors the browser's 60-second host cooldown fallback.
 SDK listing and detail retry turns continue to belong to their interrupted unit.
 Standalone Discovery remains acquisition-only and reports
 `preparationAvailable: false`. The separate explicit `assess` preparation recipe

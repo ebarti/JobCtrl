@@ -357,7 +357,8 @@ Before opening a generation thread, JobCtrl checks its saved account. If the
 account is unavailable, the native CLI can try one managed refresh. If the
 account is still unavailable, JobCtrl stops before sending the prompt. Verify
 the Codex sign-in in Settings to reuse an active CLI login, or sign in again
-if needed. Use **Check connections** to check model access.
+if needed. **Check connections** verifies that the managed runtime recognizes
+the saved account. It does not import credentials or send a generation prompt.
 
 Advanced operators can set `JOBCTRL_CODEX_BIN` to override the Codex runtime.
 By default, JobCtrl uses its pinned, bundled `openai-codex-cli-bin` binary.

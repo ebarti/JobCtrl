@@ -1,4 +1,4 @@
-import { test, expect, json, action, terminal, modelCall } from "../harness/fixtures.js";
+import { test, expect, json, action, completed, terminal, modelCall } from "../harness/fixtures.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
 import { citeSources } from "./requirements-data.js";
 
@@ -180,4 +180,71 @@ test("a high-confidence incomplete description cannot replace the saved posting"
   expect(after.attempts[0]).toMatchObject({ failure_code: "posting_description_incomplete",
     data: { captureEvidence: { quality: { verdict: "insufficient", confidence: "high" },
       provenance: { receipt_id: expect.any(String) } } } });
+});
+
+test("LinkedIn guest dismissal retains the rendered posting while keeping hidden controls and availability fenced", async ({ api, app }) => {
+  const url = "https://www.linkedin.com/jobs/view/901000111";
+  const title = "Synthetic Workshop Coordinator";
+  const description = "Coordinate inspections, develop documented service procedures and maintain equipment records across overnight operations. Review weekly incident response plans with maintenance leaders and publish verified handovers before each shift.";
+  const fixture = (anotherDialog: boolean) => `<!doctype html><title>${title}</title>
+    <main id="main-content" aria-hidden="true">
+      <h1>${title}</h1><p>${description}</p>
+      <div aria-hidden="true"><a href="/hidden">Hidden application control</a></div>
+      <div inert><a href="/inert">Inert application control</a></div>
+      <div style="opacity:0"><a href="/opaque">Transparent application control</a></div>
+    </main>
+    <section class="modal__overlay--visible" role="dialog">
+      <button type="button" class="contextual-sign-in-modal__modal-dismiss"
+        onclick="this.parentElement.hidden = true">Dismiss guest dialog</button>
+    </section>
+    ${anotherDialog ? '<section role="dialog" aria-modal="true">Guest access still restricted</section>' : ''}`;
+
+  const blocked = await app.renderLinkedInGuestFixture(url, fixture(true));
+  expect(blocked.staleRootUnchanged).toBe(true);
+  expect(blocked.evidenceComplete).toBe(true);
+  const { staleRootUnchanged, ...captured } = await app.renderLinkedInGuestFixture(url, fixture(false));
+  expect(staleRootUnchanged).toBe(true);
+  expect(captured).toMatchObject({ finalUrl: url, statusCode: 200, evidenceComplete: false, visibilityVerified: true });
+  expect(captured.html).toContain(description);
+  expect(captured.html).not.toContain("application control");
+
+  const saved = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url, title, description: "Prior accepted source kept until the new description is validated.",
+  });
+  const submitted = await action(api, "jobs.refresh", { job_id: saved.job_id, expectedRevision: saved.revision });
+  const page = await app.external.next();
+  expect(page.path).toBe("/posting-page");
+  page.respond(captured);
+
+  const interpreting = await modelCall(app, "page_interpretation");
+  const field = (value: string) => ({ value, citations: citeSources(interpreting, ["rendered_page"]), rationale: "Use the supplied posting evidence." });
+  const metadata = (interpreting.body["sources"] as { source_id: string; text: string }[])
+    .find(source => source.source_id === "page_metadata")!;
+  expect(JSON.parse(metadata.text).evidence_complete).toBe(false);
+  interpreting.reply({ availability: field("active"), page_kind: field("posting"), access_state: field("clear"), apply_control: field("unknown") });
+
+  const extracting = await modelCall(app, "posting_extraction");
+  const { line_inventory } = extracting.body["context"] as {
+    line_inventory: { source_id: string; lines: { line_id: string; text: string }[] }[];
+  };
+  const rendered = line_inventory.find(row => row.source_id === "rendered_page")!;
+  const selected = rendered.lines.find(line => line.text.trim() === description)!;
+  expect(selected).toBeTruthy();
+  expect(JSON.stringify(extracting.body)).not.toContain("application control");
+  const absent = { value: "", citations: [], rationale: "The current capture does not establish this field." };
+  extracting.reply({
+    title: { value: title, citations: [{ source_id: rendered.source_id, quote: title }], rationale: "Copy the heading." },
+    employer: absent, location: absent, salary: absent, application_url: absent,
+    description: { source_id: rendered.source_id, first_line_id: selected.line_id,
+      last_line_id: selected.line_id, rationale: "Select the supplied job description.", value: null, citations: [] },
+    source_origins: [],
+  });
+  const quality = await modelCall(app, "description_quality");
+  quality.reply({ verdict: "sufficient", confidence: "high", citations: citeSources(quality, ["description"]),
+    rationale: "The selected source establishes actual responsibilities." });
+  await completed(api, submitted.runId);
+  expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({
+    revision: saved.revision + 1, description, active_state: "unknown", application_url: "",
+    provenance: { descriptionSelection: { source_id: rendered.source_id, first_line_id: selected.line_id } },
+  });
 });

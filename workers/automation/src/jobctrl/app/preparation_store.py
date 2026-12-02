@@ -85,6 +85,11 @@ class PreparationStore:
         row = connection.execute("UPDATE preparation_search_jobs SET status=? WHERE action_run_id=? RETURNING search_id,job_id",
                                  (status,run_id)).fetchone()
         if row and status != "succeeded":
+            waiting = self.step(row["search_id"], row["job_id"], "enrich", connection=connection)
+            if waiting and waiting["status"] == "pending" and (waiting["result"] or {}).get("reason") == "linkedin_rate_limited":
+                self.finish_step(row["search_id"], row["job_id"], "enrich", status,
+                                 error_code=error_code, connection=connection)
+                return
             previous = connection.execute("SELECT 1 FROM preparation_steps WHERE run_id=? AND job_id=? AND status IN ('failed','cancelled')",
                                           (row["search_id"],row["job_id"])).fetchone()
             if not previous:

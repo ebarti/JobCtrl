@@ -18,7 +18,7 @@ import {
   typedExtraction,
 } from "./requirements-data.js";
 import { acceptBaseline, createBaseline } from "./core-data.js";
-import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
+import { captureReusePosting } from "./reuse-data.js";
 
 type Source = { source_id: string; text: string };
 type Posting = { job_id: string; revision: number };
@@ -702,16 +702,29 @@ test("an oversized complete catalog request refuses without truncation or automa
   distinctComparison.reply({ status: "needs_review", catalog_revision: distinctContext.catalog_revision });
   expect(await (await distinctRequest).json()).toMatchObject({ error: { code: "model_schema_violation" } });
 
-  // Retained posting bodies are also part of the real input, even when each
-  // contributes a single occurrence of the same accepted requirement.
-  for (let index = 1; index <= 6; index++) {
-    const clause = "Lead engineering teams through service incidents.";
-    const notes = Array.from({ length: 570 }, (_, n) =>
-      `Synthetic posting ${index}, project ${n + 1}: verify the documented ownership and approved incident review schedule.`).join("\n");
-    const retainedPosting = await captureReusePosting(api, `full-input-retained-${index}`, `${clause}\n${notes}`);
-    await acceptReuseRequirements(api, app, retainedPosting, [{ localId: "leadership", text: clause }],
-      { leadership: { verdict: "equivalent", requirementId: accepted.requirements[0]!.requirement_id } });
+  // The actual comparison carries every canonical definition. Build a catalog
+  // with distinct accepted meanings large enough to refuse the complete request
+  // even without unrelated historical posting bodies.
+  for (let batch = 1; batch <= 4; batch++) {
+    const rows = Array.from({ length: 50 }, (_, index) => {
+      const fixture = `Synthetic fixture ${batch}-${index + 1}`;
+      const text = `Lead and verify ${fixture}. ${Array.from({ length: 21 }, (_, step) =>
+        `For ${fixture}, independently verify checkpoint ${step + 1} and record the specified handover owner.`).join(" ")}`.slice(0, 1180);
+      return { localId: `fixture-${index + 1}`, text, name: fixture,
+        definition: `${text} The authored scope retains these checkpoints: ${text}` };
+    });
+    const retainedPosting = await captureReusePosting(api, `full-input-retained-${batch}`, rows.map(row => row.text).join("\n"));
+    const pending = api.post(`/v1/jobs/${retainedPosting.job_id}/requirements`, {
+      data: { expected_posting_revision: retainedPosting.revision, expected_revision: 0 },
+    });
+    const seedExtraction = await modelCall(app, "requirements.extract");
+    seedExtraction.reply(typedExtraction(seedExtraction, { requirements: rows }));
+    const seedMatching = await modelCall(app, "requirements.match_catalog");
+    seedMatching.reply(catalogMatching(seedMatching, Object.fromEntries(rows.map(row => [row.localId, { verdict: "new" }]))));
+    const seeded = await pending;
+    expect(seeded.status(), await seeded.text()).toBe(200);
   }
+  const retainedCandidateCount = 201;
   const before = app.external.calls.length;
   const uniqueRequest = refresh();
   const extracting = await modelCall(app, "requirements.extract");
@@ -723,7 +736,7 @@ test("an oversized complete catalog request refuses without truncation or automa
   const error = (await response.json()).error;
   expect(error).toMatchObject({ code: "requirements_catalog_unavailable", details: {
     reason: "structural_payload_too_large", model_failure_code: "model_input_too_large",
-    candidate_count: 1, incoming_count: 100, catalog_revision: expect.any(Number),
+    candidate_count: retainedCandidateCount, incoming_count: 100, catalog_revision: expect.any(Number),
   } });
   const latest = (id: string) => json(api, "get", `/v1/jobs/${id}/requirements/attempts/latest`);
   expect(await latest(posting.job_id)).toMatchObject({ state: "blocked", failure_code: error.code, failure_details: error.details });
@@ -740,7 +753,7 @@ test("an oversized complete catalog request refuses without truncation or automa
   expect(retained.stale).toBe(true);
   expect(
     (await json<{ total: number }>(api, "get", "/v1/requirements")).total,
-  ).toBe(1);
+  ).toBe(retainedCandidateCount);
   expect(
     app.external.calls.slice(before).map((call) => call.body["operation"]),
   ).toEqual(["requirements.extract"]);

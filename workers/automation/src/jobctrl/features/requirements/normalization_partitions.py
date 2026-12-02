@@ -17,7 +17,10 @@ PARTITION_BINDER_VERSION = "requirements-partition-binding-v2"
 NORMALIZATION_BINDING_VERSION = "requirements-normalization-binding-v3"
 BOUND_CAPABILITY_REUSE_PROMPT = "requirements-capability-demand-partition-v14-bound-capability-reuse"
 SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
-BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, SOURCE_SLOT_PROMPT)
+HISTORICAL_POSTING_PROMPT = "requirements-capability-demand-partition-v16-historical-postings"
+JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v17-job-refresh"
+SOURCE_SLOT_PROMPTS = (SOURCE_SLOT_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT)
+BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, *SOURCE_SLOT_PROMPTS)
 
 
 class CapabilityGroup(QualifiedMeaning):
@@ -36,7 +39,8 @@ class DemandGroup(Value):
 def partition_group_handles(context):
     # Capacity permits every input to be separate. The model alone chooses how
     # many groups to use; these labels carry no meaning or durable identity.
-    return {"capabilities": [f"capability:{index + 1}" for index in range(len(context["members"]))],
+    members = context["incoming"] if context.get("matching_scope") == "job_refresh" else context["members"]
+    return {"capabilities": [f"capability:{index + 1}" for index in range(len(members))],
             "demands": [f"demand:{index + 1}" for index in range(len(context["occurrences"]))]}
 
 
@@ -145,13 +149,20 @@ def source_slot_partition_schema(context):
                                        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True)
 
 
-def _capability_choice_schema(citation, *, has_retained):
+def job_refresh_partition_schema(context):
+    return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
+        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True, job_refresh=True)
+
+
+def _capability_choice_schema(citation, *, has_retained, retained_sources=None):
     provenance = {"reason": (StrictStr, Field(min_length=1, max_length=6000)),
                   "citations": (list[citation], Field(min_length=1))}
     authored = create_model("AuthoredCapability", __base__=(QualifiedMeaning, SlotValue),
                             kind=(Literal["author"], ...), **provenance)
     if not has_retained:
         return authored
+    if retained_sources is not None:
+        provenance["retained_source_id"] = (_id_type("RetainedCapabilitySource", retained_sources), ...)
     retained = create_model("RetainedCapability", __base__=SlotValue,
                             kind=(Literal["reuse"], ...), **provenance)
     return authored | retained
@@ -166,12 +177,13 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None, job_refresh=False):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
         raise RequirementError("catalog_snapshot_invalid")
-    member_keys = _source_slot_keys(context["members"]) if source_slots else member_ids
+    slot_members = [row for row in context["members"] if row["requirement_id"] is None] if job_refresh else context["members"]
+    member_keys = _source_slot_keys(slot_members) if source_slots else member_ids
     occurrence_keys = _source_slot_keys(context["occurrences"]) if source_slots else occurrence_ids
     handles = partition_group_handles(context)
     member_id = _id_type("MemberId", member_ids)
@@ -192,7 +204,8 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
                   create_model("DemandGroup", __base__=(DemandGroup, SlotValue), citations=(list[demand_citation], Field(min_length=1))))
         unresolved = create_model("UnresolvedSlot", __base__=(UnresolvedSlot, SlotValue),
                                   citations=(list[citation], Field(min_length=1)))
-    capability = (_capability_choice_schema(citation, has_retained=bool(retained))
+    retained_sources = tuple(row["source_id"] for row in context["members"] if row["requirement_id"] is not None) if job_refresh else None
+    capability = (_capability_choice_schema(citation, has_retained=bool(retained), retained_sources=retained_sources)
                   if member_reuse else create_model("CapabilityGroup", __base__=(CapabilityGroup, SlotValue), **capability_fields))
     if cohort:
         if retained:
@@ -214,7 +227,7 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
             definition = TypeAliasType(name + "Value", definition)
         return create_model(name, __base__=SlotValue, **{ident: (definition, ...) for ident in entries})
 
-    if member_reuse and retained:
+    if member_reuse and retained and not job_refresh:
         reuse_assignment = create_model("ReuseMemberAssignment", __base__=SlotValue,
             kind=(Literal["reuse"], ...), capability_group_id=(capability_id, ...))
         retained_slot = TypeAliasType("RetainedMemberSlotValue", member_assignment | reuse_assignment | unresolved)
@@ -236,7 +249,8 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
     return create_model("CatalogNormalizationSlots", __base__=SlotValue,
         status=(Literal["complete", "needs_review"], ...), catalog_revision=(StrictInt, Field(ge=0)),
         member_slots=(members, ...), occurrence_slots=(occurrences, ...),
-        capability_groups=(capabilities, ...), demand_groups=(demands, ...), corrections=(list[correction], ...))
+        capability_groups=(capabilities, ...), demand_groups=(demands, ...),
+        corrections=(list[correction], Field(max_length=0) if job_refresh else ...))
 
 
 def _source_slot_keys(rows):
@@ -257,6 +271,34 @@ def expand_source_slots(raw, context):
         if keyed.keys() != set(_source_slot_keys(rows)):
             raise RequirementError("requirements_consolidation_partition_invalid")
         raw[slot_map] = {row[canonical_key]: keyed[row["source_id"]] for row in rows}
+
+
+def bind_job_refresh_members(raw, context):
+    """Expand only the accepted roots explicitly selected by the response."""
+    retained = {row["source_id"]: row for row in context["members"] if row["requirement_id"] is not None}
+    incoming = [row for row in context["members"] if row["requirement_id"] is None]
+    if set(raw["member_slots"]) != set(_source_slot_keys(incoming)):
+        raise RequirementError("requirements_consolidation_partition_invalid")
+    if raw["corrections"]:
+        raise RequirementError("requirements_consolidation_reuse_invalid")
+    used = set()
+    for handle, group in raw["capability_groups"].items():
+        if group is None:
+            continue
+        cited_roots = {citation["source_id"] for citation in group["citations"]} & retained.keys()
+        if group["kind"] != "reuse":
+            if cited_roots:
+                raise RequirementError("requirements_consolidation_reuse_invalid")
+            continue
+        source = group.pop("retained_source_id")
+        if source not in retained or source in used or cited_roots != {source}:
+            raise RequirementError("requirements_consolidation_reuse_invalid")
+        if not any(slot.get("capability_group_id") == handle for slot in raw["member_slots"].values()):
+            raise RequirementError("requirements_consolidation_partition_invalid")
+        used.add(source)
+        raw["member_slots"][source] = {"kind": "reuse", "capability_group_id": handle}
+    return {**context, "members": [row for row in context["members"]
+                                   if row["requirement_id"] is None or row["source_id"] in used]}
 
 
 def bind_capability_reuse(raw, context, sources):

@@ -67,6 +67,10 @@ export type ApplicationStack = {
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   requirementsExtractionReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   interviewPracticeCounts(jobId: string): Promise<{ rounds: number; sessions: number; turns: number; debriefs: number; reviews: number }>;
+  renderLinkedInGuestFixture(url: string, document: string): Promise<{
+    finalUrl: string; title: string; html: string; statusCode: number;
+    evidenceComplete: boolean; visibilityVerified: boolean; staleRootUnchanged: boolean;
+  }>;
   fitRefreshCheckpoint(operationId: string): Promise<{ calls: Record<string, { kind: string; status: string; result?: { value: unknown; provenance: Record<string, unknown> } }>; checkpoints: Record<string, unknown>; impact_selection_scope_version?: string; qualification_transport_version?: string }>;
   databaseSchemaFingerprint(): Promise<string>;
   databaseSchemaInventory(): Promise<{ type: string; name: string; table: string; sql: string | null }[]>;
