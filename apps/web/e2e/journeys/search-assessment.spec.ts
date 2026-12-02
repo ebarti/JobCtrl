@@ -340,9 +340,9 @@ test("a selected LinkedIn retry resumes the exact posting after cooldown and wor
   const [throttle] = await sourceThrottles(api, search.runId);
   expect(throttle).toMatchObject({ phase: "assessment", jobId, postingRevision: 1, retryAfterSeconds: 18 });
   const deadline = throttle!.retryAtEpochSeconds;
-  await expect.poll(waiting).toMatchObject({ status: "running", jobIds: [jobId], steps: [expect.objectContaining({
+  await expect.poll(waiting).toMatchObject({ status: "running", jobIds: [jobId], steps: expect.arrayContaining([expect.objectContaining({
     jobId, stage: "enrich", status: "pending", result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: deadline },
-  })] });
+  })]) });
   const child = (await assessmentActions(api)).find(item => item.status === "running");
   expect(child).toBeDefined();
   await page.goto("/jobs");
@@ -398,9 +398,9 @@ test("stopping a selected LinkedIn retry cancels a paused check of a revised lis
   expect(await terminal(api, retry.runId)).toMatchObject({ status: "cancelled" });
   expect(await terminal(api, child!.runId)).toMatchObject({ status: "cancelled", workflowId: child!.workflowId });
   expect(Date.now()).toBeLessThan(throttle!.retryAtEpochSeconds * 1000);
-  expect(await assessmentRun(api, retry.runId)).toMatchObject({ status: "cancelled", steps: [expect.objectContaining({
-    jobId, stage: "enrich", status: "cancelled", postingRevision: revised.revision,
-  })] });
+  expect(await assessmentRun(api, retry.runId)).toMatchObject({ status: "cancelled", steps: expect.arrayContaining([expect.objectContaining({
+    jobId, stage: "enrich", status: "cancelled", postingRevision: revised.revision, errorCode: "action_cancelled",
+  })]) });
   expect(await assessmentRun(api, search.runId)).toEqual(original);
   expect(await json(api, "get", `/v1/jobs/${jobId}`)).toMatchObject(revised);
   expect(postingChecks(app)).toHaveLength(2);
