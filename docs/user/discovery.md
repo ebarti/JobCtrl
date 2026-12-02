@@ -109,7 +109,9 @@ Person Fit runs later and checks your qualifications against the job's requireme
 When multiple board queries share a finite new-job limit, each query gets a
 share of the remaining places. Previously saved jobs, duplicates and exclusions
 leave places available. A query that exhausts its results releases its unused
-places for the other queries. Recovery uses the run's committed admissions.
+places for the other queries. Discovery uses committed admissions and received
+LinkedIn listings to give competing queries a turn. LinkedIn location variants
+of one query share the same count of received listings.
 
 The run's `newJobs` counts newly created job identities. `observedJobs` includes
 accepted observations of previously saved jobs. `roleTargetObservations` shows
@@ -438,8 +440,9 @@ ended because of a rate limit, **Continue LinkedIn search** resumes its saved
 position under the current retry behavior.
 
 After the wait, the interrupted LinkedIn page or posting detail gets this
-search's next available LinkedIn turn. If the same request is throttled again, one other
-ready LinkedIn query or location can take a turn before it is retried. Other
+search's next available LinkedIn turn. If the same request is throttled again,
+another ready query can take a turn. A different location for the same query
+can take that turn when no other query is ready. Other
 boards continue while LinkedIn waits. When other queries are ready, a retry
 can use one remaining new-job slot, including the last one.
 If the worker stops while reading the retry response, it resumes the same page

@@ -63,10 +63,12 @@ escape hatch.
   retain their original unit identities; a missing age reference refuses an
   adapted request before network work and requires a new explicitly started run.
 - New multi-query board searches freeze `boardQueryScheduling=fair-new-jobs-v1`.
-  Discovery distributes the remaining slots across distinct query strings and
-  uses frozen plan order to break ties. All locations and boards for a query
-  spend its share. When a query exhausts its units, Discovery redistributes its
-  unused slots before opening the next query's stream.
+  Discovery distributes the remaining slots across distinct query strings.
+  Among equally represented queries, LinkedIn work goes first to those with
+  fewer committed listings across their location variants. The frozen plan
+  order resolves equal listing counts for allocation. All locations and boards
+  for a query spend its share. When a query exhausts its units, Discovery
+  redistributes its unused slots before opening the next query's stream.
   Only a committed new Jobs identity spends a slot. On restart, intake receipts
   restore each query's count and the provider checkpoint restores its position.
   Backfill can revisit a partial page, preserving its acknowledged receipts.
@@ -75,7 +77,8 @@ escape hatch.
   A streamed error and a directly raised detail error use the same safe
   rate-limit diagnostic. The run list explains older generic messages from
   their recorded board rate-limit code, including after an upgrade.
-  Previously admitted board requests retain their original scheduling policy.
+  Previously admitted board requests retain their search scope, limit and
+  checkpoints. The next uncommitted LinkedIn turn uses the current rotation.
 - The board adapter translates SDK authentication/configuration errors using
   the reported exception type and known SDK messages. It commits a safe
   diagnostic, the failed unit, source outcome and warning event together

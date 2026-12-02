@@ -155,3 +155,66 @@ test("an interrupted LinkedIn detail can use the last slot when fresh-query allo
   expect(final.received.filter(row => row.status === "beyond_limit")).toHaveLength(1);
   expect(app.external.calls.filter(call => call.path.startsWith("/jobstreaming/linkedin/"))).toHaveLength(3);
 });
+
+test("a screened-out LinkedIn page gives another role a turn before a second location for the first role", async ({ api, app }) => {
+  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+  await json(api, "patch", "/v1/discovery/settings", {
+    expectedRevision: settings.revision, exactTitleExclusions: ["Synthetic Systems Engineer"],
+  });
+  const queries = ["Principal fixture", "Security fixture"];
+  const { runId } = await action(api, "discovery.search", {
+    queries, locations: ["Barcelona", "Madrid"], boards: ["linkedin"], newJobLimit: 1, hoursOld: 0,
+  });
+  const first = await nextLinkedIn(app);
+  expect(first.url.searchParams.get("keywords")).toBe(queries[0]);
+  expect(first.url.searchParams.get("location")).toBe("Barcelona");
+  first.call.raw(linkedinCard(8711));
+
+  const peer = await nextLinkedIn(app);
+  const afterFirst = await app.discoveryCheckpoint(runId);
+  expect(afterFirst.received.map(item => item.status)).toContain("excluded");
+  expect(peer.url.searchParams.get("keywords"), peer.url.pathname + peer.url.search).toBe(queries[1]);
+  peer.call.raw(linkedinCard(8712).replace("Synthetic Systems Engineer", "Eligible security fixture"));
+  expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
+});
+
+test("a repeatedly blocked LinkedIn detail yields to a different role before another location for the same role", async ({ api, app }) => {
+  await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/known-query-rotation",
+    title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: "Previously observed duties." });
+  const queries = ["Role A fixture", "Role B fixture"];
+  const { runId } = await action(api, "discovery.search", {
+    queries, locations: ["Barcelona", "Madrid"], boards: ["linkedin"], newJobLimit: 1, hoursOld: 0,
+  });
+  const first = await nextLinkedIn(app);
+  expect(first.url.searchParams.get("keywords")).toBe(queries[0]);
+  first.call.raw(linkedinCard(8721));
+  for (let count = 0; count < 2; count++) {
+    const request = await nextLinkedIn(app);
+    expect(request.url.pathname).toBe("/jobstreaming/linkedin/jobs/view/8721");
+    request.call.raw("Too many requests", { status: 429, headers: { "Retry-After": "1" } });
+  }
+
+  const peer = await nextLinkedIn(app);
+  expect(peer.url.pathname).toBe(listing);
+  expect(peer.url.searchParams.get("keywords")).toBe(queries[1]);
+  peer.call.raw(linkedinCard(8722).replace("Synthetic Systems Engineer", "Eligible peer fixture"));
+  expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
+});
+
+test("two repeatedly throttled LinkedIn roles give an untried third role a turn", async ({ api, app }) => {
+  const [first, second, third] = ["Role A fixture", "Role B fixture", "Role C fixture"];
+  const { runId } = await action(api, "discovery.search", {
+    queries: [first, second, third], locations: ["Barcelona"], boards: ["linkedin"], newJobLimit: 1, hoursOld: 0,
+  });
+  for (const query of [first, first, second, first]) {
+    const request = await nextLinkedIn(app);
+    expect(request.url.pathname).toBe(listing);
+    expect(request.url.searchParams.get("keywords")).toBe(query);
+    request.call.raw("Too many requests", { status: 429, headers: { "Retry-After": "1" } });
+  }
+  const request = await nextLinkedIn(app);
+  expect(request.url.pathname).toBe(listing);
+  expect(request.url.searchParams.get("keywords")).toBe(third);
+  request.call.raw(linkedinCard(8731).replace("Synthetic Systems Engineer", "Eligible third role fixture"));
+  expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
+});

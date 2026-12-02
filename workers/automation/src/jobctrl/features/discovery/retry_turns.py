@@ -8,10 +8,15 @@ def select_retry_turn(fair_units, state):
         return None, None
     yielded = state.get("yieldToPeerOf")
     if yielded in queued:
-        # Another interrupted unit gets the peer turn first. Otherwise use the
-        # same fair order as fresh work. A sole remaining unit can always retry.
-        peer = next((identifier for identifier in (*queued, *eligible) if identifier != yielded), None)
-        if peer:
+        # A courtesy can reach a query without a pending retry. Otherwise two
+        # repeatedly throttled queries can keep passing the turn between them.
+        peers = [identifier for identifier in (*queued, *eligible) if identifier != yielded]
+        if peers:
+            queued_queries = {eligible[identifier]["query"] for identifier in queued}
+            peer = next((identifier for identifier in eligible if eligible[identifier]["query"] not in queued_queries), None)
+            if peer is None:
+                query = eligible[yielded]["query"]
+                peer = next((identifier for identifier in peers if eligible[identifier]["query"] != query), peers[0])
             return eligible[peer], yielded
     return eligible[queued[0]], None
 
