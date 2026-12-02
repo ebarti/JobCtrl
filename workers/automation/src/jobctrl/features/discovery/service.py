@@ -645,13 +645,16 @@ class DiscoveryService:
                 return settled
             plan = search_qualification_plan(settings, policy)
             scoped_locations = policy in SCOPED_WORK_LOCATION_POLICIES
-            if scoped_locations and not posting_description(posting):
-                # Resolve only the source identity (URL or native ID), without
-                # the ordinary title/employer/content fallback.
+            if scoped_locations:
+                # Match by source identity only. Discovery cannot replace an
+                # accepted revision, so qualify against it even when the board
+                # sends a description. Reuse provider detail for thin cards.
                 saved = self.jobs.resolve_posting({**posting, "description": "", "full_description": ""})
-                if (saved and not saved["deleted"] and saved["content_state"] in {"accepted_detail", "provider_detail"}
-                        and posting_role_evidence(saved)["description"].strip()):
-                    qualification_source = with_accepted_work_location(saved, self.jobs.history)
+                if saved and not saved["deleted"] and posting_description(saved):
+                    if saved["content_state"] == "accepted_detail" or (
+                        saved["content_state"] == "provider_detail" and not posting_description(posting)
+                    ):
+                        qualification_source = with_accepted_work_location(saved, self.jobs.history)
             if not scoped_locations and fetch_detail is not None:
                 known = self.repository.accept_posting(
                     lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { test, expect, action, completed, json } from "../harness/fixtures.js";
 import { indeedRequest, pageOf, posting, settings } from "./discovery-indeed-fixtures.js";
+import { replyExplicitWorkLocation, roleTargetStream } from "./discovery-role-scope-data.js";
+import { modelSources } from "./requirements-data.js";
 
 test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery" });
 
@@ -77,11 +79,16 @@ test("Discovery reviews literal posting rules before applying a frozen search po
   };
   call.respond(pageOf([
     row("EmployerExcluded", "Acme\u0301, LLC", "<p>Maintain durable services.</p>"),
-    row("SubsidiaryAllowed", "Acmé, LLC Markets", "<p>Maintain durable services.</p>"),
+    row("SubsidiaryAllowed", "Acmé, LLC Markets", "<p>Maintain durable services. This position is fully remote from anywhere in Spain.</p>"),
     row("MetaLiteralExcluded", "New Company", "<p>Maintain durable services. paid.*</p>"),
-    row("MetaLiteralAllowed", "Second Company", "<p>Maintain durable services. paid training in infra_core</p>"),
+    row("MetaLiteralAllowed", "Second Company", "<p>Maintain durable services. paid training in infra_core. This position is fully remote from anywhere in Spain.</p>"),
     row("MissingIncludeMatch", "Third Company", "<p>Operate cloud systems.</p>"),
   ]));
+  for (const key of ["SubsidiaryAllowed", "MetaLiteralAllowed"]) {
+    const qualification = await roleTargetStream(app).external.next();
+    expect(modelSources(qualification)).toContainEqual({ source_id: "posting:title", text: `Synthetic ${key} Engineer` });
+    replyExplicitWorkLocation(qualification, "remote_match", ["target:work_locations:1", "posting:description"]);
+  }
   const result = (await completed(api, search.runId)).result;
   expect(result).toMatchObject({ status: "completed", newJobs: 2, postings: { excluded: 3 } });
   expect(await json(api, "get", `/v1/jobs/${a.job_id}`)).toEqual(old);
@@ -110,5 +117,5 @@ test("Discovery reviews literal posting rules before applying a frozen search po
     changed: 1,
     jobs: [{ title: "Synthetic MetaLiteralAllowed Engineer", excludedByRules: [1], wouldFilter: true }],
   });
-  expect(app.external.calls).toHaveLength(1);
+  expect(app.external.calls).toHaveLength(3);
 });

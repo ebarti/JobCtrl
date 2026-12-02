@@ -379,7 +379,7 @@ class CatalogNormalizationService:
                         BOUND_CAPABILITY_REUSE_PROMPT: BOUND_CAPABILITY_REUSE_INSTRUCTION,
                         **dict.fromkeys(SOURCE_SLOT_PROMPTS, SOURCE_SLOT_INSTRUCTION),
                         JOB_REFRESH_PROMPT: JOB_REFRESH_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
-        if version in BACKGROUND_TRANSPORTS and not job_refresh:
+        if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if version == BOUNDED_CONSOLIDATION_PROMPT:
             instructions += "\nCopy each segment_id exactly as supplied, including leading zeroes."

@@ -1,6 +1,6 @@
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard } from "./linkedin-data.js";
-import { test, expect, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline, createPosting } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { FitState } from "./fit-data.js";
@@ -214,11 +214,11 @@ type AssessmentCooldown = { phase: string; jobId: string; postingRevision: numbe
   retryAfterSeconds: number | null; retryAtEpochSeconds: number };
 
 const assessmentRun = (api: Parameters<typeof json>[0], runId: string) =>
-  json<AssessmentRun>(api, "get", `/v1/preparation/runs/${runId}`);
+  getJsonAfterIdle<AssessmentRun>(api, `/v1/preparation/runs/${runId}`);
 const assessmentActions = async (api: Parameters<typeof json>[0]) =>
   (await json<{ runs: AssessmentAction[] }>(api, "get", "/v1/action-runs?action=preparation.assess_discovered")).runs;
 const sourceThrottles = async (api: Parameters<typeof json>[0], runId: string) =>
-  (await json<{ events: { payload: AssessmentCooldown }[] }>(api, "get",
+  (await getJsonAfterIdle<{ events: { payload: AssessmentCooldown }[] }>(api,
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
 const postingChecks = (app: ApplicationStack) => app.external.calls.filter(call => call.path === "/posting-page");
 

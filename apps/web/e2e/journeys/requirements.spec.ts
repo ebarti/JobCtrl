@@ -10,7 +10,6 @@ import {
   catalogContext,
   catalogMatching,
   catalogSource,
-  citationSelections,
   EXTRACTION_PROMPT_VERSION,
   memberRoots,
   modelSources,
@@ -498,8 +497,17 @@ for (const defect of [
     const { groupId, slot: capability } = memberRoots(value)[0]!;
     if (defect === "incoming reuse ID") {
       const input = catalogContext(matching);
+      const incoming = input.incoming[0]!.model_source_id;
+      const retained = input.members.find(row => row.member_id === accepted.requirements[0]!.requirement_id)!.source_id;
+      const schema = matching.body["response_schema"] as { $defs: {
+        MemberSlots: { properties: Record<string, unknown> };
+        RetainedCapabilitySource: { enum: string[] };
+      } };
+      expect(schema.$defs.MemberSlots.properties).toEqual({ [incoming]: { $ref: "#/$defs/MemberSlotsValue" } });
+      expect(schema.$defs.RetainedCapabilitySource.enum).toEqual([retained]);
+      expect(capability).toMatchObject({ kind: "reuse", retained_source_id: retained });
       matching.reply({ ...value, capability_groups: { ...value.capability_groups,
-        [groupId]: { ...capability, reuse_requirement_id: input.incoming[0]!.member_id } } });
+        [groupId]: { ...capability, retained_source_id: incoming } } });
     }
     if (defect === "unknown field")
       matching.reply({ ...value, unrequested: true });
@@ -533,22 +541,8 @@ for (const defect of [
             ],
           } },
       });
-    if (defect === "uncertain") {
-      const context = catalogContext(matching);
-      matching.reply({
-        ...value,
-        status: "needs_review",
-        member_slots: Object.fromEntries(context.members.map((member) => [member.source_id, { kind: "unresolved",
-          reason: "Explicit source-bound uncertainty; no partial publication.", citations: citationSelections(matching, [
-            { sourceId: context.catalog_inventory_source_id }, { sourceId: member.source_id,
-              valuePath: member.requirement_id === null ? ["definition"] : ["canonical", "definition"] },
-          ]) }])),
-        occurrence_slots: Object.fromEntries(context.occurrences.map((occurrence) => [occurrence.source_id, { kind: "unresolved",
-          reason: "Explicit source-bound demand uncertainty; no partial publication.", citations: citationSelections(matching, [
-            { sourceId: context.catalog_inventory_source_id }, { sourceId: occurrence.source_id, valuePath: ["original", "spans", 0, "quote"] },
-          ]) }])),
-      });
-    }
+    if (defect === "uncertain")
+      matching.reply(catalogMatching(matching, { leadership: { verdict: "uncertain" } }));
     if (defect === "stale revision")
       matching.reply({
         ...value,
@@ -576,15 +570,10 @@ for (const defect of [
       });
     }
     if (defect === "incoming reuse ID") {
-      const schema = matching.body["response_schema"] as { $defs: { MemberSlots: { properties: Record<string, unknown> } } };
-      const slots = schema.$defs.MemberSlots.properties;
-      const input = catalogContext(matching);
-      const incoming = input.incoming[0]!.model_source_id;
-      const retained = input.members.find(row => row.member_id === accepted.requirements[0]!.requirement_id)!.source_id;
-      expect(slots[retained]).toMatchObject({ $ref: "#/$defs/RetainedMemberSlotValue" });
-      expect(slots[incoming]).toMatchObject({ $ref: "#/$defs/MemberSlotsValue" });
-      expect(schema.$defs).not.toHaveProperty("RetainedCapabilityId");
       expect(await result.json()).toMatchObject({ error: { code: "model_schema_violation" } });
+    }
+    if (defect === "uncertain") {
+      expect(await result.json()).toMatchObject({ error: { code: "requirements_consolidation_uncertain" } });
     }
     const retained = await json<Requirements>(
       api,
