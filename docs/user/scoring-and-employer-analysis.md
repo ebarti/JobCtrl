@@ -260,6 +260,13 @@ publishes a current requirement-led score.
 
 ### Score, Confidence, And Eligibility Are Different
 
+A **Provisional** score uses only the requirements JobCtrl could assess. The
+undetermined count and exact posting excerpts show what is still unclear.
+An undetermined item contributes no points and does not enter the denominator.
+When every requirement is undetermined, the job has no numeric score. A
+provisional score is available for comparing jobs. Complete Fit is required to
+use the score for tailored resumes, wording preparation or application readiness.
+
 - **Confidence is a review signal, not a points adjustment.** Low confidence
   tells you to inspect the evidence; it does not automatically lower the score.
 - **Eligibility is recorded separately from fit.** A blocked assessed item

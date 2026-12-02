@@ -46,6 +46,20 @@ posting languages receive no replacement score. A prior score remains historical
 with `unsupported_posting_language`; an explicit assessment is refused before
 qualification work.
 
+Fit accepts a current partial Requirements snapshot and assesses its resolved
+typed items. Those items use the same equal-item formula. With no resolved items,
+the score is null. The saved score carries the exact `undetermined_requirements`
+from the accepted snapshot, with `summary.undetermined_count` in detailed and
+bulk results. The unresolved fingerprint in its source binding makes the score
+stale when the accepted analysis changes or resolves those rows. History retains
+the original provisional score and source provenance.
+
+A current provisional score can appear in the Jobs ranking. Its
+`selection.ready_for_materials` is false, per-job wording preparation is skipped,
+and Applications and Digest omit it from Fit-based selection. Catalog-wide
+wording work requires an exact demand from a complete accepted posting analysis,
+including when the same demand also occurs in partial snapshots.
+
 ## One complete qualification batch
 
 Requirements' mandatory `requirements-capability-demand-v2` consolidation owns

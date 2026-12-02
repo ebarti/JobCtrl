@@ -44,6 +44,8 @@ class PostgresApplicationStore:
         score = snapshot.get("score")
         if not snapshot.get("qualifications_current") or not snapshot.get("requirements_current") or not score:
             raise ApplicationFailure("application_fit_stale", conflict=True)
+        if score.get("summary", {}).get("undetermined_count"):
+            raise ApplicationFailure("application_fit_provisional", conflict=True)
         if score.get("score") is None:
             raise ApplicationFailure("application_fit_unavailable")
         if minimum is not None and score["score"] < minimum:
@@ -57,9 +59,9 @@ class PostgresApplicationStore:
                    "resumeAcceptanceId": sources["resume"]["acceptanceId"]}
         fit = getattr(self, "fit", None)
         snapshot = fit.get_job_fit(job, connection=conn, include_coverage=False) if fit is not None else None
+        score = snapshot.get("score") if snapshot else None
         if (snapshot and snapshot.get("qualifications_current") and snapshot.get("requirements_current")
-                and snapshot.get("score") and snapshot["score"].get("score") is not None):
-            score = snapshot["score"]
+                and score and score.get("score") is not None and not score.get("summary", {}).get("undetermined_count")):
             value = score["score"]
             band = "perfect" if value >= 9 else "strong" if value >= 7 else "moderate" if value >= 5 else "weak" if value >= 3 else "poor"
             context.update(fitScore=value, fitRevision=score["revision"], fitBand=score["fit_band"],

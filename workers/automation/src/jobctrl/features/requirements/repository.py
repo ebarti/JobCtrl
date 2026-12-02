@@ -100,6 +100,7 @@ class PostgresRequirementStore(NormalizationStore, CohortStorage):
                 "revision": row["revision"], "posting_revision": row["posting_revision"], "posting_hash": row["posting_hash"],
                 "stale": bool(reasons),
                 "job_demands": job_demands,
+                "undetermined_fingerprint": fingerprint(snapshot["unresolved"]) if snapshot.get("status") == "partial" else None,
                 "regrouped": False,
                 "requirement_revisions": [{"requirement_id": ident, "requirement_revision": revision,
                     "demand_fingerprint": demands.get(ident)} for ident, revision in sorted(accepted)] + direct,

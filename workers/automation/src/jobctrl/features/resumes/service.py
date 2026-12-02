@@ -9,7 +9,7 @@ from uuid import uuid4
 import os
 from types import SimpleNamespace
 
-from jobctrl.app.errors import ConflictError, NotFoundError
+from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 
 from .domain import (
     ResumeError, assemble, baseline_document, canonical, compose, coverage_manifest, digest, document_lines, dto,
@@ -186,6 +186,8 @@ class ResumesService:
             raise ResumeError("requirements_contract_changed")
         if requirements.get("stale") is True:
             raise ResumeError("requirements_source_changed")
+        if requirements.get("status") == "partial":
+            raise AppError("requirements_partial", "Resolve the undetermined posting requirements before preparing a tailored resume.", 409)
         items = {}
         for row in snapshot_items(requirements):
             previous = items.get(row["requirement_id"])

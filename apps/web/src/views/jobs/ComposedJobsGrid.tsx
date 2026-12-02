@@ -74,15 +74,22 @@ function valueFor(row: ComposedJobRow, id: string, data: ComposedJobsResponse | 
     return row.compensation?.summary?.posted.recordStatus === "unavailable" ? "Unavailable" : "Unknown";
   }
   if (id === "title") return <Link to="/jobs/$jobId" params={{ jobId: row.job.job_id }} search={(previous) => ({ ...previous, jobTab: "fit" })}>{row.job.title}</Link>;
+  const score = row.fit?.score;
+  const undeterminedCount = score?.summary?.undetermined_count ?? 0;
   if (id === "fit_score") {
     const unavailable = moduleLabel(data, "fit");
     if (unavailable) return unavailable;
-    return typeof scalar === "number" ? `${scalar}/10${row.fit && !row.fit.current ? row.fit.stale_reasons?.includes("contract_changed") ? " · historical" : " · stale" : ""}`
-      : row.fit?.score?.score === null ? "No score · no eligible demands"
+    const freshness = row.fit && !row.fit.current ? row.fit.stale_reasons?.includes("contract_changed") ? " · historical" : " · stale" : "";
+    if (score && undeterminedCount > 0) return <>
+      <span>{score.score === null ? "No score" : `${score.score}/10`} · Provisional</span>
+      <span className="block text-muted-foreground" data-typography="metadata">{undeterminedCount} undetermined{freshness}</span>
+    </>;
+    return typeof scalar === "number" ? `${scalar}/10${freshness}`
+      : score?.score === null ? "No score · no eligible demands"
       : preparation?.runId ? <Link to="/runs/$runId" params={{ runId: preparation.runId }} title={preparation.detail}>{preparation.label}</Link>
       : preparation?.label ?? "Not assessed";
   }
-  if (id === "eligibility") return moduleLabel(data, "fit") ?? row.fit?.score?.eligibility.status ?? "Unknown";
+  if (id === "eligibility") return moduleLabel(data, "fit") ?? (undeterminedCount > 0 ? "Fit incomplete" : score?.eligibility.status ?? "Unknown");
   if (id.startsWith("compensation_")) {
     const unavailable = moduleLabel(data, "compensation");
     if (unavailable) return unavailable;

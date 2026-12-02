@@ -134,9 +134,9 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                 self._assert_assessment(connection, record)
             source_binding = candidate["source_binding"]
             same_binding = current_contract(previous) and all(
-                previous["source_binding"].get(key) == source_binding[key] for key in (
+                previous["source_binding"].get(key) == source_binding.get(key) for key in (
                     "profile_id", "source_fingerprint", "requirements_revision", "posting_revision",
-                    "posting_hash", "assessment_ids", "requirements",
+                    "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint",
                 )
             )
             if reuse_if_unchanged and same_binding:
@@ -146,11 +146,13 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                 self.save_score(connection, accepted, expected_revision=expected_revision)
                 self._event(connection, "FitAssessed", {"jobId": accepted["job_id"], "revision": accepted["revision"],
                             "profileId": source_binding["profile_id"]}, accepted["job_id"])
-            self.save_operation(connection, operation_id, input_fingerprint, {
+            outcome = {
                 "contract_version": CONTRACT_VERSION,
                 "job_id": accepted["job_id"], "score": accepted, "current": True, "stale_reasons": [], "coverage": None,
-                "coverage_failure_code": "coverage_preparation_interrupted",
-            })
+            }
+            if not accepted.get("undetermined_requirements"):
+                outcome["coverage_failure_code"] = "coverage_preparation_interrupted"
+            self.save_operation(connection, operation_id, input_fingerprint, outcome)
             return accepted
 
     def publish_score_correction(self, corrected, anchor, expected_revision, operation_id, input_fingerprint):

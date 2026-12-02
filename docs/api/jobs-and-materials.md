@@ -77,13 +77,13 @@ New snapshots carry `contract_version: requirements-v2` and contain:
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `complete` or `unsupported_language` |
+| `status` | `complete`, `partial` or `unsupported_language` |
 | `language` | Source-bound `classification: english\|non_english\|uncertain`, `reason` and `evidence_refs` |
 | `quotes` | Exact `evidence_id`, `source_id`, `quote`, `start` and `end` references into the frozen posting |
 | `requirements` | Reusable Skills/Professional Experience occurrences and their canonical binding |
 | `education` | Direct job-local Education demands |
 | `languages` | Direct job-local Languages demands |
-| `unresolved` | Retained source ambiguities |
+| `unresolved` | Undetermined items with `name`, `reason`, `stage` (`extraction` or `catalog`), exact posting `spans` and model receipt provenance |
 | `extraction_provenance` | Recorded extraction/model authority and source bindings |
 
 A reusable occurrence retains its original `category`, `name`, `definition`,
@@ -105,8 +105,11 @@ cannot authorize another job's qualification.
 
 A source-bound English-language decision runs before extraction. An accepted
 `unsupported_language` result has empty demand arrays and retains its language
-evidence; preparation skips Fit and creates no score. Uncertainty, invalid output,
-provider refusal and stale sources cannot publish an invented empty fit result.
+evidence; preparation skips Fit and creates no score. An English posting can
+have an accepted partial snapshot with explicitly undetermined items. A partial
+refresh preserves a complete snapshot for the same posting. Unresolved posting
+language, invalid output, provider refusal and stale sources preserve accepted
+results.
 Personal traits, job conditions and detailed tenure analysis are outside
 this contract. Retained extraction generations that did not check credentials
 omit the `credentials` field. Current extractions return an empty array when
@@ -154,7 +157,11 @@ The retained `weighted_fit` compatibility field is the same equal-item average;
 it does not restore posting weights. An empty assessed set has `assessed_count: 0`
 and null `qualification_coverage`, `score`, `computed_score`, `fit_band` and
 `confidence`. With job conditions excluded, the compatibility `eligibility`
-value is neutral `unknown`, with empty eligibility blockers/warnings.
+value is neutral `unknown`, with empty eligibility blockers/warnings. A
+provisional score includes `summary.undetermined_count` and, on detailed reads,
+`undetermined_requirements`. Only assessed demands enter the formula. Its
+`current` describes source freshness. `selection.ready_for_materials` is false
+until Fit uses complete Requirements.
 
 Assessments retain `category`, `name`, `definition`, `text`, exact `evidence_refs`
 and `achievement_ids`. `evidence_route` is `education`, `equivalent_experience`
