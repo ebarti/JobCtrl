@@ -45,15 +45,16 @@ Requirements extracts the posting's typed demands, then compares the complete
 incoming batch with the complete retained current-generation catalog in one
 determination, including canonical meanings hidden by soft-deleted jobs.
 Ordinary refresh treats retained meanings and prior demand definitions as
-read-only candidates and resolves every incoming occurrence. Explicit
-consolidation reconsiders retained memberships and occurrence bindings.
+read-only candidates and accounts for every incoming occurrence as resolved
+or explicitly undetermined. Explicit consolidation reconsiders retained
+memberships and accepted occurrence bindings.
 Ordinary phases, audiences, checks and outcomes share one capability identity.
 Materially different expertise and independently demanded technologies remain
 distinct. Retrieval subsets, catalog paging and separate novelty calls provide
 no matching authority.
 
-The result exhaustively partitions capability members and binds every occurrence
-to one combined source-established demand per job/capability. The capability's
+The result exhaustively accounts for capability members and binds every
+resolved occurrence to one combined source-established demand per job/capability. The capability's
 core definition is separate from this demand. Equivalent demands reuse an exact
 model-normalized signature; different genuine demands do not create extra skill
 identities or impose their conditions on other jobs. Original extraction and
@@ -66,9 +67,13 @@ the selected Requirements snapshot and any new capability meanings with its
 scoped reconciliation receipt. A full consolidation can revise meanings and
 aliases, replace affected snapshots and advance the full-catalog certificate.
 Historical IDs retain exact revisions, and alias navigation does not make
-previous assessments current. An uncertain, incomplete, cancelled, stale or
-refused result publishes no partial change. Versioned admissions preserve the
-original model request during recovery. Ordinary reads perform no model work.
+previous assessments current. A valid selected-job refresh can publish accepted
+demands and separately record explicitly undetermined items with source citations
+and receipts. Complete Requirements for the same posting are preserved if a
+later check finds ambiguity. Invalid, stale, refused or cancelled work preserves
+accepted state. Full-catalog repair remains atomic on uncertainty. Versioned
+admissions preserve the original model request during recovery. Ordinary reads
+perform no model work.
 
 Extraction's quote-selection model wire selects exact source IDs and unique verbatim quotes.
 Requirements derives their numeric character ranges from the frozen posting;
@@ -325,9 +330,12 @@ score = clamp(1 + floor(9 * qualification coverage + 0.5), 1, 10)
 For `N = 0`, no score is calculated. Persist formula version, assessed count
 and qualification coverage. There are no source importance weights, must-have
 multipliers, blocker caps or invented source priorities. Source notes do not
-affect arithmetic. An invalid or incomplete set cannot publish a replacement
-score, and no opaque dimension-score fallback exists. Confidence, warnings and
-downstream eligibility remain separate. The live minimum-fit setting affects
+affect arithmetic. A valid partial snapshot can publish provisional Fit over
+the resolved requirements with the undetermined count, reasons and evidence
+recorded separately. None of the undetermined items enter the arithmetic. Its
+score can be current for the source while remaining ineligible for wording,
+tailoring and application readiness. An invalid assessment preserves the
+previous score. Confidence, warnings and downstream eligibility remain separate. The live minimum-fit setting affects
 selection, not the calculation or source evidence.
 
 ## Generation, history and rollout

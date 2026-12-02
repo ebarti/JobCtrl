@@ -15,7 +15,7 @@ from .normalization_demand_choices import (
     CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices,
 )
 from .normalization_partitions import (
-    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_REFRESH_PROMPT, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
+    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
 )
 from .normalization_partitions_v4 import bind_partition_selection as bind_partition_selection_v4
 
@@ -143,11 +143,12 @@ class CatalogNormalizationSelection(Value):
     unresolved: list[UnresolvedSelection]
 
 
-def bind_normalization_selection(value: CatalogNormalizationSelection, *, context, sources, allow_ordinal_alias=False, partition_context=None):
+def bind_normalization_selection(value: CatalogNormalizationSelection, *, context, sources, allow_ordinal_alias=False,
+                                 partition_context=None, allow_undetermined=False):
     derived, binding = bind_citation_selections(value.model_dump(), context=context, sources=sources,
                                                allow_ordinal_alias=allow_ordinal_alias)
     result = CatalogNormalization.model_validate(derived)
-    validate_normalization(result, context=partition_context or context, sources=sources)
+    validate_normalization(result, context=partition_context or context, sources=sources, allow_undetermined=allow_undetermined)
     return result, binding
 
 
@@ -155,16 +156,19 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
                              allow_ordinal_alias=False):
     transport = BACKGROUND_TRANSPORTS.get(prompt_version, prompt_version)
     partition_context = context
+    allow_undetermined = prompt_version == JOB_PARTIAL_REFRESH_PROMPT
     if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
         selection = value.model_dump()
-        if prompt_version == JOB_REFRESH_PROMPT:
+        if prompt_version in JOB_REFRESH_PROMPTS:
             partition_context = bind_job_refresh_members(selection, context)
         if prompt_version in SOURCE_SLOT_PROMPTS:
             expand_source_slots(selection, partition_context)
-        expanded = expand_demand_choices(selection, partition_context, sources, cited_occurrences=prompt_version in CITED_OCCURRENCE_PROMPTS)
+        expanded = expand_demand_choices(selection, partition_context, sources,
+            cited_occurrences=prompt_version in CITED_OCCURRENCE_PROMPTS, allow_undetermined=allow_undetermined)
         if prompt_version in BOUND_CAPABILITY_REUSE_PROMPTS:
             bind_capability_reuse(expanded, partition_context, sources)
-        intermediate, partition_binding = bind_partition_selection(value, context=partition_context, expanded=expanded)
+        intermediate, partition_binding = bind_partition_selection(value, context=partition_context,
+                                                                     expanded=expanded, allow_undetermined=allow_undetermined)
     elif transport == COHORT_PROMPT_VERSION:
         expanded = expand_group_references(value.model_dump(), context, sources)
         intermediate, partition_binding = bind_partition_selection(value, context=context, expanded=expanded)
@@ -177,7 +181,8 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
     projected = CatalogNormalizationSelection.model_validate(intermediate)
     result, citation_binding = bind_normalization_selection(projected, context=context, sources=sources,
                                                            allow_ordinal_alias=allow_ordinal_alias,
-                                                           partition_context=partition_context)
+                                                           partition_context=partition_context,
+                                                           allow_undetermined=allow_undetermined)
     return result, projected, partition_binding, citation_binding
 
 
@@ -214,15 +219,19 @@ def _normalization_source_segments(sources):
     return segments
 
 
-def validate_normalization(value: CatalogNormalization, *, context: dict, sources: dict[str, str]) -> None:
+def validate_normalization(value: CatalogNormalization, *, context: dict, sources: dict[str, str],
+                           allow_undetermined=False) -> None:
     _nonblank(value.model_dump())
     source_segments = _normalization_source_segments(sources)
     if value.catalog_revision != context["catalog_revision"]:
         raise RequirementError("stale_catalog_revision")
-    if value.status != "complete" or value.unresolved:
+    if ((value.status == "needs_review") != bool(value.unresolved) or value.unresolved and not allow_undetermined):
         raise RequirementError("requirements_consolidation_uncertain")
     members = {row["member_id"]: row for row in context["members"]}
-    actual = [ident for group in value.capabilities for ident in group.member_ids]
+    undetermined = [ident for item in value.unresolved for ident in item.member_ids]
+    if any(ident not in members or members[ident]["requirement_id"] is not None for ident in undetermined):
+        raise RequirementError("requirements_consolidation_partition_invalid")
+    actual = [ident for group in value.capabilities for ident in group.member_ids] + undetermined
     if len(actual) != len(set(actual)) or set(actual) != set(members):
         raise RequirementError("requirements_consolidation_partition_invalid")
     group_ids = [group.group_id for group in value.capabilities]
@@ -231,8 +240,15 @@ def validate_normalization(value: CatalogNormalization, *, context: dict, source
     groups = {group.group_id: group for group in value.capabilities}
     member_groups = {ident: group.group_id for group in value.capabilities for ident in group.member_ids}
     inventory = context["catalog_inventory_source_id"]
+    for item in value.unresolved:
+        validate_citations(item.citations, sources, {inventory, *(members[ident]["source_id"] for ident in item.member_ids)},
+                           source_segments=source_segments)
+    undetermined_sources = {members[ident]["source_id"] for ident in undetermined}
+    undetermined_sources.update(row["source_id"] for row in context["occurrences"] if row["member_id"] in undetermined)
     for group in value.capabilities:
         required = {inventory, *(members[ident]["source_id"] for ident in group.member_ids)}
+        if any(citation.source_id in undetermined_sources for citation in group.citations):
+            raise RequirementError("requirements_undetermined_source_invalid")
         validate_citations(group.citations, sources, required, source_segments=source_segments)
         if group.reuse_requirement_id is not None:
             reused = members.get(group.reuse_requirement_id)
@@ -267,7 +283,7 @@ def validate_normalization(value: CatalogNormalization, *, context: dict, source
 
         if not cites_original(member) or not any(cites_original(members[ident]) for ident in target.member_ids):
             raise RequirementError("requirements_correction_witness_invalid")
-    occurrences = {row["occurrence_id"]: row for row in context["occurrences"]}
+    occurrences = {row["occurrence_id"]: row for row in context["occurrences"] if row["member_id"] in member_groups}
     accepted = {row["demand_fingerprint"]: row for row in context["accepted_demands"]}
     seen = set()
     job_groups = set()
@@ -402,3 +418,19 @@ Technical practice is a skill even when described as experience. Professional Ex
 
 Every citation selects one supplied {source_id, segment_id} pair. Never invent IDs, evidence, offsets or a combined quotation. Return complete only when all incoming slots and their full source-bound partition are supported. No partial result may be published.
 """
+
+JOB_PARTIAL_REFRESH_INSTRUCTION = JOB_REFRESH_INSTRUCTION.replace(
+    "all incoming members use kind assigned", "every resolved incoming member uses kind assigned",
+).replace(
+    "Return complete only when all incoming slots and their full source-bound partition are supported. No partial result may be published.",
+    """Support the fullest independently assessable demand stated by the posting. Read the surrounding duties and explicit qualifications
+before treating an acronym, optional example or modifier as essential. Preserve a demonstrable common capability if the source clearly
+establishes it independently of the ambiguity. Keep material differences such as a genuinely required named technology. Do not expand
+an ambiguous acronym, substitute a vague umbrella demand, assume a preferred interpretation, or discard demands that are clear.
+
+If materially different interpretations remain and change what expertise is required, use needs_review and mark both that incoming
+member and its corresponding occurrence unresolved. In each unresolved slot cite the inventory and a quote segment from that slot's
+original posting spans (member spans or occurrence original.spans). You may also cite its paired slot or the exact job posting. Explain what remains unclear in the occurrence's reason. Do not put an unresolved
+slot in a capability or demand group, and set unused handles to null. Resolve every other slot normally. Return complete only when
+every slot is resolved. An exact accepted definition remains available for reuse when the supported scope is the same.""",
+)

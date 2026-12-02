@@ -115,7 +115,9 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     const skipped = targetSteps.flatMap((step) => {
       if (!step.jobId || step.stage !== "fit") return [];
       if (step.status === "skipped" && step.result?.skip === "unsupported_posting_language") return [{ jobId: step.jobId, reason: "unsupported_posting_language" }];
-      if (step.status === "succeeded" && step.result?.score === null) return [{ jobId: step.jobId, reason: "no_extractable_requirements" }];
+      if (step.status === "succeeded" && step.result?.score === null) {
+        return [{ jobId: step.jobId, reason: step.result.undeterminedCount ? "requirements_undetermined" : "no_extractable_requirements" }];
+      }
       return [];
     });
     const failures = targetSteps.filter((step) => step.status === "failed").map((step) => ({ jobId: step.jobId!, stage: step.stage, code: step.errorCode }));

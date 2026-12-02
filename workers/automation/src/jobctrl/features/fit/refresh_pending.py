@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .coverage import variant_fingerprint
 from .current_wording import assignment_view
-from .contract import current_contract, qualification_key
+from .contract import current_contract, qualification_key, wording_demands
 from .sources import achievements, qualification_fingerprint, wording_eligible
 
 
@@ -28,7 +28,7 @@ def pending_wording_failures(read, snapshot):
     profile_id = profile["profile_id"]
     facts = {row["source_id"]: row for row in snapshot["facts"]}
     inventory = achievements(profile)
-    catalog = {qualification_key(row): row for row in snapshot["demand_catalog"]["demands"]}
+    catalog = {qualification_key(row): row for row in wording_demands(snapshot["demand_catalog"])}
     current = {}
     for summary in read.authoring_proposals(profile_id):
         proposal = read.authoring_proposal(summary["proposal_id"], profile_id, include_brief=True, follow_retry=True)

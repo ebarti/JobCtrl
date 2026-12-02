@@ -66,17 +66,20 @@ def _bind_cited_occurrences(raw, context):
                 continue
             if owners.setdefault(occurrence, handle) != handle:
                 raise RequirementError("requirements_demand_source_invalid")
-    if set(owners) != set(raw["occurrence_slots"]):
+    cited = {ident for ident, slot in raw["occurrence_slots"].items() if slot["kind"] == "cited"}
+    if set(owners).difference(cited).intersection(raw["occurrence_slots"]):
+        raise RequirementError("requirements_consolidation_uncertain")
+    if set(owners) != cited:
         raise RequirementError("missing_source_citation")
     for occurrence, handle in owners.items():
         raw["occurrence_slots"][occurrence] = {"kind": "assigned", "demand_group_id": handle}
 
 
-def expand_demand_choices(selection, context, sources, *, cited_occurrences=False):
+def expand_demand_choices(selection, context, sources, *, cited_occurrences=False, allow_undetermined=False):
     """Bind only the selected records. Authored definitions never acquire a reuse claim."""
     raw = deepcopy(selection)
-    if raw["status"] != "complete" or any(slot["kind"] == "unresolved"
-            for slots in (raw["member_slots"], raw["occurrence_slots"]) for slot in slots.values()):
+    if not allow_undetermined and (raw["status"] != "complete" or any(slot["kind"] == "unresolved"
+            for slots in (raw["member_slots"], raw["occurrence_slots"]) for slot in slots.values())):
         raise RequirementError("requirements_consolidation_uncertain")
     if cited_occurrences:
         _bind_cited_occurrences(raw, context)
@@ -87,9 +90,9 @@ def expand_demand_choices(selection, context, sources, *, cited_occurrences=Fals
         reference = _occurrence_reference(occurrence, sources, references, context["normalization_version"])
         if reference != occurrence["prior_demand_source_id"]:
             raise RequirementError("catalog_snapshot_invalid")
-        if reference is not None:
-            assigned = raw["occurrence_slots"][occurrence["occurrence_id"]]["demand_group_id"]
-            prior_sources[assigned].add(reference)
+        slot = raw["occurrence_slots"][occurrence["occurrence_id"]]
+        if reference is not None and slot["kind"] == "assigned":
+            prior_sources[slot["demand_group_id"]].add(reference)
     for handle, choice in raw["demand_groups"].items():
         if choice is None:
             continue

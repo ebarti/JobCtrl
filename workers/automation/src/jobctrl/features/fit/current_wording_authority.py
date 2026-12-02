@@ -5,7 +5,7 @@ from __future__ import annotations
 from jobctrl.app.errors import ConflictError
 
 from .coverage import variant_fingerprint
-from .contract import qualification_key, wording_selection_inputs
+from .contract import qualification_key, wording_demands, wording_selection_inputs
 from .sources import fingerprint, qualification_fingerprint, wording_eligible
 
 
@@ -32,7 +32,7 @@ def _model_selection(assignments, provenance, read, profile):
         raise ConflictError("The grouped selection changed its achievement.")
     bindings = {qualification_key(row): row for row in record["requirements"]}
     supported = {}
-    for meaning in read.demand_catalog_snapshot(active_only=True)["demands"]:
+    for meaning in wording_demands(read.demand_catalog_snapshot(active_only=True)):
         assessment = read.latest_assessment(profile["profile_id"], meaning["requirement_id"], meaning["requirement_revision"], source_fingerprint=qualification_fingerprint(profile, meaning))
         if assessment is not None and wording_eligible(assessment) and assessment["kind"] in {"matched", "transferable"} and owner in assessment["achievement_ids"]:
             supported[qualification_key(meaning)] = (meaning, assessment)

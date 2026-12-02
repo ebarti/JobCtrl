@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from typing import Any
 
+from jobctrl.app.errors import AppError
+
 from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, require_contract
+from .sources import fingerprint
 
 FORMULA_VERSION = "requirement-fit-v3-equal"
 FIT_VALUES = {"direct": 1.0, "strong": 0.85, "transferable": 0.6}
@@ -54,3 +58,19 @@ def calculate_score(assessments: list[dict[str, Any]]) -> dict[str, Any]:
         "eligibility": {"status": "unknown", "blockers": [], "warnings": []},
         "assessments": rows,
     }
+
+
+def score_with_sources(assessments: list[dict], requirements: dict, binding: dict) -> dict:
+    """Keep unknown posting demands separate from the assessed denominator."""
+    try:
+        result = calculate_score(assessments)
+        if requirements["status"] == "partial":
+            unresolved = deepcopy(requirements["unresolved"])
+            if not isinstance(unresolved, list) or not unresolved:
+                raise ValueError("partial_requirements_empty")
+            result["undetermined_requirements"] = unresolved
+            result["summary"]["undetermined_count"] = len(unresolved)
+            binding = {**binding, "undetermined_fingerprint": fingerprint(unresolved)}
+    except (ValueError, KeyError, TypeError):
+        raise AppError("fit_score_inputs_invalid", "No coherent typed qualification score can be calculated.", 422) from None
+    return {**result, "source_binding": binding}

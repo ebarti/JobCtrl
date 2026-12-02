@@ -13,6 +13,7 @@ import {
   completed,
 } from "../harness/fixtures.js";
 import { createBaseline, createPosting } from "./core-data.js";
+import { typedExtraction } from "./requirements-data.js";
 import {
   sources,
   type Contact,
@@ -1989,7 +1990,21 @@ test("interview preparation honors an explicit empty evidence selection and reta
   page,
 }) => {
   const { profile } = await createBaseline(api);
-  const job = await createPosting(api, "interview-preparation");
+  const description = "Lead production recovery and integrate QSX.";
+  const job = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url: "https://example.com/jobs/interview-preparation", title: "Synthetic Reliability Engineer",
+    company: "Synthetic Hiring Company", description, location: "Remote",
+  });
+  const requirements = api.post(`/v1/jobs/${job.job_id}/requirements`, { data: {
+    expected_posting_revision: job.revision, expected_revision: 0,
+  } });
+  const extraction = await modelCall(app, "requirements.extract");
+  extraction.reply(typedExtraction(extraction, { status: "needs_review", undetermined: [{
+    text: description, question: "What is QSX?", reason: "The posting does not identify the integration target.",
+  }] }));
+  const snapshot = await requirements;
+  expect(snapshot.status(), await snapshot.text()).toBe(200);
+  expect(await snapshot.json()).toMatchObject({ status: "partial" });
   const card = await json<{
     catalogBinding: { catalogRevision: string; catalogDigest: string };
     question: { id: string; title: string };
