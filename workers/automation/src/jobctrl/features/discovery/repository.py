@@ -847,6 +847,17 @@ class DiscoveryRepository:
                    GROUP BY u.data_json::jsonb->>'query'""", (lease["run_id"],)
             ))
 
+    def linkedin_postings_by_query(self, lease):
+        """Recover received work across all location variants of each LinkedIn query."""
+        with self.database.connect() as conn:
+            self.guard_run(conn, lease)
+            return dict(conn.execute(
+                """SELECT u.data_json::jsonb->>'query', COUNT(*)
+                   FROM discovery_postings p JOIN discovery_units u USING (run_id,unit_id)
+                   WHERE p.run_id=? AND p.site='linkedin'
+                   GROUP BY u.data_json::jsonb->>'query'""", (lease["run_id"],)
+            ))
+
     def run_request(self, run_id):
         with self.database.connect() as conn:
             row = conn.execute("SELECT request_json FROM discovery_runs WHERE run_id=?", (run_id,)).fetchone()
