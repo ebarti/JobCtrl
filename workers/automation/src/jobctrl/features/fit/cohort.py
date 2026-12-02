@@ -8,7 +8,7 @@ from jobctrl.app.errors import AppError, ConflictError
 from .cohort_storage import COHORT_VERSION
 from .cohort_citations import RESPONSE_VERSION
 from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, assessment_fields, current_qualification, qualification_key
-from .domain import FORMULA_VERSION, calculate_score
+from .domain import FORMULA_VERSION, score_with_sources
 from .models import QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION
 from .qualification import now
 from .sources import (FrozenFitProfileSnapshot, approved_fingerprint, dto, fact_sources, fingerprint,
@@ -172,8 +172,8 @@ class InitialCohortService:
             "assessment_ids": [row["assessment_id"] for row in assessments],
             "requirements": [{"requirement_id": row["requirement_id"], "requirement_revision": row["requirement_revision"],
                               "demand_fingerprint": row.get("demand_fingerprint")} for row in rows]}
-        candidate = {**calculate_score(assessments), "job_id": job_id, "revision": expected_revision + 1,
-                     "source_binding": binding, "created_at": now(), "origin": "model", "correction": None,
+        candidate = {**score_with_sources(assessments, snapshot, binding), "job_id": job_id, "revision": expected_revision + 1,
+                     "created_at": now(), "origin": "model", "correction": None,
                      "policy_version": FORMULA_VERSION, "initial_cohort_operation_id": cohort_operation_id}
         action = fingerprint({"operation": "initial_cohort_score", "cohort_operation_id": cohort_operation_id,
                               "job_id": job_id, "expected_revision": expected_revision})

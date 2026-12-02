@@ -13,6 +13,7 @@ V7_EXTRACTION_VERSION = "requirements-v2-extract-v7-role-demands"
 V8_EXTRACTION_VERSION = "requirements-v2-extract-v8-independent-demands"
 V9_EXTRACTION_VERSION = "requirements-v2-extract-v9-incomplete-preferences"
 EXTRACTION_VERSION = "requirements-v2-extract-v10-credentials"
+PARTIAL_EXTRACTION_VERSION = "requirements-v2-extract-v11-undetermined"
 Rationale = Annotated[StrictStr, Field(min_length=1, max_length=2000, pattern=r"\S")]
 
 
@@ -59,7 +60,19 @@ CREDENTIAL_INSTRUCTION = INCOMPLETE_PREFERENCE_INSTRUCTION.replace(
 Capture expressly sought professional certifications and occupational licenses in credentials, as direct job-local demands. Copy the stated designation into credential. Put stated issuers, jurisdictions, current validity, deadlines or permitted alternatives in conditions. Use one demand for alternatives that satisfy the same qualification. Keep any preference or explanatory context in source_note. Cite the posting's exact demand. Do not infer a credential from skills, role titles, achievements, training or work authorization. Never put credentials into reusable skills or professional experience. The credentials list must be empty for non-English postings and when there is no credential demand."""
 
 
+PARTIAL_EXTRACTION_INSTRUCTION = CREDENTIAL_INSTRUCTION + """
+
+Read the whole posting before declaring an in-scope demand unresolved. When the posting independently supports a useful capability
+regardless of an acronym, optional example or modifier, keep the supported scope. Never invent what an acronym stands for or drop
+a material qualifier from a genuinely distinct demand. If the meaning would change what expertise is required and the posting
+does not settle it, mark only that demand unresolved with a concise question, reason and exact evidence. Return the other
+source-supported requirements, education, language and credentials normally. Do not list the same uncertain meaning as a
+resolved requirement. For an English posting use needs_review exactly when any demand remains unresolved."""
+
+
 def extraction_wire(version):
+    if version == PARTIAL_EXTRACTION_VERSION:
+        return CredentialBoundSelection, PARTIAL_EXTRACTION_INSTRUCTION
     if version == EXTRACTION_VERSION:
         return CredentialBoundSelection, CREDENTIAL_INSTRUCTION
     if version == V9_EXTRACTION_VERSION:

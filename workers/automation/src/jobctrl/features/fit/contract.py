@@ -25,6 +25,12 @@ def reusable(value):
     return current_contract(value) and value.get("category") in REUSABLE_CATEGORIES
 
 
+def wording_demands(catalog):
+    """Keep exact demands whose accepted source includes a complete posting analysis."""
+    partial_jobs = set(catalog.get("partial_job_ids", []))
+    return [row for row in catalog["demands"] if not partial_jobs or not partial_jobs.issuperset(row["job_ids"])]
+
+
 def qualification_binding(value):
     return {"requirement_id": value["requirement_id"],
             "requirement_revision": str(value.get("requirement_revision", value.get("revision"))),

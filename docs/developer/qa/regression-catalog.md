@@ -39,8 +39,12 @@ versions. An external test response is an explicit choice, never a lexical
 matcher or a recorded replay corpus. Requirement matching must include the
 complete incoming batch and canonical catalog in one determination, independent
 of search-index freshness. Validate a complete decision partition and exact
-catalog revisions before publication. Oversize, uncertainty and provider refusal
-preserve accepted state without chunking or a separate novelty judge.
+catalog revisions before publication. Oversize, language uncertainty and
+provider refusal preserve accepted state without chunking or a separate novelty
+judge. A selected-job partial decision must account for each supplied slot and
+bind every undetermined item to its own evidence. Verify that only resolved
+demands enter Fit, all-undetermined Fit has a null score, and the provisional
+result cannot authorize materials or application readiness.
 
 The `requirements-v2` language gate is a source-bound model decision before
 extraction. Non-English postings skip extraction/Fit without translation or a

@@ -230,7 +230,7 @@ def snapshot_items(snapshot: dict) -> list[dict]:
 def _snapshot_items(snapshot: dict):
     if not current_contract(snapshot):
         raise RequirementError("requirements_contract_changed")
-    if snapshot.get("status") != "complete":
+    if snapshot.get("status") not in {"complete", "partial"}:
         raise RequirementError("unsupported_language")
     from jobctrl.app.errors import AppError
     from .normalization_domain import NORMALIZATION_VERSION, demand_fingerprint
@@ -311,7 +311,7 @@ def _original_demand_partition(snapshot):
 
 def regrouped_original_demands(scored, current):
     """Compare two validated snapshots from the same original extraction."""
-    if any(scored.get(field) != current.get(field) for field in ("education", "languages", "credentials")):
+    if any(scored.get(field) != current.get(field) for field in ("education", "languages", "credentials", "unresolved")):
         return False
     earlier_sources, earlier_groups = _original_demand_partition(scored)
     current_sources, current_groups = _original_demand_partition(current)
@@ -387,7 +387,7 @@ def bind_occurrence_correction(value: OccurrenceCorrectionSelection, *, source_i
     ])
 
 
-def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str) -> Extraction:
+def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str, allow_undetermined=False) -> Extraction:
     """Bind unique exact quotes and owned references without interpreting prose."""
     _nonblank(value.model_dump())
     evidence, quotes = _bind_quotes(value.quotes, source_id, text)
@@ -412,7 +412,7 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str) ->
             raise RequirementError("invalid_language_exclusion")
     elif value.language.classification != "english":
         raise RequirementError("invalid_language_exclusion")
-    elif value.status != "complete" or value.unresolved:
+    elif (value.status == "needs_review") != bool(value.unresolved) or value.unresolved and not allow_undetermined:
         raise RequirementError("extraction_uncertain")
     requirements = [ExtractedRequirement(**row.model_dump(), spans=[
         Span(start=evidence[ident].start, end=evidence[ident].end, quote=evidence[ident].quote)
@@ -421,8 +421,8 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str) ->
     return Extraction(**value.model_dump(exclude={"requirements", "quotes"}), requirements=requirements, quotes=quotes)
 
 
-def validate_extraction_selection(value: ExtractionSelection, *, source_id: str, text: str) -> None:
-    bind_extraction(value, source_id=source_id, text=text)
+def validate_extraction_selection(value: ExtractionSelection, *, source_id: str, text: str, allow_undetermined=False) -> None:
+    bind_extraction(value, source_id=source_id, text=text, allow_undetermined=allow_undetermined)
 
 
 def validate_comparison(value: Comparison, *, candidates: list[dict], sources: dict[str, str], incoming: str) -> None:

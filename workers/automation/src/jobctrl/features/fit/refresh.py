@@ -9,10 +9,10 @@ from types import SimpleNamespace
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 
 from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, current_qualification,
-                       qualification_binding, qualification_key, require_contract, reusable)
+                       qualification_binding, qualification_key, require_contract, reusable, wording_demands)
 from .coverage import Coverage
 from .context_transport import CONTEXT_TRANSPORT_VERSION, TRANSPORT_INSTRUCTIONS, expand_context
-from .domain import FORMULA_VERSION, calculate_score
+from .domain import FORMULA_VERSION, score_with_sources
 from .models import (CATALOG_IMPACT_INSTRUCTIONS, CatalogImpactDecision,
                      QUALIFICATION_INSTRUCTIONS, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION)
 from .qualification import decide, now
@@ -330,7 +330,7 @@ class ManualRefresh:
         profile = snapshot["profile"]
         facts = {row["source_id"]: row for row in snapshot["facts"]}
         inventory = achievements(profile)
-        catalog = {qualification_key(row): row for row in snapshot["demand_catalog"]["demands"]}
+        catalog = {qualification_key(row): row for row in wording_demands(snapshot["demand_catalog"])}
         selected = []
         owners = set()
         for ident in proposal_ids:
@@ -783,30 +783,28 @@ class ManualRefresh:
                 if candidate is None or str(candidate["requirement_revision"]) != str(row["requirement_revision"]):
                     raise ConflictError("The selected job does not use the frozen canonical catalog.")
                 assessments.append({**candidate, **assessment_fields(row)})
-            try:
-                resolved = calculate_score(assessments)
-            except (ValueError, KeyError, TypeError):
-                raise AppError("fit_score_inputs_invalid", "No coherent typed qualification score can be calculated.", 422) from None
-            candidate = {**resolved, "job_id": job["job_id"], "revision": job["score_revision"] + 1,
-                "source_binding": {"contract_version": CONTRACT_VERSION, "profile_id": state["profile_id"], "profile_revision": profile["profile_revision"],
+            source_binding = {"contract_version": CONTRACT_VERSION, "profile_id": state["profile_id"], "profile_revision": profile["profile_revision"],
                     "fact_semantics_version": profile["fact_semantics_version"], "source_fingerprint": job_fingerprint(profile, rows),
                     "scoring_guidance_fingerprint": fingerprint(state["snapshot"]["guidance"]),
                     "approved_variants_fingerprint": approved_fingerprint(profile),
                     "requirements_revision": requirements["revision"], "posting_revision": requirements["posting_revision"],
                     "posting_hash": requirements["posting_hash"], "assessment_ids": [row["assessment_id"] for row in assessments],
                     "requirements": [{"requirement_id": row["requirement_id"], "requirement_revision": row["requirement_revision"],
-                                      "demand_fingerprint": row.get("demand_fingerprint")} for row in rows]},
+                                      "demand_fingerprint": row.get("demand_fingerprint")} for row in rows]}
+            candidate = {**score_with_sources(assessments, requirements, source_binding),
+                "job_id": job["job_id"], "revision": job["score_revision"] + 1,
                 "created_at": now(), "origin": "model", "correction": None, "policy_version": FORMULA_VERSION,
                 "refresh_operation_id": state["operation_id"]}
             previous = job["score"]
             binding = candidate["source_binding"]
-            if current_contract(previous) and all(previous["source_binding"].get(key) == binding[key] for key in (
+            if current_contract(previous) and all(previous["source_binding"].get(key) == binding.get(key) for key in (
                     "profile_id", "source_fingerprint", "requirements_revision", "posting_revision",
-                    "posting_hash", "assessment_ids", "requirements")):
+                    "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint")):
                 continue
             authority_keys = ("requirement_id", "requirement_revision", "determination_id", "category",
                               "demand_fingerprint", "qualification_semantics_version", "qualification_prompt_version")
             if (current_contract(previous) and previous.get("correction") is not None
+                    and previous["source_binding"].get("undetermined_fingerprint") == binding.get("undetermined_fingerprint")
                     and [{key: row.get(key) for key in authority_keys} for row in previous["assessments"]]
                     == [{key: row.get(key) for key in authority_keys} for row in assessments]):
                 # Rebinding an unchanged semantic receipt must not revoke an

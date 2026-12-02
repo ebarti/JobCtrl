@@ -17,7 +17,7 @@ from jobctrl.features.requirements import job_demand_fingerprints
 from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, current_qualification,
                        qualification_key, require_contract, require_demand, reusable)
 from .coverage import Coverage, variant_fingerprint
-from .domain import FORMULA_VERSION, calculate_score, fit_band
+from .domain import FORMULA_VERSION, fit_band, score_with_sources
 from .models import (QualificationDecision, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION,
                      WORDING_GROUP_VERSION, WORDING_PROMPT_VERSION)
 from .ports import FitStorePort, ModelPort, ProfilePort, RequirementsPort, SettingsPort
@@ -36,7 +36,7 @@ def unique_requirements(snapshot: dict) -> list[dict]:
     """Count each canonical meaning or distinct direct demand once."""
     from jobctrl.features.requirements import snapshot_items
     require_contract(snapshot)
-    if snapshot.get("status") != "complete":
+    if snapshot.get("status") not in {"complete", "partial"}:
         raise AppError("unsupported_posting_language", "Fit is unavailable for this posting language. The posting is skipped without a replacement score.", 409)
     rows: dict[str, dict] = {}
     for occurrence in snapshot_items(snapshot):
@@ -65,7 +65,8 @@ def scored_demands(score):
         return None
     binding = score["source_binding"]
     return {"revision": binding["requirements_revision"], "posting_hash": binding["posting_hash"],
-            "job_demands": job_demand_fingerprints(score["assessments"])}
+            "job_demands": job_demand_fingerprints(score["assessments"]),
+            "undetermined_fingerprint": binding.get("undetermined_fingerprint")}
 
 
 def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scored):
@@ -88,7 +89,8 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
     elif not semantics_changed and job_fingerprint(profile, assessments) != binding["source_fingerprint"]:
         # Use the score's original criteria to test only a change in evidence.
         reasons.append("profile_facts_changed")
-    if scored is not None and scored["job_demands"] != requirements["job_demands"] and not requirements["regrouped"]:
+    if (binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
+            or scored is not None and scored["job_demands"] != requirements["job_demands"] and not requirements["regrouped"]):
         reasons.append("requirements_changed")
     return reasons
 
@@ -238,10 +240,6 @@ class FitService(InitialCohortService):
             self._check_cancelled(cancelled)
             qualifications.append({**record, **assessment_fields(requirement)})
         self._check_cancelled(cancelled)
-        try:
-            resolved = calculate_score(qualifications)
-        except (ValueError, KeyError, TypeError):
-            raise AppError("fit_score_inputs_invalid", "No coherent typed qualification score can be calculated.", 422) from None
         source_binding = {
             "contract_version": CONTRACT_VERSION,
             "profile_id": profile_id, "profile_revision": profile["profile_revision"],
@@ -257,8 +255,8 @@ class FitService(InitialCohortService):
                               "requirement_revision": row["requirement_revision"],
                               "demand_fingerprint": row.get("demand_fingerprint")} for row in rows],
         }
-        candidate = {**resolved, "job_id": job_id, "revision": expected_revision + 1,
-                     "source_binding": source_binding, "created_at": now(), "origin": "model",
+        candidate = {**score_with_sources(qualifications, requirements_snapshot, source_binding),
+                     "job_id": job_id, "revision": expected_revision + 1, "created_at": now(), "origin": "model",
                      "correction": None, "policy_version": FORMULA_VERSION}
         accepted = self.store.publish_score(candidate, profile_snapshot, requirements_snapshot,
             expected_revision, qualifications, not force, operation_id, operation_fingerprint, cancelled=cancelled)
@@ -329,9 +327,12 @@ class FitService(InitialCohortService):
         result["qualifications_current"] = not reasons and not requirements["regrouped"]
         result["selection"]["ready_for_materials"] = (
             result["qualifications_current"] and result["requirements_current"] and score["score"] is not None and score["score"] >= threshold
+            and not score.get("undetermined_requirements")
             and score["eligibility"]["status"] != "blocked"
         )
-        if include_coverage and requirements and requirements["posting_available"] and requirements["job_demands"] is not None:
+        if (include_coverage and requirements and requirements["status"] == "complete"
+                and requirements["posting_available"] and requirements["job_demands"] is not None
+                and not score.get("undetermined_requirements")):
             rows = unique_requirements(read.job_requirements(job_id))
             result["coverage"] = self._coverage_for(read, profile["profile_revision"], [row for row in rows if reusable(row)], profile["approved_variants"],
                                                    profile_id=profile_id)
@@ -646,7 +647,7 @@ class FitService(InitialCohortService):
                 requirements = requirement_bindings.get(ident)
                 result[ident]["current_requirements"] = (
                     {"status": requirements["status"], "revision": requirements["revision"]}
-                    if requirements and requirements["status"] in {"complete", "unsupported_language"}
+                    if requirements and requirements["status"] in {"complete", "partial", "unsupported_language"}
                     and requirements["posting_available"] and not requirements["stale"]
                     and requirements["posting_revision"] == postings[ident]["revision"] else None)
         for ident, score in scores.items():
@@ -676,13 +677,14 @@ class FitService(InitialCohortService):
         if threshold is None:
             threshold = self.minimum_fit_score(connection)
         summaries = self.summary_for_jobs(job_ids, connection=connection)
-        high = [ident for ident, value in summaries.items()
-                if not {"contract_changed", "unsupported_posting_language"}.intersection(value["stale_reasons"]) and value["score"] is not None
-                and value["score"]["score"] is not None and value["score"]["score"] >= threshold]
+        scored = {ident: value for ident, value in summaries.items()
+                  if not {"contract_changed", "unsupported_posting_language"}.intersection(value["stale_reasons"])
+                  and value["score"] is not None and value["score"]["score"] is not None
+                  and not value["score"].get("undetermined_requirements")}
+        high = [ident for ident, value in scored.items() if value["score"]["score"] >= threshold]
         cutoff = self._instant(since) if since is not None else None
-        new = [ident for ident, value in summaries.items() if not {"contract_changed", "unsupported_posting_language"}.intersection(value["stale_reasons"])
-               and value["score"] is not None and value["score"]["score"] is not None
-               and (cutoff is None or self._instant(value["score"]["created_at"]) >= cutoff)]
+        new = [ident for ident, value in scored.items()
+               if cutoff is None or self._instant(value["score"]["created_at"]) >= cutoff]
         return {"highFitJobIds": high, "currentHighFitJobIds": [ident for ident in high if summaries[ident]["current"]],
                 "newMatchJobIds": new,
                 "staleJobIds": [ident for ident, value in summaries.items() if value["score"] and not value["current"]]}
@@ -737,6 +739,8 @@ class FitService(InitialCohortService):
                             gaps.append({**binding, **{key: row[key] for key in (
                                 "text", "name", "category", "kind", "rationale", "determination_id",
                             ) if key in row}})
+                        if score.get("undetermined_requirements"):
+                            continue
                         seen, current_variants, covered = set(), set(), False
                         for relation in recorded.get(row["assessment_id"], []):
                             key = (relation["variant_id"], str(relation["variant_revision"]))

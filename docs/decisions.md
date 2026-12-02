@@ -3598,6 +3598,12 @@ batch and every retained canonical capability, including hidden meanings and
 their exact revisions. Retained capabilities and reusable demand definitions
 are read-only candidates. The response accounts for every incoming member and
 occurrence and can select an existing core unchanged or establish a new one.
+If the posting is materially ambiguous, a versioned selected-job decision
+records the affected source items separately and resolves the remaining
+independently assessable demands. Fit uses the same equal-item formula over
+those assessed demands, identifies the result as provisional, and keeps it
+outside downstream readiness for wording, tailoring and applications. A
+complete accepted result for the same posting survives a later partial check.
 The action advances only the selected job's Requirements. It records scoped
 reconciliation authority while preserving the previous full-catalog certificate.
 Explicit consolidation and semantic corrections use the full repair partition
@@ -3608,8 +3614,8 @@ qualification even when they share a capability.
 Code validates complete partitions, exact source citations, recorded IDs,
 revisions and the captured catalog/snapshot/posting identities. It chooses a
 stable surviving ID after the model decides the group. This selection is an
-identity rule, not a semantic classifier. Uncertain, incomplete, unsupported,
-oversized, cancelled or stale work publishes no partial repair and preserves
+identity rule, not a semantic classifier. Uncertainty in full-catalog repair
+and invalid, unsupported, oversized, cancelled or stale actions preserve
 accepted state. No lexical fallback, automatic chunking, per-requirement call
 fanout or retry-until-success loop is permitted.
 

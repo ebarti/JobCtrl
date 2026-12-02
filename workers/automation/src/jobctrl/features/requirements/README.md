@@ -236,7 +236,8 @@ publication. Equivalent jobs may explicitly share a demand group.
 
 Group handles carry no durable identity. Code selects the stable persisted
 survivor only after the model's partition. No recursive graph or inferred root
-exists in v5. Explicit unresolved slots refuse publication; required slots
+exists in v5. Explicit unresolved slots refuse full-catalog and older-wire
+publication; required slots
 establish accounting, not semantic correctness. Missing/foreign properties,
 invalid reuse, foreign citation references, stale targets and uncertainty also
 refuse the complete result. One determination is allowed per admitted operation;
@@ -305,6 +306,14 @@ those declared capability assignments. All genuine current demands still partici
 the witness cannot split current occurrences or invent a technical subtype.
 Reconciliation/certificate and root-revision provenance retain the correction,
 including when the surviving core text is otherwise unchanged.
+
+Selected-job v18 accepts explicit undetermined pairs of incoming member and
+occurrence slots. Each slot cites its own source and the inventory. No group
+may contain an undetermined slot. Selected-job v11 extraction also preserves
+clearly supported English demands when a separate source item is undetermined.
+Partial snapshots retain the original spans and canonical receipt references
+alongside resolved demands. They publish no complete-catalog certificate and
+cannot replace a complete snapshot for the same posting.
 
 The feature cache binds the entire sent request: operation, prompt/instructions,
 strict schema, every source/context value and one frozen provider/model/effort/

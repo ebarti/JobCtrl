@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { expect, type ExternalCall } from "../harness/fixtures.js";
 
 export type ModelSource = { source_id: string; text: string };
-export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
+const V10_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
+export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
@@ -16,8 +17,10 @@ const V13_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V14_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v14-bound-capability-reuse";
 const V15_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
 const V16_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v16-historical-postings";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v17-job-refresh";
-const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+const V17_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v17-job-refresh";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v18-job-refresh-undetermined";
+const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, V17_NORMALIZATION_PROMPT_VERSION,
+  REFRESH_NORMALIZATION_PROMPT_VERSION];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
   V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, ...SOURCE_SLOT_PROMPTS];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
@@ -59,6 +62,7 @@ export function typedExtraction(
     education = [],
     languages = [],
     credentials = [],
+    undetermined = [],
     classification = "english",
     status = "complete",
   }: {
@@ -66,6 +70,7 @@ export function typedExtraction(
     education?: EducationDemand[];
     languages?: LanguageDemand[];
     credentials?: { text: string; credential: string; conditions?: string }[];
+    undetermined?: { text: string; question: string; reason: string }[];
     classification?: "english" | "non_english" | "uncertain";
     status?: "complete" | "needs_review" | "unsupported_language";
   },
@@ -106,6 +111,7 @@ export function typedExtraction(
   const directCredentials = credentials.map((row) => ({
     credential: row.credential, conditions: row.conditions ?? null, source_note: null, evidence_refs: refs(row.text),
   }));
+  const unresolved = undetermined.map(({ text, question, reason }) => ({ question, reason, evidence_refs: refs(text) }));
   const languageRefs = quotes.length ? [quotes[0]!.evidence_id] : refs(source.text);
   return {
     status,
@@ -114,8 +120,9 @@ export function typedExtraction(
     requirements: reusable,
     education: directEducation,
     languages: directLanguages,
-    ...(call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION ? { credentials: directCredentials } : {}),
-    unresolved: [],
+    ...(call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION || call.body["prompt_version"] === V10_EXTRACTION_PROMPT_VERSION
+      ? { credentials: directCredentials } : {}),
+    unresolved,
   };
 }
 

@@ -24,6 +24,7 @@ const feature = z.object({ enabled: z.boolean(), available: z.boolean() }).passt
 const fit = z.object({ current: z.boolean(), stale_reasons: z.array(z.string()).optional(),
   current_requirements: z.object({ status: z.string(), revision: z.number().int().positive() }).nullable().optional(),
   score: z.object({ score: z.number().nullable(), contract_version: z.string().optional(), formula_version: z.string().optional(),
+    summary: z.object({ undetermined_count: z.number().int().nonnegative().optional() }).passthrough().optional(),
     eligibility: z.object({ status: z.string() }).passthrough() }).passthrough().nullable() }).passthrough();
 const preparation = z.object({ stage: z.string().nullable(), state: z.string().nullable(), run_id: z.string().nullable().optional() }).passthrough();
 const compensation = z.object({ summary: z.object({
