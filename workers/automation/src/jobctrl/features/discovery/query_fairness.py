@@ -19,8 +19,8 @@ class BoardQueryTurn:
 
 
 def query_allowances(queries, admitted, remaining):
-    # Allocate each available slot to a least-represented query. Frozen plan
-    # order breaks ties, including when there are fewer slots than queries.
+    # Allocate each available slot to a least-represented query. The caller's
+    # query order breaks ties, including when there are fewer slots than queries.
     levels = [(admitted.get(query, 0), order, query) for order, query in enumerate(queries)]
     heapify(levels)
     for _ in range(remaining):
