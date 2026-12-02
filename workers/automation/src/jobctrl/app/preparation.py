@@ -15,6 +15,7 @@ from jobctrl.app.contracts import ActionContext
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.app.model_custody import assert_retryable_owners, model_call_scope
+from jobctrl.app.model_run_usage import model_usage_run
 from jobctrl.app.preparation_ports import PreparationCheckpoints, PreparationSettings, RunReader
 
 RECIPES = {"run", "discover", "search", "assess", "enrich", "analyze", "score", "tailor", "prepare"}
@@ -115,6 +116,9 @@ class PreparationService:
     def pending_child_actions(self, run_id, connection):
         return self.checkpoints.pending_child_actions(run_id, connection)
 
+    def uses_durable_retry(self, run_id, connection):
+        return bool((self.checkpoints.request(run_id, connection=connection) or {}).get("retry_acquisition_run_id"))
+
     def admit(self, run_id, raw, settings, connection):
         # Only initial acquisition owns a new-job cohort. Forced/selected
         # recipes retain their existing explicit single-job semantics.
@@ -167,7 +171,21 @@ class PreparationService:
                        "limit": len(selected), "search_retry": True,
                        "refresh_catalog_prompt_version": self.requirements.refresh_catalog_prompt_version}
             request.pop("execution_policy", None)
+            acquisition = self._retry_acquisition(parent, connection=connection)
+            if acquisition:
+                # This immutable owner also marks the DBOS route for this admission.
+                request["retry_acquisition_run_id"] = acquisition
             self.checkpoints.admit_run(run_id, request, connection, parent=parent, targets=selected)
+            if acquisition:
+                for start in range(0, len(selected), 1000):
+                    batch = selected[start:start + 1000]
+                    postings = self.jobs.get_job_snapshots(batch, connection=connection)
+                    for job_id in batch:
+                        if job_id in postings:
+                            self._dispatch_discovered(run_id, postings[job_id], connection)
+                        else:
+                            self.checkpoints.finish_step(run_id, job_id, "enrich", "failed",
+                                                         error_code="not_found", connection=connection)
             return
         if original is None or self._cohort_policy(original) is None:
             return
@@ -221,16 +239,18 @@ class PreparationService:
             raise AppError("action_contract_changed", "The admitted preparation policy is unsupported.", 409)
         return policy
 
-    def _retry_acquisition(self, parent):
+    def _retry_acquisition(self, parent, connection=None):
         # Older retries kept only the immediate parent. Follow the persisted
         # retry chain to recover the exact acquisition, even if it is active.
         while parent:
-            request = self.checkpoints.request(parent)
+            request = self.checkpoints.request(parent, connection=connection)
             if request and request.get("execution_policy", {}).get("version") == INDEPENDENT_POLICY:
                 return parent
             if not request or not request.get("search_retry"):
                 break
-            parent = self.checkpoints.get_run(parent)["parentRunId"]
+            if acquisition := request.get("retry_acquisition_run_id"):
+                return acquisition
+            parent = self.checkpoints.get_run(parent, connection=connection)["parentRunId"]
         return None
 
     def _owner_reclaimable(self, run_id, connection=None):
@@ -491,7 +511,8 @@ class PreparationService:
                     if search := request.get("_acquisition_run_id"):
                         def observe(response):
                             nonlocal retry_at
-                            retry_at = self.discovery.observe_posting_response(search, job_id, inputs["expected_revision"], response)
+                            retry_at = self.discovery.observe_posting_response(search, job_id, inputs["expected_revision"], response,
+                                retry_owner=request.get("_retry_posting_owner"))
                             return retry_at if auto_retry else None
 
                         inputs["observe_navigation"] = observe
@@ -1108,20 +1129,25 @@ class PreparationService:
         if not self.checkpoints.owns_handoff(context.run_id, payload):
             raise ConflictError("This assessment does not own the saved Discovery posting.")
         request = self.checkpoints.request(search)
+        retry_acquisition = request.get("retry_acquisition_run_id")
+        retry_owner = (search, self.run_reader(search)["createdAt"]) if retry_acquisition else None
         parent = ActionContext(search, context.request_id,
                                lambda: context.cancelled() or self.run_reader(search)["cancellationRequested"], context.heartbeat)
         if self._user_cancelled(parent):
             raise AppError("search_cancelled", "The search was stopped.", 409)
-        request = {**request, "_acquisition_run_id": search, "_acquired_posting": payload, "_durable_posting_retry": durable}
+        request = {**request, "_acquisition_run_id": retry_acquisition or search, "_acquired_posting": payload,
+                   "_durable_posting_retry": durable, "_retry_posting_owner": retry_owner}
         try:
             waiting = self.checkpoints.step(search, job, "enrich") if durable else None
             if waiting and waiting["status"] == "pending":
                 retry_at = (waiting["result"] or {}).get("retryAtEpochSeconds", 0)
                 if retry_at > time.time():
                     return {"done": False, "wakeAt": min(retry_at, time.time() + 3600)}
-            failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
-            self._prepare_search_fit(parent, [job], request)
-            failed = await self._run_job(parent, job, request) or failed
+            usage = model_usage_run(search) if retry_acquisition else nullcontext()
+            with usage:
+                failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
+                self._prepare_search_fit(parent, [job], request)
+                failed = await self._run_job(parent, job, request) or failed
         except PostingCooldown as wait:
             return {"done": False, "wakeAt": min(wait.retry_at, time.time() + 3600)}
         except asyncio.CancelledError:
@@ -1134,6 +1160,20 @@ class PreparationService:
 
     def finalize_discovered(self, run_id, status, error_code, connection):
         self.checkpoints.finish_handoff(run_id, status, error_code, connection)
+
+    async def retry_search_turn(self, context, payload):
+        run_id = context.run_id
+        request = self.checkpoints.request(run_id)
+        if not request or not request.get("retry_acquisition_run_id"):
+            raise AppError("action_contract_changed", "This retry was not admitted as a durable search retry.", 409)
+        self.checkpoints.open_run(run_id, request, payload["run_id"])
+        if self.checkpoints.handoffs_pending(run_id):
+            return {"done": False, "wakeAt": time.time() + 1.0}
+        failed = self.checkpoints.settle_search(run_id, False,
+            lambda conn: self._verify_search_fit(context, request["job_ids"], connection=conn))
+        if failed:
+            raise AppError("preparation_partial", "Some preparation steps need attention. Inspect the run for each outcome.", 409)
+        return {"done": True, "result": self.get_run(run_id)}
 
     async def search_turn(self, context, payload, *, preparation_recipe=False):
         request = self.checkpoints.request(context.run_id)

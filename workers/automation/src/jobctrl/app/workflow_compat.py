@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from jobctrl.app.errors import AppError
 from jobctrl.app.worker_identity import (
     ACTION_WORKFLOW, ASSESSMENT_ACTION, ASSESSMENT_WORKFLOW, DBOS_APPLICATION, READY_WORKFLOW, SCHEDULE_ACTIONS, SCHEDULE_WORKFLOW,
-    SEARCH_WORKFLOW, WORKFLOW_VERSION, action_route,
+    SEARCH_WORKFLOW, WORKFLOW_VERSION,
 )
 
 ENGINE_UNFINISHED = "(status IS NULL OR status NOT IN ('SUCCESS','ERROR','CANCELLED','MAX_RECOVERY_ATTEMPTS_EXCEEDED'))"
@@ -26,7 +26,7 @@ def inspect_pending(application, connection):
         f"SELECT workflow_uuid,name,status,application_version,queue_name,application_name,schedule_name FROM dbos.workflow_status "
         f"WHERE {ENGINE_UNFINISHED}"
     ).fetchall() if engine else []
-    active_sql = f"SELECT action,input_hash,payload_json,workflow_id FROM app_action_runs WHERE status IN {ACTIVE_ACTIONS}"
+    active_sql = f"SELECT run_id,action,input_hash,payload_json,workflow_id FROM app_action_runs WHERE status IN {ACTIVE_ACTIONS}"
     if engine:
         # A worker may die after a product commit but before the DBOS checkpoint.
         active_sql += f" OR workflow_id IN (SELECT workflow_uuid FROM dbos.workflow_status WHERE {ENGINE_UNFINISHED})"
@@ -35,7 +35,7 @@ def inspect_pending(application, connection):
     for row in connection.execute(active_sql):
         action = row["action"]
         payload = json.loads(row["payload_json"])
-        name, queue = action_route(action, payload)
+        name, queue = application.workflow_route(action, payload, row["run_id"], connection)
         routes = {(name, application.identity[queue])}
         if action == ASSESSMENT_ACTION:
             # Already-enrolled assessments retain their original one-step
