@@ -380,6 +380,18 @@ def _bind_quotes(values, source_id, text):
     return evidence, quotes
 
 
+def _owned_evidence_refs(rows, inventory):
+    """Keep distinct support for the qualification and for its employer priority."""
+    used = {}
+    for row in rows:
+        for refs in (row.evidence_refs, getattr(row, "priority_evidence_refs", ())):
+            unique = set(refs)
+            if len(unique) != len(refs) or not unique.issubset(inventory):
+                raise RequirementError("foreign_or_duplicate_evidence_id")
+            used.update(dict.fromkeys(refs))
+    return list(used)
+
+
 def bind_occurrence_correction(value: OccurrenceCorrectionSelection, *, source_id: str, text: str,
                                occurrence_ids: list[str], row_type=ExtractedRequirement,
                                correction_type=OccurrenceCorrection) -> OccurrenceCorrection:
@@ -390,14 +402,11 @@ def bind_occurrence_correction(value: OccurrenceCorrectionSelection, *, source_i
     if value.status != "complete":
         raise RequirementError("requirements_correction_uncertain")
     evidence, quotes = _bind_quotes(value.quotes, source_id, text)
-    used = set()
+    used = _owned_evidence_refs(value.requirements, evidence)
     for row in value.requirements:
-        if len(row.evidence_refs) != len(set(row.evidence_refs)) or not set(row.evidence_refs).issubset(evidence):
-            raise RequirementError("foreign_or_duplicate_evidence_id")
         if row.basis != "explicit" and row.rationale is None:
             raise RequirementError("inference_rationale_missing")
-        used.update(row.evidence_refs)
-    if used != set(evidence):
+    if set(used) != set(evidence):
         raise RequirementError("unused_evidence")
     return correction_type(status=value.status, quotes=quotes, requirements=[
         row_type(**row.model_dump(), spans=[
@@ -411,6 +420,8 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str, al
     """Bind unique exact quotes and owned references without interpreting prose."""
     _nonblank(value.model_dump())
     evidence, quotes = _bind_quotes(value.quotes, source_id, text)
+    if set(_owned_evidence_refs(_extraction_entries(value), evidence)) != set(evidence):
+        raise RequirementError("unused_evidence")
     return _finish_extraction(value, evidence, quotes, allow_undetermined)
 
 
@@ -421,9 +432,7 @@ def _extraction_entries(value):
 
 def bind_extraction_passages(value, passages: dict[str, BoundQuote], *, extraction_type=Extraction, row_type=ExtractedRequirement, allow_uncertain_language=False) -> Extraction:
     _nonblank(value.model_dump())
-    refs = dict.fromkeys(ref for row in _extraction_entries(value) for ref in row.evidence_refs)
-    if not set(refs).issubset(passages):
-        raise RequirementError("foreign_or_duplicate_evidence_id")
+    refs = _owned_evidence_refs(_extraction_entries(value), passages)
     evidence = {ref: passages[ref] for ref in refs}
     return _finish_extraction(value, evidence, list(evidence.values()), True, extraction_type=extraction_type, row_type=row_type,
                               allow_uncertain_language=allow_uncertain_language)
@@ -431,14 +440,7 @@ def bind_extraction_passages(value, passages: dict[str, BoundQuote], *, extracti
 
 def _finish_extraction(value, evidence, quotes, allow_undetermined, *, extraction_type=Extraction, row_type=ExtractedRequirement,
                        allow_uncertain_language=False):
-    used = set()
     credentials = getattr(value, "credentials", [])
-    for row in _extraction_entries(value):
-        if len(row.evidence_refs) != len(set(row.evidence_refs)) or not set(row.evidence_refs).issubset(evidence):
-            raise RequirementError("foreign_or_duplicate_evidence_id")
-        used.update(row.evidence_refs)
-    if used != set(evidence):
-        raise RequirementError("unused_evidence")
     local_ids = [row.local_id for row in value.requirements]
     if len(local_ids) != len(set(local_ids)):
         raise RequirementError("duplicate_requirement_id")

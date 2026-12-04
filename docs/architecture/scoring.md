@@ -65,8 +65,12 @@ carries its own reason and evidence in the unresolved list.
 Independent comparisons can proceed concurrently. Matching reservations bind
 each input in a batch to its provider receipt. Publication rechecks the
 destination posting, expected snapshot revision and competing catalog heads.
-When a peer has introduced a potentially equivalent definition, a proposed
-creation returns to comparison. The previous accepted job snapshot remains
+When a peer adds or revises a definition, only the affected proposed creations
+compare the newly offered heads. The incremental verdict retains the original
+complete-catalog receipt. Continued catalog churn keeps those criteria job-local.
+When a selected target is incompatible, a scoped repair asks about just the
+affected criteria. A second invalid selection retains the posting-local standard
+and both receipts. Fit uses the job's source-bound qualifications in either case. The previous accepted job snapshot remains
 available after a refused or stale refresh. Reads perform no inference.
 
 **Historical transports and manual repair.** Previously admitted operations
