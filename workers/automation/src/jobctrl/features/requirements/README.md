@@ -202,12 +202,15 @@ final decision. Earlier table comparisons retain their original response schema.
 
 The durable `requirements.refresh` action records its transport in its original
 admission transaction. Searches record it in their initial preparation request
-and keep it during recovery. New single-job refreshes use catalog transport v22
+and keep it during recovery. New single-job refreshes use catalog transport v23
 and extraction v13. The model selects IDs from bounded passages in the frozen
 posting. The owner binds each ID to the original text and Unicode offsets before
 catalog matching. Catalog citations select path IDs offered by each source.
-The owner resolves them to exact recorded segments. A demand can select a saved
-definition from the retained capability it was assigned to. A newly admitted
+The owner resolves them to exact recorded segments. Normalization preserves
+the original evidence when a passage mixes a qualification and an excluded
+employment condition. Capability and demand definitions retain the in-scope
+qualification only. A demand can select a saved definition from the retained
+capability it was assigned to when its scope still applies. A newly admitted
 retry of an independently assessed search result uses the current transport.
 It can reuse a validated extraction with the same source and execution binding.
 

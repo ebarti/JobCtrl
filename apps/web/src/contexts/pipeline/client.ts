@@ -145,7 +145,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
       } : null;
     const haveTargets = run.cohortFrozen === true || run.executionPolicy?.version === "search-jobs-v1";
     const renders = targetSteps.filter((step) => step.stage === "render");
-    const preparing = targetSteps.some((step) => ["compose", "render"].includes(step.stage) && step.status === "running");
+    const preparing = targetSteps.some((step) => ["wording", "compose", "render"].includes(step.stage) && step.status === "running");
     const readyResumes = renders.length ? renders.filter((step) => step.status === "succeeded" ||
       (step.status === "skipped" && step.result?.skip === "resume_already_rendered")).length : null;
     return { phase: !active ? null : preparing ? "preparing" as const : discovered ? "assessing" as const : "acquiring" as const,

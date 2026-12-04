@@ -489,6 +489,27 @@ class FitService(InitialCohortService):
                                                    requirement_revision, expected_assessment_id)
         return deepcopy(record)
 
+    async def prepare_job_wording(self, job_id: str, *, expected_score_revision: int,
+                                  expected_requirements_revision: int, cancelled=lambda: False) -> dict:
+        """Prepare expression coverage for an already admitted, factual Fit result."""
+        with self.store.read_snapshot() as read:
+            fit = self._get_job_fit(read, job_id, include_coverage=False)
+            score = fit["score"]
+            if (not fit["qualifications_current"] or not fit["requirements_current"] or not score
+                    or score["revision"] != expected_score_revision or score["score"] is None
+                    or score.get("undetermined_requirements") or score["eligibility"]["status"] == "blocked"):
+                raise ConflictError("The exact eligible Fit result is required before preparing wording.")
+            profile_id = score["source_binding"]["profile_id"]
+            self._require_manual_refresh(read, job_id, profile_id)
+            profile = read.profile_snapshot(profile_id)
+            requirements = read.job_requirements(job_id)
+            if requirements["revision"] != expected_requirements_revision:
+                raise ConflictError("The requirement snapshot changed before preparing wording.")
+        return await self._prepare_assessed_coverage(
+            score, profile, requirements, [row for row in unique_requirements(requirements) if reusable(row)],
+            prepare_wording=True, cancelled=cancelled,
+        )
+
     async def refresh_coverage(self, job_id: str, *, profile_id="default", prepare_wording=True,
                                cancelled=lambda: False, assessed_receipts: frozenset[str] = frozenset()) -> dict:
         with self.store.read_snapshot() as read:

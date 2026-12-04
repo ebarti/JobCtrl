@@ -48,7 +48,9 @@ const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
 }).passthrough()), activeCooldowns: z.array(BoardCooldown).optional() });
 const ResultSchema = z.object({ failures: z.array(SourceFailureSchema).optional(), status: z.string().optional(), acquisitionStatus: z.string().optional(),
   preparationAvailable: z.boolean().optional(), preparation: z.object({ status: z.string(), assessedJobs: z.number().int().nonnegative(), failedJobs: z.number().int().nonnegative(),
-    readyResumes: z.number().int().nonnegative().optional(), skippedJobs: z.number().int().nonnegative().optional(), skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })).optional(),
+    readyResumes: z.number().int().nonnegative().optional(),
+    wordingProposals: z.number().int().nonnegative().optional(), wordingIssues: z.number().int().nonnegative().optional(),
+    skippedJobs: z.number().int().nonnegative().optional(), skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })).optional(),
     failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })) }).optional(),
   newJobs: z.number().int().nonnegative().optional(), observedJobs: z.number().int().nonnegative().optional() }).passthrough();
 const ScopeBusySchema = z.object({ error: z.object({ code: z.literal("action_scope_busy") }) });

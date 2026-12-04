@@ -19,7 +19,13 @@ while the outer action remains `running`. A terminal result retains source
 `failures` and counts, with `preparationAvailable: true` and a separate
 `preparation` object: `status` (`succeeded` or `partial`), `assessedJobs`,
 `failedJobs` and `failures` containing exact `{jobId, stage, code}` entries.
-Either source or assessment failure makes the overall result `partial`.
+With `prepareResumes: true`, the result also reports `readyResumes` after
+rendering. Fresh tailored draft admissions have a `wording` stage between Fit
+and composition for jobs that pass the saved Fit threshold with a complete,
+eligible assessment. The result reports `wordingProposals` and `wordingIssues`
+when wording preparation records an outcome. These counts describe the run.
+Profile retains current approval and proposal status.
+Either source or preparation failure makes the overall result `partial`.
 `acquisitionStatus` retains the source outcome independently, including all-source
 failure after accepted jobs. Those retained new jobs are still assessed; a source
 failure with no new jobs keeps the action failed. Composite `ok` is true only
