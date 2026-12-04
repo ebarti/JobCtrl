@@ -9,6 +9,8 @@ export const sharedSearchPredecessor = "34a953268a20a8c1e01a1897a166d9647b3d0ac2
 
 export const draftReceiptPredecessor = "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2";
 
+export const resumeSelectionPredecessor = "8df7ec6af62c1d9f9e316af885334bac45e3e5ae";
+
 export const fitQuoteRefusalPredecessor = "c74623024774976da7edde04836063340b549e1c";
 
 export const upgradeRevisions = Object.freeze([
@@ -37,6 +39,7 @@ export const upgradeRevisions = Object.freeze([
   sharedSearchPredecessor,
   draftReceiptPredecessor,
   fitQuoteRefusalPredecessor,
+  resumeSelectionPredecessor,
   "be1085c42a6b477eb632fc7b9677341d7eeb6bd2",
   "e23c0c3ca2d1c6d473a44b54c367ddc16343cbee",
 ]);
