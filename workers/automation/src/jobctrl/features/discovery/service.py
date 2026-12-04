@@ -19,7 +19,10 @@ from jobctrl.features.discovery.qualification import (
     SCOPED_ROLE_WORK_LOCATION_POLICY,
     SCOPED_WORK_LOCATION_POLICIES,
     WORK_LOCATION_POLICY,
+    QualificationSourceChanged,
     has_remote_locations,
+    intake_role_posting,
+    intake_source_version,
     match_role_targets,
     posting_role_evidence,
     read_role_decision,
@@ -699,12 +702,12 @@ class DiscoveryService:
             },
         }, EXPLICIT_WORK_LOCATION_POLICY
 
-    def _saved_complete_posting(self, posting, verified_opening):
-        saved = self.jobs.resolve_posting(posting, verified_opening=verified_opening)
+    def _saved_complete_posting(self, posting, verified_opening, connection=None):
+        saved = self.jobs.resolve_posting(posting, connection=connection, verified_opening=verified_opening)
         if saved and saved.get("deleted"):
             return saved
         if saved and saved["vacancy_id"] != saved["job_id"]:
-            saved = self.jobs.get_posting_snapshot(saved["vacancy_id"])
+            saved = self.jobs.get_posting_snapshot(saved["vacancy_id"], connection=connection)
         if saved and saved["full_description"].strip() and saved["content_state"] in {"accepted_detail", "provider_detail"}:
             return saved
         return None
@@ -774,10 +777,19 @@ class DiscoveryService:
                 item.title_decision = decision
                 item.needs_role_check = decision["verdict"] == "ambiguous"
 
-    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False, title_decision=None):
+    async def _admit(self, context, lease, unit, settings, posting, key, **options):
+        while True:
+            try:
+                return await self._admit_snapshot(context, lease, unit, settings, posting, key, **options)
+            except QualificationSourceChanged:
+                # The intake receipt is still pending. Read the new revision and reuse any exact paid result.
+                options["on_role_review"] = None
+
+    async def _admit_snapshot(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False, title_decision=None):
         decision = None
         unavailable = None
         qualification_source = None
+        source_guard = None
         excluded, rule_decision = self._initial_filter(settings, posting, forced_exclusion)
         limit = int(settings["newJobLimit"])
         rule_policy = settings.get("postingRulePolicy")
@@ -825,7 +837,7 @@ class DiscoveryService:
             ):
                 qualification_source = (with_accepted_work_location(saved, self.jobs.history)
                                         if policy in SCOPED_WORK_LOCATION_POLICIES else saved)
-            evidence_posting = qualification_source or posting
+            evidence_posting = intake_role_posting(posting, qualification_source, title_decision)
             if not evidence_posting.get("full_description", "").strip() and not evidence_posting.get("deleted"):
                 missing_detail = posting["provenance"].get("detailUnavailable", "posting_description_missing")
                 excluded = True
@@ -840,15 +852,17 @@ class DiscoveryService:
             rule_decision = {**rule_decision, "policyFingerprint": fingerprint(rule_policy)}
         if not excluded and policy in ROLE_TARGET_POLICIES and not evidence_posting.get("deleted"):
             plan = search_qualification_plan(settings, policy)
-            # A different source may have settled this receipt or filled the
-            # last slot while detail or a model lane was pending.
+            def source_guard(connection):
+                latest = self._saved_complete_posting(posting, verified_opening, connection)
+                if intake_source_version(latest) != intake_source_version(saved):
+                    raise QualificationSourceChanged
+
+            # A capture can create or replace the accepted description during the model call.
             def guard(connection):
                 settled = self.repository.settled_intake(lease, key, None if known_only or qualification_source else limit, context.cancelled, connection)
                 if settled is not None:
                     raise _SettledIntake(settled)
-                if qualification_source is not None:
-                    self.jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
-                                                     qualification_source["source_hash"], connection=connection)
+                source_guard(connection)
 
             def wait_cancelled():
                 if context.cancelled():
@@ -870,12 +884,19 @@ class DiscoveryService:
                                                         legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
                                                         repair_evidence=bool(settings.get("_durableRoleChecks")),
                                                         evidence_policy=settings.get("_roleEvidencePolicy"),
-                                                        policy=policy, locations=settings["locations"],
+                                                        policy=policy, locations=settings["locations"], intake_cancelled=context.cancelled,
+                                                        intake_run_id=lease["run_id"],
                                                         saved_locations=settings.get("savedWorkLocations", []))
             except _SettledIntake as previous:
                 return previous.outcome
-            posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
-            excluded = decision["verdict"] != "match"
+            except AppError as error:
+                if error.code != "discovery_role_legacy_evidence_unavailable":
+                    raise
+                excluded = True
+                unavailable = {"reason": error.code, "targetPlanId": plan["planId"], "policy": policy, **error.details}
+            else:
+                posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
+                excluded = decision["verdict"] != "match"
         if title_decision:
             posting = {**posting, "provenance": {**posting["provenance"], "titleScreen": title_decision}}
         return self.repository.accept_posting(
@@ -889,7 +910,7 @@ class DiscoveryService:
             title_decision=title_decision,
             role_target_unavailable=unavailable,
             posting_rule_decision=rule_decision,
-            qualification_source=qualification_source,
+            qualification_source=qualification_source, source_guard=source_guard,
             verified_opening=verified_opening,
             missing_detail=missing_detail,
             known_at_limit=known_only,

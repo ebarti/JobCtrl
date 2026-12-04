@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { externalBoundaries } from "./external-boundaries.mjs";
-import { draftReceiptPredecessor, groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
+import { draftReceiptPredecessor, fitQuoteRefusalPredecessor, groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
 
 const execFile = promisify(execFileCallback);
 export const repo = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -469,8 +469,8 @@ export async function applicationStack(
       throw new Error("The durable-gap debugger requires an exact declared Fit predecessor.");
     if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![requirementsRetryPredecessor, sharedSearchPredecessor, draftReceiptPredecessor].includes(sourceRevision)))
       throw new Error("The cohort debugger requires the exact current candidate or declared Requirements predecessor.");
-    if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![standaloneFitReceiptPredecessor, groupedSearchWordingPredecessor, sharedSearchPredecessor].includes(sourceRevision)))
-      throw new Error("The model receipt debugger requires the exact current candidate or a declared Fit predecessor.");
+    if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![standaloneFitReceiptPredecessor, groupedSearchWordingPredecessor, sharedSearchPredecessor, fitQuoteRefusalPredecessor].includes(sourceRevision)))
+      throw new Error("The model receipt debugger requires the exact current candidate or a declared predecessor.");
     if (cohortBoundaryDebugger && modelReceiptDebugger)
       throw new Error("Only one candidate debugger can be installed.");
     if (process.env.JOBCTRL_E2E_INSTALLED === "1") {
@@ -623,7 +623,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         await rm(cohortPaused);
       },
       async armModelReceiptPause(operation = "fit.qualification-batch") {
-        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped", "fit.assessments-published", "fit.wording-proposal-published"].includes(operation))
+        if (!modelReceiptDebugger || !["discovery.role_target_match", "fit.qualification-batch", "fit.wording-coverage-grouped", "fit.assessments-published", "fit.wording-proposal-published"].includes(operation))
           throw new Error("Only declared model and Fit checkpoints can be observed with this debugger.");
         await writeFile(modelReceiptArm, operation, { mode: 0o600, flag: "wx" });
       },
@@ -1071,6 +1071,9 @@ with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_tra
     for unit_id, data in conn.execute("SELECT unit_id,data_json FROM discovery_intake_receipts WHERE run_id=%s ORDER BY created_at,receipt_key", (run_id,)):
         data = json.loads(data)
         receipt = {"unitId": unit_id, "site": data["sourceId"].removeprefix("jobstreaming:"), "jobKey": data["sourceNativeId"], "isNew": data["isNew"]}
+        if (role := data.get("roleTargetMatch")) and (screen := data.get("titleScreen")):
+            title = next(c["quote"] for c in screen["citations"] if c["source_id"].startswith("title:"))
+            receipt["roleCheck"] = {"title": title, "verdict": role["verdict"], "receiptId": role["provenance"]["receipt_id"]}
         if decision := data.get("postingRuleDecision"):
             receipt["postingRuleDecision"] = {key: decision[key] for key in ("policyFingerprint", "excludedByRules", "unmetIncludes")}
         receipt_keys.append(receipt)

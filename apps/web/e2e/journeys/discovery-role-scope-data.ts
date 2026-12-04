@@ -1,5 +1,15 @@
-import { expect, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import type { APIRequestContext } from "@playwright/test";
+import { expect, json, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { citeSources, modelSources } from "./requirements-data.js";
+import { reusableModelCatalog } from "./reuse-data.js";
+
+export async function changeRoleReviewEffort(api: APIRequestContext, app: ApplicationStack) {
+  reusableModelCatalog(app);
+  const settings = await json<{ revision: number; providerModels: { codex: string }; codexReasoningEfforts: Record<string, string> }>(api, "get", "/v1/settings");
+  const model = settings.providerModels.codex;
+  const effort = settings.codexReasoningEfforts[model] === "low" ? "high" : "low";
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, codexReasoningEfforts: { [model]: effort } });
+}
 
 /** The external provider makes an explicit choice over the offered synthetic sources. */
 export type InvalidRoleTarget = "missing_field" | "unknown_verdict" | "foreign_source" | "extra_field" | "authored_quote" | "title_only";

@@ -1,8 +1,8 @@
-import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream } from "./discovery-role-scope-data.js";
 import { serveTitleBatch } from "./linkedin-title-screen-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
 test.describe("Discovery with ZipRecruiter access", () => {
@@ -33,7 +33,8 @@ test.describe("Discovery with ZipRecruiter access", () => {
   });
 });
 
-test("Discovery refuses stale role authority if the accepted full posting changes during qualification", async ({ api, app }) => {
+const intake = test.extend({ features: "profile,jobs,discovery" });
+intake("Discovery reviews the revised full posting before saving any role verdict and processes its peer", async ({ api, app }) => {
   const { profile } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic engineer", target_locations: "Madrid" } });
   const url = "https://www.linkedin.com/jobs/view/81932";
   const original = "Maintain the synthetic service. This position is fully remote.";
@@ -45,17 +46,28 @@ test("Discovery refuses stale role authority if the accepted full posting change
     boards: ["linkedin"], hoursOld: 0, newJobLimit: 1,
   });
   const listing = await app.external.next({ match: call => call.path.includes("/seeMoreJobPostings/search") });
-  listing.raw(linkedinCard(81932));
+  listing.raw(linkedinCard(81932) + linkedinLocatedCard(81935, "Madrid", "Synthetic engineer"));
   await serveTitleBatch(app, "ambiguous");
   const pending = await roleTargetStream(app).external.next();
   expect(modelSources(pending)).toContainEqual({ source_id: "posting:description", text: original });
   const revised = "Maintain the synthetic service on site.";
   await json(api, "patch", `/v1/jobs/${job.job_id}`, { expectedRevision: job.revision, description: revised });
   replyRoleTarget(pending, "match");
-  expect((await terminal(api, runId)).status).toBe("failed");
-  expect(await json(api, "get", `/v1/jobs/${job.job_id}`)).toMatchObject({ full_description: revised, revision: job.revision + 1 });
+  const review = await roleTargetStream(app).external.next();
+  expect(modelSources(review)).toContainEqual({ source_id: "posting:description", text: revised });
   expect((await app.discoveryCheckpoint(runId)).receipts).toEqual({});
-  expect(app.external.calls.filter(call => call.path.includes("/jobs/view/"))).toHaveLength(0);
+  replyRoleTarget(review, "mismatch");
+  const detail = await app.external.next({ match: call => call.path.endsWith("/jobs/view/81935") });
+  detail.raw("<div class='show-more-less-html__markup'><p>Maintain the independent synthetic system.</p></div>");
+  expect((await completed(api, runId)).result).toMatchObject({
+    newJobs: 1, observedJobs: 1, failures: [], roleTargetObservations: { match: 1, mismatch: 1 },
+  });
+  const checkpoint = await app.discoveryCheckpoint(runId);
+  expect(checkpoint.receipts).toEqual({ filtered: 1, accepted: 1 });
+  expect(checkpoint.receiptKeys.flatMap(row => row.roleCheck ? [row.roleCheck.verdict] : [])).toEqual(["mismatch"]);
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}`)).toMatchObject({ full_description: revised, revision: job.revision + 1 });
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
+  expect(app.external.calls.filter(call => call.path.includes("/jobs/view/")).map(call => call.path)).toEqual([detail.path]);
 });
 
 test.describe("source acquisition without optional preparation", () => {

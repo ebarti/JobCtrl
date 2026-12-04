@@ -97,7 +97,9 @@ screen.
 
 An accepted job still needs a complete posting before JobCtrl assesses your
 qualifications. Your explicit company, title and description rules also apply.
-An existing complete posting can supply the description. Other boards use their
+An existing complete posting can supply the description. If the board shows
+a different title for the same opening, JobCtrl checks the new title. Repeated
+observations with identical inputs reuse their role decision. Other boards use their
 own admission policies, and a resumed search keeps the policy it started with.
 Person Fit compares your Profile evidence to the requirements of the saved job.
 

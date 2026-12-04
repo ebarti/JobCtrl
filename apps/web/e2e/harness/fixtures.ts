@@ -47,6 +47,7 @@ export type ApplicationStack = {
     received: { unitId: string; site: string; jobKey: string; status: string }[];
     receipts: Record<string, number>;
     receiptKeys: { unitId: string; site: string; jobKey: string; isNew: boolean;
+      roleCheck?: { title: string; verdict: string; receiptId: string };
       postingRuleDecision?: { policyFingerprint: string; excludedByRules: number[]; unmetIncludes: string[] } }[];
     request: { fingerprint: string; sourceFetchPolicy?: string; postingRulePolicyFingerprint?: string;
       settings: { resultsPerSite: number; newJobLimit: number } };
@@ -62,7 +63,7 @@ export type ApplicationStack = {
   armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
+  armModelReceiptPause(operation?: "discovery.role_target_match" | "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   fitSharedReservations(): Promise<{ bindingKey: string; receiptId: string; validationError: string | null }[]>;

@@ -19,7 +19,7 @@ from jobctrl.features.discovery.domain import (
     fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
 )
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, validate_posting_rules
-from jobctrl.features.discovery.qualification import posting_role_evidence, role_binding
+from jobctrl.features.discovery.qualification import intake_role_posting, posting_role_evidence, role_binding
 from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
 from jobctrl.network.http_client import DEFAULT_RETRY_AFTER_SECONDS
 
@@ -1360,6 +1360,24 @@ class DiscoveryRepository:
         connection.execute("INSERT INTO discovery_operations VALUES(?,'role_target_call',?,?,?)",
                            (owner, expected, json.dumps(receipt_id), now()))
 
+    def observed_role_evidence(self, run_id, receipt_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT data_json::jsonb#>>'{roleTargetMatch,postingEvidenceFingerprint}' FROM discovery_intake_receipts "
+                "WHERE run_id=? AND data_json::jsonb#>>'{roleTargetMatch,provenance,receipt_id}'=? LIMIT 1",
+                (run_id, receipt_id),
+            ).fetchone()
+            return row[0] if row else None
+
+    def retain_role_call(self, owner, expected, receipt_id, guard):
+        with self.database.transaction() as conn:
+            guard(conn)
+            prior = self.role_call(owner, conn)
+            if prior is not None:
+                return prior
+            self.bind_role_call(owner, expected, receipt_id, conn)
+            return {"input_fingerprint": expected, "receipt_id": receipt_id}
+
     def waiting_for_role_capacity(self, lease, unit_id, reason):
         with self.database.transaction() as conn:
             self.guard_run(conn, lease)
@@ -1389,7 +1407,7 @@ class DiscoveryRepository:
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
                        role_target_decision=None, title_decision=None, role_target_unavailable=None, posting_rule_decision=None,
                        qualification_source=None, existing_only=False, handoff=None, verified_opening=None, missing_detail=None,
-                       known_at_limit=False):
+                       known_at_limit=False, source_guard=None):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1401,7 +1419,9 @@ class DiscoveryRepository:
                 return {"job_id": previous["job_id"], "outcome": previous["outcome"], "replayed": True, "budget_reached": limit is not None and run["new_jobs"] >= limit, "created": False}
             if limit is not None and run["new_jobs"] >= limit and not (existing_only or known_at_limit):
                 return {"job_id": None, "outcome": "budget_exhausted", "replayed": False, "budget_reached": True, "created": False}
-            if qualification_source is not None and not qualification_source["deleted"]:
+            if source_guard is not None:
+                source_guard(conn)
+            elif qualification_source is not None and not qualification_source["deleted"]:
                 jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
                                             qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
@@ -1454,7 +1474,8 @@ class DiscoveryRepository:
                 evidence["postingRuleDecision"] = posting_rule_decision
             if title_decision:
                 evidence["titleScreen"] = title_decision
-                if assessed and not assessed.get("deleted") and not assessed.get("vacancy_source_conflict"):
+                if (assessed and not assessed.get("deleted") and not assessed.get("vacancy_source_conflict")
+                        and assessed["title"] == posting["title"]):
                     title_binding = role_binding(lease["run_id"], assessed, title_decision["targetPlanId"], title_decision["policy"])
                     card = {"item_id": title_decision["itemId"], "title": posting["title"]}
                     self.role_review(title_binding, decision={"card": card, "screening": title_decision}, connection=conn)
@@ -1465,18 +1486,26 @@ class DiscoveryRepository:
             if role_target_decision:
                 evidence["roleTargetMatch"] = role_target_decision
                 policy = role_target_decision["policy"]
+                offered = posting_role_evidence(intake_role_posting(posting, qualification_source, title_decision), policy)
+                if role_target_decision["postingEvidenceFingerprint"] != fingerprint(offered):
+                    raise ConflictError("The role check belongs to different posting evidence.")
                 if excluded:
-                    evidence["roleTargetPosting"] = posting_role_evidence(qualification_source or posting, policy)
+                    evidence["roleTargetPosting"] = offered
                 elif assessed and not assessed.get("deleted") and not assessed.get("vacancy_source_conflict"):
                     accepted = assessed
                     if (qualification_source and qualification_source["job_id"] == assessed["job_id"]
                             and qualification_source["revision"] == assessed["revision"]
                             and qualification_source["source_hash"] == assessed["source_hash"]):
                         accepted = qualification_source
-                    if role_target_decision["postingEvidenceFingerprint"] != fingerprint(posting_role_evidence(accepted, policy)):
+                    if offered == posting_role_evidence(accepted, policy):
+                        self.role_review(role_binding(lease["run_id"], assessed, role_target_decision["targetPlanId"], policy),
+                                         decision=role_target_decision, connection=conn)
+                    elif accepted is qualification_source:
+                        # The observed title can differ from the saved job whose complete description was used.
+                        # Retain this observation without publishing its verdict against the saved revision.
+                        evidence["roleTargetPosting"] = offered
+                    else:
                         raise ConflictError("The posting changed during qualification. Retry Discovery against the current revision.")
-                    self.role_review(role_binding(lease["run_id"], assessed, role_target_decision["targetPlanId"], policy),
-                                     decision=role_target_decision, connection=conn)
             conn.execute(
                 "INSERT INTO discovery_intake_receipts VALUES(?,?,?,?,?,?,?)",
                 (
