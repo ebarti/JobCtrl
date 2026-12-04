@@ -172,7 +172,7 @@ class Coverage:
                     if inferred:
                         if expected_score_revision is not None:
                             with self.store.read_snapshot() as read:
-                                requirements_snapshot.assert_score_current(read)
+                                read.validate_sources(profile_snapshot, requirements_snapshot)
                         # Preserve the existing owner and its recovery digest.
                         group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
                         with model_child_scope(model_owner, group_owner):

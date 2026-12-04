@@ -194,21 +194,21 @@ test("approved wording composes the full baseline and failed model or render ref
   expect(beforeWording.score.score).toBe(10);
   expect(beforeWording.coverage.wording_gaps).not.toHaveLength(0);
 
+  // The job-scoped action refreshes numeric Fit. The evidence map owns the
+  // explicit Profile-wide wording update, with only this job in the fixture.
+  await page.goto("/evidence-map");
   const firstManualAdmission = page.waitForResponse(
     (response) =>
       response.url() === `${app.baseURL}/v1/actions/fit.refresh` &&
       response.request().method() === "POST",
   );
   await page
-    .locator("summary")
-    .filter({ hasText: /^Update affected matches$/ })
-    .click();
-  await page
     .getByRole("region", { name: "Affected matches", exact: true })
     .getByRole("button", { name: "Update affected matches", exact: true })
     .click();
   const firstManualResponse = await firstManualAdmission;
   expect(firstManualResponse.status()).toBe(202);
+  expect(firstManualResponse.request().postDataJSON()).toMatchObject({ job_ids: [posting.job_id], prepare_wording: true });
   const firstManualRun = (await firstManualResponse.json()) as {
     runId: string;
   };
@@ -263,11 +263,7 @@ test("approved wording composes the full baseline and failed model or render ref
   ).toBeTruthy();
 
   const beforeRefresh = app.external.calls.length;
-  await page.goto(`/jobs/${posting.job_id}`);
-  await page
-    .locator("summary")
-    .filter({ hasText: /^Update affected matches$/ })
-    .click();
+  await page.goto("/evidence-map");
   const refreshPanel = page.getByRole("region", {
     name: "Affected matches",
     exact: true,
@@ -285,6 +281,7 @@ test("approved wording composes the full baseline and failed model or render ref
     .click();
   const coverageResponse = await coverageAdmission;
   expect(coverageResponse.status()).toBe(202);
+  expect(coverageResponse.request().postDataJSON()).toMatchObject({ job_ids: [posting.job_id], prepare_wording: true });
   const coverageRun = (await coverageResponse.json()) as { runId: string };
   const approvedCoverage = await modelCall(app, "fit.wording-coverage-grouped");
   approvedCoverage.reply(
@@ -313,6 +310,7 @@ test("approved wording composes the full baseline and failed model or render ref
     (await json<Fit>(api, "get", `/v1/jobs/${posting.job_id}/fit`)).score.score,
   ).toBe(10);
 
+  await page.goto(`/jobs/${posting.job_id}`);
   await page
     .getByRole("combobox", { name: "Resume to prepare", exact: true })
     .selectOption("tailored");

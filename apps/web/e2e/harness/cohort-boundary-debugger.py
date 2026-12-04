@@ -34,6 +34,7 @@ stage_boundaries = {}
 for stage, boundary, marker in (
     ("compose", "compose-inputs-frozen", 'context.heartbeat({"jobId": job_id, "stage": stage})'),
     ("requirements", "requirements-result", 'warning = (stage == "review"'),
+    ("fit", "fit-result-saved", 'previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)'),
 ):
     matches = [index + 1 for index, line in enumerate(guard_target.read_text().splitlines())
                if line.strip().startswith(marker)]
