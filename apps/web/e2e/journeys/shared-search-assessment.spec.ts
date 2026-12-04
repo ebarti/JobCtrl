@@ -67,7 +67,11 @@ test("Separate searches deliver one current Fit against each frozen cutoff and r
     versionId: alternate.template.activeVersion.versionId, expectedRevision: 0 });
   const changed = await search("Workflow engineer", 7);
   expect((await completed(api, changed)).result).toMatchObject({ preparation: { readyResumes: 1 } });
-  const refreshed = (await history(changed)).steps.find(step => step.stage === "render")!.result;
+  const refreshedSteps = (await history(changed)).steps;
+  const refreshed = refreshedSteps.find(step => step.stage === "render")!.result;
+  expect(refreshedSteps.find(step => step.stage === "compose")!.result).toMatchObject({
+    resume_id: refreshed.resume_id, artifact_id: refreshed.artifact_id,
+  });
   expect(refreshed.resume_id).toBe(artifact.resume_id);
   expect(refreshed.artifact_id).toBeTruthy();
   expect(refreshed.artifact_id).not.toBe(artifact.artifact_id);
