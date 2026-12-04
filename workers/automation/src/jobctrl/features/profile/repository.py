@@ -9,7 +9,7 @@ import json
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
-from .models import UNRESOLVED_EVIDENCE_REVIEWS, ProfileSnapshot, authoring_request_summary, canonical, fingerprint, profile_identity
+from .models import UNRESOLVED_EVIDENCE_REVIEWS, ProfileSnapshot, authoring_request_summary, canonical, current_wording, fingerprint, profile_identity
 from .shape import DEFAULT_STYLE, DEFAULT_TEMPLATE, empty_profile
 
 
@@ -24,6 +24,7 @@ def identifier(prefix: str) -> str:
 class ProfileRepository:
     def __init__(self, runtime):
         self.runtime = runtime
+        self.wording_changed = None
 
     def transaction(self):
         return self.runtime.database.transaction()
@@ -305,6 +306,21 @@ class ProfileRepository:
                                         (variant["approval_id"], profile_id, variant["variant_id"], variant["revision"])).fetchone()
                 if not approval or json.loads(approval["exact_content_json"]) != {"text": variant["text"], "source_refs": variant["source_refs"]}:
                     raise AppError("wording_approval_invalid", "A saved wording approval cannot be verified.", 409)
+            heads = {item["subject_id"]: json.loads(item["exact_content_json"]) for item in conn.execute(
+                "SELECT DISTINCT ON (subject_id) subject_id,exact_content_json FROM profile_decisions "
+                "WHERE profile_id=? AND subject_kind='current_wording' ORDER BY subject_id,subject_revision DESC",
+                (profile_id,))}
+            approved = {item["approval_id"]: item for item in variants}
+            for role in roles:
+                for achievement in role["achievements"]:
+                    head = heads.get(achievement["achievement_id"])
+                    if head is not None:
+                        chosen = approved.get(head.get("approval_id"))
+                        valid = chosen is not None and chosen["achievement_id"] == achievement["achievement_id"]
+                        achievement["current_wording"] = {
+                            "status": "current" if valid else "approval_required",
+                            "approval_id": chosen["approval_id"] if valid else None,
+                            "variant_id": chosen["variant_id"] if valid else None}
             payload = {"profile_id": profile_id, "profile_revision": row["revision"],
                        "fact_semantics_version": row["fact_revision"], "wording_revision": row["wording_revision"],
                        "document": document, "roles": roles, "evidence_sources": self.sources(conn, profile_id),
@@ -320,6 +336,18 @@ class ProfileRepository:
                 "text": row["text"], "source_refs": json.loads(row["source_refs_json"]), "status": row["status"],
                 "approval_id": row["approval_id"], "origin_key": row["origin_key"],
                 "provenance": json.loads(row["provenance_json"])}
+
+    def select_wording(self, conn, profile_id, achievement_id, approval_id, variant_id):
+        # The revision is monotone per achievement, including restored approval history.
+        row = conn.execute("SELECT MAX(subject_revision) FROM profile_decisions WHERE profile_id=? "
+                           "AND subject_kind='current_wording' AND subject_id=?", (profile_id, achievement_id)).fetchone()
+        self.decision(conn, profile_id=profile_id, kind="current_wording", subject_id=achievement_id,
+                      revision=(row[0] or 0) + 1, decision="select" if approval_id else "clear",
+                      exact={"approval_id": approval_id, "variant_id": variant_id})
+        self.event(conn, "WordingApproved" if approval_id else "CurrentWordingCleared", profile_id,
+                   achievementId=achievement_id, approvalId=approval_id, variantId=variant_id)
+        if self.wording_changed:
+            self.wording_changed(profile_id, achievement_id, approval_id, connection=conn)
 
     def decision(self, conn, *, profile_id, kind, subject_id, revision, decision, exact, authority="user") -> str:
         decision_id = identifier("approval")
@@ -486,6 +514,8 @@ class ProfileRepository:
                     conn.execute("INSERT INTO profile_variants VALUES(?,?,1,?,?,?,'approved',?,NULL,?,?)",
                                  (profile_id, variant_id, achievement_id, text, canonical([ref]), approval_id,
                                   canonical({"kind": "authored_baseline", "authority": authority, "historical_confirmation": "unknown" if imported else "authored"}), now()))
+                    if any(item["achievement_id"] == achievement_id for item in previous):
+                        self.select_wording(conn, profile_id, achievement_id, approval_id, variant_id)
                 conn.execute("INSERT INTO profile_achievements VALUES(?,?,?,?,?,?,1) ON CONFLICT(profile_id,achievement_id) DO UPDATE SET role_id=excluded.role_id,position=excluded.position,baseline_variant_id=excluded.baseline_variant_id,source_refs_json=excluded.source_refs_json,active=1",
                              (profile_id, achievement_id, role_id, position, variant_id, canonical([ref])))
             role["achievement_ids"] = assigned_ids
@@ -510,4 +540,7 @@ class ProfileRepository:
             proposals = [authoring_request_summary(row) for row in conn.execute(
                 "SELECT * FROM profile_authoring_requests WHERE profile_id=? ORDER BY proposal_id", (profile_id,))]
             return {"ok": True, "profileVersion": snapshot.profile_revision, "wordingRevision": snapshot.wording_revision,
-                    "roles": list(snapshot.roles), "variants": variants, "proposals": proposals}
+                    "roles": [{**role, "achievements": [{**achievement,
+                        "current_wording": current_wording(achievement, snapshot.approved_variants)}
+                        for achievement in role["achievements"]]} for role in snapshot.roles],
+                    "variants": variants, "proposals": proposals}

@@ -77,15 +77,16 @@ This guide describes the source workflow. Installed-release qualification
 and integration verification are in progress.
 :::
 
-The `requirements-v2` contract uses reusable Skills/Professional Experience for
-achievement-wording coverage. Direct job-local Education and Languages demands
-do not enter wording matching or generation. Current section-backed evidence
-does not create an achievement-wording gap. Reuse existing approved expression;
-new wording needs an actual unsupported expression need and factual achievement
-support, rather than stylistic variation. Each eligible canonical requirement
-has one internal composition policy point, without attributing importance
-weights or mandatory labels to the posting. Tailoring preserves all baseline
-sections and changes only approved achievement wording.
+Search prepares résumés with the current approved text for each selected
+achievement. An older achievement with several approved options requires an
+explicit choice in **My profile → Experience**. Direct Education, Languages and
+credential requirements draw evidence from the matching Profile sections.
+
+The **Resume** tab shows the status of an approved wording update. If a
+manual edit conflicts, the affected achievement appears alongside the saved
+document. Review the section before retrying. A render failure leaves the
+previous verified PDF available. Applications retain the exact submitted
+attachment. A manually recorded application can show **Attachment unknown**.
 
 ## What You Can See And Control
 
@@ -105,7 +106,9 @@ verification separately from source implementation and release availability.
 
 Focused **Re-tailor** and other maintenance recipes remain in **Preparation
 options and history** and supported bounded bulk work. They use their own
-explicit scope; ordinary Profile or wording saves trigger no preparation.
+explicit scope. Saving a factual Profile edit leaves preparation under your
+control. Approving a new current wording queues an update for each unapplied
+draft that uses that achievement.
 Your accepted materials stay available until a replacement is accepted,
 including when refresh fails. Manual document drafts are preserved before new
 preparation is admitted.

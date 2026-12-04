@@ -22,3 +22,4 @@ export {
   type ResumeRevision,
 } from "./client.js";
 export { resumesInvalidation } from "./events.js";
+export { SubmittedPdfPicker } from "./SubmittedPdfPicker.js";

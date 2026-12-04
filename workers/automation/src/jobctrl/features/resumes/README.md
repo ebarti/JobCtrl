@@ -4,7 +4,7 @@ This feature owns composition, exact document provenance, staged edits, advisory
 review, acceptance, presentation templates, comments, translations and exports.
 `bootstrap.build_feature` registers its real HTTP and durable application entry
 points. It consumes only the public Profile, Requirements and Fit services. All
-canonical writes and invalidation events share the foundation SQLite writer.
+canonical writes and invalidation events share the workspace PostgreSQL transaction.
 
 ## Composition authority
 
@@ -15,43 +15,20 @@ remain outside achievement selection. Fit supplies persisted, source-bound cover
 relation stays unknown/uncovered. Resumes performs no meaning judgment and does
 not write a person score.
 
-Requirements additionally supplies `requirements-capability-demand-v2` source-
-established demands. Fit coverage binds exact capability revision, normalized
-demand and assessment alongside wording revision/approval. Resumes consumes the
-binding applicable to its job; a sibling demand's positive coverage or shared
-batch receipt cannot substitute. One maintained common variant may retain several
-exact demand bindings, with uncovered demands left explicit. The selection
-objective still gives one point to each eligible capability per job. Recorded
-aliases or catalog consolidation cannot transfer approval or make an earlier
-assessment current. Changed source bindings produce historical freshness while
-preserving the last accepted document bytes; no read regenerates them.
+Composition uses the current approved wording for each achievement. Profile
+retains previous approvals and decisions. When a historical achievement has
+multiple valid approvals and no recorded current choice, the user confirms
+one in Profile. Each document records the selected achievement, variant revision,
+exact approval and source references. Tailored mode adds any already-recorded
+source-bound wording coverage. Baseline mode copies approved wording and full
+sections without requesting coverage or a model review.
 
-For every achievement exactly one approved variant is chosen. The exact dynamic
-program gives each eligible canonical requirement one internal policy point.
-It first maximizes distinct covered requirements, then complementary supports
-from distinct achievements. The second objective is total achievement support
-points minus the first
-objective. The final tie break is the ordered tuple of variant IDs/revisions.
-Guaranteed coverage is factored out of the choice graph; independent components
-use ranked backpointers and cached arithmetic. The finite structural admission
-limits are 50,000 states, 200,000 paths and 1,000,000 transitions; an irreducible
-case refuses explicitly with recorded work counts and preserves accepted output.
-Cancellation is checked during expansion. There is no beam, approximate result,
-brevity penalty, role omission or polish loop. The manifest retains all chosen IDs, exact Fit determination IDs, coverage
-relations, arithmetic objectives and uncovered requirement IDs.
-The manifest records `requirements-v2` and composition policy
-`requirement-wording-v2-equal`; unit coefficients are internal policy, never
-importance attributed to a posting. Old operation receipts cannot resume as
-this generation, and old tailored revisions visibly require refresh. Historical
-accepted rows and bytes remain retained.
-Current section-backed support stays in the manifest with
-`wording_eligible=false` and its exact Fit source receipt. It has no achievement
-wording gap and contributes no point to the achievement-selection objective.
-
-The saved `resumeMode` policy defaults to `tailored`. `baseline` selects an exact
-`baseline_copy` of authored wording. Baseline composition, explicit coherence
-review requests, editing, rendering and acceptance make no resume model calls.
-An explicitly requested locale translation is a separate model operation.
+Approval changes enqueue one refresh per affected unapplied draft. The worker
+coalesces waiting changes, guards edited sections and preserves the prior
+revision and verified PDF until its replacement has passed the rendered checks.
+Publication re-reads current wording, editor revision and application state in
+one transaction. Submitted file references and earlier accepted files remain
+available under their original artifact IDs.
 
 ## Drafts and acceptance
 
