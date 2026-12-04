@@ -285,7 +285,8 @@ class Database:
         with self._connection(writable=True) as connection:
             yield connection
 
-    def initialize_feature(self, name: str, schema: str) -> None:
+    def initialize_feature(self, name: str, schema: str) -> bool:
+        """Return whether the requested schema is available in this workspace."""
         if not name or not name.replace('_', '').isalnum():
             raise ValueError('Invalid feature name')
         digest = hashlib.sha256(schema.encode()).hexdigest()
@@ -294,11 +295,12 @@ class Database:
             if row:
                 if row[0] != digest:
                     raise AppError('feature_schema_mismatch', f'Feature {name} requires an explicit schema upgrade.', 409)
-                return
+                return True
             if self.read_only:
-                return
+                return False
             connection.execute(schema)
             connection.execute('INSERT INTO app_feature_schemas VALUES (?,?)', (name, digest))
+            return True
 
     def activate_import(self, connection: Connection) -> None:
         if not self._staging or connection.sa_connection.engine is not self.engine or not connection.in_transaction:

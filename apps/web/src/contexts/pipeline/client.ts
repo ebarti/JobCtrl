@@ -34,6 +34,7 @@ const runSchema = z.object({
   runId: z.string(), status: z.string(), recipe: z.enum([...recipeSchema.options, "search", "assess"]), parentRunId: z.string().nullable(),
   cohortFrozen: z.boolean().optional(), targetRoute: z.string().optional(),
   prepareSearchDrafts: z.literal(true).optional(),
+  prepareSearchWording: z.literal(true).optional(),
   executionPolicy: z.object({ version: z.enum(["search-cohort-v1", "search-jobs-v1"]) }).optional(),
   pendingSearchAssessments: z.array(z.object({
     jobId: z.string(), postingRevision: z.number().int().positive(), sourceHash: z.string(),

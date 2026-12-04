@@ -53,6 +53,22 @@ A failed fetch or exhausted cascade records a retryable attempt without
 manufacturing a snapshot. Failure remains isolated to that job, so useful
 results from the rest of the source batch survive.
 
+For a saved job advertised on Greenhouse, open **Posting, availability and
+requirement details → Employer posting sources**. Paste the exact Greenhouse
+posting URL for that job and choose **Verify and link**. JobCtrl reads the
+public record for that one board post and saves its post ID, internal job ID,
+and requisition ID when provided. Posts with the same verified internal job
+ID are shown together. Each existing saved job keeps its posting revisions,
+Fit, and materials. The original source and the verification record remain
+available in the job details.
+
+Importing an exact Greenhouse board-posting URL can add an observation to its
+single verified saved job while retaining the accepted posting. When several
+saved jobs already share the vacancy, existing links remain available and an
+unassigned source needs review. A LinkedIn listing without an employer link
+does not supply a Greenhouse identity. Obtain the exact employer posting URL
+before linking it.
+
 When a search rediscovers a saved job, JobCtrl records the new observation and
 keeps the accepted full posting. A search card can contain description text
 without establishing a new accepted detail capture. For older jobs demoted by

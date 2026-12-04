@@ -381,10 +381,13 @@ class ResumesService:
                 raise ResumeError("profile_revision_conflict")
             selections = deepcopy(selected_variants if selected_variants is not None else previous["selected_variants"])
             check = mechanical_check(snapshot, document, selections)
+            fixed = previous.get("fixed_wording_coverage")
             manifest = deepcopy(previous["coverage_manifest"])
             if check["status"] != "valid":
                 manifest = {"status": "not_assessed", "reason": "unapproved_manual_edits",
                             "requirements": [], "selected_relations": [], "objective": None}
+            elif fixed:
+                manifest = {"status": "not_recorded", "requirements": [], "selected_relations": [], "objective": None}
             elif previous["mode"] != "baseline_copy":
                 manifest = coverage_manifest(snapshot, previous["fit_snapshot"], selections)
             revision = self._revision(snapshot, {"mode": previous["mode"], "document": deepcopy(document),
@@ -393,6 +396,11 @@ class ResumesService:
                                       previous["theme"] if theme is None else theme, template=previous.get("template"))
             revision["number"] = len(state["revisions"]) + 1
             revision["edit_draft"] = {"plate_document": deepcopy(plate_document), "user_authored": True}
+            if fixed:
+                if document == previous["document"] and selections == previous["selected_variants"]:
+                    self._retain_fixed_wording_coverage(revision, fixed)
+                else:
+                    revision["fixed_wording_coverage"] = {key: fixed[key] for key in ("job_id", "fit_revision")} | {"status": "not_recorded"}
             self.renderer.html(document, revision["theme"], plate_document,
                                (revision.get("template") or {}).get("layout"))
             state["revisions"].append(revision)
@@ -444,9 +452,14 @@ class ResumesService:
                 state["job_id"], snapshot, conn)
             # User-chosen edited wording is retained; no optimizer silently replaces it.
             document = assemble(snapshot, selections)
-            manifest = {"status": "not_assessed", "reason": "resume_tailoring_disabled", "requirements": [],
-                        "selected_relations": [], "objective": None} if coverage is None else coverage_manifest(
-                            snapshot, coverage, selections)
+            if coverage is None:
+                manifest = {"status": "not_assessed", "reason": "resume_tailoring_disabled", "requirements": [],
+                            "selected_relations": [], "objective": None}
+            elif previous.get("fixed_wording_coverage") and (
+                    coverage["status"] == "not_recorded" or selections != previous["selected_variants"]):
+                manifest = {"status": "not_recorded", "requirements": [], "selected_relations": [], "objective": None}
+            else:
+                manifest = coverage_manifest(snapshot, coverage, selections)
             revision = self._revision(snapshot, {"mode": previous["mode"], "document": document,
                                       "selected_variants": selections, "coverage_manifest": manifest,
                                       "mechanical": mechanical_check(snapshot, document, selections)},
@@ -628,10 +641,16 @@ class ResumesService:
             if not fixed:
                 return False
             if failure_code:
-                settled = {"status": "failed", "failure_code": failure_code}
+                if fixed["status"] == "checked":
+                    return False
+                status = "cancelled" if failure_code == "action_cancelled" else "failed"
+                settled = {"status": status, "failure_code": failure_code}
             else:
                 self._fence_revision(revision, conn)
                 snapshot = self._snapshot(revision["profile_snapshot"]["profile_id"], connection=conn)
+                check = mechanical_check(snapshot, revision["document"], revision["selected_variants"])
+                if check["status"] != "valid":
+                    raise ResumeError("resume_requires_approved_wording")
                 _, coverage = self._coverage(fixed["job_id"], snapshot, connection=conn)
                 self.fit.assert_current(coverage, connection=conn)
                 settled = {"status": "checked", "snapshot": coverage,
@@ -643,6 +662,11 @@ class ResumesService:
             return True
 
         return self.repository.publish_wording_coverage(resume_id, revision_id, update)
+
+    @staticmethod
+    def _retain_fixed_wording_coverage(revision, fixed):
+        revision["fixed_wording_coverage"] = {**deepcopy(fixed),
+            "status": "not_recorded" if fixed["status"] == "pending" else fixed["status"]}
 
     def assign_template(self, resume_id, *, expected_version, template_id, template_version=None):
         if self.templates is None:
@@ -664,8 +688,7 @@ class ResumesService:
             revision["review"] = {**deepcopy(previous["review"]), "reused_from_revision": previous["revision_id"]}
             revision["review_attempts"] = deepcopy(previous["review_attempts"])
             if fixed := previous.get("fixed_wording_coverage"):
-                revision["fixed_wording_coverage"] = {**deepcopy(fixed),
-                    "status": "not_recorded" if fixed["status"] == "pending" else fixed["status"]}
+                self._retain_fixed_wording_coverage(revision, fixed)
             state["revisions"].append(revision)
             state["current_revision"] = revision["revision_id"]
         return self.repository.change(resume_id, expected_version, mutate, event="ResumeTemplateUpdated")

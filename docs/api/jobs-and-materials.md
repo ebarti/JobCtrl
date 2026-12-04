@@ -42,6 +42,19 @@ descriptions, both version bindings and model receipt provenance through
 `GET /v1/action-runs/{runId}`. Comparisons use the two descriptions and criteria
 without Profile evidence or a change to the review queue or search policy.
 
+The `jobs.employer_postings` capability adds `GET` and `POST` on
+`/v1/jobs/{job_id}/employer-postings`. The `POST` takes an exact HTTPS Greenhouse
+posting `url` and the saved `expectedRevision`. The owner independently reads
+the corresponding public Greenhouse job record and checks its post ID and
+internal job ID. A stale posting revision, incompatible verified identity or
+unverified provider response cannot attach a source. The response and the
+`GET` return `{sources, related_jobs}`. Each source retains the board, posting
+and internal job IDs as strings, optional requisition, posting revision,
+posting URL, record URL and observation time. `related_jobs` lists other
+saved Jobs with that verified internal job ID. Source attachment emits
+`JobEmployerPostingVerified` without creating a posting revision. The same read
+appears as `employer_postings` in the job's snapshots response.
+
 `GET /v1/jobs/{job_id}/snapshots` includes recorded capture attempts. A failed
 employer analysis keeps `failure_code: role_analysis_failed` and, when available,
 stores up to three underlying `{code, provider, model}` entries in

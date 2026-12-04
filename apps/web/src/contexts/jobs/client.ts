@@ -25,6 +25,7 @@ export const jobsKeys = {
   review: (tenantId: string) => [...jobsKeys.all(tenantId), "review"] as const,
   list: (tenantId: string, q: string, offset: number, limit: number, status: string, sort: string, direction: string) => [...jobsKeys.lists(tenantId), { q, offset, limit, status, sort, direction }] as const,
   detail: (tenantId: string, jobId: string) => [...jobsKeys.all(tenantId), "detail", jobId] as const,
+  employerPostings: (tenantId: string) => [...jobsKeys.all(tenantId), "employer-postings"] as const,
 };
 function parseJob(value: unknown): PostingSnapshot {
   const parsed = jobSchema.safeParse(value);
@@ -153,10 +154,14 @@ export function useJobBulkActions() {
   return { bulk, previewDelete, permanentDelete };
 }
 export const jobsInvalidation: FeatureEventHandler = {
-  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "JobReviewChanged", "JobPostingRefreshWaiting", "JobPostingRefreshResumed", "JobPostingHostCooldown", "DiscoverySourceRateLimited", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
+  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "JobReviewChanged", "JobEmployerPostingVerified", "JobPostingRefreshWaiting", "JobPostingRefreshResumed", "JobPostingHostCooldown", "DiscoverySourceRateLimited", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
   handle(event, invalidate) {
     if (event.eventType === "JobReviewChanged") {
       invalidate(jobsKeys.review(event.tenantId));
+      return;
+    }
+    if (event.eventType === "JobEmployerPostingVerified") {
+      invalidate(jobsKeys.employerPostings(event.tenantId));
       return;
     }
     if (event.eventType === "JobPostingRefreshWaiting" || event.eventType === "JobPostingRefreshResumed") {

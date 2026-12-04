@@ -833,6 +833,34 @@ print(json.dumps([dict(zip(("type", "name", "table", "sql"), row)) for row in ro
 `, workspace], { env, timeout: 5_000, maxBuffer: 200_000 });
         return JSON.parse(inspected.stdout);
       },
+      async inspectPredecessorJobHistory(jobId) {
+        if (!sourceRevision || upgraded || preflight)
+          throw new Error("History inspection requires an owned predecessor workspace before upgrade.");
+        const candidate = { ...env };
+        if (process.env.JOBCTRL_E2E_INSTALLED === "1") delete candidate.PYTHONPATH;
+        else candidate.PYTHONPATH = process.env.JOBCTRL_E2E_SOURCE_PATH ?? path.join(repo, "workers/automation/src");
+        const inspected = await execFile(pythonExecutable, ["-c", `
+import asyncio, json, os, sys
+from pathlib import Path
+from uuid import UUID
+import httpx
+from jobctrl.app.bootstrap import create_application
+from jobctrl.app.http import create_http_app
+root = Path(sys.argv[1])
+owner = json.loads((root / '.jobctrl-e2e-owned.json').read_text())
+assert owner['workspace'] == str(root) and owner['token'] == os.environ['JOBCTRL_E2E_TOKEN']
+async def inspect():
+    app = create_application(root, enabled_features=['jobs'], inspect_only=True)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_http_app(app)), base_url='http://127.0.0.1:8787') as client:
+            response = await client.get(f'/v1/jobs/{UUID(sys.argv[2])}/snapshots')
+            print(json.dumps(response.raise_for_status().json()))
+    finally:
+        app.close()
+asyncio.run(inspect())
+`, workspace, jobId], { env: candidate, cwd: directory, timeout: 10_000, maxBuffer: 1_000_000 });
+        return JSON.parse(inspected.stdout);
+      },
       async requirementsReconciliation(operationId) {
         const inspected = await execFile(pythonExecutable, ["-c", `
 import json, os, pathlib, sys

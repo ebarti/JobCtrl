@@ -42,7 +42,7 @@ def routes(service):
     async def index(request):
         if request.method == "POST":
             inputs = await payload(request)
-            if "_expected_profile_inputs" in inputs:
+            if {"_expected_profile_inputs", "_fixed_fit_revision"}.intersection(inputs):
                 raise ResumeError("invalid_resume_request")
             result = await run_in_threadpool(service.compose, **inputs)
             return JSONResponse({"ok": True, "resume": result}, status_code=201)
