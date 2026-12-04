@@ -52,7 +52,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
             context.heartbeat({"feature": "resumes"})
             try:
                 payload = dict(payload)
-                if {"_expected_profile_inputs", "_fixed_fit_revision", "_draft_fit_binding"}.intersection(payload):
+                if {"_expected_profile_inputs", "_fixed_fit_revision", "_draft_fit_binding", "_initial_draft_guard"}.intersection(payload):
                     raise ResumeError("invalid_resume_request")
                 if method.__name__ in {"compose", "render", "review"}:
                     payload.setdefault("operation_id", context.run_id)

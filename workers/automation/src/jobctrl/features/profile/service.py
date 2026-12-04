@@ -354,6 +354,23 @@ class ProfileService:
             self.repository.event(conn, "ProfileWordingUpdated", profile_id, variantId=variant_id)
             return self.library(profile_id, conn)
 
+    def resume_wording_status(self, profile_id="default", *, revision=None, connection=None):
+        """Read the exact unresolved achievement IDs, also for a retained composition request."""
+        from .models import current_wording
+        snapshot = self.repository.wording_snapshot(profile_id, revision, connection)
+        if snapshot is None:
+            return None
+        ambiguous, missing = [], []
+        for role in snapshot["roles"]:
+            for achievement in role["achievements"]:
+                status = current_wording(achievement, snapshot["approved_variants"])["status"]
+                if status == "choice_required":
+                    ambiguous.append(achievement["achievement_id"])
+                elif status != "current":
+                    missing.append(achievement["achievement_id"])
+        return {"choice_ids": sorted(ambiguous), "missing_ids": sorted(missing),
+                "fact_version": snapshot["fact_semantics_version"], "profile_revision": snapshot["profile_revision"]}
+
     def bind_wording_changes(self, handler):
         self.repository.wording_changed = handler
 

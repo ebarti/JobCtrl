@@ -46,6 +46,7 @@ TARGET_ONLY_SCHEMAS = (
     ("jobs_ashby_sources_v1", "features.jobs.schema", "ASHBY_SOURCES"),
     ("jobs_verified_vacancies_v1", "features.jobs.schema", "VERIFIED_VACANCIES"),
     ("shared_assessment", "app.preparation_shared", "SCHEMA"),
+    ("preparation_wording_waits_v1", "app.preparation_wording", "SCHEMA"),
     ("requirements_qualified_mappings_v1", "features.requirements.qualified_storage", "SCHEMA"),
     ("application_submitted_attachments_v1", "features.applications.feedback_schema", "ATTACHMENT_SCHEMA"),
     ("resumes_wording_refresh_v1", "features.resumes.schema", "WORDING_REFRESH_SCHEMA"),

@@ -83,7 +83,17 @@ reads, Profile saves and wording decisions admit no refresh. A non-English
 posting's accepted language-gate outcome stops preparation before Fit and
 creates no zero-score substitute.
 Same-run worker replay retains terminal failed/blocked stages; only an explicit
-new preparation retry can reattempt them. The registered preparation finalizer
+new preparation retry can reattempt them. A failed initial composition with
+`wording_choice_required` can also record a separate delivery in
+`wordingChoiceDrafts` on the preparation run. This records the job, remaining
+achievement choices, status, reason and the later action and PDF identifiers.
+Selecting the last outstanding approved version in Profile admits
+`preparation.resume_after_wording_choice` for eligible requests. That action
+uses accepted Requirements and Fit, checks the request's original cutoff and
+publishes the first verified PDF. The original run and steps keep their
+recorded outcome.
+
+The registered preparation finalizer
 seals interrupted run/step status when the action is cancelled or fails,
 including workflow recovery without a live feature handler. This changes no
 model receipt, uncertain usage or accepted score.

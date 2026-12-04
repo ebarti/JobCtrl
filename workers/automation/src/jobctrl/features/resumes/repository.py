@@ -42,6 +42,10 @@ class PostgresResumeRepository:
                 raise ResumeError("resume_not_found")
             return json.loads(row["state_json"])
 
+    @staticmethod
+    def has_job_document(job_id, connection):
+        return connection.execute("SELECT 1 FROM resumes_documents WHERE job_id=? LIMIT 1", (job_id,)).fetchone() is not None
+
     def list(self, *, job_id=None, connection=None):
         with nullcontext(connection) if connection is not None else self.runtime.database.connect() as conn:
             if job_id is None:
@@ -202,12 +206,18 @@ class PostgresResumeRepository:
     def record_file_intent(self, artifact, binding):
         """Durable inode ownership before any PDF bytes are written."""
         with self.runtime.database.transaction() as conn:
-            state = self.get(binding["resume_id"], connection=conn)
+            # First-draft publication writes the document and verified PDF together.
+            # Its unpublished inode is still owned by the originating job on a crash.
+            job_id = binding.get("initial_job_id")
+            if job_id is None:
+                job_id = self.get(binding["resume_id"], connection=conn)["job_id"]
+            elif self.has_job_document(job_id, conn):
+                raise ResumeError("resume_already_exists")
             authority = artifact_authority({**artifact, "resume_id": binding["resume_id"], "revision_id": binding["revision_id"]})
             conn.execute("INSERT INTO resumes_artifact_retirements "
                          "(artifact_id,job_id,artifact_json,status,reason,owner_pid,created_at,updated_at) "
                          "VALUES(?,?,?,'rendering','render_intent',?,?,?)",
-                         (authority["artifact_id"], state["job_id"], canonical(authority), os.getpid(), now(), now()))
+                         (authority["artifact_id"], job_id, canonical(authority), os.getpid(), now(), now()))
 
     def _register_files(self, conn, state):
         for artifact in state_artifacts(state).values():

@@ -89,6 +89,17 @@ watch write changes only Companies state and its event.
 The earlier letter-generation policy is retired by the transformation; no
 letter artifact or application attachment is part of the target contract.
 
+## Initial drafts waiting for an approved wording choice
+
+Preparation records the original eligible first-compose input and ambiguous
+achievement IDs when Profile requires an explicit current wording. The Profile
+choice transaction identifies affected waits and queues a durable continuation
+after the last choice. It checks the original representative, posting hash,
+Requirements revision, Profile facts and requested cutoff against the current
+accepted Fit. Resumes publishes the initial revision, verified PDF and delivery
+receipt together behind the application and existing-document guards. A
+restart can read that receipt. The original preparation steps stay sealed.
+
 ## Professional positioning drafts
 
 Resumes owns individual headline, About and pitch drafts in a separate

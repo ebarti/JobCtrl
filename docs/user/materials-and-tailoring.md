@@ -81,7 +81,11 @@ Search prepares a résumé when the current displayed Fit meets or exceeds the
 search’s cutoff and eligibility is clear of hard blockers. A displayed 7/10
 qualifies at 7 even when unresolved evidence widens its range. Each selected
 achievement uses its current approved wording. An older achievement with several approved options requires an
-explicit choice in **My profile → Experience**. Direct Education, Languages and
+explicit choice in **My profile → Experience**. If an eligible job's first
+draft stops for this choice, select the wording for each affected achievement.
+JobCtrl then prepares the draft automatically using the saved job assessment
+and original cutoff. A posting change, an application or a draft already
+created for the job can end that request. Direct Education, Languages and
 credential requirements draw evidence from the matching Profile sections.
 
 The **Resume** tab shows the status of an approved wording update. If a
