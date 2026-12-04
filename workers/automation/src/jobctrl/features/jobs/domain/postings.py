@@ -8,8 +8,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import UUID
 
+from jobctrl.features.jobs.domain.ashby import ashby_post
 from jobctrl.features.jobs.domain.greenhouse import greenhouse_post
 
 
@@ -56,25 +56,6 @@ def normalize_url(value: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/") or "/", urlencode(query), ""))
 
 
-def _ashby_opening_url(url: str) -> str | None:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.netloc != "jobs.ashbyhq.com":
-        return None
-    parts = parsed.path.strip("/").split("/")
-    if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "application"):
-        return None
-    employer, job = parts[:2]
-    if not employer or not employer.isascii() or not all(char.isalnum() or char in "-_" for char in employer):
-        return None
-    try:
-        opening = str(UUID(job))
-    except ValueError:
-        return None
-    if opening != job.lower():
-        return None
-    return f"https://jobs.ashbyhq.com/{employer}/{opening}"
-
-
 def identity_keys(posting: dict) -> tuple[str, ...]:
     keys = ["url:" + normalize_url(posting["url"])]
     greenhouse = greenhouse_post(posting["url"])
@@ -88,8 +69,8 @@ def identity_keys(posting: dict) -> tuple[str, ...]:
         return tuple(dict.fromkeys(keys))
     if posting.get("source_native_id") and posting.get("source_id"):
         keys.append("native:" + digest([posting["source_id"], posting["source_native_id"]]))
-    ashby_opening = next((opening for field in ("url", "canonical_url", "application_url")
-                          if (opening := _ashby_opening_url(posting.get(field) or ""))), None)
+    ashby_opening = next((opening.record_url for field in ("url", "canonical_url", "application_url")
+                          if (opening := ashby_post(posting.get(field) or ""))), None)
     if ashby_opening:
         keys.append("url:" + ashby_opening)
     elif all(posting.get(k, "").strip() for k in ("title", "company", "description")):

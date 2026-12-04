@@ -3,14 +3,14 @@
 import json
 import math
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 from datetime import datetime, timezone
 import hashlib
 import html
 
-from jobctrl.features.jobs.domain.postings import normalize_url
+from jobctrl.features.jobs.domain.postings import normalize_url, posting_url
 from jobctrl.features.jobs.domain.capture import DetailPage
 
 
@@ -45,7 +45,7 @@ def live_posting_page(result, url):
     )
 
 
-def _find_job_postings(value: Any) -> tuple[dict[str, Any], ...]:
+def declared_job_postings(value: Any) -> tuple[dict[str, Any], ...]:
     found: list[dict[str, Any]] = []
     if isinstance(value, dict):
         type_value = value.get("@type")
@@ -54,10 +54,10 @@ def _find_job_postings(value: Any) -> tuple[dict[str, Any], ...]:
             found.append(value)
         graph = value.get("@graph")
         if isinstance(graph, list):
-            found.extend(_find_job_postings(graph))
+            found.extend(declared_job_postings(graph))
     elif isinstance(value, (list, tuple)):
         for item in value:
-            found.extend(_find_job_postings(item))
+            found.extend(declared_job_postings(item))
     return tuple(found)
 
 
@@ -188,6 +188,53 @@ def _description_text(value: Any) -> str:
     return soup.get_text(" ", strip=True)
 
 
+def _remove_nonvisible(soup):
+    for element in soup.select("script,style,noscript,template,[hidden],[inert],[aria-hidden='true']"):
+        if element.parent is not None:
+            element.decompose()
+    return soup
+
+
+def _resolve_posting_reference(base_url, reference):
+    reference = reference.strip()
+    if not reference or "\\" in reference or reference.startswith("///") or any(char.isspace() for char in reference):
+        return None
+    try:
+        parsed = urlsplit(reference)
+        if (parsed.scheme or reference.startswith("//")) and not parsed.netloc:
+            return None
+        # URL parsers can disagree on empty segments and encoded dot segments.
+        path = parsed.path
+        if "//" in path or not path.isascii() or any(not char.isalnum() and char not in "/-._" for char in path):
+            return None
+        return posting_url(urljoin(base_url, reference))
+    except ValueError:
+        return None
+
+
+def visible_posting_links(page):
+    if not page.status_visibility_verified or not page.status_evidence_complete:
+        return
+    soup = BeautifulSoup(page.status_html, "html.parser")
+    # Capture marks <head> hidden. Its document base still resolves rendered anchors.
+    bases = soup.select("base[href]")
+    if len(bases) > 1 or (bases and bases[0].parent.name != "head"):
+        return
+    base_url = _resolve_posting_reference(page.final_url, str(bases[0]["href"])) if bases else page.final_url
+    if not base_url:
+        return
+    # A closed disclosure exposes only its first direct summary, regardless of
+    # the computed visibility styles of its other descendants.
+    for details in soup.select("details:not([open])"):
+        summary = details.find("summary", recursive=False)
+        for child in list(details.children):
+            if child is not summary:
+                child.extract()
+    for link in _remove_nonvisible(soup).select("a[href]"):
+        if target := _resolve_posting_reference(base_url, str(link["href"])):
+            yield target
+
+
 def rendered_page_text(page):
     status = getattr(page, "status_html", "")
     captured = (
@@ -195,11 +242,7 @@ def rendered_page_text(page):
         if status and getattr(page, "status_evidence_complete", True)
         else getattr(page, "html", "") or status or ""
     )
-    soup = BeautifulSoup(str(captured), "html.parser")
-    for element in soup.select("script,style,noscript,template,[hidden],[inert],[aria-hidden='true']"):
-        if element.parent is None:
-            continue
-        element.decompose()
+    soup = _remove_nonvisible(BeautifulSoup(str(captured), "html.parser"))
     return str(getattr(page, "page_title", "") or "") + "\n" + soup.get_text("\n", strip=True)
 
 
@@ -222,7 +265,7 @@ def posting_page_sources(page, *, entity_id):
         add(prefix + "rendered_page", rendered_page_text(component), origin)
         add(prefix + "page_url", origin, origin)
         # Interpret declared fields through the model; URL fences exclude neighbors.
-        for index, posting in enumerate(_find_job_postings(getattr(component, "json_ld", ()) or ())):
+        for index, posting in enumerate(declared_job_postings(getattr(component, "json_ld", ()) or ())):
             posting_url = _text(posting.get("url"))
             if posting_url and not same_posting_url(posting_url, origin):
                 continue

@@ -8,6 +8,7 @@ from typing import Protocol
 
 from jobctrl.app.errors import AppError
 from jobctrl.semantic import DeterminationFailure
+from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost, ashby_post
 from jobctrl.features.jobs.domain.capture import navigation_observer
 from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost, greenhouse_post
 from jobctrl.features.jobs.domain.postings import digest, posting_url
@@ -29,6 +30,7 @@ class PostingRepository(Protocol):
     def history(self, job_id): ...
     def employer_postings(self, job_id, *, connection=None): ...
     def attach_greenhouse_post(self, job_id, expected_revision, source: VerifiedGreenhousePost): ...
+    def attach_ashby_post(self, job_id, expected_revision, source: VerifiedAshbyPost): ...
     def record_attempt(self, **data): ...
     def quarantine(self, data, **options): ...
     def list_quarantine(self): ...
@@ -50,6 +52,7 @@ class PostingAcquirer(Protocol):
     async def availability(self, posting, *, cancelled=None): ...
     async def verify_refresh_identity(self, previous, candidate, *, import_calls=None): ...
     async def verify_greenhouse_post(self, locator: GreenhousePost) -> VerifiedGreenhousePost: ...
+    async def verify_ashby_post(self, locator: AshbyPost) -> VerifiedAshbyPost: ...
 
 
 def _capture_failure_evidence(error):
@@ -528,12 +531,14 @@ class JobsService:
         expected = payload.get("expectedRevision")
         if type(expected) is not int or expected < 1:
             raise AppError("expected_revision_required", "Supply the saved posting revision.")
-        locator = greenhouse_post(self.validate_posting_url(payload.get("url")))
+        url = self.validate_posting_url(payload.get("url"))
+        locator = greenhouse_post(url) or ashby_post(url)
         if locator is None:
-            raise AppError("unsupported_employer_posting", "Enter the exact HTTPS URL of a Greenhouse job post.")
+            raise AppError("unsupported_employer_posting", "Enter the exact HTTPS URL of a Greenhouse or Ashby job post.")
         self.assert_posting_current(job_id, expected)
-        source = await self.acquirer.verify_greenhouse_post(locator)
-        return self.repository.attach_greenhouse_post(job_id, expected, source)
+        if isinstance(locator, GreenhousePost):
+            return self.repository.attach_greenhouse_post(job_id, expected, await self.acquirer.verify_greenhouse_post(locator))
+        return self.repository.attach_ashby_post(job_id, expected, await self.acquirer.verify_ashby_post(locator))
 
     def set_visibility(self, job_ids, action, **options):
         return self.repository.set_visibility(job_ids, action, **options)

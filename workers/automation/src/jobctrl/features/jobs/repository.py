@@ -8,6 +8,7 @@ import json
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.features.jobs.domain.ashby import VerifiedAshbyPost, ashby_post
 from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost, greenhouse_post
 from jobctrl.features.jobs.domain.postings import canonical_posting, digest, identity_keys, normalize_url, utc_now
 
@@ -19,9 +20,10 @@ _CONTENT_AUTHORITY = {"listing_only": 0, "provider_detail": 1, "accepted_detail"
 
 
 class PostgresJobsRepository:
-    def __init__(self, database, events, *, greenhouse_sources: bool = False):
+    def __init__(self, database, events, *, greenhouse_sources: bool = False, ashby_sources: bool = False):
         self.database, self.events = database, events
         self.greenhouse_sources = greenhouse_sources
+        self.ashby_sources = ashby_sources
         self.deletion_ports = []
         self.post_commit_deletion_ports = []
 
@@ -195,22 +197,57 @@ class PostgresJobsRepository:
             self._save_greenhouse_post(conn, job_id, expected_revision, source)
             return self.employer_postings(job_id, connection=conn)
 
+    def attach_ashby_post(self, job_id, expected_revision, source: VerifiedAshbyPost):
+        with self.database.transaction() as conn:
+            locator = source.locator
+            current = self.assert_current(job_id, expected_revision, connection=conn)
+            primary = ashby_post(current["url"])
+            if (primary is not None and primary.record_url != locator.record_url) or conn.execute(
+                "SELECT 1 FROM jobs_ashby_sources WHERE job_id=? AND (board<>? OR post_id<>?)",
+                (job_id, locator.board, locator.post_id),
+            ).fetchone():
+                raise AppError("employer_posting_identity_conflict",
+                               "This Ashby record identifies a different opening from the saved job source.", 409)
+            inserted = conn.execute(
+                """INSERT INTO jobs_ashby_sources
+                   (job_id,posting_revision,board,post_id,url,record_url,application_url,evidence_hash,observed_at)
+                   VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,board,post_id) DO NOTHING RETURNING post_id""",
+                (job_id, expected_revision, locator.board, locator.post_id, locator.url, locator.record_url,
+                 locator.application_url, source.evidence_hash, source.observed_at),
+            ).fetchone()
+            if inserted:
+                self.events.append(conn, "JobEmployerPostingVerified", {"jobId": job_id, "postingRevision": expected_revision},
+                                   feature="jobs", aggregate_id=job_id)
+            return self.employer_postings(job_id, connection=conn)
+
     def employer_postings(self, job_id, *, connection=None):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             self._snapshot(conn, job_id)
-            if not self.greenhouse_sources:
+            sources, peer_queries = [], []
+            if self.greenhouse_sources:
+                sources.extend(dict(row) for row in conn.execute(
+                    """SELECT 'greenhouse' AS provider,posting_revision,board,post_id::text,internal_job_id::text,
+                              requisition_id,url,record_url,observed_at
+                       FROM jobs_greenhouse_sources WHERE job_id=? ORDER BY observed_at,board,post_id""", (job_id,),
+                ))
+                peer_queries.append("""SELECT related.job_id FROM jobs_greenhouse_sources own
+                    JOIN jobs_greenhouse_sources related ON related.internal_job_id=own.internal_job_id WHERE own.job_id=?""")
+            if self.ashby_sources:
+                sources.extend(dict(row) for row in conn.execute(
+                    """SELECT 'ashby' AS provider,posting_revision,board,post_id::text,url,record_url,
+                              application_url,evidence_hash,observed_at FROM jobs_ashby_sources WHERE job_id=?""", (job_id,),
+                ))
+                peer_queries.append("""SELECT related.job_id FROM jobs_ashby_sources own
+                    JOIN jobs_ashby_sources related ON related.board=own.board AND related.post_id=own.post_id WHERE own.job_id=?""")
+            if not peer_queries:
                 return {"sources": [], "related_jobs": []}
-            sources = [dict(row) for row in conn.execute(
-                """SELECT posting_revision,board,post_id::text,internal_job_id::text,requisition_id,url,record_url,observed_at
-                   FROM jobs_greenhouse_sources WHERE job_id=? ORDER BY observed_at,board,post_id""", (job_id,),
-            )]
             related_jobs = [dict(row) for row in conn.execute(
-                """SELECT DISTINCT j.job_id,p.data_json::jsonb->>'title' AS title,p.data_json::jsonb->>'company' AS company
-                   FROM jobs_greenhouse_sources own
-                   JOIN jobs_greenhouse_sources related ON related.internal_job_id=own.internal_job_id
-                   JOIN jobs_jobs j ON j.job_id=related.job_id AND j.deleted_at IS NULL
+                f"""SELECT j.job_id,p.data_json::jsonb->>'title' AS title,p.data_json::jsonb->>'company' AS company,
+                           p.data_json::jsonb->>'location' AS location
+                   FROM jobs_jobs j
                    JOIN jobs_postings p ON p.job_id=j.job_id AND p.revision=j.revision
-                   WHERE own.job_id=? AND j.job_id<>own.job_id ORDER BY title,company,j.job_id""", (job_id,),
+                   WHERE j.deleted_at IS NULL AND j.job_id<>? AND j.job_id IN ({' UNION '.join(peer_queries)})
+                   ORDER BY title,company,j.job_id""", (job_id,) * (len(peer_queries) + 1),
             )]
         return {"sources": sources, "related_jobs": related_jobs}
 
