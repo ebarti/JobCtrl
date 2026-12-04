@@ -96,7 +96,9 @@ class PreparationStore:
             if not previous:
                 search, job = row["search_id"], row["job_id"]
                 request = self.request(search, connection=connection)
-                stages = ("fit", "compose", "render") if request.get("prepare_search_drafts") else ("fit",)
+                wording = ("wording",) if request.get("prepare_search_wording") else ()
+                drafts = ("compose", "render") if request.get("prepare_search_drafts") else ()
+                stages = ("fit",) + wording + drafts
                 for stage in stages:
                     step = self.step(search, job, stage, connection=connection)
                     if not step or step["status"] not in {"succeeded", "skipped", "warning"}:
@@ -306,6 +308,7 @@ class PreparationStore:
                 **({"executionPolicy": request["execution_policy"]} if "execution_policy" in request else {}),
                 **({"targetRoute": request["target_route"]} if "target_route" in request else {}),
                 **({"prepareSearchDrafts": True} if request.get("prepare_search_drafts") else {}),
+                **({"prepareSearchWording": True} if request.get("prepare_search_wording") else {}),
                 "scope": request["scope"], "cohortFrozen": row["targets_json"] is not None,
                 "parentRunId": row["parent_run_id"], "jobIds": job_ids,
                 **({"retryableJobIds": failed_handoffs, "pendingSearchAssessments": [
@@ -336,7 +339,8 @@ class PreparationStore:
                 "request_json::jsonb->>'recipe' recipe,request_json::jsonb->>'scope' scope,"
                 "(request_json::jsonb->'execution_policy')::text execution_policy,"
                 "request_json::jsonb->>'target_route' target_route,"
-                "request_json::jsonb->'prepare_search_drafts' = 'true'::jsonb prepare_search_drafts "
+                "request_json::jsonb->'prepare_search_drafts' = 'true'::jsonb prepare_search_drafts,"
+                "request_json::jsonb->'prepare_search_wording' = 'true'::jsonb prepare_search_wording "
                 "FROM preparation_runs WHERE (?::text IS NULL OR run_id=?) ORDER BY created_at DESC,run_id DESC LIMIT ?",
                 (run_id, run_id, limit),
             ).fetchall()
@@ -354,6 +358,7 @@ class PreparationStore:
                  **({"executionPolicy": json.loads(row["execution_policy"])} if row["execution_policy"] else {}),
                  **({"targetRoute": row["target_route"]} if row["target_route"] else {}),
                  **({"prepareSearchDrafts": True} if row["prepare_search_drafts"] else {}),
+                 **({"prepareSearchWording": True} if row["prepare_search_wording"] else {}),
                  "cohortFrozen": row["targets_json"] is not None, "parentRunId": row["parent_run_id"],
                  "jobIds": json.loads(row["targets_json"]) if row["targets_json"] else [],
                  "createdAt": row["created_at"], "updatedAt": row["updated_at"], "steps": grouped[row["run_id"]]}

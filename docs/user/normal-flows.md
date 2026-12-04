@@ -158,12 +158,13 @@ Merely opening or saving preferences launches nothing.
 Discovery has no dry-run mode.
 
 Search remains active while newly saved jobs receive Fit assessment and eligible
-jobs receive a draft PDF using approved wording. The Jobs table can sort and
-filter recorded Fit. Open a job’s **Resume** tab and select **Open PDF preview**
-to review or download the exact draft. A failed assessment stays visible for its job and does not prevent other
-jobs from being assessed; source failures remain separate. Search does not
-generate resumes or prepare Profile wording. Existing saved jobs can be selected
-for the explicit `assess` preparation recipe without acquiring more jobs.
+jobs receive a draft PDF using approved wording. Tailored drafts use job-specific
+wording coverage. New proposals stay in Profile for explicit review while the
+PDF uses currently approved wording. The Jobs table can sort and filter
+recorded Fit. Open a job’s **Resume** tab and select **Open PDF preview** to
+review or download the exact draft. A failed assessment stays visible for its job
+while other jobs continue. Source failures are recorded separately. Existing
+saved jobs can use the explicit `assess` recipe without acquiring more jobs.
 
 Progress, results, partial failures, stop requests and same-request recovery
 stay beside the Jobs table and survive navigation or reload. **Stop requested**
