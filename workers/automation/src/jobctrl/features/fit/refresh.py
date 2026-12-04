@@ -493,6 +493,7 @@ class ManualRefresh:
             "qualification_prompt_version": QUALIFICATION_PROMPT_VERSION,
             "impact_selection_scope_version": IMPACT_SCOPE_VERSION,
             "qualification_transport_version": CONTEXT_TRANSPORT_VERSION,
+            "restrict_achievement_ids": True,
             "qualification_receipt_policy": refresh_qualification.RECEIPT_POLICY,
             "operation_id": operation_id, "input_fingerprint": input_hash, "profile_id": request["profile_id"],
             "status": "running", "phase": "selection", "job_ids": request["job_ids"],
@@ -544,7 +545,8 @@ class ManualRefresh:
                     pending = [row for row in requirements if qualification_key(row) in selected
                                and operation.checkpoint_value("qualification:" + qualification_key(row)) is None]
                     prepared = await self.service.qualification.candidates(
-                        profile_snapshot, pending, model=operation.model, request_policy=operation.model.qualification_request)
+                        profile_snapshot, pending, model=operation.model, request_policy=operation.model.qualification_request,
+                        restrict_achievement_ids=state.get("restrict_achievement_ids", False))
                     batch = {qualification_key(row): {**row, "refresh_operation_id": operation_id,
                              **_selection_authority(selection, row)} for row in prepared}
                     operation.check()

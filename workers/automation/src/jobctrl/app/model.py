@@ -20,7 +20,7 @@ from jobctrl.app.codex_subscription import ESTIMATED_LIMIT, JOBCTRL_LIMIT, SHARE
 from jobctrl.app.database import Database
 from jobctrl.app.errors import AppError, NotFoundError
 from jobctrl.app.events import now
-from jobctrl.app.model_capacity import ModelCapacityBusy, admit_model_call, check_model_admission_cancelled
+from jobctrl.app.model_capacity import ModelCapacityBusy, ScoringAdmission, admit_model_call, check_model_admission_cancelled
 from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, assert_retryable_owners, current_owner
 from jobctrl.app.model_shared_work import SCHEMA as SHARED_WORK_SCHEMA, active_shared_receipt, coordinate_work, share_receipt
 from jobctrl.app.provider_support.errors import ProviderCallError
@@ -86,6 +86,7 @@ class ModelGateway:
         self.workspace = workspace
         self.database = database
         self.settings = settings
+        self._scoring_admission = ScoringAdmission()
         database.initialize_feature("model_operation_receipts_v1", CUSTODY_SCHEMA)
         database.initialize_feature("shared_model_work_v1", SHARED_WORK_SCHEMA)
         self.synthetic = synthetic_boundary(workspace, os.environ.get("JOBCTRL_E2E_PROVIDER_URL"))
@@ -105,6 +106,17 @@ class ModelGateway:
                 "WHERE run_id=? AND operation=? AND status='succeeded'", (run_id, operation),
             )
             return frozenset(row[0] for row in rows)
+
+    def owned_receipt_binding(self, operation: str) -> dict | None:
+        owner = current_owner()
+        if owner is None:
+            return None
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT receipt_id,input_fingerprint FROM app_model_operation_receipts WHERE owner_key=? AND operation=?",
+                (owner, operation),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def has_child_owner_receipt(self, owner_key: str) -> bool:
         with self.database.connect() as connection:
@@ -384,6 +396,17 @@ class ModelGateway:
                 raise AppError(recorded["error_code"] or "model_operation_failed", "The earlier provider call failed.", 409, identity)
         return None
 
+    def _weekly_capacity_wait(self, connection, settings, lane, code, message):
+        # A weekly refusal can occur before the ordinary lane check. Register
+        # full-lane waits and keep existing turns while the subscription settles.
+        if lane == "scoring":
+            owners = connection.execute(
+                "SELECT owner_pid FROM app_model_calls WHERE lane='scoring' AND status='running'",
+            ).fetchall()
+            full = sum(_alive(row[0]) for row in owners) >= settings["laneConcurrency"].get(lane, 1)
+            self._scoring_admission.retain_weekly_wait(full)
+        return ModelCapacityBusy(code, message, 429)
+
     def _check_subscription_reservation(self, payload, digest):
         with self.database.transaction() as connection:
             recorded = self._owned_model_result(
@@ -402,7 +425,12 @@ class ModelGateway:
                     "SELECT owner_pid FROM app_model_calls WHERE provider='codex' AND status='running'"
                 ).fetchall()
                 if any(_alive(row[0]) for row in running):
-                    raise ModelCapacityBusy("codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.", 429)
+                    raise self._weekly_capacity_wait(connection, settings, payload["lane"],
+                        "codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.")
+            # A newer call must wait its turn before starting a quota probe
+            # that could supersede the oldest waiting call's fresh observation.
+            if payload["lane"] == "scoring" and self._scoring_admission.busy(False):
+                raise ModelCapacityBusy("model_lane_busy", "The scoring lane has an earlier waiting call.", 429)
         return None
 
     async def _admit_with_subscription(self, payload, *, require_accounting, on_admitted):
@@ -441,12 +469,14 @@ class ModelGateway:
             if payload["provider"] == "codex":
                 read_required = self._needs_codex_auth(settings, require_accounting)
                 if self._needs_weekly_read(settings) and not self._needs_weekly_read(observed_settings):
-                    raise ModelCapacityBusy("codex_weekly_observation_changed", "The Codex weekly policy just changed.", 429)
+                    raise self._weekly_capacity_wait(connection, settings, payload["lane"],
+                        "codex_weekly_observation_changed", "The Codex weekly policy just changed.")
                 observation = self.codex_subscription.fresh(observation)
                 if observation and self._needs_weekly_read(settings):
                     latest = self.codex_subscription.snapshot(connection)
                     if latest.started > observation.started:
-                        raise ModelCapacityBusy("codex_weekly_observation_changed", "A newer Codex quota observation superseded this read.", 429)
+                        raise self._weekly_capacity_wait(connection, settings, payload["lane"],
+                            "codex_weekly_observation_changed", "A newer Codex quota observation superseded this read.")
                 verify_admission(settings, observation, read_required=read_required)
                 if observation and self._needs_weekly_read(settings) and observation.billing == "chatgpt_subscription":
                     # The workspace transaction serializes all workers through
@@ -458,7 +488,8 @@ class ModelGateway:
                         (observation.started,),
                     ).fetchone()
                     if active_codex:
-                        raise ModelCapacityBusy("codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.", 429)
+                        raise self._weekly_capacity_wait(connection, settings, payload["lane"],
+                            "codex_weekly_reservation_busy", "A Codex call is still settling against the weekly allowance.")
                 model_run_usage.verify_estimated_weekly_policy(connection, settings, observation)
             day = now()[:10]
             lane = payload["lane"]
@@ -486,7 +517,10 @@ class ModelGateway:
             if (budget and totals[0] >= budget) or (limit and totals[1] >= limit):
                 raise AppError("spend_limit_reached", "The configured model spend or lane token limit has been reached.", 409)
             active = connection.execute("SELECT COUNT(*) FROM app_model_calls WHERE status='running' AND lane=?", (lane,)).fetchone()[0]
-            if active >= settings["laneConcurrency"].get(lane, 1):
+            lane_busy = active >= settings["laneConcurrency"].get(lane, 1)
+            if lane == "scoring":
+                lane_busy = self._scoring_admission.busy(lane_busy)
+            if lane_busy:
                 raise ModelCapacityBusy("model_lane_busy", "The model lane is at its configured capacity.", 429)
             # Capped accounting must settle one accepted call before admitting a
             # peer, otherwise concurrent checks could all spend the same budget.

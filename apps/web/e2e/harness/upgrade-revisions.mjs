@@ -1,5 +1,8 @@
 // The harness executes only these fixed predecessors. Hosted checkouts fetch
 // missing objects from the same inventory before running the upgrade journeys.
+export const requirementsRetryPredecessor = "e9e02e6e2fc4c402c43adf93478b1153ebd1e0f0";
+export const standaloneFitReceiptPredecessor = "bc1b7f432cf869c9ed81e6aa86a6189d1d58761e";
+
 export const upgradeRevisions = Object.freeze([
   "db8043d5f86389e1427d5335e3da336dc35437f6",
   "8ab86e9232d66fff9795906e061d208e7a057d8b",
@@ -20,4 +23,6 @@ export const upgradeRevisions = Object.freeze([
   "9a9baa49dd5c8308879868f0d054e97c05a9e338",
   "cdc0d78160826a9ad166ec07e15a3793ad80e93b",
   "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae",
+  requirementsRetryPredecessor,
+  standaloneFitReceiptPredecessor,
 ]);

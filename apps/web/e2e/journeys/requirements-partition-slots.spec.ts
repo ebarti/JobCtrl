@@ -1,7 +1,7 @@
 import { test, expect, json, modelCall } from "../harness/fixtures.js";
 import { captureReusePosting } from "./reuse-data.js";
 import { authoredPartition, requirementsPath, type NormalizedSnapshot, type ReconciliationReport } from "./consolidation-data.js";
-import { catalogContext, NORMALIZATION_STORAGE_VERSION, PARTITION_BINDER_VERSION, normalizationFingerprint, typedExtraction,
+import { catalogContext, demandCitationPaths, NORMALIZATION_STORAGE_VERSION, PARTITION_BINDER_VERSION, normalizationFingerprint, typedExtraction,
   type CapabilityChoice, type legacyCatalogNormalizationV3 } from "./requirements-data.js";
 
 // The same source clauses receive two opposing, explicitly authored identity
@@ -49,7 +49,7 @@ for (const partition of ["separate", "merged"] as const) {
     expect(schema.$defs["CitedOccurrence"]!.additionalProperties).toBe(false);
     expect(Object.values(raw.occurrence_slots)).toEqual(context.occurrences.map(() => ({ kind: "cited" })));
     expect(schema.$defs["OfferedSourceId"]!.enum!.slice().sort()).toEqual(Object.keys(context.citation_segments).sort());
-    expect(schema.$defs["DemandEvidenceSourceId"]!.enum!.slice().sort()).toEqual([
+    expect([...demandCitationPaths(normalization).keys()].sort()).toEqual([
       context.catalog_inventory_source_id, ...context.occurrences.map((row) => row.source_id),
       ...context.posting_sources.map((row) => row.source_id),
     ].sort());

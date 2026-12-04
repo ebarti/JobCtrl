@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from typing import get_args
 
 from pydantic import ValidationError
 
@@ -24,16 +25,33 @@ from .sources import (
     semantic_sources, source_id, validate_citations,
 )
 
+ASSESS_QUALIFICATION_WIRE = "fit-assess-achievement-selection-v1"
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def decide(model, *, operation, schema, instructions, sources, context, prompt_version="1"):
+def qualification_response_schema(schema, achievement_ids=None):
+    """Constrain the provider to literal selections from this request's Profile."""
+    response_schema = schema.model_json_schema()
+    if achievement_ids is not None:
+        row, = get_args(schema.model_fields["requirements"].annotation)
+        selection = response_schema["$defs"][row.__name__]["properties"]["achievement_ids"]
+        allowed = sorted(achievement_ids)
+        if allowed:
+            selection["items"]["enum"] = allowed
+        else:
+            selection["maxItems"] = 0
+    return response_schema
+
+
+async def decide(model, *, operation, schema, instructions, sources, context, prompt_version="1", response_schema=None,
+                 execution=None):
     response = await model.determine(
         operation=operation, instructions=instructions, sources=sources,
-        response_schema=schema.model_json_schema(), context=context,
-        prompt_version=prompt_version, lane="scoring",
+        response_schema=schema.model_json_schema() if response_schema is None else response_schema, context=context,
+        prompt_version=prompt_version, lane="scoring", **({"execution": execution} if execution is not None else {}),
     )
     try:
         accepted = schema.model_validate(response.value)
@@ -56,7 +74,7 @@ class Qualification:
             return read.profile_snapshot(profile_id)
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
-                           initial_assessment=False, cancelled=lambda: False):
+                           initial_assessment=False, restrict_achievement_ids: bool | None = True, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         hashes = {}
@@ -96,7 +114,8 @@ class Qualification:
                     raise asyncio.CancelledError()
                 with self.model.share_receipt(keys(missing)) as work:
                     try:
-                        candidates = await self.candidates(profile_snapshot, missing)
+                        candidates = await self.candidates(profile_snapshot, missing,
+                                                           restrict_achievement_ids=restrict_achievement_ids)
                     except AppError as failure:
                         if work is not None:
                             work.reject(failure.code)
@@ -108,7 +127,7 @@ class Qualification:
         return [current[qualification_key(row)] for row in requirements], reused
 
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
-                         cohort_operation_id=None):
+                         cohort_operation_id=None, restrict_achievement_ids: bool | None = True):
         """Prepare one complete source-bound batch; the caller owns atomic publication."""
         if not requirements:
             return []
@@ -149,13 +168,17 @@ class Qualification:
             context = {**context, "cohort_citation_version": RESPONSE_VERSION, "cohort_citation_sources": citation_inventory(sources)}
         context, transport_binding = encode_context(context, sources)
         request = {"operation": "fit.qualification-batch", "instructions": instructions,
-                   "sources": sources, "context": context, "response_schema": schema.model_json_schema(),
+                   "sources": sources, "context": context,
+                   "response_schema": qualification_response_schema(schema, inventory if restrict_achievement_ids else None),
                    "prompt_version": QUALIFICATION_PROMPT_VERSION, "lane": "scoring"}
         if request_policy is not None:
             request, transport_binding = request_policy(request, transport_binding)
+        execution = None
+        if restrict_achievement_ids is None:
+            request, execution = self._recover_assess_request(authority_model, request, schema, inventory)
         result, provenance = await decide(
-            authority_model, schema=schema,
-            **{key: request[key] for key in ("operation", "instructions", "sources", "context", "prompt_version")},
+            authority_model, schema=schema, execution=execution,
+            **{key: request[key] for key in ("operation", "instructions", "sources", "context", "response_schema", "prompt_version")},
         )
         self._verify_batch_receipt(authority_model, result, provenance, schema=schema)
         citation_bindings = {}
@@ -177,6 +200,20 @@ class Qualification:
         return [self._record(profile, qualification_fingerprint(profile, requirement, facts), facts, requirement,
                              decisions[qualification_key(requirement)], {**provenance, **citation_bindings.get(qualification_key(requirement), {})})
                 for requirement in requirements]
+
+    @staticmethod
+    def _recover_assess_request(model, legacy, schema, inventory):
+        """Recover an unpinned standalone assessment through its exact owner."""
+        binding = model.owned_receipt_binding(legacy["operation"])
+        if binding is None:
+            return legacy, None
+        execution = model.freeze_execution()
+        strict = {**legacy, "response_schema": qualification_response_schema(schema, inventory)}
+        for request in (legacy, strict):
+            if model.fingerprint(**request, execution=execution) == binding["input_fingerprint"]:
+                return request, execution
+        raise AppError("model_operation_changed", "The inputs or selected model for this operation changed.", 409,
+                       {"receiptId": binding["receipt_id"]})
 
     @staticmethod
     def _verify_batch_receipt(model, result, provenance, *, schema=QualificationBatchDecision):

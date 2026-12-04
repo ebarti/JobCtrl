@@ -9,7 +9,7 @@ export interface FitPreparationInput {
   currentRequirements?: { status: string; revision: number } | null | undefined;
   latestRunId?: string | null | undefined;
 }
-export interface FitPreparationReason { state: "failed" | "skipped" | "progress"; label: string; detail: string; runId: string | null }
+export interface FitPreparationReason { state: "failed" | "cancelled" | "historical" | "skipped" | "progress"; label: string; detail: string; runId: string | null }
 
 const stages = new Map([
   ["enrich", "Posting check"], ["role_analysis", "Role analysis"], ["requirements_extract", "Requirements extraction"],
@@ -54,14 +54,27 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   const role = steps.get("role_analysis");
   const upstreamRevision = role?.status === "succeeded" ? role.result?.postingRevision
     : enrich && ["succeeded", "skipped"].includes(enrich.status) ? enrich.result?.revision : undefined;
+  const earlierRevision = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < job.revision;
+  let earlierPosting = recorded?.status === "unsupported_language" &&
+    typeof recorded.postingHash === "string" && earlierRevision(recorded.postingRevision);
   for (const [stage, label] of stages) {
     const step = steps.get(stage);
-    if (step?.status !== "failed") continue;
+    if (step?.status !== "failed" && step?.status !== "cancelled") continue;
     const revision = step.postingRevision ?? recorded?.postingRevision ?? upstreamRevision;
-    if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) return null;
+    if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) {
+      if (earlierRevision(revision)) earlierPosting = true;
+      continue;
+    }
+    if (step.status === "cancelled") {
+      return { state: "cancelled", label: label + " cancelled",
+        detail: `${label} was cancelled in this preparation run, before a Fit score was saved.`, runId: run.runId };
+    }
     return { state: "failed", label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };
   }
-  if (languageFromRun || !active(run)) return null;
+  if (!active(run)) return earlierPosting ? { state: "historical", label: "Not assessed · posting changed",
+    detail: "This preparation run checked an earlier posting revision. The current posting has no saved Fit score.", runId: run.runId } : null;
+  if (languageFromRun) return null;
   const searchAssessment = selected.searchAssessment;
   if (run.pendingSearchAssessments) {
     if (!searchAssessment) return null;

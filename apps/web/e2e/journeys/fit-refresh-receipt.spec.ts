@@ -20,6 +20,7 @@ test.describe("manual Fit paid qualification authority", () => {
       const settings = await json<{ revision: number; providerModels: { codex: string } }>(api, "get", "/v1/settings");
       await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
       const fact = library.roles[0]!.achievements[0]!;
+      const uncitedAchievement = library.roles[1]!.achievements[0]!.achievement_id;
       const demand = "Maintain documented recovery for business-critical services.";
       const job = await json<CapturedPosting>(api, "patch", `/v1/jobs/${seed.posting.job_id}`, { expectedRevision: seed.posting.revision, description: demand });
       await acceptReuseRequirements(api, app, job, [{ localId: "recovery", text: demand }], { recovery: { verdict: "new" } }, { expectedRevision: seed.requirements.revision });
@@ -41,7 +42,7 @@ test.describe("manual Fit paid qualification authority", () => {
         const batch = await modelCall(app, "fit.qualification-batch");
         olderFingerprint = fingerprint(batch.body);
         const invalid = qualificationBatchDecision(batch, () => ({ achievementIds: [fact.achievement_id], evidenceSourceIds: [`evidence:${fact.source_refs[0]!.source_id}`] }));
-        invalid.requirements[0]!.achievement_ids = ["unoffered-older-achievement"];
+        invalid.requirements[0]!.achievement_ids = [uncitedAchievement];
         batch.reply(invalid);
         expect(await terminal(api, earlier.runId)).toMatchObject({ status: "failed", errorCode: "fit_achievement_binding_invalid" });
         await effort("high");
@@ -58,7 +59,7 @@ test.describe("manual Fit paid qualification authority", () => {
         extraction.reply(typedExtraction(extraction, { classification: "non_english", status: "unsupported_language" }));
         expect((await extracting).ok()).toBe(true);
         const response = qualificationBatchDecision(batch, () => ({ achievementIds: [fact.achievement_id], evidenceSourceIds: [`evidence:${fact.source_refs[0]!.source_id}`] }));
-        if (mode === "invalid evidence") response.requirements[0]!.achievement_ids = ["unoffered-achievement"];
+        if (mode === "invalid evidence") response.requirements[0]!.achievement_ids = [uncitedAchievement];
         if (mode === "unsettled") batch.respond({ error: "synthetic_transport_lost" }, 503);
         else batch.reply(response);
         expect(await terminal(api, old.runId)).toMatchObject({ status: "failed", errorCode:

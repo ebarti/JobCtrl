@@ -25,8 +25,9 @@ const V19_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V20_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v20-job-refresh-source-passages";
 const V21_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v21-job-refresh-source-paths";
 const V22_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v23-job-refresh-qualification-scope";
-const SOURCE_PATH_PROMPTS = [V21_NORMALIZATION_PROMPT_VERSION, V22_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+const V23_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v23-job-refresh-qualification-scope";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v24-job-refresh-demand-paths";
+const SOURCE_PATH_PROMPTS = [V21_NORMALIZATION_PROMPT_VERSION, V22_NORMALIZATION_PROMPT_VERSION, V23_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, V17_NORMALIZATION_PROMPT_VERSION,
   V18_NORMALIZATION_PROMPT_VERSION, V19_NORMALIZATION_PROMPT_VERSION, V20_NORMALIZATION_PROMPT_VERSION, ...SOURCE_PATH_PROMPTS];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
@@ -255,6 +256,26 @@ export function modelCitationSelections(call: ExternalCall, references: Citation
     expect(path_id).toBeDefined();
     return { source_id, path_id: path_id! };
   });
+}
+
+export function demandCitationPaths(call: ExternalCall) {
+  const { $defs } = call.body["response_schema"] as { $defs: Record<string, {
+    anyOf?: { $ref: string }[];
+    properties?: { source_id: { $ref: string }; path_id: { enum: number[]; type: string } };
+    enum?: string[];
+  }> };
+  const definitions = $defs["DemandEvidenceCitation"]!.anyOf!;
+  const paths = new Map<string, number[]>();
+  for (const reference of definitions) {
+    const layout = $defs[reference.$ref.replace("#/$defs/", "")]!.properties!;
+    expect(layout.path_id.type).toBe("integer");
+    const sources = $defs[layout.source_id.$ref.replace("#/$defs/", "")]!.enum!;
+    for (const source of sources) {
+      expect(paths.has(source)).toBe(false);
+      paths.set(source, layout.path_id.enum);
+    }
+  }
+  return paths;
 }
 
 const canonicalValue = (value: unknown): unknown => Array.isArray(value) ? value.map(canonicalValue)
