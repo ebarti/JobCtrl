@@ -138,7 +138,10 @@ Supported real Plate editing/render/export remains browser-local synthetic work.
 These source changes do not establish a hosted deployment.
 The typed-requirement source candidate keeps reusable Skills/Professional
 Experience examples separate from job-local Education/Languages demands, with
-authored Language / Proficiency Profile rows and an equal-item formula. A
+authored Language / Proficiency Profile rows and a historical equal-item score.
+The walkthrough describes the current app’s per-job priorities and score ranges.
+Recording a manual applied outcome in the demo can bind a PDF already
+rendered in that browser to its exact revision and SHA-256. A
 supported Skills section is not represented as a missing achievement expression.
 These synthetic records cannot establish real-provider support or a live
 workspace upgrade.

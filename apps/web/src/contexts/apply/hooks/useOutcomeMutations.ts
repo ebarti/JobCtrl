@@ -28,7 +28,12 @@ export function useRecordManualApplicationOutcomeMutation(): UseMutationResult<A
       const path = `/v1/jobs/${encodeURIComponent(jobId)}/outcomes`;
       const response = await http.json<ApplicationOutcomeWriteResponse & { disposition: "applied" | "replayed" }>("POST", path, { body });
       const outcome = response?.outcome;
-      if (response?.ok !== true || !["applied", "replayed"].includes(response.disposition) || !outcome?.outcomeId ||
+      const pin = body.submittedAttachment;
+      const recorded = outcome?.submittedAttachment;
+      const pinConfirmed = !pin || (recorded?.status === "known" &&
+        recorded.resumeId === pin.resumeId && recorded.revisionId === pin.revisionId &&
+        recorded.artifactId === pin.artifactId && recorded.sha256 === pin.sha256);
+      if (response?.ok !== true || !pinConfirmed || !["applied", "replayed"].includes(response.disposition) || !outcome?.outcomeId ||
           outcome.jobKey !== jobId || outcome.kind !== body.kind || outcome.source !== "manual" ||
           outcome.note !== (body.note ?? null) || outcome.interviewPrepGeneration !== (body.interviewPrepGeneration ?? null) ||
           (body.occurredAt !== undefined && outcome.occurredAt !== body.occurredAt)) {
@@ -36,7 +41,8 @@ export function useRecordManualApplicationOutcomeMutation(): UseMutationResult<A
       }
       return response;
     },
-    onSettled: (_data, _error, { jobId }) => {
+    onSettled: (_data, _error, { jobId, body }) => {
+      if (body.kind === "applied_confirmation") void client.invalidateQueries({ queryKey: applyKeys.application(tenantId, jobId) });
       void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.detail(tenantId, jobId));
       void invalidateQueriesWithOptimisticOwnership(client, outcomesKeys.list(tenantId));
       void invalidateQueriesWithOptimisticOwnership(client, analyticsKeys.all(tenantId));

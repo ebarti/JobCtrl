@@ -106,7 +106,15 @@ class _TimedCommand(_Command):
         return value
 
 
+class _SubmittedAttachment(_Command):
+    resumeId: StrictStr = Field(min_length=1, max_length=200)
+    revisionId: StrictStr = Field(min_length=1, max_length=200)
+    artifactId: StrictStr = Field(min_length=1, max_length=200)
+    sha256: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class _Manual(_TimedCommand):
+    submittedAttachment: _SubmittedAttachment | None = None
     requestId: StrictStr | None = Field(default=None, max_length=80)
     idempotencyKey: StrictStr | None = Field(default=None, min_length=1, max_length=160)
     kind: OutcomeKind
@@ -126,6 +134,8 @@ class _Manual(_TimedCommand):
             raise ValueError("A request identity is required.")
         if self.requestId and self.idempotencyKey and self.requestId != self.idempotencyKey:
             raise ValueError("Use one request identity.")
+        if self.submittedAttachment is not None and self.kind != "applied_confirmation":
+            raise ValueError("Only a recorded application can identify its submitted attachment.")
         if self.interviewPrepGeneration is not None and self.kind != "interview":
             raise ValueError("Only an interview outcome can link interview preparation.")
         return self
@@ -307,6 +317,7 @@ class FeedbackService:
                  model: FeedbackModel, confirmed_anchors=None, interview_preparation=None):
         self.repository, self.jobs, self.profile, self.mail, self.model = repository, jobs, profile, mail, model
         self.confirmed_anchors = confirmed_anchors
+        self.verify_attachment = None
         self.interview_preparation = interview_preparation
         self.job_scan_reader = None
 
@@ -671,7 +682,8 @@ class FeedbackService:
                 "occurredAt": row["occurred_at"], "recordedAt": row["recorded_at"],
                 "suggestionId": row["suggestion_id"], "evidenceId": row["evidence_id"],
                 "interviewPrepGeneration": row["interview_prep_generation"], "recordedBy": row["created_by"],
-                "submissionIntentId": row["owned_intent_id"]}
+                "submissionIntentId": row["owned_intent_id"],
+                **({"submittedAttachment": row["submitted_attachment"]} if row.get("submitted_attachment") else {})}
 
     def _outcome_by_id(self, conn, outcome_id, tenant_id) -> dict | None:
         row = self.repository.outcome(outcome_id, tenant_id, conn)
@@ -846,12 +858,12 @@ class FeedbackService:
 
     def _insert_outcome(self, conn, *, job_id, kind, source, note, occurred_at, tenant_id,
                         suggestion_id=None, evidence_id=None, interview_prep_generation=None, created_by="user",
-                        owned_intent_id=None, emit_event=True) -> dict:
+                        owned_intent_id=None, submitted_attachment=None, emit_event=True) -> dict:
         outcome_id, recorded = str(uuid4()), _now()
         self.repository.store_outcome({"tenant_id": tenant_id, "outcome_id": outcome_id, "job_id": job_id, "kind": kind,
             "source": source, "note": note, "occurred_at": occurred_at, "recorded_at": recorded, "suggestion_id": suggestion_id,
             "evidence_id": evidence_id, "interview_prep_generation": interview_prep_generation, "created_by": created_by,
-            "owned_intent_id": owned_intent_id}, conn)
+            "owned_intent_id": owned_intent_id, "submitted_attachment": submitted_attachment}, conn)
         if emit_event:
             self.repository.append_event(conn, "ApplicationOutcomeRecorded", {
                 "jobId": job_id, "outcomeId": outcome_id, "kind": kind, "source": source,
@@ -909,10 +921,15 @@ class FeedbackService:
                 generation = original["interview_prep_generation"]
                 if generation is not None and command.replacement.kind != "interview":
                     raise AppError("invalid_outcome_request", "A replacement reflection must stay an interview outcome.")
+                attachment = None
+                if command.replacement.kind == "applied_confirmation":
+                    effective = self.repository.outcome(previous_id, tenant_id, conn) if previous_id else original
+                    attachment = (effective.get("submitted_attachment") if effective and effective["kind"] == "applied_confirmation"
+                                  else None) or {"status": "unknown"}
                 replacement = self._insert_outcome(
                     conn, job_id=job_id, kind=command.replacement.kind, source="manual", note=command.replacement.note,
                     occurred_at=command.replacement.occurredAt, tenant_id=tenant_id,
-                    interview_prep_generation=generation, emit_event=False,
+                    interview_prep_generation=generation, submitted_attachment=attachment, emit_event=False,
                 )
             correction = {"tenant_id": tenant_id, "job_id": job_id, "correction_id": str(uuid4()),
                           "original_outcome_id": outcome_id, "revision": head["revision"] + 1 if head is not None else 1,
@@ -944,7 +961,15 @@ class FeedbackService:
             if self.interview_preparation is None:
                 raise AppError("interview_preparation_unavailable", "The selected interview preparation cannot be verified.", 409)
             self.interview_preparation(job_id, input_.interviewPrepGeneration, connection=conn)
+        attachment = None
+        if input_.kind == "applied_confirmation":
+            attachment = {"status": "unknown"}
+            if input_.submittedAttachment is not None:
+                if self.verify_attachment is None:
+                    raise AppError("application_attachment_unavailable", "The submitted file cannot be verified.", 409)
+                attachment = self.verify_attachment(job_id, input_.submittedAttachment.model_dump(), connection=conn)
         outcome = self._insert_outcome(conn, job_id=job_id, kind=input_.kind, source="manual", note=input_.note,
+            submitted_attachment=attachment,
             occurred_at=input_.occurredAt or _now(), tenant_id=tenant_id, interview_prep_generation=input_.interviewPrepGeneration)
         self.repository.store_receipt({"tenant_id": tenant_id, "operation": operation, "job_id": job_id,
             "request_id": identity, "request_hash": request_hash, "outcome_id": outcome["outcomeId"], "fact_hash": _hash(outcome), "created_at": _now()}, conn)

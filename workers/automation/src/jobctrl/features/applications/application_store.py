@@ -326,6 +326,20 @@ class PostgresApplicationStore:
                 view["approvalCurrent"] = False
         confirmed = self._confirmed(state["jobId"], tenant, conn)
         view["confirmedApplication"] = bool(confirmed)
+        view["authorizedAttachment"] = None
+        view["submittedAttachment"] = None
+        if intent:
+            pinned = repo.payload(conn, tenant, intent["payload_id"])["sources"]["resume"]
+            if pinned["pdf"]["sha256"] != intent["attachment_sha256"]:
+                raise ApplicationFailure("application_attachment_changed", conflict=True)
+            identities = {"resumeId": pinned.get("resumeId"), "revisionId": pinned.get("revisionId"),
+                          "artifactId": pinned["pdf"].get("artifactId"), "sha256": intent["attachment_sha256"]}
+            view["authorizedAttachment"] = ({"status": "known", **identities} if all(identities.values())
+                                            else {"status": "unknown"})
+            if receipt:
+                view["submittedAttachment"] = view["authorizedAttachment"]
+        if confirmed and view["submittedAttachment"] is None:
+            view["submittedAttachment"] = confirmed[0].get("submittedAttachment", {"status": "unknown"})
         view["canExecute"] = bool(view["approvalCurrent"] and not view["stopped"] and not intent and not confirmed)
         return view
 
