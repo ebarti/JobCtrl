@@ -806,6 +806,17 @@ class PostgresJobsRepository:
                 and row["source_hash"] == current["source_hash"],
             }
 
+    def current_analysis_bindings(self, postings, *, connection):
+        if not postings:
+            return {}
+        rows = connection.execute(
+            "SELECT DISTINCT ON (job_id) job_id,posting_revision,source_hash "
+            "FROM jobs_analysis WHERE job_id=ANY(?::text[]) ORDER BY job_id,revision DESC", (list(postings),),
+        )
+        return {row["job_id"]: {key: row[key] for key in ("posting_revision", "source_hash")}
+                for row in rows if row["posting_revision"] == postings[row["job_id"]]["revision"]
+                and row["source_hash"] == postings[row["job_id"]]["source_hash"]}
+
     def save_analysis(self, posting, result, *, cancelled=None):
         with self.database.transaction() as conn:
             if result.get("operation_id"):

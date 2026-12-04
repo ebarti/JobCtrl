@@ -71,6 +71,11 @@ cannot use a result from different inputs. [Scoring](scoring-and-employer-analys
 explains how canonical requirement identity then permits reuse of current
 person assessments.
 
+An accepted standalone role analysis applies to its saved posting revision.
+If it recovers a failed role check from an earlier preparation run, Jobs
+shows the accepted analysis and that Fit is still unassessed. The original run
+remains available to inspect.
+
 Before typed requirement extraction, a source-bound model decision checks the
 posting language. The `requirements-v2` path accepts English postings and skips
 non-English postings without translation, Fit scoring or a zero-score substitute.
@@ -164,6 +169,13 @@ acquisition deferral, including its HTTP status and cooldown, instead of an empt
 posting or extraction error. The batch continues with other targets under shared
 host pacing; a failed refresh preserves previously accepted content. The
 [crawl policy](discovery.md#crawl-politeness) defines server-directed waits.
+
+**Refresh posting** in Jobs starts a single saved-job action. If LinkedIn
+returns HTTP 429 for that exact public posting, the action shows the earliest
+retry time and honours the same cooldown used by Discovery. A worker restart
+keeps the wait. You can stop the action from its run details. The refresh also
+stops if the bound posting changes while it waits or the source repeatedly
+refuses the request. Each refresh begins with an explicit request.
 
 While the worker is running, unfinished enrichment and retryable failures are
 picked up automatically without a new discovery search. Recovery waits for

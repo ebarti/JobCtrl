@@ -134,7 +134,8 @@ export function ComposedJobsGrid(props: ComposedJobsGridProps) {
   const hasPreparation = Boolean(data?.modules.preparation.enabled && data.modules.preparation.available);
   const runs = usePreparationRuns({ enabled: hasPreparation && Boolean(data?.modules.fit.available && data.rows.some((row) => row.fit?.score === null)) });
   const reasons = useMemo(() => jobFitPreparation((data?.rows ?? []).filter((row) => row.fit?.score === null)
-    .map((row) => ({ job: row.job, currentRequirements: row.fit?.current_requirements, latestRunId: row.preparation?.run_id })),
+    .map((row) => ({ job: row.job, currentRequirements: row.fit?.current_requirements,
+      currentRoleAnalysis: row.current_role_analysis, latestRunId: row.preparation?.run_id })),
     hasPreparation && !runs.isError ? runs.data ?? [] : []), [data, hasPreparation, runs.data, runs.isError]);
   const columns = useMemo<Array<DataGridColumn<ComposedJobRow>>>(() => {
     const sortable = new Set(filterMetadata?.capabilities.sortable_fields ?? []);

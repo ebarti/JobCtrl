@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, expect, json, terminal, test, type ExternalCall } from "../harness/fixtures.js";
+import { action, completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
@@ -138,7 +138,7 @@ for (const retryAfter of ["11", null] as const) {
   });
 }
 
-test("a capture gateway 429, a different responding host and a manual refresh cannot throttle the search board", async ({ api, app }) => {
+test("a capture gateway 429 and a different responding host cannot throttle the search board", async ({ api, app }) => {
   await createBaseline(api);
   for (const [index, mode] of ["gateway", "redirect"].entries()) {
     const id = 7330 + index;
@@ -155,13 +155,5 @@ test("a capture gateway 429, a different responding host and a manual refresh ca
     expect(result).toMatchObject({ newJobs: 1, acquisitionStatus: "completed",
       preparation: { failures: [{ stage: "enrich", code: "posting_fetch_blocked" }] } });
     expect((await history(api, runId)).events).toHaveLength(0);
-    if (mode === "gateway") {
-      const manual = await action(api, "jobs.refresh", { job_id: result.newJobIds[0], expectedRevision: 1 });
-      const read = await app.external.next();
-      expect(read.path).toBe("/posting-page");
-      captured429(read, url(id), "120");
-      expect(await terminal(api, manual.runId)).toMatchObject({ status: "failed", errorCode: "posting_fetch_blocked" });
-      expect((await history(api, runId)).events).toHaveLength(0);
-    }
   }
 });

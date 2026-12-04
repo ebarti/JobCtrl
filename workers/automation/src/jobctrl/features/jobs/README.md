@@ -70,6 +70,14 @@ snapshot history, refresh, analysis, availability, visibility and reviewed
 permanent-delete selection routes. Durable actions are `jobs.capture_url`,
 `jobs.refresh`, `jobs.analyze` and `jobs.check_availability`.
 
+`jobs.refresh` binds the current posting revision and source hash during action
+admission. Jobs publishes the latest run and active wait in its refresh read.
+Known LinkedIn postings use Discovery's source pacing and shared cooldown. An
+observed target 429 saves its deadline in the same transaction as the board
+update. The owning action waits on an interruptible workflow timer, then
+validates the original posting again before acquiring it. Other failures
+retain their recorded acquisition reason and previous accepted source.
+
 The Jobs URL form submits `jobs.capture_url` with an idempotency key and the
 selected database identity. Equivalent simultaneous URL requests share the
 active capture scope. `GET /v1/jobs/url-imports` lists open imports and the

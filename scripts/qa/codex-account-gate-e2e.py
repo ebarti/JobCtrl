@@ -94,22 +94,42 @@ for line in sys.stdin:
             "type": "invalid_request_error", "code": "invalid_json_schema",
             "param": "text.format.schema", "message": "fixture-private-message",
         }})
-        if kind in {"schema", "retryable_event", "foreign_event"}:
-            wrapped = "unexpected status 400 Bad Request: " + body + ", url: https://fixture-private.example/"
+        if kind in {"schema", "complementary_schema", "retryable_event", "foreign_event"}:
+            wrapped = body if kind == "complementary_schema" else (
+                "unexpected status 400 Bad Request: " + body + ", url: https://fixture-private.example/"
+            )
             emit({"method": "error", "params": {
                 "threadId": foreign_thread_id if kind == "foreign_event" else thread_id, "turnId": turn_id,
                 "willRetry": kind == "retryable_event", "error": {"message": wrapped, "codexErrorInfo": "other"},
             }})
+        notice_codes = {
+            "typed_context": "contextWindowExceeded", "typed_rate": "rateLimitExceeded",
+            "typed_overload": "serverOverloaded", "typed_conflict": "rateLimitExceeded",
+        }
+        if kind in notice_codes:
+            emit({"method": "error", "params": {
+                "threadId": thread_id, "turnId": turn_id, "willRetry": False,
+                "error": {"message": "", "codexErrorInfo": notice_codes[kind]},
+            }})
+        if kind == "notice_output_validation":
+            emit({"method": "error", "params": {
+                "threadId": thread_id, "turnId": turn_id, "willRetry": False,
+                "error": {"message": "invalid structured output", "codexErrorInfo": "other"},
+            }})
         terminal_messages = {
             "upstream_stream": "stream disconnected before completion: idle timeout waiting for SSE",
             "empty_request_refusal": "unexpected status 400 Bad Request: Unknown error",
+            "complementary_schema": "unexpected status 400 Bad Request: Generic rejection",
             "private_unknown": json.dumps({"error": {"code": "fixture-private-code", "type": "fixture-private-type"}}),
             "embedded_schema": "fixture-private-prefix " + body + " fixture-private-suffix",
             "embedded_unknown": "fixture-private-prefix " + json.dumps(
                 {"error": {"code": "fixture-private-code", "type": "invalid_request_error"}}
             ),
         }
-        failed = {"message": terminal_messages.get(kind, ""), "codexErrorInfo": "other"}
+        failed = {
+            "message": terminal_messages.get(kind, ""),
+            "codexErrorInfo": "unauthorized" if kind == "typed_conflict" else "other",
+        }
         emit({"method": "turn/completed", "params": {
             "threadId": thread_id, "turn": {**turn, "status": "failed", "error": failed},
         }})
@@ -127,10 +147,16 @@ async def check_terminal_diagnostics():
         server = Path(directory) / "native.py"
         server.write_text(_TERMINAL_APP_SERVER)
         cases = (
-            "schema", "embedded_schema", "retryable_event", "foreign_event", "upstream_stream",
-            "empty_request_refusal", "private_unknown", "embedded_unknown",
+            "schema", "embedded_schema", "complementary_schema", "retryable_event", "foreign_event", "upstream_stream",
+            "empty_request_refusal", "private_unknown", "embedded_unknown", "notice_output_validation",
         )
-        for case in cases:
+        typed_cases = {
+            "typed_context": ("context_window_exceeded", False),
+            "typed_rate": ("rate_limit_exceeded", True),
+            "typed_overload": ("server_overloaded", True),
+            "typed_conflict": ("unauthorized", False),
+        }
+        for case in (*cases, *typed_cases):
             configuration = CodexConfig(
                 codex_bin=sys.executable, launch_args_override=(sys.executable, str(server), case),
                 cwd=directory, env={"HOME": directory, "CODEX_HOME": directory},
@@ -144,12 +170,18 @@ async def check_terminal_diagnostics():
                     envelope = error.envelope.to_dict()
                     assert "fixture-private" not in str(error) and "fixture-private" not in str(envelope)
                     assert envelope["turn_status"] == "failed"
-                    assert envelope["codex_error_code"] == "other"
-                    if case in {"schema", "embedded_schema"}:
+                    if case in typed_cases:
+                        code, retryable = typed_cases[case]
+                        assert envelope["code"] == envelope["codex_error_code"] == code
+                        assert envelope["retryable"] is retryable
+                        assert "upstream_outcome" not in envelope
+                    else:
+                        assert envelope["codex_error_code"] == "other"
+                    if case in {"schema", "embedded_schema", "complementary_schema"}:
                         assert envelope["code"] == "invalid_json_schema"
                         assert envelope["upstream_error_type"] == "invalid_request_error"
                         assert envelope["validation_layer"] == "output_schema_request"
-                        if case == "schema":
+                        if case != "embedded_schema":
                             assert envelope["http_status"] == 400
                             assert envelope["upstream_outcome"] == "http_rejection"
                         else:
@@ -163,7 +195,11 @@ async def check_terminal_diagnostics():
                         assert envelope["upstream_outcome"] == "transport_loss"
                         assert envelope["upstream_error_code"] == "sse_idle_timeout"
                         assert "http_status" not in envelope
-                    else:
+                    elif case == "notice_output_validation":
+                        assert envelope["code"] == "invalid_structured_output"
+                        assert envelope["validation_layer"] == "output_schema_response"
+                        assert "upstream_outcome" not in envelope
+                    elif case not in typed_cases:
                         assert envelope["code"] == "other"
                         assert "upstream_outcome" not in envelope
                     print(f"PASS terminal diagnostics: {case}")

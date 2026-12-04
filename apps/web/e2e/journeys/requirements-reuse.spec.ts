@@ -3,7 +3,7 @@ import { createBaseline } from "./core-data.js";
 import { authoredPartition, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { posting as cohortPosting, untilNormalization } from "./preparation-cohort-data.js";
-import { cohortCitationSelection, qualificationBatchDecision } from "./qualification-data.js";
+import { authoredQualificationBatchDecision, cohortCitationSelection, qualificationBatchDecision } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, reusableModelCatalog, type CapturedPosting, type RequirementSnapshot } from "./reuse-data.js";
 import { catalogContext, catalogMatching, catalogSource, citeSources, modelSources, EXTRACTION_PROMPT_VERSION,
   REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
@@ -173,7 +173,7 @@ test.describe("complete retained catalog after the supported SQLite import", () 
       }]));
       if (!retained) {
         const qualification = await modelCall(app, "fit.qualification-batch");
-        const decision = qualificationBatchDecision(qualification, () => ({ kind: "missing" }));
+        const decision = authoredQualificationBatchDecision(qualification, () => ({ kind: "missing" }));
         qualification.reply({ requirements: decision.requirements.map(row => ({
           ...row, requirement_citations: row.requirement_citations.map(citation =>
             cohortCitationSelection(qualification, citation.source_id, null)),
