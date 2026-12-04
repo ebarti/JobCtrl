@@ -10,6 +10,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
+from jobctrl.features.jobs.domain.greenhouse import greenhouse_post
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -75,8 +77,15 @@ def _ashby_opening_url(url: str) -> str | None:
 
 def identity_keys(posting: dict) -> tuple[str, ...]:
     keys = ["url:" + normalize_url(posting["url"])]
+    greenhouse = greenhouse_post(posting["url"])
     if posting.get("canonical_url"):
-        keys.append("url:" + normalize_url(posting["canonical_url"]))
+        canonical = greenhouse_post(posting["canonical_url"])
+        # A cross-origin canonical claim remains source history without gaining Greenhouse ownership.
+        same_greenhouse_post = greenhouse and canonical and greenhouse.record_url == canonical.record_url
+        if same_greenhouse_post or (greenhouse is None and canonical is None):
+            keys.append("url:" + normalize_url(posting["canonical_url"]))
+    if greenhouse:
+        return tuple(dict.fromkeys(keys))
     if posting.get("source_native_id") and posting.get("source_id"):
         keys.append("native:" + digest([posting["source_id"], posting["source_native_id"]]))
     ashby_opening = next((opening for field in ("url", "canonical_url", "application_url")

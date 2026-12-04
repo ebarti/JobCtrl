@@ -266,20 +266,39 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
   const reviewedInputsChanged = Boolean(reviewedFit && !reconcileFit && fitPreview.data?.eligible
     && fitPreview.data.expected.fingerprint !== reviewedFit.expected.fingerprint);
   const canSubmitFit = canReviewFit && (Boolean(reconcileFit) || fitPreview.data?.eligible === true) && !reviewedInputsChanged;
-  const wordingFailed = incomplete?.stage === "fit" && typeof incomplete.result?.coverageFailureCode === "string";
+  const wordingFailed = incomplete?.stage === "wording" || (incomplete?.stage === "fit" && typeof incomplete.result?.coverageFailureCode === "string");
   const belowThreshold = jobSteps.some((step) => step.result?.skip === "below_fit_threshold");
   const hasResume = jobSteps.some((step) => step.stage === "compose" && step.result?.resume_id);
   const failedHandoff = current?.retryableJobIds?.includes(jobId) ?? false;
   const retryable = current && (failedHandoff || incomplete || (current.status === "cancelled" && !hasResume));
   const activeAssessment = active?.recipe === "search" || active?.recipe === "assess";
   const finalSearchStage = active?.prepareSearchDrafts ? "render" : "fit";
-  const jobAssessmentComplete = activeAssessment && active?.steps.some((step) => step.jobId === jobId && step.stage === finalSearchStage && ["succeeded", "skipped"].includes(step.status));
+  const activeFinalStep = active?.steps.find((step) => step.jobId === jobId && step.stage === finalSearchStage);
+  const activeWording = active?.prepareSearchWording ? active.steps.find((step) => step.jobId === jobId && step.stage === "wording") : undefined;
+  const activeWordingDone = !active?.prepareSearchWording || ["succeeded", "warning", "skipped"].includes(activeWording?.status ?? "");
+  const jobAssessmentComplete = activeAssessment && activeWordingDone && ["succeeded", "skipped"].includes(activeFinalStep?.status ?? "");
+  const activeDraftReady = finalSearchStage === "render" && (activeFinalStep?.status === "succeeded"
+    || activeFinalStep?.status === "skipped" && activeFinalStep.result?.skip === "resume_already_rendered");
   const currentAssessment = current?.recipe === "search" || current?.recipe === "assess";
   const resumeSearch = current?.executionPolicy?.version === "search-cohort-v1";
   const retryLabel = resumeSearch ? "Continue fit assessment for all jobs" : current?.prepareSearchDrafts ? "Retry preparation for this job" : currentAssessment ? "Retry fit assessment for this job" : "Continue unfinished preparation";
   const statusRun = active ?? current;
   const statusSteps = statusRun?.steps.filter((step) => step.jobId === jobId) ?? [];
   const statusTask = !statusRun?.prepareSearchDrafts && (statusRun?.recipe === "search" || statusRun?.recipe === "assess") ? "Fit assessment" : "Preparation";
+  const runningStage = statusSteps.find((step) => step.status === "running")?.stage.replaceAll("_", " ");
+  let busyLabel = "Starting preparation.";
+  if (activeDraftReady && !activeWordingDone) {
+    busyLabel = ["failed", "blocked", "cancelled"].includes(activeWording?.status ?? "")
+      ? "PDF ready for review. Wording coverage could not finish."
+      : "PDF ready for review. Wording coverage is still running.";
+  } else if (jobAssessmentComplete) {
+    busyLabel = active?.prepareSearchDrafts ? "This job’s preparation is complete. The search is still running."
+      : "This job’s fit assessment is complete. Other jobs in this run are still being assessed.";
+  } else if (waiting) {
+    busyLabel = `${statusTask} ${execution.error ? "status unavailable" : execution.data?.status ?? "queued"}.`;
+  } else if (statusRun) {
+    busyLabel = `${statusTask} ${statusRun.status}${runningStage ? ` · ${runningStage}` : ""}.`;
+  }
   return <section aria-label={activeAssessment ? "Assess fit" : "Prepare resume"} className="job-preparation-task">
     <div className="job-preparation-task__controls">
       {!activeAssessment ? <label data-typography="label">Resume to prepare<select data-typography="body" aria-label="Resume to prepare" value={mode ?? ""} disabled={busy || Boolean(recovery.record && !recovery.canRetry)} onChange={(event) => {
@@ -353,7 +372,7 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     {localBaseline ? <p role="status">{baselineCapability.reason}</p> : null}
     {currentFitRunId ? <p role="status">New Fit assessment {newFit.error ? "status unavailable" : newFitStatus === "succeeded" ? "completed" : newFitStatus ?? "queued"}.
       {newFitError ? ` ${newFitError.replaceAll("_", " ")}.` : ""} <Link to="/runs/$runId" params={{ runId: currentFitRunId }}>View new Fit assessment</Link>
-    </p> : busy ? <p role="status">{jobAssessmentComplete ? active?.prepareSearchDrafts ? "This job’s preparation is complete. The search is still running." : "This job’s fit assessment is complete. Other jobs in this run are still being assessed." : waiting ? `${statusTask} ${execution.error ? "status unavailable" : execution.data?.status ?? "queued"}.` : statusRun ? `${statusTask} ${statusRun.status}${statusSteps.find((step) => step.status === "running") ? ` · ${statusSteps.find((step) => step.status === "running")?.stage.replaceAll("_", " ")}` : ""}.` : "Starting preparation."}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {current.status === "succeeded" ? hasResume ? "ready for review" : "complete" : current.status}.{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
+    </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {current.status === "succeeded" ? hasResume ? "ready for review" : "complete" : current.status}.{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
     {belowThreshold ? <p role="status">This job is below your saved fit threshold. Choose the explicit exception below to prepare it.</p> : null}
     {jobSteps.some((step) => step.result?.skip === "requirements_partial") ? <p role="status">Fit is provisional. Tailored resume preparation needs a complete assessment.</p> : null}
     {stop?.cancellationRequested && ["pending", "queued", "running"].includes(stop.status) ? <p role="status">Stop requested. {stop.cancellationDelivery === "pending"

@@ -8,7 +8,8 @@ import json
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
-from jobctrl.features.jobs.domain.postings import canonical_posting, digest, identity_keys, utc_now
+from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost, greenhouse_post
+from jobctrl.features.jobs.domain.postings import canonical_posting, digest, identity_keys, normalize_url, utc_now
 
 
 EXTERNAL_POSTING_FIELD_LIMIT = 256
@@ -18,8 +19,9 @@ _CONTENT_AUTHORITY = {"listing_only": 0, "provider_detail": 1, "accepted_detail"
 
 
 class PostgresJobsRepository:
-    def __init__(self, database, events):
+    def __init__(self, database, events, *, greenhouse_sources: bool = False):
         self.database, self.events = database, events
+        self.greenhouse_sources = greenhouse_sources
         self.deletion_ports = []
         self.post_commit_deletion_ports = []
 
@@ -128,25 +130,89 @@ class PostgresJobsRepository:
         return snapshot
 
     def resolve_url(self, url, *, connection=None):
-        from jobctrl.features.jobs.domain.postings import normalize_url
-
+        normalized = normalize_url(url)
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
-            row = conn.execute(
-                "SELECT job_id FROM jobs_identity_keys WHERE identity_key=?", ("url:" + normalize_url(url),)
-            ).fetchone()
-            return self._snapshot(conn, row[0], include_deleted=True) if row else None
+            owners = self._identity_owners(conn, ("url:" + normalized,), greenhouse_post(normalized))
+            if len(owners) > 1:
+                raise ConflictError("Posting identity points to different saved jobs; review the source identity.")
+            return self._snapshot(conn, next(iter(owners)), include_deleted=True) if owners else None
 
     def resolve_posting(self, data, *, connection=None):
-        keys = identity_keys(canonical_posting(data))
+        posting = canonical_posting(data)
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
-            owners = {
-                row[0]
-                for key in keys
-                for row in conn.execute("SELECT job_id FROM jobs_identity_keys WHERE identity_key=?", (key,))
-            }
+            owners = self._identity_owners(conn, identity_keys(posting), greenhouse_post(posting["url"]))
             if len(owners) > 1:
                 raise ConflictError("Posting identity points to different saved jobs.")
             return self._snapshot(conn, next(iter(owners)), include_deleted=True) if owners else None
+
+    def _identity_owners(self, conn, keys, greenhouse: GreenhousePost | None):
+        if greenhouse is None:
+            return {row[0] for key in keys
+                    for row in conn.execute("SELECT job_id FROM jobs_identity_keys WHERE identity_key=?", (key,))}
+
+        # Older keys can retain another exact host spelling or a query string.
+        indexed = set()
+        for locator in greenhouse.public_urls:
+            key = "url:" + locator
+            indexed.update(row[0] for row in conn.execute(
+                "SELECT job_id FROM jobs_identity_keys WHERE identity_key=? OR identity_key LIKE ? ESCAPE '!'",
+                (key, key.replace("_", "!_") + "?%"),
+            ))
+        # A key may also come from an asserted canonical link on an unrelated source.
+        owners = {job_id for job_id in indexed
+                  if (primary := greenhouse_post(self._snapshot(conn, job_id, include_deleted=True)["url"]))
+                  and primary.record_url == greenhouse.record_url}
+        if self.greenhouse_sources:
+            owners.update(row[0] for row in conn.execute(
+                "SELECT job_id FROM jobs_greenhouse_sources WHERE board=? AND post_id=?",
+                (greenhouse.board, greenhouse.post_id),
+            ))
+        return owners
+
+    def _save_greenhouse_post(self, conn, job_id, posting_revision, source: VerifiedGreenhousePost):
+        locator = source.locator
+        conflict = conn.execute(
+            "SELECT 1 FROM jobs_greenhouse_sources WHERE internal_job_id<>? AND (job_id=? OR (board=? AND post_id=?))",
+            (source.internal_job_id, job_id, locator.board, locator.post_id),
+        ).fetchone()
+        if conflict:
+            raise AppError("employer_posting_identity_conflict",
+                           "This Greenhouse record identifies a different vacancy from the verified source already saved.", 409)
+        inserted = conn.execute(
+            """INSERT INTO jobs_greenhouse_sources
+               (job_id,posting_revision,board,post_id,internal_job_id,requisition_id,url,record_url,observed_at)
+               VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,board,post_id) DO NOTHING RETURNING post_id""",
+            (job_id, posting_revision, locator.board, locator.post_id, source.internal_job_id,
+             source.requisition_id, locator.url, locator.record_url, source.observed_at),
+        ).fetchone()
+        if inserted:
+            self.events.append(conn, "JobEmployerPostingVerified", {"jobId": job_id, "postingRevision": posting_revision},
+                               feature="jobs", aggregate_id=job_id)
+
+    def attach_greenhouse_post(self, job_id, expected_revision, source: VerifiedGreenhousePost):
+        with self.database.transaction() as conn:
+            self.assert_current(job_id, expected_revision, connection=conn)
+            self._save_greenhouse_post(conn, job_id, expected_revision, source)
+            return self.employer_postings(job_id, connection=conn)
+
+    def employer_postings(self, job_id, *, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            self._snapshot(conn, job_id)
+            if not self.greenhouse_sources:
+                return {"sources": [], "related_jobs": []}
+            sources = [dict(row) for row in conn.execute(
+                """SELECT posting_revision,board,post_id::text,internal_job_id::text,requisition_id,url,record_url,observed_at
+                   FROM jobs_greenhouse_sources WHERE job_id=? ORDER BY observed_at,board,post_id""", (job_id,),
+            )]
+            related_jobs = [dict(row) for row in conn.execute(
+                """SELECT DISTINCT j.job_id,p.data_json::jsonb->>'title' AS title,p.data_json::jsonb->>'company' AS company
+                   FROM jobs_greenhouse_sources own
+                   JOIN jobs_greenhouse_sources related ON related.internal_job_id=own.internal_job_id
+                   JOIN jobs_jobs j ON j.job_id=related.job_id AND j.deleted_at IS NULL
+                   JOIN jobs_postings p ON p.job_id=j.job_id AND p.revision=j.revision
+                   WHERE own.job_id=? AND j.job_id<>own.job_id ORDER BY title,company,j.job_id""", (job_id,),
+            )]
+        return {"sources": sources, "related_jobs": related_jobs}
 
     def capture_receipt(self, receipt_key, *, expected_fingerprint=None, connection=None):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
@@ -187,10 +253,12 @@ class PostgresJobsRepository:
         connection=None,
         discovery_observation=False,
         existing_only=False,
+        greenhouse_source: VerifiedGreenhousePost | None = None,
     ):
         incoming = canonical_posting(data)
         receipt_fingerprint = receipt_fingerprint or digest(data)
         keys = identity_keys(incoming)
+        greenhouse = greenhouse_post(incoming["url"])
         timestamp = utc_now()
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
             if guard:
@@ -199,17 +267,21 @@ class PostgresJobsRepository:
                 receipt = self.capture_receipt(receipt_key, expected_fingerprint=receipt_fingerprint, connection=conn)
                 if receipt:
                     return receipt
-            owners = {
-                row[0]
-                for key in keys
-                for row in conn.execute("SELECT job_id FROM jobs_identity_keys WHERE identity_key=?", (key,))
-            }
+            owners = self._identity_owners(conn, keys, greenhouse)
             if job_id:
                 owners.add(job_id)
+            employer_alias = False
+            if greenhouse_source is not None and not owners:
+                owners = {row[0] for row in conn.execute(
+                    "SELECT job_id FROM jobs_greenhouse_sources WHERE internal_job_id=?", (greenhouse_source.internal_job_id,),
+                )}
             if len(owners) > 1:
                 raise ConflictError("Posting identity points to different saved jobs; review the source identity.")
             existing_id = next(iter(owners), None)
             previous = self._snapshot(conn, existing_id, include_deleted=True) if existing_id else None
+            if previous and greenhouse is not None:
+                primary = greenhouse_post(previous["url"])
+                employer_alias = primary is None or primary.record_url != greenhouse.record_url
             if existing_only and previous is None:
                 return None
             if previous and expected_revision is not None and previous["revision"] != expected_revision:
@@ -227,7 +299,7 @@ class PostgresJobsRepository:
                     "INSERT INTO jobs_jobs(job_id,created_at,updated_at) VALUES(?,?,?)", (job_id, timestamp, timestamp)
                 )
             if previous and (
-                existing_only
+                existing_only or employer_alias
                 or discovery_observation
                 and _CONTENT_AUTHORITY[previous["content_state"]] > _CONTENT_AUTHORITY[incoming["content_state"]]
                 or previous["description"] and not incoming["description"]
@@ -264,11 +336,16 @@ class PostgresJobsRepository:
                     "UPDATE jobs_quarantine SET state='superseded',reviewed_at=? WHERE job_id=? AND state='pending' AND expected_revision<?",
                     (timestamp, job_id, revision),
                 )
+            # Only an official locator can reclaim a key that has no trusted owner.
+            key_conflict = ("DO UPDATE SET job_id=excluded.job_id,created_at=excluded.created_at "
+                            "WHERE jobs_identity_keys.job_id<>excluded.job_id" if greenhouse else "DO NOTHING")
             for key in keys:
                 conn.execute(
-                    "INSERT INTO jobs_identity_keys VALUES(?,?,?) ON CONFLICT(identity_key) DO NOTHING",
+                    "INSERT INTO jobs_identity_keys VALUES(?,?,?) ON CONFLICT(identity_key) " + key_conflict,
                     (key, job_id, timestamp),
                 )
+            if greenhouse_source is not None:
+                self._save_greenhouse_post(conn, job_id, revision, greenhouse_source)
             observation_id = str(uuid4())
             conn.execute(
                 "INSERT INTO jobs_observations(observation_id,job_id,source_id,source_native_id,observed_url,observed_at,"
@@ -444,7 +521,9 @@ class PostgresJobsRepository:
                     "WHERE job_id=? ORDER BY started_at DESC LIMIT 100", (job_id,)
                 )
             ]
-        return {"snapshots": snapshots, "observations": observations, "attempts": attempts}
+            employer_postings = self.employer_postings(job_id, connection=conn)
+        return {"snapshots": snapshots, "observations": observations, "attempts": attempts,
+                "employer_postings": employer_postings}
 
     def availability(self, job_id, *, connection=None):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:

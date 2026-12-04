@@ -45,6 +45,18 @@ trigger selective provider detail acquisition. An unfamiliar refresh redirect ne
 source-bound identity evidence. An unknown/different redirect preserves the last
 accepted posting.
 
+An explicit Greenhouse attachment binds the exact provider board/post record
+to the operator-selected posting revision. The Jobs writer records its verified
+internal job identity separately from single-owner locator keys. Existing jobs
+can then share a vacancy while retaining their accepted revisions. An incoming
+official posting with one verified owner can add a source observation without
+replacing the accepted posting. A distinct internal job ID or multiple viable
+owners prevents automatic association. Plain text, requisition text and listing
+URLs on other sites cannot establish this relationship.
+Only a saved primary Greenhouse locator or an exact verified source can own a
+Greenhouse URL key. A cross-origin canonical claim remains a historical source
+field, including on workspaces upgraded from older captures.
+
 Discovery records a lower-authority listing or provider observation without
 replacing the saved posting detail. This includes summaries with nonempty
 text. During upgrade, Jobs can recover the exact retained LinkedIn provider
