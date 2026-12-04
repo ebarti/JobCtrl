@@ -62,10 +62,10 @@ Creating a proposed revision through `POST /v1/profile/wording` can retain
 Source/variant fences preserve lineage and accepted wording; intended requirement
 IDs are user intent, not semantic coverage. Model-authoring provenance retains
 its recorded group/action/replacement IDs separately. Profile owns text and exact
-review; Fit owns recorded current requirement/wording relationships. The
-[11 November decision](../../../../../../docs/decisions.md#_2026-11-11-requirement-led-current-wording-and-proposed-revisions)
-requires reuse/consolidation before another maintained wording and keeps proposed
-revisions/history separate from the current expression.
+review; Fit owns recorded current requirement/wording relationships. Profile records one current approval per achievement alongside its exact wording and source history.
+A legacy achievement with several valid approvals exposes all choices for explicit confirmation.
+Approving an exact revision selects it for new documents and coalesces updates to dependent drafts
+in the same transaction. Selecting an approved wording never establishes qualification or coverage.
 
 `GET /v1/profile/recovery` inventories removed roles/achievements from retained
 Profile versions. `POST /v1/profile/recovery/restore` requires

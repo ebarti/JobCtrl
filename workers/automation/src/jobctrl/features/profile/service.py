@@ -354,6 +354,18 @@ class ProfileService:
             self.repository.event(conn, "ProfileWordingUpdated", profile_id, variantId=variant_id)
             return self.library(profile_id, conn)
 
+    def bind_wording_changes(self, handler):
+        self.repository.wording_changed = handler
+
+    def _current_approval(self, conn, profile_id, achievement_id):
+        from .models import current_wording
+        snapshot = self.snapshot(profile_id, conn)
+        for role in snapshot.roles:
+            for achievement in role["achievements"]:
+                if achievement["achievement_id"] == achievement_id:
+                    return current_wording(achievement, snapshot.approved_variants)["approval_id"]
+        raise ConflictError("The achievement is no longer active.", reason="stale_achievement")
+
     def wording_history(self, variant_id, profile_id="default"):
         with self.repository.reader() as conn:
             row = self.repository.variant_row(conn, profile_id, variant_id)
@@ -403,11 +415,12 @@ class ProfileService:
             self.repository.check(conn, expected_profile_revision, profile_id)
             refs = self._refs(conn, source_refs, profile_id)
             existing = self.repository.approved_variant(conn, profile_id, achievement_id, text, refs)
-            if existing:
+            if existing and self._current_approval(conn, profile_id, achievement_id) == existing["approval_id"]:
                 return existing
-            result = self._new_variant(conn, profile_id=profile_id, achievement_id=achievement_id, text=text,
+            result = existing or self._new_variant(conn, profile_id=profile_id, achievement_id=achievement_id, text=text,
                                        source_refs=refs, status="approved", provenance={"kind": "explicit_authored_edit"})
             self.repository.advance(conn, profile_id, wording=True)
+            self.repository.select_wording(conn, profile_id, achievement_id, result["approval_id"], result["variant_id"])
             self.repository.retain_version(conn, profile_id)
             self.repository.event(conn, "ProfileWordingUpdated", profile_id, variantId=result["variant_id"])
             return result
@@ -425,13 +438,20 @@ class ProfileService:
                 raise ConflictError("The exact wording or revision changed.", reason="stale_wording_revision")
             refs = self._refs(conn, json.loads(row["source_refs_json"]), profile_id)
             status = {"approve": "approved", "reject": "rejected", "defer": "deferred"}[decision]
-            if row["status"] == status:
+            current = self._current_approval(conn, profile_id, row["achievement_id"])
+            if row["status"] == status and (decision != "approve" or current == row["approval_id"]):
                 return self.library(profile_id, conn)
-            approval = self.repository.decision(conn, profile_id=profile_id, kind="wording", subject_id=variant_id,
-                                                revision=row["revision"], decision=decision, exact={"text": row["text"], "source_refs": refs})
-            self.repository.set_variant_decision(conn, profile_id=profile_id, variant_id=variant_id, status=status,
-                                                 approval_id=approval if decision == "approve" else None, origin_key=row["origin_key"])
+            approval = row["approval_id"]
+            if row["status"] != status:
+                receipt = self.repository.decision(conn, profile_id=profile_id, kind="wording", subject_id=variant_id,
+                    revision=row["revision"], decision=decision, exact={"text": row["text"], "source_refs": refs})
+                approval = receipt if decision == "approve" else None
+                self.repository.set_variant_decision(conn, profile_id=profile_id, variant_id=variant_id, status=status,
+                                                    approval_id=approval, origin_key=row["origin_key"])
             self.repository.advance(conn, profile_id, wording=True)
+            if decision == "approve" or (current and current == row["approval_id"]):
+                self.repository.select_wording(conn, profile_id, row["achievement_id"], approval,
+                                               variant_id if approval else None)
             self.repository.retain_version(conn, profile_id)
             self.repository.event(conn, "ProfileWordingUpdated", profile_id, variantId=variant_id)
             return self.library(profile_id, conn)

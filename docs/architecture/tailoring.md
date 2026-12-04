@@ -15,100 +15,35 @@ user corrections and recorded relations between requirements and approved
 wording. Resumes consumes those public snapshots to compose and render a
 document; it does not read the other features' private tables.
 
-Requirements matches the complete incoming Skills/Professional Experience batch
-against the entire active catalog in one source-bound determination.
-Education and Languages remain direct job-local demands; they never enter
-achievement-wording matching or authoring. The model determines qualified meaning,
-equivalence, evidence support and wording coverage from cited sources; retrieval,
-word overlap, regexes and hand-tuned prose thresholds cannot decide meaning or
-prove novelty. Determinations carry source/version references and persisted
-provenance and perform lane/spend preflight. Invalid, stale or unavailable
-model results have no lexical fallback.
-
-Profile's current wording, proposed revisions and retained approval history are
-different records. Under the 11 November owner correction, one requirement on an
-achievement uses one maintained current wording; another maintained expression
-needs distinct coverage that cannot reuse or consolidate the current one.
-Canonical requirement names label it. Exact user approval or a manual association
-does not prove semantic coverage. The
-[current-wording decision](../decisions.md#_2026-11-11-requirement-led-current-wording-and-proposed-revisions)
-does not itself change the deterministic resume occurrence rule below.
+Profile retains the exact approved text, source revisions and approval receipt for
+each wording. A separate, versioned choice identifies the current approval for
+each achievement. A legacy achievement with one valid approval can be used
+immediately. When multiple approvals exist without an explicit choice, Profile
+shows them for confirmation and composition identifies the affected achievement.
+Previously saved documents retain their chosen wording and approval IDs.
 
 ## Deterministic composition
 
-Resumes retains every approved baseline section, role and achievement, including
-structured Language / Proficiency entries, and chooses exactly one approved
-wording per achievement. Each eligible canonical requirement supplies one policy
-point for distinct coverage, followed by complementary depth across achievements
-and stable tie-breaking. There is no hidden brevity penalty or silent omission. An
-unresolvable layout conflict is reported explicitly. The coverage manifest
-records exact selected wording IDs and requirement relationships for the
-assembled document.
+Each document includes every authored role, achievement and approved section,
+including structured education, languages and credentials. Its selected entries
+carry the achievement, variant, approval, exact wording and source revisions.
+Tailored composition joins already-recorded Fit coverage to those entries. A
+search may produce a PDF with no recorded wording-coverage judgments. An explicit
+improvement request can produce a proposal for human review.
 
-The unit coefficient is composition policy, never importance metadata attributed
-to the posting. Direct Education/Languages demands are outside achievement
-wording selection. Tailoring changes only approved achievement wording and
-preserves the other baseline sections through Plate and supported exports.
-
-Resumes' public input snapshot includes the relevant maintained current-wording
-pins and a job-scoped assignment fingerprint. It binds the job's canonical
-requirement IDs, participating Profile achievement IDs and matching assignment
-heads, including missing-to-present transitions. An unrelated requirement's
-assignment change does not stale this composition. Tailored choices use those
-maintained positive-coverage edges, with the authored baseline fallback where
-applicable. Earlier approved wording remains history and remains valid for an
-already accepted document whose exact bindings are unchanged. A new current
-assignment cannot rewrite that document, omit a baseline achievement or add an
-extra occurrence of the same achievement.
-
-`composition_freshness` is a pure list/detail projection over the selected
-Profile/Requirements/Fit pins and assignment fingerprint. It reports explicit
-stale reasons without replacing either draft or accepted pointer. Profile
-freshness compares the saved facts, approved wording and other composition
-inputs. Creating or editing a pending proposal can advance Profile's revision
-without changing those inputs or staling an existing draft. Preparation pins
-these effective Profile inputs before starting composition, including across
-worker recovery. Exact job Requirements, qualifications, and maintained wording
-pins remain fenced.
-Baseline currentness checks Profile inputs without Fit/Requirements coverage. Source
-freshness, exact approval, mechanical document validity and user acceptance
-remain separate facts; no freshness read schedules preparation.
-
-New Jobs searches can render an approved-text draft after complete, eligible Fit
-when each achievement that can support this job's wording has one approved choice.
-Other achievements use their approved baseline text. If a relevant achievement
-has multiple approved choices, exact wording coverage selects among them before
-composition. The early draft binds the exact Profile, Requirements, Fit revision,
-approvals and template. Grouped wording checks and any proposals continue in the durable
-wording checkpoint. Their supplemental coverage updates leave the document
-revision, PDF bytes and any recorded acceptance unchanged. The draft reports
-coverage pending, checked or stale independently of its document freshness.
-
-New automatic fixed-draft checks and explicit retries of that Search output
-bind the already-rendered approval, current Fit and exact job demands. They
-reuse accepted expression relations and check only missing pairs for this job.
-A retained source-bound no-gap decision can settle the same inputs again.
-The draft records coverage against its rendered wording and keeps reusable
-wording assignments intact. A worthwhile new expression gap triggers the
-complete protected check for that achievement before Profile can propose text.
-Library refresh and relevant multiple-option selection use the complete group.
-
-The same Search action can check newly approved wording against its exact
-current Fit and Requirements without repeating factual qualification. If a later
-individual approval adds an option, exact current selection decides whether the
-saved document still agrees. Changed source facts, selected wording
-or layout require their normal revision checks. Accepting a source-current
-approved-text draft while coverage is pending records that status at acceptance.
-
-Person fit describes the person and stays separate from document coverage.
-Missing approved wording cannot lower factual qualification. A new supported
-requirement can prompt a grounded wording proposal, but Profile owns the
-proposal and only the user may approve it. Known requirements reuse recorded
-decisions; rejected or deferred proposals are not regenerated for every job.
-A current section-backed match creates no achievement-wording gap. Existing
-approved wording is reused; a new proposal requires an actual unsupported
-expression need and factual achievement support. Stylistic variation cannot
-justify rewriting already covered content.
+Confirming a wording and recording draft work share a PostgreSQL transaction.
+A GIN index on the current document's selected achievements identifies dependent
+drafts. The worker coalesces pending approvals for each draft, reads the latest
+Profile choices, retains the draft's presentation settings and verifies the PDF
+before publishing its new revision. A change touching an edited field identifies the conflicting section for review.
+When edits affect other fields, the current editor retains them and points to a
+separate verified revision that contains only approved text. Search rechecks
+the effective default template, manual presentation, selected approvals and
+rendering contract before reusing a PDF. An explicit per-job template remains
+bound to its chosen version. A failed render leaves the previous revision and PDF available.
+Publication rechecks the draft revision, applicable Fit and Profile inputs, and
+whether Applications holds a submit intent or confirmed application. The same
+writer lock serializes submission and publication.
 
 ## Review and acceptance
 

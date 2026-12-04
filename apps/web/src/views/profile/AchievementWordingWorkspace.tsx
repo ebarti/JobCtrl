@@ -29,8 +29,8 @@ export function AchievementWordingWorkspace({ achievementId, onSelectRequirement
   return <div className="achievement-wording-workspace">
     {library.isPending ? <p role="status">Loading requirement-specific wording…</p> : null}
     {library.error ? <p role="alert">Requirement-specific wording could not be refreshed.{library.data ? " Showing the last available mappings." : ""} <Button type="button" variant="outline" size="sm" onClick={() => void library.refetch()}>Retry</Button></p> : null}
-    {distinct.size > 1 ? <p role="status">Several current wordings are recorded for this achievement. Review their linked requirements and selection history.</p> : null}
-    {stale.length ? <div className="achievement-wording-workspace__notice" role="status"><strong>Current wording needs review</strong>
+    {distinct.size > 1 ? <p role="status">Different wordings have been linked to individual requirements.</p> : null}
+    {stale.length ? <div className="achievement-wording-workspace__notice" role="status"><strong>Requirement wording links need review</strong>
       <RequirementLinksDisclosure label="Requirements needing review" links={stale.map(({ requirement }) => ({ id: requirement.requirement_id, definition: requirement.definition, status: "Needs review" }))} onSelectRequirement={onSelectRequirement} /></div> : null}
     <AchievementWordings achievementId={achievementId} currentWordings={current} hasSavedAssignment={assignments.length > 0}
       assignmentsUnavailable={!library.data || (!!assignments.length && !wording.data)}
@@ -40,7 +40,7 @@ export function AchievementWordingWorkspace({ achievementId, onSelectRequirement
           const coverage = requirement.coverage.filter((item) => item.achievement_id === achievementId && item.variant_id === variantId && String(item.variant_revision) === String(revision));
           const associations = requirement.associations.filter((item) => item.state === "active" && item.achievement_id === achievementId && item.wording?.variant_id === variantId && item.wording.variant_revision === revision);
           if (!assignment && !coverage.length && !associations.length) return [];
-          const status = assignment ? assignment.current && aligned ? "Current wording" : "Current wording · needs review" : coverage.some((item) => item.current) ? "Coverage recorded" : associations.some((item) => item.current) ? "Your link · unassessed" : "Earlier link · needs review";
+          const status = assignment ? assignment.current && aligned ? "Requirement wording" : "Requirement wording · needs review" : coverage.some((item) => item.current) ? "Coverage recorded" : associations.some((item) => item.current) ? "Your link · unassessed" : "Earlier link · needs review";
           return [{ requirement, status }];
         });
         return matches.length ? <RequirementLinksDisclosure label="Requirements for this wording" links={matches.map(({ requirement, status }) => ({ id: requirement.requirement_id, definition: requirement.definition, status }))} onSelectRequirement={onSelectRequirement} /> : null;

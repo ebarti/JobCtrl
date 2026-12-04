@@ -104,6 +104,10 @@ const wordingSchema = z
               .object({
                 achievement_id: z.string(),
                 baseline_variant_id: z.string(),
+                current_wording: z.discriminatedUnion("status", [
+                  z.object({ status: z.literal("current"), approval_id: z.string(), variant_id: z.string() }),
+                  z.object({ status: z.enum(["choice_required", "approval_required"]), approval_id: z.null(), variant_id: z.null() }),
+                ]).optional(),
                 source_refs: z.array(sourceRefSchema),
               })
               .passthrough(),

@@ -14,7 +14,7 @@ from .domain import ResumeError
 from .http import routes
 from .renderer import ResumeRenderer
 from .repository import PostgresResumeRepository
-from .schema import POSITIONING_SCHEMA, SCHEMA
+from .schema import POSITIONING_SCHEMA, SCHEMA, WORDING_REFRESH_SCHEMA
 from .service import ResumesService
 from .templates import Templates
 from .opener import ArtifactOpener
@@ -26,7 +26,8 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
             raise RuntimeError(f"Resumes requires the public {name} service.")
     runtime.database.initialize_feature("resumes", SCHEMA)
     runtime.database.initialize_feature("resumes_positioning_v1", POSITIONING_SCHEMA)
-    repository = PostgresResumeRepository(runtime)
+    refresh_available = runtime.database.initialize_feature("resumes_wording_refresh_v1", WORDING_REFRESH_SCHEMA)
+    repository = PostgresResumeRepository(runtime, refresh_available=refresh_available)
     renderer = ports.get("renderer")
     if renderer is None and not runtime.database.read_only:
         renderer = ResumeRenderer(
@@ -51,7 +52,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
             context.heartbeat({"feature": "resumes"})
             try:
                 payload = dict(payload)
-                if method.__name__ == "compose" and {"_expected_profile_inputs", "_fixed_fit_revision"}.intersection(payload):
+                if method.__name__ == "compose" and {"_expected_profile_inputs", "_fixed_fit_revision", "_draft_fit_binding"}.intersection(payload):
                     raise ResumeError("invalid_resume_request")
                 if method.__name__ in {"compose", "render", "review"}:
                     payload.setdefault("operation_id", context.run_id)
@@ -69,18 +70,27 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
     async def locale_review(**payload):
         return await locales.review(service, **payload)
 
+    async def refresh_wording(context, payload):
+        context.heartbeat({"feature": "resumes", "stage": "wording_refresh"})
+        result = await to_thread(service.wording_refresh.run, payload["resume_id"], context.run_id, context.cancelled)
+        if result["status"] in {"failed", "conflict"}:
+            raise AppError(result["failure_code"], "The draft update needs attention. The previous PDF is retained.", 409)
+        return result
+
     async def positioning_generate(context, payload):
         context.heartbeat({"feature": "resumes"})
         return await positioning.generate(service, payload, context)
 
     return Feature(name="resumes", service=service, routes=routes(service), actions={
         "resumes.positioning_generate": positioning_generate,
+        "resumes.refresh_wording": refresh_wording,
         "resumes.compose": action(service.compose), "resumes.render": action(service.render),
         "resumes.review": action(service.review, asynchronous=True),
         "resumes.locale_generate": action(locale_generate, asynchronous=True),
         "resumes.locale_review": action(locale_review, asynchronous=True),
-    }, action_versions={
-        "resumes.compose": ports["fit"].authority_version(),
+    }, action_finalizers={"resumes.refresh_wording": service.wording_refresh.finalize}, action_versions={
+        "resumes.refresh_wording": "approved-current-wording-v1",
+        "resumes.compose": "approved-current-wording-v1:" + ports["fit"].authority_version(),
         "resumes.review": ports["fit"].authority_version(),
         "resumes.render": "requirements-v2",
         "resumes.locale_generate": "requirements-v2",

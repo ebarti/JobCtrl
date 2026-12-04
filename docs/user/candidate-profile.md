@@ -637,8 +637,13 @@ wording** remain recorded, so a later job does not repeatedly generate the same
 proposal. An edit of reviewed wording creates a proposed revision rather than
 mutating its exact approved bytes. Save the proposal and approve its exact text
 before reuse. Pending draft edits retain earlier revisions; comparison is
-literal, and restoring historical text creates a draft for fresh review. Approving
-wording changes no fact or qualification score and starts no follow-on work.
+literal, and restoring historical text creates a draft for fresh review.
+
+**Approve exact wording** makes that text current for the achievement.
+If an older achievement has multiple approved versions, choose **Use as current
+wording** on the exact text to use. Approval history stays available below the
+achievement. A wording change queues updates for unapplied drafts using that
+achievement. The underlying factual Fit assessment is preserved.
 
 Unfinished wording edits are recoverable through the browser's draft storage.
 If storage cannot retain an edit, keep the page open until it is saved. A source

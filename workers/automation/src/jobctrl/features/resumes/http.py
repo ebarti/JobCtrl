@@ -42,7 +42,7 @@ def routes(service):
     async def index(request):
         if request.method == "POST":
             inputs = await payload(request)
-            if {"_expected_profile_inputs", "_fixed_fit_revision"}.intersection(inputs):
+            if {"_expected_profile_inputs", "_fixed_fit_revision", "_draft_fit_binding"}.intersection(inputs):
                 raise ResumeError("invalid_resume_request")
             result = await run_in_threadpool(service.compose, **inputs)
             return JSONResponse({"ok": True, "resume": result}, status_code=201)
@@ -174,6 +174,7 @@ def routes(service):
         Route("/v1/resume-templates/{template_id:path}", template_detail, methods=["GET"]),
         Route("/v1/resume-artifact-retirements/cleanup", retire, methods=["POST"]),
         Route("/v1/resumes/{resume_id}", detail, methods=["GET"]),
+        Route("/v1/resumes/{resume_id}/wording-refresh", mutation(service.wording_refresh.retry), methods=["POST"]),
         Route("/v1/resumes/{resume_id}/edit", mutation(service.edit), methods=["POST"]),
         Route("/v1/resumes/{resume_id}/approve-edits", mutation(service.approve_edits), methods=["POST"]),
         Route("/v1/resumes/{resume_id}/review", mutation(service.review), methods=["POST"]),
