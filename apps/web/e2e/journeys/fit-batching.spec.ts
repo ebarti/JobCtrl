@@ -95,16 +95,25 @@ test("an explicit HTTP Fit request recovers only missing qualifications after a 
   expect(peerRequirements.snapshot.requirements.map((row) => row.requirement_id)).toEqual([shared]);
   const offeredIds = (call: Awaited<ReturnType<typeof modelCall>>) =>
     (call.body["context"] as { requirements: QualificationBinding[] }).requirements.map((row) => row.requirement_id).sort();
+  const setWeeklyLimit = async (limit: number | null) => {
+    const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+    await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: limit });
+  };
+  const quota = () => app.external.next({ match: (call) => call.body["operation"] === "providers.codex.subscription_usage" });
+  await setWeeklyLimit(80);
 
   const interrupted = api.post(`${fitPath(seed.posting)}/assess`, { data: assessBody })
     .then((response) => response.status(), () => "interrupted");
+  (await quota()).respond({ account: { type: "chatgpt", binding: "owned-codex-account" }, rateLimits: {
+    limitId: "codex", primary: { windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86_400, usedPercent: 12 },
+  } });
   const original = await modelCall(app, "fit.qualification-batch");
   expect(offeredIds(original)).toEqual([shared, remaining].sort());
   original.respond({ value: qualificationBatchDecision(original, seed.choose), usage: {
     input_tokens: 40, output_tokens: 20, cost_usd: 0.0001, estimated_credits_micros: 10,
   } });
   // The quota observation is requested after the gateway commits the provider reply.
-  const afterSettlement = await app.external.next({ match: (call) => call.body["operation"] === "providers.codex.subscription_usage" });
+  const afterSettlement = await quota();
   await app.restartApi();
   expect(await interrupted).toBe("interrupted");
   await expect.poll(() => afterSettlement.closed).toBe(true);
@@ -112,6 +121,7 @@ test("an explicit HTTP Fit request recovers only missing qualifications after a 
   expect(receipts).toEqual([expect.objectContaining({ ownerKey: expect.stringMatching(/^fit\.qualification:/),
     status: "succeeded", costUsd: 0.0001 })]);
   expect((await json<Fit>(api, "get", fitPath(seed.posting))).score).toBeNull();
+  await setWeeklyLimit(null);
 
   const assessPeer = api.post(`${fitPath(peer)}/assess`, { data: assessBody });
   const peerBatch = await modelCall(app, "fit.qualification-batch");
