@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import nullcontext
 from html import escape
 from typing import Protocol
 
 from jobctrl.app.errors import AppError
 from jobctrl.semantic import DeterminationFailure
-from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost, ashby_post
+from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost
 from jobctrl.features.jobs.domain.capture import navigation_observer
-from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost, greenhouse_post
+from jobctrl.features.jobs.domain.openings import VerifiedOpening, is_verified_employer_posting, opening_locator
+from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost
 from jobctrl.features.jobs.domain.postings import digest, posting_url
 
 
@@ -23,14 +25,15 @@ class PostingRepository(Protocol):
     def snapshots(self, job_ids, *, connection=None, include_deleted=False): ...
     def capture(self, data, **options): ...
     def resolve_url(self, url, *, connection=None): ...
-    def resolve_posting(self, data, *, connection=None): ...
+    def possibly_known_listings(self, postings): ...
+    def resolve_posting(self, data, *, connection=None, verified_opening=None): ...
     def capture_receipt(self, receipt_key, *, expected_fingerprint=None, connection=None): ...
     def assert_current(self, job_id, revision, source_hash=None, *, connection=None): ...
     def list(self, filters=None, *, connection=None, ids_only=False): ...
     def history(self, job_id): ...
     def employer_postings(self, job_id, *, connection=None): ...
-    def attach_greenhouse_post(self, job_id, expected_revision, source: VerifiedGreenhousePost): ...
-    def attach_ashby_post(self, job_id, expected_revision, source: VerifiedAshbyPost): ...
+    def verified_sighting(self, posting, locator): ...
+    def attach_verified_post(self, job_id, expected_revision, source: VerifiedOpening): ...
     def record_attempt(self, **data): ...
     def quarantine(self, data, **options): ...
     def list_quarantine(self): ...
@@ -185,6 +188,31 @@ class JobsService:
     def get_job(self, job_id: str, connection=None) -> dict:
         return self.get_posting_snapshot(job_id, connection=connection)
 
+    @staticmethod
+    def _assessment_refusal(posting):
+        if posting.get("deleted"):
+            return "job_deleted"
+        if posting.get("vacancy_source_conflict"):
+            return "vacancy_source_conflict"
+        if posting.get("quarantined"):
+            return "posting_quarantined"
+        if posting.get("active_state") not in {"active", "unknown"}:
+            return "posting_inactive"
+        if posting.get("content_state") not in {"accepted_detail", "provider_detail"} or not (posting.get("full_description") or "").strip():
+            return "posting_description_incomplete"
+        return None
+
+    @classmethod
+    def assessment_admissible(cls, posting):
+        return cls._assessment_refusal(posting) is None
+
+    def assert_assessment_admissible(self, job_id, connection=None):
+        posting = self.get_posting_snapshot(job_id, connection=connection, include_deleted=True)
+        if reason := self._assessment_refusal(posting):
+            raise AppError("posting_assessment_inadmissible", "The saved posting cannot authorize an assessment.", 409,
+                           {"jobId": job_id, "reason": reason})
+        return posting
+
     def application_admissibility(self, job_id, connection=None):
         snapshot = self.get_posting_snapshot(job_id, connection=connection)
         return {
@@ -251,9 +279,12 @@ class JobsService:
     def resolve_url(self, url: str, connection=None) -> dict | None:
         return self.repository.resolve_url(url, connection=connection)
 
-    def resolve_posting(self, data: dict, connection=None) -> dict | None:
+    def possibly_known_listings(self, postings: list[dict]) -> set[int]:
+        return self.repository.possibly_known_listings(postings)
+
+    def resolve_posting(self, data: dict, connection=None, *, verified_opening=None) -> dict | None:
         try:
-            return self.repository.resolve_posting(data, connection=connection)
+            return self.repository.resolve_posting(data, connection=connection, verified_opening=verified_opening)
         except ValueError:
             raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
@@ -298,7 +329,9 @@ class JobsService:
         connection=None,
         discovery_observation=False,
         existing_only=False,
-        greenhouse_source: VerifiedGreenhousePost | None = None,
+        verified_opening: VerifiedOpening | None = None,
+        resolve_source_conflict=False,
+        authored_update=False,
     ) -> dict:
         # Authored fields are an explicit user source. This path does not invent
         # availability, employer identity, quality or semantic equivalence.
@@ -320,7 +353,9 @@ class JobsService:
                 connection=connection,
                 discovery_observation=discovery_observation,
                 existing_only=existing_only,
-                greenhouse_source=greenhouse_source,
+                verified_opening=verified_opening,
+                resolve_source_conflict=resolve_source_conflict,
+                authored_update=authored_update,
             )
             if result and result.get("deleted") and not discovery_observation:
                 raise AppError("job_deleted", "Restore the saved job before capturing or refreshing this locator.", 409)
@@ -328,12 +363,37 @@ class JobsService:
         except ValueError:
             raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
-    def ingest(self, data: dict, *, receipt_key=None, guard=None, connection=None, existing_only=False) -> dict | None:
+    def ingest(self, data: dict, *, receipt_key=None, guard=None, connection=None, existing_only=False, verified_opening=None) -> dict | None:
         """Public Discovery adapter port; all canonical writes still belong here."""
         return self.capture(
             data, receipt_key=receipt_key, guard=guard, connection=connection, discovery_observation=True,
-            existing_only=existing_only,
+            existing_only=existing_only, verified_opening=verified_opening,
         )
+
+    async def _verify_locator(self, locator):
+        if isinstance(locator, GreenhousePost):
+            return await self.acquirer.verify_greenhouse_post(locator)
+        return await self.acquirer.verify_ashby_post(locator)
+
+    is_verified_employer_posting = staticmethod(is_verified_employer_posting)
+
+    async def verify_discovery_opening(self, posting, *, source_activity=None):
+        # This port is called by the Discovery adapter on its own observed fields.
+        # Neither the JSON capture endpoint nor a caller's provenance can invoke it.
+        locator = opening_locator(posting["url"]) or opening_locator(posting.get("application_url") or "")
+        if locator is None:
+            return None
+        prior = self.repository.verified_sighting(posting, locator)
+        if prior is not None:
+            return prior
+        try:
+            async with (source_activity() if source_activity else nullcontext()):
+                return await self._verify_locator(locator)
+        except AppError as error:
+            if error.code not in {"employer_posting_unverified", "posting_fetch_unavailable", "posting_fetch_failed",
+                                  "posting_fetch_blocked", "posting_provider_unavailable", "posting_provider_invalid_response"}:
+                raise
+            return None
 
     async def capture_external(
         self, payload: dict, *, cancelled=None, guard=None, receipt_fingerprint=None, on_accepted=None, import_calls=None,
@@ -352,7 +412,7 @@ class JobsService:
         except (ValueError, TypeError):
             raise AppError("invalid_posting_url", "Supply a public HTTP(S) posting URL.") from None
         existing = self.resolve_url(url) if url else None
-        employer_locator = greenhouse_post(url)
+        employer_locator = opening_locator(url)
         if existing is not None and existing.get("deleted"):
             raise AppError("job_deleted", "Restore the saved job before capturing or refreshing this locator.", 409)
         expected = payload.get("expectedRevision", payload.get("expected_revision"))
@@ -362,8 +422,6 @@ class JobsService:
             posting = await self.acquire_posting(payload, cancelled=cancelled, import_calls=import_calls)
             if expected_description is not None and posting["description"] != expected_description:
                 raise AppError("chrome_posting_description_mismatch", "The parser could not bind the exact captured LinkedIn description.", 409)
-            if existing is not None and employer_locator is None:
-                posting = await self.acquirer.verify_refresh_identity(existing, posting, import_calls=import_calls)
             if cancelled and cancelled():
                 raise AppError("action_cancelled", "Capture was cancelled.", 409)
             if posting.pop("quarantine", False):
@@ -380,14 +438,20 @@ class JobsService:
                     409,
                     {"quarantineId": quarantine_id},
                 )
-            greenhouse_source = None
+            verified_opening = None
             if employer_locator is not None:
-                captured = greenhouse_post(posting["canonical_url"])
+                captured = opening_locator(posting["canonical_url"])
                 if captured is None or captured.record_url != employer_locator.record_url:
-                    raise AppError("employer_posting_unverified", "The captured page points to a different Greenhouse posting.", 409)
-                greenhouse_source = await self.acquirer.verify_greenhouse_post(employer_locator)
-                if cancelled and cancelled():
-                    raise AppError("action_cancelled", "Capture was cancelled.", 409)
+                    raise AppError("employer_posting_unverified", "The captured employer page identifies a different posting.", 409)
+                verified_opening = await self._verify_locator(employer_locator)
+            elif posting["provenance"].get("observedEmployerRedirect"):
+                verified_opening = await self._verify_locator(opening_locator(posting["canonical_url"]))
+            elif posting["provenance"].get("observedApplicationLink"):
+                verified_opening = await self.verify_discovery_opening(posting)
+            if existing is not None and verified_opening is None:
+                posting = await self.acquirer.verify_refresh_identity(existing, posting, import_calls=import_calls)
+            if cancelled and cancelled():
+                raise AppError("action_cancelled", "Capture was cancelled.", 409)
             result = self.capture(
                 posting,
                 job_id=existing["job_id"] if existing else None,
@@ -396,7 +460,7 @@ class JobsService:
                 receipt_fingerprint=receipt_fingerprint,
                 guard=guard,
                 on_accepted=on_accepted,
-                greenhouse_source=greenhouse_source,
+                verified_opening=verified_opening,
             )
             self.repository.record_attempt(job_id=result["job_id"], url=url, state="accepted")
             return result
@@ -520,7 +584,7 @@ class JobsService:
         }
         # Do not retain a conflicting hash/clock from the snapshot being edited.
         payload.pop("observed_at", None)
-        return self.capture(payload, job_id=job_id, expected_revision=expected)
+        return self.capture(payload, job_id=job_id, expected_revision=expected, authored_update=True, resolve_source_conflict=bool(edited.get("description")))
 
     def history(self, job_id):
         return self.repository.history(job_id)
@@ -533,13 +597,11 @@ class JobsService:
         if type(expected) is not int or expected < 1:
             raise AppError("expected_revision_required", "Supply the saved posting revision.")
         url = self.validate_posting_url(payload.get("url"))
-        locator = greenhouse_post(url) or ashby_post(url)
+        locator = opening_locator(url)
         if locator is None:
             raise AppError("unsupported_employer_posting", "Enter the exact HTTPS URL of a Greenhouse or Ashby job post.")
         self.assert_posting_current(job_id, expected)
-        if isinstance(locator, GreenhousePost):
-            return self.repository.attach_greenhouse_post(job_id, expected, await self.acquirer.verify_greenhouse_post(locator))
-        return self.repository.attach_ashby_post(job_id, expected, await self.acquirer.verify_ashby_post(locator))
+        return self.repository.attach_verified_post(job_id, expected, await self._verify_locator(locator))
 
     def set_visibility(self, job_ids, action, **options):
         return self.repository.set_visibility(job_ids, action, **options)

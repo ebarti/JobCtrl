@@ -12,6 +12,17 @@ change identity or detach the job's score, materials, stages, outcomes, events,
 or workflow references. URL resolution happens only at explicit API, import,
 capture, or migration boundaries.
 
+## Compare saved descriptions
+
+Open a saved job’s **Fit & overview** tab and expand **Similar saved postings** to compare
+descriptions. JobCtrl reads
+the complete current description of each visible, accepted posting and returns
+links by job ID and posting revision. On macOS, JobCtrl uses the installed
+English sentence embedding. Hosts without that language asset report that
+comparison is unavailable. The comparison runs on-device and keeps its vector
+cache in process memory. Vacancy identity, requirement bindings and Fit each
+use their own recorded evidence.
+
 ## How A Lead Becomes A Usable Snapshot
 
 Enrichment separates “we found a listing” from “we have enough trustworthy
@@ -44,10 +55,10 @@ posting detail to use it.” The current decision path is:
    readable posting content or block Tailor. A posting verified as closed,
    expired, or removed is recorded separately as `posting_inactive` rather than
    mislabeled as a low-confidence extraction.
-5. **Resolve duplicate identity.** Exact canonical fields or an identical full
-   content fingerprint can link duplicate representations. Semantic equivalence
-   requires a cited duplicate determination; token overlap does not merge jobs
-   or authorize reusing another posting's score.
+5. **Resolve the opening.** A repeat listing uses its observed URL or its
+   board-scoped native ID. Two listings can share a vacancy when Jobs verifies
+   the same Ashby board and opening UUID or the same Greenhouse board and
+   internal job ID. Listings with identical descriptions can remain separate.
 
 A failed fetch or exhausted cascade records a retryable attempt without
 manufacturing a snapshot. Failure remains isolated to that job, so useful
@@ -62,12 +73,14 @@ opening URL on each saved copy to see them together, including location variants
 Each saved job keeps its posting revisions, Fit, and materials. Job details
 show the verified employer source and the locations of related saved jobs.
 
-Importing an exact Greenhouse board-posting URL can add an observation to its
-single verified saved job while retaining the accepted posting. When several
-saved jobs already share the vacancy, existing links remain available and an
-unassigned source needs review. A LinkedIn listing without an employer link
-does not supply a Greenhouse identity. Obtain the exact employer posting URL
-before linking it.
+When a captured listing has a specific employer application link, Jobs can
+verify the opening and join the same vacancy in either capture order. Generic
+application forms, asserted canonical links, and shared prose leave listings
+separate. Unknown query parameters remain part of a listing URL.
+A newer complete verified employer posting can replace an older syndicated
+description. If complete sources disagree and neither has precedence, the
+Employer posting sources panel shows the conflict and the accepted source.
+Each observation keeps the complete incoming posting it supplied.
 
 When a search rediscovers a saved job, JobCtrl records the new observation and
 keeps the accepted full posting. A search card can contain description text
@@ -92,12 +105,21 @@ If it recovers a failed role check from an earlier preparation run, Jobs
 shows the accepted analysis and that Fit is still unassessed. The original run
 remains available to inspect.
 
-Before typed requirement extraction, a source-bound model decision checks the
-posting language. The `requirements-v2` path accepts English postings and skips
-non-English postings without translation, Fit scoring or a zero-score substitute.
-An uncertain, unavailable or invalid decision records a blocked attempt and
-preserves accepted content, requirements, scores and materials. This gate does
-not erase the captured posting or infer language from a keyword list. See
+JobCtrl reads the complete saved description in its first requirements call.
+That call identifies the posting language and, for English postings, returns
+each distinct criterion, the passages supporting it, its employer-stated
+priority and any allowed alternatives. A listing excerpt alone cannot start
+extraction. Vacancies with identical full text can share the validated decision
+under the same extraction version and model settings. Each vacancy keeps its
+own source references. Changing a preference to a requirement changes the
+source and triggers a new extraction.
+
+A non-English posting is skipped. When the posting language cannot be
+determined, the result records the uncertainty and leaves Fit unscored.
+For an English posting with a mix of clear and ambiguous criteria, the clear
+items remain available for Fit and the ambiguous ones retain their passages
+and questions. An invalid provider response preserves the last accepted
+snapshot. See
 [typed requirements and evidence](scoring-and-employer-analysis.md#shared-requirement-meanings)
 for reusable Skills/Professional Experience and direct education, language and credential demands.
 
@@ -504,7 +526,7 @@ user. The exact selector rules are owned by the
 
 ## Semantic Determination Authority
 
-Page availability, individual-posting state and description quality use cited model determinations over the bound rendered page. HTTP status, exact ATS identity, URL safety and DOM visibility remain code. Automatic duplicate identity uses exact keys/full-content fingerprints; no token-Jaccard threshold merges jobs. Failed semantic checks preserve accepted snapshots and materials.
+Page availability, individual-posting state and description quality use cited model determinations over the bound rendered page. HTTP status, exact ATS identity, URL safety and DOM visibility remain code. Cross-source vacancy identity requires a verified employer opening. Failed semantic checks preserve accepted snapshots and materials.
 
 See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determinations) for caching, provenance and failure contracts.
 
@@ -520,6 +542,6 @@ The **Company** column and its filter currently use the company supplied with th
 
 On source revision `875b5886b`, a controlled Indeed response handed the installed JobStreaming adapter two distinct openings advertised by Synthetic North Staffing. The first description named Synthetic Atlas Manufacturing as its client. The second explicitly withheld the client's name. Both descriptions survived Discovery intact under separate Job IDs. Both rows displayed Synthetic North Staffing in the Jobs table. Filtering Company by that agency returned two jobs. Filtering it by the named hiring employer returned zero. This exercised the board adapter, durable search, saved projection, query API and Chromium Jobs table without contacting an actual board.
 
-The capture path has a related limitation. `posting_sources.py` supplies the JSON-LD `hiringOrganization` as one candidate source. The extraction contract in `domain/page_interpretation.py` records a single `employer` field with a quote and source ID. `adapters/acquisition.py` copies that value to `company`. It cannot preserve two different organization roles even when the posting names both. The Jobs read model and Company column read the resulting string. Stable URL and board-native identities are independent of these semantic roles. The full-content identity fallback also uses the original company string.
+The capture path has a related limitation. `posting_sources.py` supplies the JSON-LD `hiringOrganization` as one candidate source. The extraction contract in `domain/page_interpretation.py` records a single `employer` field with a quote and source ID. `adapters/acquisition.py` copies that value to `company`. It cannot preserve two different organization roles even when the posting names both. The Jobs read model and Company column read the resulting string. Stable URL and board-native identities are independent of these semantic roles.
 
 The minimal proposed change for [#953](https://github.com/ebarti/JobCtrl/issues/953) is to keep the listed company and its existing identity keys, and attach two optional, source-cited roles to a posting snapshot. One identifies the recruiting intermediary and the other identifies the hiring employer. Each known role needs a verbatim name and a citation that establishes the relationship. An unnamed client leaves the hiring employer empty. Existing snapshots without a role determination remain unchecked. A board hostname, advertiser label or URL slug cannot establish either relationship on its own. Show available roles alongside the listed company, name filters by the field they query, and use only a supported hiring-employer claim when preparing an employer-specific briefing. This proposal needs no organization registry or rewrite of saved job identities.

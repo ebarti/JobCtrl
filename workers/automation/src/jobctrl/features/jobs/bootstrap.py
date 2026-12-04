@@ -12,6 +12,7 @@ from jobctrl.app.contracts import Feature
 from jobctrl.app.errors import AppError
 from jobctrl.features.jobs.adapters.acquisition import SourceBoundPostingAcquirer
 from jobctrl.features.jobs.adapters.role_analysis import SourceBoundRoleAnalysis
+from jobctrl.features.jobs.neighbors import posting_neighbors
 from jobctrl.features.jobs.repository import PostgresJobsRepository
 from jobctrl.features.jobs.review import SCHEMA as REVIEW_SCHEMA, JobReview
 from jobctrl.features.jobs.review_comparison import ACTION as COMPARE_EXAMPLE
@@ -19,7 +20,7 @@ from jobctrl.features.jobs.review_comparison import VERSION as COMPARE_EXAMPLE_V
 from jobctrl.features.jobs.review_comparison import ReviewComparison, scope as comparison_scope
 from jobctrl.features.jobs.saved_refresh import SCHEMA as SAVED_REFRESH_SCHEMA
 from jobctrl.features.jobs.saved_refresh import SavedPostingRefresh, job_id_for
-from jobctrl.features.jobs.schema import ASHBY_SOURCES, GREENHOUSE_SOURCES, RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA
+from jobctrl.features.jobs.schema import ASHBY_SOURCES, GREENHOUSE_SOURCES, RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA, VERIFIED_VACANCIES
 from jobctrl.features.jobs.service import JobsService
 from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlImports
 
@@ -28,6 +29,7 @@ def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs", SCHEMA)
     greenhouse_sources = runtime.database.initialize_feature("jobs_greenhouse_sources_v1", GREENHOUSE_SOURCES)
     ashby_sources = runtime.database.initialize_feature("jobs_ashby_sources_v1", ASHBY_SOURCES)
+    verified_vacancies = runtime.database.initialize_feature("jobs_verified_vacancies_v1", VERIFIED_VACANCIES)
     runtime.database.initialize_feature("jobs_recover_discovery_details_v1", RECOVER_DISCOVERY_DETAILS)
     runtime.database.initialize_feature("jobs_recover_provider_details_v1", RECOVER_PROVIDER_DETAILS)
     runtime.database.initialize_feature("jobs_url_imports_v1", URL_IMPORT_SCHEMA)
@@ -35,7 +37,7 @@ def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs_review_v1", REVIEW_SCHEMA)
     imports = UrlImports(runtime.database)
     repository = PostgresJobsRepository(runtime.database, runtime.events, greenhouse_sources=greenhouse_sources,
-                                       ashby_sources=ashby_sources)
+                                       ashby_sources=ashby_sources, verified_vacancies=verified_vacancies)
     review = JobReview(runtime.database, runtime.events)
     comparison = ReviewComparison(runtime.database, runtime.model)
     fetcher = ports.get("posting_fetcher")
@@ -86,6 +88,15 @@ def build_feature(runtime, **ports):
         if request.method == "DELETE":
             return JSONResponse(service.set_visibility([job_id], "delete"))
         return JSONResponse(service.get_job(job_id))
+
+    def neighbors(request):
+        try:
+            limit = int(request.query_params.get("limit", 5))
+            if not 1 <= limit <= 20:
+                raise ValueError
+        except ValueError:
+            raise AppError("invalid_neighbor_limit", "Choose between 1 and 20 related postings.") from None
+        return JSONResponse(posting_neighbors(repository, request.path_params["job_id"], limit))
 
     async def history(request):
         return JSONResponse(service.history(request.path_params["job_id"]))
@@ -235,6 +246,7 @@ def build_feature(runtime, **ports):
         Route("/v1/jobs/quarantine", quarantine, methods=["GET"]),
         Route("/v1/jobs/quarantine/{quarantine_id}/decision", quarantine_decision, methods=["POST"]),
         Route("/v1/jobs/{job_id}/snapshots", history, methods=["GET"]),
+        Route("/v1/jobs/{job_id}/neighbors", neighbors, methods=["GET"]),
         Route("/v1/jobs/{job_id}/employer-postings", employer_postings, methods=["GET", "POST"]),
         Route("/v1/jobs/{job_id}/refresh", refresh, methods=["GET", "POST"]),
         Route("/v1/jobs/{job_id}/analysis", analysis, methods=["GET", "POST"]),

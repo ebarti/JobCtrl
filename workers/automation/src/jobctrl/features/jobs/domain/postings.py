@@ -42,41 +42,32 @@ def posting_url(value: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     authority = host if port is None or port == (443 if parsed.scheme == "https" else 80) else f"{host}:{port}"
-    return urlunsplit((parsed.scheme.lower(), authority, parsed.path or "/", parsed.query, ""))
+    return urlunsplit((parsed.scheme.lower(), authority, parsed.path or "/", parsed.query, parsed.fragment))
 
 
 def normalize_url(value: str) -> str:
     parsed = urlsplit(posting_url(value))
+    # Unknown query parameters and their original encoding can distinguish openings.
+    # Only the ATS-specific parsers may collapse documented variants of a verified post.
+    official = ashby_post(value) or greenhouse_post(value)
+    return official.url if official else parsed.geturl()
+
+
+def legacy_url_key(value: str) -> str:
+    """A predecessor index hint; the observed URL must still match today's rules."""
+    parsed = urlsplit(posting_url(value))
     tracking = {"gh_src", "gh_jrid", "gh_id", "ashby_jid", "lever-source", "lever_source", "src", "ref"}
-    query = [
-        (k, v)
-        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-        if not k.casefold().startswith("utm_") and k.casefold() not in tracking
-    ]
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/") or "/", urlencode(query), ""))
+    query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+             if not k.casefold().startswith("utm_") and k.casefold() not in tracking]
+    return "url:" + urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/") or "/", urlencode(query), ""))
 
 
-def identity_keys(posting: dict) -> tuple[str, ...]:
-    keys = ["url:" + normalize_url(posting["url"])]
-    greenhouse = greenhouse_post(posting["url"])
-    if posting.get("canonical_url"):
-        canonical = greenhouse_post(posting["canonical_url"])
-        # A cross-origin canonical claim remains source history without gaining Greenhouse ownership.
-        same_greenhouse_post = greenhouse and canonical and greenhouse.record_url == canonical.record_url
-        if same_greenhouse_post or (greenhouse is None and canonical is None):
-            keys.append("url:" + normalize_url(posting["canonical_url"]))
-    if greenhouse:
-        return tuple(dict.fromkeys(keys))
-    if posting.get("source_native_id") and posting.get("source_id"):
-        keys.append("native:" + digest([posting["source_id"], posting["source_native_id"]]))
-    ashby_opening = next((opening.record_url for field in ("url", "canonical_url", "application_url")
-                          if (opening := ashby_post(posting.get(field) or ""))), None)
-    if ashby_opening:
-        keys.append("url:" + ashby_opening)
-    elif all(posting.get(k, "").strip() for k in ("title", "company", "description")):
-        # Full content is the fallback when the source supplies no requisition.
-        keys.append("content:" + digest([posting[k].strip() for k in ("title", "company", "description")]))
-    return tuple(dict.fromkeys(keys))
+def identity_keys(posting: dict, *, native=False) -> tuple[str, ...]:
+    url = normalize_url(posting["url"])
+    keys = ["listing-url-v2:" + digest(url)]
+    if native and posting.get("source_id") and posting.get("source_native_id") and not (ashby_post(url) or greenhouse_post(url)):
+        keys.append("listing-native-v2:" + digest([urlsplit(url).netloc, posting["source_id"], posting["source_native_id"]]))
+    return tuple(keys)
 
 
 def canonical_posting(data: dict) -> dict:

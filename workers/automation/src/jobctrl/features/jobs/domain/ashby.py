@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
 
@@ -29,7 +29,12 @@ def ashby_post(url: str) -> AshbyPost | None:
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc != _HOST:
         return None
-    parts = parsed.path.strip("/").split("/")
+    # Other parameters can select a different resource. Keep them as exact
+    # listing locators without interpreting them as a provider alias.
+    if parsed.fragment or any(not key.startswith("utm_") and key != "ashby-source" for key, _ in
+                              parse_qsl(parsed.query, keep_blank_values=True)):
+        return None
+    parts = parsed.path.removeprefix("/").removesuffix("/").split("/")
     if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "application"):
         return None
     board, job = parts[:2]
