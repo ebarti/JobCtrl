@@ -3,13 +3,14 @@ import { readFile } from "node:fs/promises";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { baseline, createBaseline, createPosting, current, getResume, type Library, type Resume } from "./core-data.js";
+import { baseline, createBaseline, createPosting, current, type Library, type Resume } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { groupedCoverageDecision, type FitState, type GroupedCoverageContext } from "./fit-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
 import { catalogContext, catalogMatching, citeSources, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
+import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
 
 // Source pages and independent Fit actions may be at external boundaries simultaneously.
 function externalStream(app: ApplicationStack, match: (call: ExternalCall) => boolean): ApplicationStack {
@@ -19,6 +20,8 @@ function externalStream(app: ApplicationStack, match: (call: ExternalCall) => bo
 const assessments = (app: ApplicationStack) => externalStream(app,
   (call) => !call.path.startsWith("/jobstreaming/") && call.body["operation"] !== "discovery.role_target_match");
 const boardPage = (app: ApplicationStack) => app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+const readDraft = async <T extends Resume = Resume>(api: Parameters<typeof json>[0], resumeId: string) =>
+  (await json<{ resume: T }>(api, "get", `/v1/resumes/${resumeId}`)).resume;
 
 test("Jobs Start search records a wording proposal and renders an approved draft in the same run", async ({ api, app, page }) => {
   const { library } = await createBaseline(api, { ...baseline, experience: {
@@ -90,7 +93,7 @@ test("Jobs Start search records a wording proposal and renders an approved draft
   const searchProgress = page.getByRole("region", { name: "Job search progress" });
   await expect(searchProgress.getByText("1 résumé ready", { exact: true })).toBeVisible();
   await expect(searchProgress.getByText("1 wording proposal prepared for review", { exact: true })).toBeVisible();
-  const draft = current(await getResume(api, resumeId!));
+  const draft = current(await readDraft(api, resumeId!));
   expect(draft.document.experience[0]!.bullets[0]!.variant_id).toBe(achievement.baseline_variant_id);
   expect(draft.selected_variants.some((row) => row.variant_id === proposed!.variant_id)).toBe(false);
   await page.getByRole("link", { name: "Synthetic Systems Engineer", exact: true }).click();
@@ -169,20 +172,21 @@ test("search selects checked approved wording and retries a failed PDF without r
     assessedRelations: 2, pendingProposalIds: [],
   }) }));
   expect(app.external.calls).toHaveLength(calls);
-  const after = current(await getResume(api, draftsBefore.resumes[0]!.resume_id));
+  const after = current(await readDraft(api, draftsBefore.resumes[0]!.resume_id));
   expect(after.revision_id).toBe(draft.revision_id);
   const pdf = await api.get(`/v1/resumes/${draftsBefore.resumes[0]!.resume_id}/export?format=pdf&artifact_id=${after.renders[0]!.artifact_id}`);
   expect(pdf.status()).toBe(200);
   expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ")).toContain(wording);
 });
 
-async function acquireSearchDraft(app: ApplicationStack, library: Library, kind: "matched" | "missing" = "matched") {
+async function acquireSearchDraft(app: ApplicationStack, library: Library, kind: "matched" | "missing" = "matched", achievementCount = 1) {
   const posting = {
     job_key: "draft-policy", url: "https://www.indeed.com/viewjob?jk=draft-policy", title: "Synthetic Recovery Engineer",
-    company: "Synthetic Recovery Company", description: "Maintain durable workflow recovery.", location: "Madrid",
+    company: "Synthetic Recovery Company", description: achievementCount > 1
+      ? "Maintain durable workflow recovery and define change review ownership." : "Maintain durable workflow recovery.", location: "Madrid",
   };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-  await servePostingAssessment(app, library, posting, { kind });
+  await servePostingAssessment(app, library, posting, { kind, achievementCount });
 }
 
 const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
@@ -220,6 +224,157 @@ for (const mode of ["below threshold", "baseline copy", "assessment only"] as co
   });
 }
 
+test("two search drafts stay current when the later job adds pending wording", async ({ api, app }) => {
+  const { profile, library } = await createBaseline(api);
+  const started = await action(api, "discovery.search", { ...draftSearch, newJobLimit: 2, prepareResumes: true });
+  const first = { job_key: "draft-first", url: "https://www.indeed.com/viewjob?jk=draft-first", title: "First Synthetic Engineer",
+    company: "Synthetic Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
+  const later = { ...first, job_key: "draft-later", url: "https://www.indeed.com/viewjob?jk=draft-later",
+    title: "Later Synthetic Engineer", description: "Document change review ownership." };
+  type FreshDraft = Resume & {
+    composition_freshness: { current: boolean; stale_reasons: string[] };
+    accepted_freshness?: { status: string; library_outdated: boolean; coverage_stale: boolean; failures: string[] };
+  };
+  const resumeFor = async (url: string) => {
+    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+    const job = jobs.find((row) => row.url === url);
+    if (!job) return undefined;
+    const { resumes } = await json<{ resumes: FreshDraft[] }>(api, "get", `/v1/resumes?jobId=${job.job_id}`);
+    return resumes[0];
+  };
+  const getDraft = (id: string) => readDraft<FreshDraft>(api, id);
+  const worker = assessments(app);
+
+  (await boardPage(app)).respond(indeedPage({ jobs: [first], cursor: "second-draft", complete: false }));
+  const next = await boardPage(app);
+  await servePostingAssessment(worker, library, first);
+  const firstAchievement = library.roles[0]!.achievements[0]!;
+  const firstCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
+  firstCoverage.reply(groupedCoverageDecision(firstCoverage, {
+    evidenceSourceId: `evidence:${firstAchievement.source_refs[0]!.source_id}`,
+    action: "reuse_approved", status: "covered", reusableVariantId: firstAchievement.baseline_variant_id,
+  }));
+  await expect.poll(async () => {
+    const draft = await resumeFor(first.url);
+    return draft ? current(draft).renders.length : 0;
+  }).toBe(1);
+  const firstDraft = (await resumeFor(first.url))!;
+  const firstRevision = current(firstDraft);
+  expect(firstDraft.composition_freshness.current).toBe(true);
+
+  next.respond(indeedPage({ jobs: [later], cursor: null, complete: true }));
+  const laterAchievement = library.roles[0]!.achievements[1]!;
+  const laterEvidence = laterAchievement.source_refs[0]!.source_id;
+  await servePostingAssessment(worker, library, later, { qualificationAchievement: laterAchievement });
+  const laterCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
+  const laterBinding = (laterCoverage.body["context"] as GroupedCoverageContext).binding;
+  expect(laterBinding.achievement_id).toBe(laterAchievement.achievement_id);
+  laterCoverage.reply(groupedCoverageDecision(laterCoverage, {
+    evidenceSourceId: `evidence:${laterEvidence}`, action: "propose_wording", status: "not_covered",
+    gapRequirementIds: laterBinding.requirements.map((row) => row.requirement_id),
+  }));
+  const authoring = await modelCall(worker, "profile.wording_authoring");
+  const proposedText = "Established clear ownership for reviewing operational changes.";
+  authoring.reply({
+    support: "supported", text: proposedText, rationale: "Use the same review ownership already in the source.",
+    citations: citeSources(authoring, [laterEvidence]),
+  });
+  expect((await completed(api, started.runId)).result).toMatchObject({
+    status: "completed", preparation: { assessedJobs: 2, failedJobs: 0, readyResumes: 2, wordingProposals: 1 },
+  });
+
+  const withProposals = await json<Library>(api, "get", "/v1/profile/wording");
+  expect(withProposals.profileVersion).toBeGreaterThan(library.profileVersion);
+  const proposal = withProposals.variants.find((row) => row.text === proposedText)!;
+  expect(proposal).toMatchObject({ status: "pending", approval_id: null });
+  const laterDraft = (await resumeFor(later.url))!;
+  expect(laterDraft.composition_freshness.current).toBe(true);
+  expect(current(laterDraft).renders).toHaveLength(1);
+  const firstRead = await getDraft(firstDraft.resume_id);
+  expect(firstRead.composition_freshness).toMatchObject({ current: true, stale_reasons: [] });
+  expect(current(firstRead)).toEqual(firstRevision);
+
+  const firstUrl = `/v1/resumes/${firstDraft.resume_id}`;
+  await json(api, "post", `${firstUrl}/accept`, { expected_version: firstRead.version });
+  expect((await getDraft(firstDraft.resume_id)).accepted_freshness).toMatchObject({
+    status: "current", library_outdated: false, coverage_stale: false,
+  });
+  const acceptedPdf = await api.get(`${firstUrl}/export?format=pdf&accepted=true`);
+  expect(acceptedPdf.status()).toBe(200);
+  const acceptedBytes = await acceptedPdf.body();
+
+  const approved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(proposal.variant_id)}/decision`, {
+    expectedProfileVersion: withProposals.profileVersion, expectedVariantRevision: proposal.revision,
+    exactText: proposal.text, decision: "approve",
+  });
+  expect((await getDraft(laterDraft.resume_id)).composition_freshness).toMatchObject({
+    current: false, stale_reasons: expect.arrayContaining(["profile_changed"]),
+  });
+  await json(api, "patch", "/v1/profile", {
+    expectedProfileVersion: approved.profileVersion,
+    profile: { ...profile.profile, resume: { ...profile.profile.resume,
+      executive_profile: { baseline_text: "A revised authored and factual resume summary." },
+    } },
+  });
+  const firstEdited = await getDraft(firstDraft.resume_id);
+  expect(firstEdited.accepted_revision_id).toBe(firstRevision.revision_id);
+  expect(firstEdited.accepted_freshness).toMatchObject({
+    status: "invalid", failures: expect.arrayContaining(["selected_fact_or_source_authority_changed"]),
+  });
+  const retainedPdf = await api.get(`${firstUrl}/export?format=pdf&accepted=true`);
+  expect(retainedPdf.status()).toBe(200);
+  expect(await retainedPdf.body()).toEqual(acceptedBytes);
+});
+
+test.describe("checkpointed search composition", () => {
+  test.use({ cohortBoundaryDebugger: true });
+
+  for (const change of ["pending wording", "authored facts"] as const) {
+    test(`search compose checkpoint compares effective Profile after ${change} change`, async ({ api, app }) => {
+      const { library, profile } = await createBaseline(api);
+      const achievement = library.roles[0]!.achievements[0]!;
+      const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+      await acquireSearchDraft(app, library);
+      const grouped = await modelCall(app, "fit.wording-coverage-grouped");
+      await app.armCohortBoundaryPause("compose-inputs-frozen");
+      grouped.reply(groupedCoverageDecision(grouped, {
+        evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+        status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id,
+      }));
+      await app.waitForCohortBoundaryPause("compose-inputs-frozen");
+      try {
+        expect(await json(api, "get", `/v1/preparation/runs/${started.runId}`)).toMatchObject({
+          steps: expect.arrayContaining([expect.objectContaining({ stage: "compose", status: "running" })]),
+        });
+        if (change === "pending wording") {
+          await json(api, "post", "/v1/profile/wording", {
+            expectedProfileVersion: profile.profileVersion, achievementId: achievement.achievement_id,
+            sourceRefs: achievement.source_refs, text: "Implemented and documented recovery for the durable service.",
+          });
+        } else {
+          await json(api, "patch", "/v1/profile", {
+            expectedProfileVersion: profile.profileVersion,
+            profile: { ...profile.profile, resume: { ...profile.profile.resume,
+              executive_profile: { baseline_text: "An authored change to the résumé summary." },
+            } },
+          });
+        }
+        expect((await json<Library>(api, "get", "/v1/profile/wording")).profileVersion).toBeGreaterThan(profile.profileVersion);
+      } finally {
+        await app.resumeCohortBoundary();
+      }
+      const result = (await completed(api, started.runId)).result;
+      if (change === "pending wording") {
+        expect(result).toMatchObject({ status: "completed", preparation: { readyResumes: 1, failedJobs: 0 } });
+      } else {
+        expect(result).toMatchObject({ status: "partial", preparation: { readyResumes: 0,
+          failures: expect.arrayContaining([expect.objectContaining({ stage: "compose", code: "profile_revision_conflict" })]),
+        } });
+      }
+    });
+  }
+});
+
 test("a refused search wording assessment preserves Fit and retries unfinished draft work", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
@@ -248,6 +403,90 @@ test("a refused search wording assessment preserves Fit and retries unfinished d
   expect(after.coverage.wording_gaps).toHaveLength(0);
   const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job}`);
   expect(current(resumes[0]!).renders).toHaveLength(1);
+});
+
+for (const heldStage of ["coverage", "authoring"] as const) {
+  test(`search stops stale wording when Fit drops below threshold during ${heldStage}`, async ({ api, app }) => {
+    const { library } = await createBaseline(api);
+    const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+    await acquireSearchDraft(app, library);
+    const achievement = library.roles[0]!.achievements[0]!;
+    const evidence = achievement.source_refs[0]!.source_id;
+    const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+    const coverageChoice = groupedCoverageDecision(coverage, {
+      evidenceSourceId: `evidence:${evidence}`, status: "not_covered", action: "propose_wording",
+      gapRequirementIds: (coverage.body["context"] as GroupedCoverageContext).binding.requirements.map((row) => row.requirement_id),
+    });
+    let authoring: ExternalCall | undefined;
+    if (heldStage === "authoring") {
+      coverage.reply(coverageChoice);
+      authoring = await modelCall(app, "profile.wording_authoring");
+    }
+
+    const { jobs } = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
+    expect(jobs).toHaveLength(1);
+    const job = jobs[0]!.job_id;
+    const original = await json<FitState>(api, "get", `/v1/jobs/${job}/fit`);
+    expect(original.score.score).toBe(10);
+    const corrected = await json<FitState>(api, "post", `/v1/jobs/${job}/fit/correct`, {
+      expected_revision: original.score.revision, score: 4, rationale: "Reviewed the automated numerical fit before preparation.",
+    });
+    expect(corrected.score).toMatchObject({ score: 4, revision: original.score.revision + 1 });
+    expect(corrected.score.assessments).toEqual(original.score.assessments);
+    if (authoring) {
+      authoring.reply({
+        support: "supported", text: "Implemented and documented recovery for the durable service.",
+        rationale: "The wording retains only the original authored facts.", citations: citeSources(authoring, [evidence]),
+      });
+    } else {
+      coverage.reply(coverageChoice);
+    }
+
+    expect((await completed(api, started.runId)).result).toMatchObject({
+      status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
+        { jobId: job, stage: "wording", code: "search_fit_changed_before_wording" },
+      ]) },
+    });
+    expect(app.external.calls.filter((call) => call.body["operation"] === "profile.wording_authoring")).toHaveLength(authoring ? 1 : 0);
+    expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toEqual(library.variants);
+    expect((await json<FitState>(api, "get", `/v1/jobs/${job}/fit`)).score).toEqual(corrected.score);
+    expect((await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job}`)).resumes).toHaveLength(0);
+  });
+}
+
+test("search refuses to publish pending wording after a posting correction during authoring", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+  await acquireSearchDraft(app, library);
+  const achievement = library.roles[0]!.achievements[0]!;
+  const evidence = achievement.source_refs[0]!.source_id;
+  const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+  coverage.reply(groupedCoverageDecision(coverage, {
+    evidenceSourceId: `evidence:${evidence}`, status: "not_covered", action: "propose_wording",
+    gapRequirementIds: (coverage.body["context"] as GroupedCoverageContext).binding.requirements.map((row) => row.requirement_id),
+  }));
+  const authoring = await modelCall(app, "profile.wording_authoring");
+  const { jobs } = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
+  expect(jobs).toHaveLength(1);
+  const { job_id: job, revision } = jobs[0]!;
+  const fitBefore = await json<FitState>(api, "get", `/v1/jobs/${job}/fit`);
+  await json(api, "patch", `/v1/jobs/${job}`, {
+    expectedRevision: revision, description: "The corrected posting requires documented production database recovery.",
+  });
+  const corrected = await json<FitState>(api, "get", `/v1/jobs/${job}/fit`);
+  expect(corrected).toMatchObject({ requirements_current: false, score: fitBefore.score });
+  authoring.reply({
+    support: "supported", text: "Implemented and documented recovery for the durable service.",
+    rationale: "The wording retains only the original authored facts.", citations: citeSources(authoring, [evidence]),
+  });
+
+  expect((await completed(api, started.runId)).result).toMatchObject({
+    status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
+      { jobId: job, stage: "wording", code: "revision_conflict" },
+    ]) },
+  });
+  expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toEqual(library.variants);
+  expect((await json<FitState>(api, "get", `/v1/jobs/${job}/fit`)).score).toEqual(fitBefore.score);
 });
 
 test("saved-role LinkedIn discovery fetches details only for new postings", async ({ api, app }) => {
@@ -515,6 +754,155 @@ test("posting checks show the later shared cooldown after acquisition completes"
   await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
   expect((await terminal(api, runId)).status).toBe("cancelled");
   expect(postingChecks(app)).toHaveLength(2);
+});
+
+function replyWordingGroup(call: ExternalCall, library: Library, covered = false) {
+  const { binding } = call.body["context"] as GroupedCoverageContext;
+  const achievement = library.roles[0]!.achievements.find((row) => row.achievement_id === binding.achievement_id)!;
+  expect(achievement).toBeTruthy();
+  call.reply(groupedCoverageDecision(call, {
+    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+    ...(covered ? { status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id }
+      : { status: "not_covered", action: "propose_wording", gapRequirementIds: binding.requirements.map((row) => row.requirement_id) }),
+  }));
+  return achievement.achievement_id;
+}
+
+test("search owns separate coverage and authoring receipts for two achievements", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+  await acquireSearchDraft(app, library, "matched", 2);
+
+  const first = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
+  const second = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
+  expect(new Set([first, second])).toEqual(new Set(library.roles[0]!.achievements.map((row) => row.achievement_id)));
+
+  const origins = new Set<string>();
+  const coverageReceipts = new Set<string>();
+  const alternatives = new Map(library.roles[0]!.achievements.map((row, index) => [row.achievement_id, index === 0
+    ? "Implemented and documented durable workflow recovery." : "Assigned owners to review operational changes."]));
+  for (const id of [first, second]) {
+    const authoring = await modelCall(app, "profile.wording_authoring");
+    const context = authoring.body["context"] as { achievement_id: string; origin_key: string; support_receipt_id: string };
+    expect(context).toMatchObject({ achievement_id: id, origin_key: expect.any(String), support_receipt_id: expect.any(String) });
+    origins.add(context.origin_key);
+    coverageReceipts.add(context.support_receipt_id);
+    const achievement = library.roles[0]!.achievements.find((row) => row.achievement_id === id)!;
+    authoring.reply({
+      support: "supported",
+      text: alternatives.get(id)!,
+      rationale: "Use the factual evidence recorded for this achievement.",
+      citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]),
+    });
+  }
+  expect(origins.size).toBe(2);
+  expect(coverageReceipts.size).toBe(2);
+  const outcome = (await completed(api, started.runId)).result;
+  expect(outcome).toMatchObject({ status: "completed", preparation: { readyResumes: 1, wordingProposals: 2, wordingIssues: 0 } });
+  const profile = await json<Library>(api, "get", "/v1/profile/wording");
+  for (const [achievementId, text] of alternatives) expect(profile.variants).toContainEqual(expect.objectContaining({
+    achievement_id: achievementId, text, status: "pending", approval_id: null,
+  }));
+  const state = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
+  expect(state.steps).toContainEqual(expect.objectContaining({ stage: "wording", status: "succeeded", result: expect.objectContaining({
+    assessedRelations: 2, reusedRelations: 0, pendingProposalIds: [expect.any(String), expect.any(String)],
+  }) }));
+});
+
+test("search restart retains the first wording receipt and refuses to retry a second unsettled charge", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+  await acquireSearchDraft(app, library, "matched", 2);
+  const first = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library, true);
+  const held = await modelCall(app, "fit.wording-coverage-grouped");
+  const calls = app.external.calls.length;
+  const replacement = await app.restartWorker();
+  expect(replacement.current).not.toBe(replacement.previous);
+  await expect.poll(() => held.closed).toBe(true);
+  const result = (await completed(api, started.runId)).result as { newJobIds: string[] };
+  const [job] = result.newJobIds;
+  expect(result).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 0,
+    failures: [{ jobId: job, stage: "wording", code: "model_operation_unsettled" }],
+  } });
+  const fit = await json<FitState & { coverage: { relations: { achievement_id: string; determination_id: string }[] } }>(api, "get", `/v1/jobs/${job}/fit`);
+  expect(fit).toMatchObject({ current: true, score: { score: 10 } });
+  expect(fit.coverage.relations).toMatchObject([{ achievement_id: first, determination_id: expect.any(String) }]);
+  const retry = await api.post("/v1/actions/preparation.retry", { data: { run_id: started.runId, job_ids: [job] } });
+  expect(retry.status()).toBe(409);
+  expect(await retry.text()).toContain("model_operation_unsettled");
+  expect(app.external.calls).toHaveLength(calls);
+  const spend = (await json<{ llmSpend: { costStatus: string; unresolvedCalls: number; costUsd: number | null } }>(api, "get", "/v1/health")).llmSpend;
+  expect(spend).toMatchObject({ costStatus: "unresolved", unresolvedCalls: 1, costUsd: null });
+});
+
+test.describe("wording recheck recovery", () => {
+  test.use({ modelReceiptDebugger: true });
+
+  test("search recovers the paid wording recheck after worker restart", async ({ api, app }) => {
+    const { library } = await createBaseline(api);
+    const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+    await json(api, "patch", "/v1/settings", {
+      expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 },
+    });
+    const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+    await acquireSearchDraft(app, library);
+    const held = await modelCall(app, "fit.wording-coverage-grouped");
+    const original = (held.body["context"] as GroupedCoverageContext).binding;
+    expect(original.requirements).toHaveLength(1);
+
+    const text = "Document recovery procedures for a workflow service.";
+    const peer = await captureReusePosting(api, "wording-peer", text);
+    const { snapshot } = await acceptReuseRequirements(api, app, peer, [{ localId: "documentation", text }],
+      { documentation: { verdict: "new" } });
+    const assessPeer = api.post(`/v1/jobs/${peer.job_id}/fit/assess`, {
+      data: { expected_revision: 0, prepare_coverage: false, prepare_wording: false },
+    });
+    await serveQualification(app, library);
+    const peerResponse = await assessPeer;
+    expect(peerResponse.status(), await peerResponse.text()).toBe(200);
+    const peerFit = await json<FitState>(api, "get", `/v1/jobs/${peer.job_id}/fit`);
+    expect(peerFit).toMatchObject({ current: true, score: { score: 10 } });
+
+    replyWordingGroup(held, library, true);
+    const rechecked = await modelCall(app, "fit.wording-coverage-grouped");
+    const grouped = (rechecked.body["context"] as GroupedCoverageContext).binding;
+    expect(grouped.achievement_id).toBe(original.achievement_id);
+    expect(grouped.requirements).toHaveLength(2);
+    expect(grouped.requirements).toEqual(expect.arrayContaining([
+      original.requirements[0],
+      expect.objectContaining({ requirement_id: snapshot.requirements[0]!.requirement_id,
+        assessment_id: peerFit.score.assessments[0]!.assessment_id }),
+    ]));
+    await app.armModelReceiptPause("fit.wording-coverage-grouped");
+    replyWordingGroup(rechecked, library, true);
+    const paidReceiptId = await app.waitForModelReceiptPause();
+    const receipts = await app.wordingCoverageReceipts();
+    expect(receipts).toHaveLength(2);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ownerKey: expect.stringMatching(/^prep:[a-f0-9]{64}:coverage:/), status: "succeeded" }),
+      expect.objectContaining({ receiptId: paidReceiptId, ownerKey: expect.stringMatching(/^prep:[a-f0-9]{64}:rechecked:coverage:/),
+        status: "succeeded", costUsd: 0.0001 }),
+    ]));
+    expect(new Set(receipts.map((row) => row.inputFingerprint)).size).toBe(2);
+    const before = await json<FitState>(api, "get", `/v1/jobs/${peer.job_id}/fit`);
+    expect(before.coverage).toMatchObject({ relations: [] });
+    const externalCalls = app.external.calls.length;
+    const replacement = await app.restartWorker();
+    expect(replacement.current).not.toBe(replacement.previous);
+
+    const outcome = (await completed(api, started.runId)).result as { newJobIds: string[] };
+    expect(outcome).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+    const state = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
+    expect(state.steps).toContainEqual(expect.objectContaining({ stage: "wording", status: "succeeded", result: expect.objectContaining({
+      assessedRelations: 2, reusedRelations: 0,
+    }) }));
+    for (const id of [...outcome.newJobIds, peer.job_id]) {
+      const fit = await json<FitState & { coverage: { relations: { covered: boolean; determination_id: string }[] } }>(api, "get", `/v1/jobs/${id}/fit`);
+      expect(fit.coverage.relations).toMatchObject([{ covered: true, determination_id: paidReceiptId }]);
+    }
+    expect(await app.wordingCoverageReceipts()).toEqual(receipts);
+    expect(app.external.calls).toHaveLength(externalCalls);
+  });
 });
 
 test("LinkedIn posting checks release the assessment slot and retry the exact posting after restart", async ({ api, app, page }, testInfo) => {

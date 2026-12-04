@@ -20,6 +20,12 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def composition_inputs(snapshot: dict) -> dict:
+    """Profile authority for composition, apart from counters that unapproved wording can advance."""
+    return {key: value for key, value in snapshot.items()
+            if key not in {"profile_revision", "wording_revision", "fingerprint"}}
+
+
 def profile_identity(kind: str, *identifiers: Any) -> str:
     """Opaque IDs bind an explicit ordered tuple, never delimiter parsing."""
     return f"profile:{kind}:{fingerprint(list(identifiers))}"

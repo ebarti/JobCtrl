@@ -195,6 +195,14 @@ preparation. Operation reads retain both frozen preparation flags. Previously
 frozen operations without the new flag retain enabled coverage and their existing
 request identity.
 
+For selected-job scores, submit `POST /v1/fit/refresh/score-preview` with
+`{profile_id?, job_ids}`. This read-only preview reports eligible jobs,
+unavailable reasons, minimum and possible reassessments, and an exact selection
+fingerprint. Submit the eligible IDs and that fingerprint to `fit.refresh` with
+`score_only: true`, `prepare_coverage: false`, and `prepare_wording: false`.
+Publication checks the selected posting and Requirements snapshots, exact
+qualification heads, Profile facts and saved score revisions.
+
 When a manual Fit qualification was paid but a revision conflict prevented
 publication, a new explicitly admitted refresh can recover one settled exact
 qualification for the same Profile and selected jobs. It verifies the full

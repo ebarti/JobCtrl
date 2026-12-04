@@ -1,6 +1,6 @@
 """Optional owner of one source-bound call per model operation in a durable stage."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from jobctrl.app.errors import AppError
@@ -29,6 +29,10 @@ def model_call_scope(owner_key: str, *, allow_settled_replacement=False):
         _owner.reset(token)
 
 
+def model_child_scope(owner_key: str | None, child_key: str):
+    return model_call_scope(f"{owner_key}:{child_key}") if owner_key is not None else nullcontext()
+
+
 def current_owner():
     return _owner.get()
 
@@ -38,8 +42,10 @@ def may_replace_settled():
 
 
 def assert_retryable_owners(owners, connection):
+    owners = list(owners)
     if owners and connection.execute(
         "SELECT 1 FROM app_model_operation_receipts m JOIN app_model_calls c ON c.receipt_id=m.receipt_id "
-        "WHERE m.owner_key=ANY(?::text[]) AND c.status IN ('running','uncertain') LIMIT 1", (list(owners),),
+        "WHERE c.status IN ('running','uncertain') AND EXISTS (SELECT 1 FROM unnest(?::text[]) AS parent(key) "
+        "WHERE m.owner_key=parent.key OR starts_with(m.owner_key,parent.key || ':')) LIMIT 1", (owners,),
     ).fetchone():
         raise AppError("model_operation_unsettled", "The earlier provider call has an unresolved charge. Inspect it before retrying.", 409)

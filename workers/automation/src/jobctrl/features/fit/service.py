@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.model_custody import current_owner, model_call_scope
+from jobctrl.features.profile import composition_inputs
 from jobctrl.features.requirements import job_demand_fingerprints
 
 from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, current_qualification,
@@ -96,6 +97,13 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
     if (binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
             or scored is not None and scored["job_demands"] != requirements["job_demands"] and not requirements["regrouped"]):
         reasons.append("requirements_changed")
+    if "profile_language_evidence_changed" in reasons:
+        if "posting_changed_or_unavailable" in requirements["stale_reasons"]:
+            reasons.append("posting_requirements_out_of_date")
+        if "requirements_changed" not in reasons and ("requirement_revised" in requirements["stale_reasons"] or {
+            qualification_key(row) for row in binding["requirements"]
+        } != {qualification_key(row) for row in requirements["current_requirement_revisions"]}):
+            reasons.append("requirements_bindings_changed")
     return reasons
 
 
@@ -157,16 +165,25 @@ class FitService(InitialCohortService):
     def refresh_pending(self, profile_id="default"):
         return self.manual_refresh.pending(profile_id)
 
+    def score_refresh_preview(self, profile_id, job_ids):
+        if len(job_ids) != len(set(job_ids)) or any(not value or "\0" in value or len(value) > 120 for value in job_ids):
+            raise AppError("fit_refresh_job_scope_invalid", "Select each valid saved job once.", 422)
+        return self.manual_refresh.score_preview(profile_id, job_ids)
+
     def refresh_operation(self, operation_id, *, allow_pending=False):
         return self.manual_refresh.operation(operation_id, allow_pending=allow_pending)
 
     async def refresh(self, *, operation_id, cancelled=lambda: False, heartbeat=lambda details: None, **request):
         prepare_coverage = request.get("prepare_coverage", True)
-        if type(prepare_coverage) is not bool:
+        score_only = request.get("score_only", False)
+        if type(prepare_coverage) is not bool or type(score_only) is not bool:
             raise AppError("fit_invalid_option", "Fit options must be booleans.", 422)
         if not prepare_coverage and (request["prepare_wording"] or request.get("retry_wording_proposal_ids")):
             raise AppError("fit_refresh_options_invalid", "Disabling coverage requires prepare_wording=false and no wording retries.", 422)
-        if len(request["job_ids"]) != len(set(request["job_ids"])) or any(not value for value in request["job_ids"]):
+        if score_only and (prepare_coverage or not request["job_ids"]):
+            raise AppError("fit_refresh_options_invalid", "A score-only update requires selected jobs and no coverage.", 422)
+        if len(request["job_ids"]) != len(set(request["job_ids"])) or any(
+                not value or "\0" in value or len(value) > 120 for value in request["job_ids"]):
             raise AppError("fit_refresh_job_scope_invalid", "Select each saved job once.", 422)
         retry_ids = request.get("retry_wording_proposal_ids", [])
         if len(retry_ids) != len(set(retry_ids)) or any(not value for value in retry_ids):
@@ -272,7 +289,7 @@ class FitService(InitialCohortService):
             if prepare_coverage:
                 coverage_result = await self._prepare_assessed_coverage(
                     accepted, profile_snapshot, requirements_snapshot, [row for row in rows if reusable(row)],
-                    prepare_wording=prepare_wording, cancelled=cancelled,
+                    prepare_wording=prepare_wording, cancelled=cancelled, model_owner=operation_id,
                 )
         except asyncio.CancelledError:
             raise
@@ -294,27 +311,40 @@ class FitService(InitialCohortService):
         return result
 
     async def _prepare_assessed_coverage(self, score, profile_snapshot, requirements_snapshot, requirements, *,
-                                         prepare_wording, cancelled):
-        try:
-            return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
-                                               prepare_wording=prepare_wording, cancelled=cancelled)
-        except ConflictError as conflict:
-            if (conflict.details or {}).get("reason") not in {
-                "stale_profile_version", "stale_approved_wording", "stale_coverage_requirements",
-            }:
-                raise
-            self._check_cancelled(cancelled)
-            job_id, profile_id = score["job_id"], score["source_binding"]["profile_id"]
-            current_profile = self.qualification.snapshot(profile_id)
-            with self.store.read_snapshot() as read:
-                read.validate_sources(current_profile, requirements_snapshot, facts_only=False)
-                self._assert_score_revision(read, job_id, score["revision"])
-                fit = self._get_job_fit(read, job_id, profile_id, include_coverage=False)
-                if not fit["requirements_current"] or not fit["qualifications_current"]:
+                                         prepare_wording, cancelled, model_owner=None, expected_score_revision=None):
+        rechecked_owner = model_owner + ":rechecked" if model_owner is not None else None
+        # A child receipt proves the bounded recheck already crossed model
+        # admission. Resume with that owner and let the gateway fence its input.
+        resumed = rechecked_owner is not None and self.model.has_child_owner_receipt(rechecked_owner)
+        if not resumed:
+            try:
+                return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
+                                                   prepare_wording=prepare_wording, cancelled=cancelled, model_owner=model_owner,
+                                                   expected_score_revision=expected_score_revision)
+            except ConflictError as conflict:
+                if (conflict.details or {}).get("reason") not in {
+                    "stale_profile_version", "stale_approved_wording", "stale_coverage_requirements",
+                }:
                     raise
-        # A new coverage pass recomputes its inputs and fences publication again.
-        return await self.coverage.refresh(current_profile, requirements_snapshot, requirements,
-                                           prepare_wording=prepare_wording, cancelled=cancelled)
+                self._check_cancelled(cancelled)
+                job_id, profile_id = score["job_id"], score["source_binding"]["profile_id"]
+                profile_snapshot = self.qualification.snapshot(profile_id)
+                with self.store.read_snapshot() as read:
+                    read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=False)
+                    self._assert_score_revision(read, job_id, score["revision"])
+                    fit = self._get_job_fit(read, job_id, profile_id, include_coverage=False)
+                    if not fit["requirements_current"] or not fit["qualifications_current"]:
+                        raise
+        # An unresolved charge anywhere in the stage blocks new recheck work.
+        assessed_receipts = frozenset()
+        if model_owner is not None:
+            assessed_receipts = self.model.receipts_for_child_owners(
+                model_owner, "fit.wording-coverage-grouped", require_settled=True,
+            )
+        return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
+                                           prepare_wording=prepare_wording, cancelled=cancelled, model_owner=rechecked_owner,
+                                           assessed_receipts=assessed_receipts,
+                                           expected_score_revision=expected_score_revision)
 
     def get_job_fit(self, job_id: str, profile_id="default", connection=None, *, include_coverage=True) -> dict:
         with self.store.read_snapshot(connection) as read:
@@ -361,8 +391,8 @@ class FitService(InitialCohortService):
                 and requirements["posting_available"] and requirements["job_demands"] is not None
                 and not score.get("undetermined_requirements")):
             rows = unique_requirements(read.job_requirements(job_id))
-            result["coverage"] = self._coverage_for(read, profile["profile_revision"], [row for row in rows if reusable(row)], profile["approved_variants"],
-                                                   profile_id=profile_id)
+            result["coverage"] = self._coverage_for(read, profile["profile_revision"], [row for row in rows if reusable(row)],
+                                                   profile["approved_variants"], profile=profile)
             if requirements["stale"]:
                 coverage = result["coverage"]
                 coverage["status"] = "stale"
@@ -490,7 +520,8 @@ class FitService(InitialCohortService):
         return deepcopy(record)
 
     async def prepare_job_wording(self, job_id: str, *, expected_score_revision: int,
-                                  expected_requirements_revision: int, cancelled=lambda: False) -> dict:
+                                  expected_requirements_revision: int, cancelled=lambda: False,
+                                  model_owner: str | None = None) -> dict:
         """Prepare expression coverage for an already admitted, factual Fit result."""
         with self.store.read_snapshot() as read:
             fit = self._get_job_fit(read, job_id, include_coverage=False)
@@ -507,7 +538,8 @@ class FitService(InitialCohortService):
                 raise ConflictError("The requirement snapshot changed before preparing wording.")
         return await self._prepare_assessed_coverage(
             score, profile, requirements, [row for row in unique_requirements(requirements) if reusable(row)],
-            prepare_wording=True, cancelled=cancelled,
+            prepare_wording=True, cancelled=cancelled, model_owner=model_owner,
+            expected_score_revision=expected_score_revision,
         )
 
     async def refresh_coverage(self, job_id: str, *, profile_id="default", prepare_wording=True,
@@ -522,16 +554,19 @@ class FitService(InitialCohortService):
                                               assessed_receipts=assessed_receipts)
         return {**self.get_job_fit(job_id, profile_id), "coverage_preparation": result}
 
-    def coverage_for(self, profile_revision, requirements, approved_variants, *, profile_id="default",
-                     connection=None) -> dict:
+    def coverage_for(self, profile_snapshot, requirements, *, connection=None) -> dict:
         with self.store.read_snapshot(connection) as read:
-            return self._coverage_for(read, profile_revision, requirements, approved_variants, profile_id=profile_id)
+            profile = read.profile_snapshot(profile_snapshot["profile_id"])
+            if composition_inputs(dto(profile.profile_snapshot)) != composition_inputs(profile_snapshot):
+                raise ConflictError("The Profile used for wording coverage has changed.")
+            return self._coverage_for(read, profile_snapshot["profile_revision"], requirements,
+                                      profile_snapshot["approved_variants"], profile=dto(profile))
 
-    def _coverage_for(self, read, profile_revision, requirements, approved_variants, *, profile_id="default"):
+    def _coverage_for(self, read, profile_revision, requirements, approved_variants, *, profile):
         if any(not current_contract(row) for row in requirements):
             raise AppError("contract_changed", "Wording coverage requires the current requirements contract.", 409)
         requirements = [row for row in requirements if reusable(row)]
-        profile = dto(read.profile_snapshot(profile_id))
+        profile_id = profile["profile_id"]
         source_hash = fact_fingerprint(profile)
         variants = {row["variant_id"]: row for row in profile["approved_variants"]}
         requirement_ids = sorted({row["requirement_id"] for row in requirements})
@@ -548,8 +583,6 @@ class FitService(InitialCohortService):
                                      "source_fingerprint": source_hash, "relation_ids": [], "assessment_ids": {},
                                      "current_wordings_scope": {"requirement_ids": requirement_ids, "achievement_ids": achievement_ids},
                                      "current_wordings_fingerprint": fingerprint(maintained_scope)}}
-        if profile["profile_revision"] != profile_revision:
-            result["status"] = "stale"
         selected_variants = []
         for supplied in approved_variants:
             variant = variants.get(supplied["variant_id"])
@@ -650,14 +683,19 @@ class FitService(InitialCohortService):
         require_contract(snapshot)
         if snapshot.get("status") not in {"current", "not_recorded"}:
             raise ConflictError("Source-current Fit coverage is required.")
-        profile = dto(read.profile_snapshot(snapshot["profile_id"]))
-        if (profile["profile_revision"] != snapshot["profile_revision"]
-                or fact_fingerprint(profile) != snapshot["source_binding"]["source_fingerprint"]):
-            raise ConflictError("The Profile used for wording coverage has changed.")
-        current = self._coverage_for(read, snapshot["profile_revision"], snapshot["requirements"], snapshot["approved_variants"],
-                                      profile_id=snapshot["profile_id"])
-        if (current["status"] != snapshot["status"]
-                or current["source_binding"] != snapshot["source_binding"]
+        profile_id = snapshot["profile_id"]
+        binding = snapshot["source_binding"]
+        if binding.get("profile_revision") != snapshot["profile_revision"]:
+            raise ConflictError("The wording coverage Profile binding is invalid.")
+        profile = dto(read.profile_snapshot(profile_id))
+        current = self._coverage_for(read, profile["profile_revision"], snapshot["requirements"],
+                                     snapshot["approved_variants"], profile=profile)
+        # Re-read exact factual, qualification and wording authority. Only the
+        # Profile write counter can drift without changing those input bindings.
+        expected_binding = {**binding, "profile_revision": profile["profile_revision"]}
+        if (current["fact_semantics_version"] != snapshot["fact_semantics_version"]
+                or current["status"] != snapshot["status"]
+                or current["source_binding"] != expected_binding
                 or current["relations"] != snapshot["relations"]):
             raise ConflictError("The qualified requirements or approved wording relations have changed.")
 

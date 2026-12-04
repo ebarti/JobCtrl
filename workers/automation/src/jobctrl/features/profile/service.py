@@ -695,7 +695,7 @@ class ProfileService:
         return binding
 
     async def request_authoring(self, brief: AuthoringBrief | dict, *, cancelled=lambda: False,
-                                expected_approved_variants=None, retry_of_proposal_id=None):
+                                expected_approved_variants=None, retry_of_proposal_id=None, source_guard=None):
         if cancelled():
             raise AppError("action_cancelled", "Profile authoring was cancelled.", 409)
         if expected_approved_variants is not None:
@@ -724,6 +724,8 @@ class ProfileService:
             lineage.update({"replaces_variant_id": replacements[0]["variant_id"],
                             "replaces_variant_revision": replacements[0]["variant_revision"]})
         with self.repository.transaction() as conn:
+            if source_guard is not None:
+                source_guard(conn)
             prior = self.repository.authoring_row(conn, profile_id, origin_key=brief.origin_key)
             if prior:
                 return self._proposal(self.repository.recover_interrupted_authoring(conn, profile_id, prior))
@@ -758,6 +760,8 @@ class ProfileService:
             with self.repository.transaction() as conn:
                 if cancelled():
                     raise AppError("action_cancelled", "Profile authoring was cancelled before publication.", 409)
+                if source_guard is not None:
+                    source_guard(conn)
                 self._assert_authoring_wording(self.snapshot(profile_id, conn), expected_approved_variants)
                 self._assert_authoring_retry(conn, brief, retry_of_proposal_id, expected=retry_binding)
                 self._record_determination(conn, snapshot=snapshot, kind="wording_authoring", sources=sources, context=context,

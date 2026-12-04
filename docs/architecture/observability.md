@@ -42,6 +42,13 @@ retains that status across restart. Per-thread credit estimates and total
 account usage have different units and ownership. The public usage read
 exposes each policy's measurement status. [Codex weekly limits](../user/configuration.md#codex-weekly-limits).
 
+Durable job preparation tracks grouped coverage by Profile achievement and
+wording authoring by the Profile origin. Each receipt belongs to its preparation
+stage and retains the exact input fingerprint. An interrupted Search stage
+reuses results already recorded under that stage. An explicit preparation retry
+checks the earlier stage and its child receipts for unsettled calls before
+admission.
+
 ## Local operations telemetry
 
 Action/run identity, status, cancellation, committed event IDs and feature-owned

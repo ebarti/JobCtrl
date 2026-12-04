@@ -21,7 +21,7 @@ from jobctrl.app.database import Database
 from jobctrl.app.errors import AppError, NotFoundError
 from jobctrl.app.events import now
 from jobctrl.app.model_capacity import ModelCapacityBusy, admit_model_call, check_model_admission_cancelled
-from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, current_owner
+from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, assert_retryable_owners, current_owner
 from jobctrl.app.model_shared_work import SCHEMA as SHARED_WORK_SCHEMA, active_shared_receipt, coordinate_work, share_receipt
 from jobctrl.app.provider_support.errors import ProviderCallError
 from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
@@ -103,6 +103,23 @@ class ModelGateway:
             rows = connection.execute(
                 "SELECT receipt_id FROM app_model_run_usage JOIN app_model_calls USING(receipt_id) "
                 "WHERE run_id=? AND operation=? AND status='succeeded'", (run_id, operation),
+            )
+            return frozenset(row[0] for row in rows)
+
+    def has_child_owner_receipt(self, owner_key: str) -> bool:
+        with self.database.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM app_model_operation_receipts WHERE starts_with(owner_key,?) LIMIT 1",
+                (owner_key + ":",),
+            ).fetchone() is not None
+
+    def receipts_for_child_owners(self, owner_key: str, operation: str, *, require_settled=False) -> frozenset[str]:
+        with self.database.connect() as connection:
+            if require_settled:
+                assert_retryable_owners([owner_key], connection)
+            rows = connection.execute(
+                "SELECT receipt_id FROM app_model_operation_receipts JOIN app_model_calls USING(receipt_id,operation) "
+                "WHERE starts_with(owner_key,?) AND operation=? AND status='succeeded'", (owner_key + ":", operation),
             )
             return frozenset(row[0] for row in rows)
 

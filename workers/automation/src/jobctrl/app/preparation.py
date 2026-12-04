@@ -210,10 +210,16 @@ class PreparationService:
                             self.checkpoints.finish_step(run_id, job_id, "enrich", "failed",
                                                          error_code="not_found", connection=connection)
             return
-        if original is None or self._cohort_policy(original) is None:
+        if original is None:
             return
         _, requested = self._retry_options(payload)
         previous = self.checkpoints.get_run(parent, connection=connection)
+        if self._cohort_policy(original) is None:
+            if previous["status"] in {"failed", "partial", "cancelled"}:
+                eligible = self._retry_jobs(previous)
+                selected = eligible if requested is None else eligible.intersection(requested)
+                assert_retryable_owners((_operation(parent, job, "fit") for job in selected), connection)
+            return
         if (previous["status"] not in {"failed", "partial", "cancelled"}
                 or not self._owner_reclaimable(parent, connection=connection)):
             raise ConflictError("Only an unsuccessful or cancelled run can be retried after it settles.")
@@ -472,7 +478,7 @@ class PreparationService:
             if "skip" in gate:
                 return gate
             requirements = self.requirements.get_job_requirements(job_id)
-            return {**gate, "expected_requirements_revision": requirements["revision"]}
+            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True}
         if stage == "compose":
             if not baseline_only:
                 gate = self._resume_fit_gate(job_id, request, prior)
@@ -483,15 +489,7 @@ class PreparationService:
             existing_revision = next((item for item in documents[-1]["revisions"]
                                       if item["revision_id"] == documents[-1]["current_revision"]), None) if documents else None
             compatible = bool(existing_revision and existing_revision["mode"] == requested_mode
-                              and existing_revision["profile_revision"] == self.profile.snapshot().profile_revision)
-            if compatible and not baseline_only:
-                try:
-                    if existing_revision.get("requirements_snapshot") is not None:
-                        self.requirements.assert_current(existing_revision["requirements_snapshot"])
-                    if existing_revision.get("fit_snapshot") is not None:
-                        self.fit.assert_current(existing_revision["fit_snapshot"])
-                except AppError:
-                    compatible = False
+                              and documents[-1]["composition_freshness"]["current"])
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
                 if not request.get("prepare_search_drafts") and existing.get("accepted_revision_id") == existing["current_revision"]:
@@ -500,8 +498,7 @@ class PreparationService:
                         "revision_id": existing["current_revision"]}
             if documents and request.get("prepare_search_drafts"):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
-            args = {"job_id": job_id, "expected_profile_revision": self.profile.snapshot().profile_revision,
-                    "mode": request["resume_mode"]}
+            args = {"job_id": job_id, **self.resumes.preparation_profile_pin(), "mode": request["resume_mode"]}
             if documents:
                 args.update(resume_id=documents[-1]["resume_id"], expected_version=documents[-1]["version"])
             return args
@@ -620,7 +617,9 @@ class PreparationService:
                 raise AppError("coverage_preparation_failed", "Person fit was recorded; wording coverage needs attention.", 409)
             return summary
         if stage == "wording":
-            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled)
+            # Earlier in-flight checkpoints keep their original receipt owner.
+            owner = op if inputs.pop("_grouped_model_owners", False) else None
+            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
             return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
                     "pendingProposalIds": sorted(row["proposal_id"] for row in coverage["proposals"] if row["status"] == "pending"),
                     "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
@@ -631,12 +630,8 @@ class PreparationService:
                 if value["version"] != inputs["expected_version"] or value["current_revision"] != inputs["revision_id"]:
                     raise ConflictError("The existing resume changed before preparation.")
                 revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
-                if revision["profile_revision"] != self.profile.snapshot().profile_revision:
-                    raise ConflictError("The existing resume uses an earlier profile.")
-                if revision.get("requirements_snapshot") is not None:
-                    self.requirements.assert_current(revision["requirements_snapshot"])
-                if revision.get("fit_snapshot") is not None:
-                    self.fit.assert_current(revision["fit_snapshot"])
+                if not value["composition_freshness"]["current"]:
+                    raise ConflictError("The existing resume uses changed source inputs.")
                 return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"], "mode": revision["mode"]}
             value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
@@ -1404,6 +1399,17 @@ class PreparationService:
             raise AppError("invalid_job_selection", "Select jobs from the previous run.")
         return payload["run_id"], requested
 
+    @staticmethod
+    def _retry_jobs(previous):
+        failed_ids = {step["jobId"] for step in previous["steps"] if step["jobId"] and step["status"] in {"failed", "blocked", "cancelled"}}
+        if previous["status"] == "cancelled":
+            for job_id in previous["jobIds"]:
+                completed = {step["stage"] for step in previous["steps"]
+                             if step["jobId"] == job_id and step["status"] in TERMINAL_STEPS}
+                if not set(STAGES[previous["recipe"]]).issubset(completed):
+                    failed_ids.add(job_id)
+        return failed_ids
+
     async def retry(self, context, payload):
         parent, requested = self._retry_options(payload)
         frozen = self.checkpoints.request(context.run_id)
@@ -1412,13 +1418,7 @@ class PreparationService:
         previous = self.get_run(parent)
         if previous["status"] not in {"failed", "partial", "cancelled"}:
             raise ConflictError("Only an unsuccessful or cancelled run can be retried.")
-        failed_ids = {step["jobId"] for step in previous["steps"] if step["jobId"] and step["status"] in {"failed", "blocked", "cancelled"}}
-        if previous["status"] == "cancelled":
-            for job_id in previous["jobIds"]:
-                completed = {step["stage"] for step in previous["steps"]
-                             if step["jobId"] == job_id and step["status"] in TERMINAL_STEPS}
-                if not set(STAGES[previous["recipe"]]).issubset(completed):
-                    failed_ids.add(job_id)
+        failed_ids = self._retry_jobs(previous)
         selected = list(dict.fromkeys(requested)) if requested is not None else [i for i in previous["jobIds"] if i in failed_ids]
         original = self.checkpoints.request(parent)
         if original is None:

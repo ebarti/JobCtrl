@@ -63,8 +63,14 @@ extra occurrence of the same achievement.
 
 `composition_freshness` is a pure list/detail projection over the selected
 Profile/Requirements/Fit pins and assignment fingerprint. It reports explicit
-stale reasons without replacing either draft or accepted pointer. Baseline
-currentness still checks Profile but skips Fit/Requirements coverage. Source
+stale reasons without replacing either draft or accepted pointer. Profile
+freshness compares the saved facts, approved wording and other composition
+inputs. Creating or editing a pending proposal can advance Profile's revision
+without changing those inputs or staling an existing draft. Preparation pins
+these effective Profile inputs before starting composition, including across
+worker recovery. Exact job Requirements, qualifications, and maintained wording
+pins remain fenced.
+Baseline currentness checks Profile inputs without Fit/Requirements coverage. Source
 freshness, exact approval, mechanical document validity and user acceptance
 remain separate facts; no freshness read schedules preparation.
 

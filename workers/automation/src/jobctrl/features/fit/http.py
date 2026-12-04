@@ -39,13 +39,21 @@ class RefreshInput(Input):
     retry_wording_proposal_ids: list[StrictStr] = Field(default_factory=list, max_length=100)
     prepare_wording: StrictBool = True
     prepare_coverage: StrictBool = True
+    score_only: StrictBool = False
     limits: RefreshLimits = Field(default_factory=RefreshLimits)
 
     @model_validator(mode="after")
     def preparation_scope(self):
         if not self.prepare_coverage and (self.prepare_wording or self.retry_wording_proposal_ids):
             raise ValueError("Disabling coverage requires prepare_wording=false and no wording retries.")
+        if self.score_only and (not self.job_ids or self.prepare_coverage):
+            raise ValueError("A score-only update requires selected jobs and no coverage.")
         return self
+
+
+class ScoreRefreshPreviewInput(Input):
+    profile_id: StrictStr = Field(default="default", min_length=1, max_length=120)
+    job_ids: list[StrictStr] = Field(min_length=1, max_length=100)
 
 
 class CorrectInput(Input):
@@ -184,6 +192,10 @@ def routes(service) -> tuple:
     async def refresh_pending(request):
         return JSONResponse(service.refresh_pending(request.query_params.get("profile_id", "default")))
 
+    async def score_refresh_preview(request):
+        payload = await body(request, ScoreRefreshPreviewInput)
+        return JSONResponse(service.score_refresh_preview(**payload.model_dump()))
+
     async def refresh_operation(request):
         allow_pending = request.query_params.get("allow_pending", "false")
         if allow_pending not in {"true", "false"}:
@@ -200,6 +212,7 @@ def routes(service) -> tuple:
         Route("/v1/fit/associations/{association_id}/revisions", revise_association, methods=["POST"]),
         Route("/v1/fit/associations/{association_id}/history", association_history, methods=["GET"]),
         Route("/v1/fit/refresh/pending", refresh_pending, methods=["GET"]),
+        Route("/v1/fit/refresh/score-preview", score_refresh_preview, methods=["POST"]),
         Route("/v1/fit/refresh/operations/{operation_id}", refresh_operation, methods=["GET"]),
         Route("/v1/jobs/{job_id}/fit", get_fit, methods=["GET"]),
         Route("/v1/jobs/{job_id}/fit/assess", assess, methods=["POST"]),

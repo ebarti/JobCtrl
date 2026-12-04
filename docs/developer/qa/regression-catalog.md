@@ -100,6 +100,16 @@ learning milestone cannot prove capability. Unknowns and correction history
 remain visible. Rejected/deferred proposals are deduplicated rather than
 regenerated for every posting.
 
+For Search draft preparation, exercise a single job supported by two
+achievements. Both grouped coverage requests and both Profile origins must
+retain distinct receipts. Kill the worker during the second coverage call and
+check that the first relation survives, Fit stays current and a selected retry
+is refused while the second charge is unresolved. During an in-flight grouped
+call, publish a peer job's supported demand for the same achievement. Once the
+first call settles, stop the worker after the recheck receipt commits and
+before publication. The replacement worker must cover both exact demand
+bindings using that receipt and complete the draft with no new provider call.
+
 Search rediscovery records source observations while preserving an accepted
 full posting. The Fit grid, detail and attention count must agree on changes
 to the scored evidence or accepted job demands. A same-demand catalog revision
