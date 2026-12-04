@@ -91,6 +91,7 @@ export type Library = {
 export type Profile = { profileVersion: number; profile: typeof baseline };
 export type Posting = { job_id: string; revision: number };
 export type ResumeRevision = {
+  achievement_selection?: { provenance: { receipt_id: string } | null };
   revision_id: string;
   mode: string;
   document: {
