@@ -52,6 +52,9 @@ escape hatch.
   before any provider call. A matching interrupted legacy receipt also blocks
   redispatch. A recovered older saved-role run without exact paid-call custody
   needs a new deliberate search for a candidate whose outcome cannot be recovered.
+  New runs freeze passage selection with the role policy. The provider selects
+  source passage identifiers, and Discovery derives exact quotations from the
+  frozen posting and search sources when it publishes or rereads the receipt.
   Durable intake publishes `DiscoveryRoleTargetWaiting` while the
   configured lane or monetary accounting is occupied. Historical reviews return
   current contention or the earlier call's outcome to the requesting client.
@@ -62,6 +65,10 @@ escape hatch.
   never label healthy boards failed or cancel their work. Older persisted runs
   retain their original unit identities; a missing age reference refuses an
   adapted request before network work and requires a new explicitly started run.
+  A successful response for the exact LinkedIn listing request ends that query
+  when its body is empty or consists only of the HTML doctype and empty comments.
+  That response supplies the termination reason when JobStreaming leaves it
+  unset. An unrecognized response remains an incomplete source.
 - New multi-query board searches freeze `boardQueryScheduling=fair-new-jobs-v1`.
   Discovery distributes the remaining slots across distinct query strings.
   Among equally represented queries, LinkedIn work goes first to those with
@@ -243,17 +250,18 @@ transport reduces it by one second, down to four. The shared reservation gate
 applies this interval to listing, detail and search-assessment requests using
 the persisted source request clock. Only the interrupted unit, phase and
 available detail receipt may resume at the saved retry deadline with the
-original minimum interval. A headerless 429 chooses its retry delay
-with exponential backoff and equal jitter. The first wait is 4–8 seconds and
-each fallback is at most 120 seconds. Search passes the absolute deadline to
+original minimum interval. A headerless acquisition 429 chooses its retry delay
+with exponential backoff and equal jitter. The first wait for a request is
+4–8 seconds and each fallback is at most 120 seconds. A new page or detail
+starts its own backoff and still honors the shared cooldown. Search passes the absolute deadline to
 DBOS so offline time counts even when the worker exits before registering the
 timer. Each new 429 can defer another turn. The original run owns
 its unfinished work, criteria, budget and accepted postings across retries.
 The board-response record commits the interrupted unit, phase, detail receipt
-when available, and effective deadline alongside the 429. Once eligible, the
+when available, attempt number, effective deadline and delay source alongside the 429. Once eligible, the
 oldest interrupted unit takes the next LinkedIn turn. A repeat throttle allows
 one different ready unit a turn. The worker records the actual retry response
-with its original deadline and request start time.
+with its original deadline, request start time and elapsed wait when known.
 The retry stays eligible after successful headers until the SDK page
 acknowledgement or the posting-detail write commits. That transaction records
 `DiscoverySourceRetryProgressCommitted`. A replacement worker can repeat the

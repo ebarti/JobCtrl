@@ -2,8 +2,7 @@ import { indeedPage } from "./indeed-data.js";
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { citeSources } from "./requirements-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyRoleTarget, serveRoleTarget } from "./discovery-role-scope-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
@@ -29,7 +28,7 @@ async function board(app: ApplicationStack, id: string) {
 
 function reply(call: ExternalCall) {
   expect(call.body["operation"]).toBe("discovery.role_target_match");
-  call.reply({ verdict: "match", citations: citeSources(call, ["target:roles", "posting:description"]), rationale: "Synthetic decision over the offered sources." });
+  replyRoleTarget(call, "match");
 }
 
 test("a saved role search never dispatches a second paid decision after losing its worker during provider execution", async ({ api, app }) => {

@@ -222,6 +222,61 @@ const sourceThrottles = async (api: Parameters<typeof json>[0], runId: string) =
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
 const postingChecks = (app: ApplicationStack) => app.external.calls.filter(call => call.path === "/posting-page");
 
+test("posting checks show the later shared cooldown after acquisition completes", async ({ api, app, page }) => {
+  await createBaseline(api);
+  const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(1227) + linkedinCard(1228).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+  const first = await app.external.next({ match: call => call.path === "/posting-page" });
+  const second = await app.external.next({ match: call => call.path === "/posting-page" });
+  throttlePosting(first, "20");
+  const pending = () => assessmentRun(api, runId);
+  await expect.poll(async () => (await pending()).steps.filter(step => step.stage === "enrich" &&
+    step.status === "pending" && step.result?.reason === "linkedin_rate_limited")).toHaveLength(1);
+  const [short] = await sourceThrottles(api, runId);
+  const runsUrl = app.baseURL + "/v1/discovery/runs";
+  const initialBoardResponse = page.waitForResponse(response => response.url() === runsUrl && response.ok());
+  await page.goto("/jobs");
+  expect(await (await initialBoardResponse).json()).toMatchObject({ activeCooldowns: [
+    expect.objectContaining({ board: "linkedin", retryAtEpochSeconds: short!.retryAtEpochSeconds, retryDelaySource: "provider" }),
+  ] });
+  const waiting = page.getByText(/^LinkedIn paused posting checks\. JobCtrl will retry automatically/);
+  await expect(waiting.locator("time")).toHaveAttribute("datetime", new Date(short!.retryAtEpochSeconds * 1000).toISOString());
+  // Hold the real runs read while the independent assessment read catches up.
+  const held: import("@playwright/test").Route[] = [];
+  const holdRuns = (route: import("@playwright/test").Route) => { held.push(route); };
+  await page.route(runsUrl, holdRuns);
+  let latestDeadline: string;
+  try {
+    throttlePosting(second, null);
+    await expect.poll(async () => (await sourceThrottles(api, runId)).length).toBe(2);
+    const [long, prior] = await sourceThrottles(api, runId);
+    expect(prior!.retryAtEpochSeconds).toBe(short!.retryAtEpochSeconds);
+    expect(long!.retryAtEpochSeconds).toBeGreaterThan(short!.retryAtEpochSeconds);
+
+    const runs = () => json<{ runs: { runId: string; status: string; cooldowns: unknown[] }[];
+      activeCooldowns: unknown[] }>(api, "get", "/v1/discovery/runs");
+    await expect.poll(async () => (await runs()).runs.find(run => run.runId === runId)).toMatchObject({ status: "completed", cooldowns: [] });
+    expect((await runs()).activeCooldowns).toContainEqual(expect.objectContaining({
+      board: "linkedin", retryAtEpochSeconds: long!.retryAtEpochSeconds, retryDelaySource: "estimated",
+    }));
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    latestDeadline = new Date(long!.retryAtEpochSeconds * 1000).toISOString();
+    await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
+    await expect(waiting).not.toContainText("(estimated)");
+  } finally {
+    await page.unroute(runsUrl, holdRuns);
+    await Promise.all(held.map(route => route.continue()));
+  }
+  await expect(waiting).toContainText("(estimated)");
+  await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
+  await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
+  expect((await terminal(api, runId)).status).toBe("cancelled");
+  expect(postingChecks(app)).toHaveLength(2);
+});
+
 test("LinkedIn posting checks release the assessment slot and retry the exact posting after restart", async ({ api, app, page }, testInfo) => {
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");

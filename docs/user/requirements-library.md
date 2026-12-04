@@ -64,8 +64,11 @@ Other supported demands can still be assessed for a provisional Fit score.
 When a new posting joins the library, Requirements compares its wording with
 the exact demands already saved. It can keep the demand associated with the
 posting evidence, select a specific saved demand shared by the relevant jobs,
-or write a new definition from the posting. A genuinely ambiguous item stays
-undetermined. A later inconclusive check preserves complete requirements from
+or write a new definition from the posting. Illustrative examples stay with the
+qualifications they explain. JobCtrl reads the surrounding posting to interpret
+shorthand and keeps facets of a single practice together. It flags a demand as
+undetermined when the employer's wording leaves open materially different
+qualifications. A later inconclusive check preserves complete requirements from
 the same posting. Refresh Requirements with new posting evidence to resolve the
 remaining items.
 

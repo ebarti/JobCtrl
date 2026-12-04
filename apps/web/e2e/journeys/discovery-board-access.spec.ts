@@ -7,6 +7,23 @@ test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery
 const search = { queries: ["Synthetic service vacancy"], locations: ["Madrid"], hoursOld: 0, newJobLimit: 2 };
 const publicCode = "discovery_provider_authentication_configuration";
 
+test("a LinkedIn HTTP 503 reports the provider's longer retry wait", async ({ api, app, page }) => {
+  const run = await action(api, "discovery.search", { ...search, boards: ["linkedin"] });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw("Temporarily unavailable", { status: 503, headers: { "Retry-After": "90" } });
+  const getRuns = () => json<{ runs: { runId: string; cooldowns: unknown[] }[] }>(api, "get", "/v1/discovery/runs");
+  await expect.poll(async () => (await getRuns()).runs.find(row => row.runId === run.runId)?.cooldowns)
+    .toContainEqual(expect.objectContaining({ board: "linkedin", retryDelaySource: "provider" }));
+  await page.goto("/jobs");
+  const waiting = page.getByText(/^LinkedIn paused this search\. JobCtrl will retry automatically\. Earliest retry in/);
+  await expect(waiting).toBeVisible();
+  await expect(waiting).not.toContainText("(estimated)");
+  await json(api, "post", `/v1/action-runs/${run.runId}/cancel`, {});
+  expect((await terminal(api, run.runId)).status).toBe("cancelled");
+  expect(app.external.calls).toHaveLength(1);
+});
+
 type BoardFailure = { unitId: string; boards: string[]; code: string; diagnostic: string; message: string; httpStatus?: number };
 
 async function failuresFor(api: APIRequestContext, app: ApplicationStack, runId: string, code = publicCode) {
@@ -131,7 +148,7 @@ test.describe("retained board failures", () => {
     retry.raw("Too many requests", { status: 429, headers: { "Retry-After": "18" } });
     await page.reload();
     const progress = page.getByRole("region", { name: "Job search progress" });
-    await expect(progress).toContainText("JobCtrl will retry automatically in");
+    await expect(progress).toContainText("JobCtrl will retry automatically. Earliest retry in");
     await expect(progress.getByRole("button", { name: "Continue LinkedIn search" })).toHaveCount(0);
     const getRun = async () => (await json<{ runs: { runId: string; boardCoverage: unknown; cooldowns: { board: string; retryAtEpochSeconds: number }[] }[] }>(api, "get", "/v1/discovery/runs")).runs.find(row => row.runId === fresh.runId)!;
     await expect.poll(getRun).toMatchObject({ boardCoverage: [{ sourceId: "jobstreaming:linkedin", outcomes: { waiting_for_source: 1 }, rateLimitCount: 2 }] });

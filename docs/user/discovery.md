@@ -96,6 +96,9 @@ posting’s work location. A city listed under a remote-only preference needs
 evidence of a fully remote option. A LinkedIn card without a description receives a targeted detail
 request before the role check. A missing description leaves role scope unresolved. Model or source failures remain visible
 in the search result. A durable search waits when the model lane is occupied.
+Discovery gives the model exact posting and preference passages to select.
+JobCtrl quotes the selected passages and verifies that they support the
+required source types before a posting can qualify.
 If the worker stops during a paid role check, recovery uses a completed receipt
 or reports that its outcome is unresolved. A one-run query can explore other
 roles. When it requests Remote, Discovery checks work location against the
@@ -429,12 +432,15 @@ page keeps the saved job and pauses its search assessment. The same assessment
 automatically resumes the posting check when the shared cooldown allows another
 request. LinkedIn board requests and other search-owned checks honor that
 deadline. The Jobs page
-shows the next retry in your local time. JobCtrl honors a positive
+shows the earliest retry in your local time and labels estimated waits. Other
+requests and work already in progress can delay the actual retry. JobCtrl honors a positive
 `Retry-After`, including waits longer than two minutes. When the header is
-missing, invalid or zero, JobCtrl picks a random delay for each retry. The
-first wait is 4–8 seconds, then 8–16, 16–32, 32–64 and finally 60–120 seconds
-for each further retry. A posting page with no valid header also observes the
-browser's 60-second minimum cooldown. Closing the Jobs browser tab leaves the search running.
+missing, invalid or zero on a listing or targeted detail request, JobCtrl
+estimates a wait of 4–8 seconds. Repeated refusals of that same request grow to
+8–16, 16–32, 32–64 and finally 60–120 seconds. A different page or posting
+starts a new estimate. The active cooldown is shared across all requests to
+the board. A posting-page check via the browser uses its 60-second fallback
+when the board supplies no usable wait. Closing the Jobs browser tab leaves the search running.
 If you quit JobCtrl or turn off the computer, that time counts toward the wait.
 When the worker starts again, it waits only until the saved deadline. If the
 deadline has passed, it resumes the same search as soon as it is ready, with

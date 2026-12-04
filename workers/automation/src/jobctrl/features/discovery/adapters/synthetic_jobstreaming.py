@@ -42,7 +42,14 @@ def controlled_registry(workspace):
                 elif parts.netloc != loopback.netloc or not parts.path.startswith(loopback.path + "/"):
                     raise AppError("synthetic_boundary_unowned", "The SDK request must stay on the synthetic listener.", 503)
                 kwargs["allow_redirects"] = False
-                return native_request(method, url, **kwargs)
+                response = native_request(method, url, **kwargs)
+                if linkedin:
+                    wire, final = urlsplit(url), urlsplit(response.url)
+                    if (wire.scheme, wire.netloc, wire.path) == (final.scheme, final.netloc, final.path):
+                        # The SDK still owns the public listing identity. Restore
+                        # the logical URL only for the exact owned transport path.
+                        response.url = response.final_url = parts._replace(query=final.query).geturl()
+                return response
 
             session.request = request
             session.headers.update({"Authorization": "Bearer " + owner["token"]})

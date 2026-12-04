@@ -8,8 +8,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
@@ -18,6 +19,10 @@ from jobctrl.features.discovery.posting_rules import has_description_rules
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
 from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointStore
+
+
+# A zero-result guest fragment can consist of the doctype and empty comments.
+_EMPTY_LINKEDIN_LISTINGS = re.compile(r"\s*(?:<!doctype\s+html\s*>\s*)?(?:<!--\s*-->\s*)*", re.IGNORECASE)
 
 
 @dataclass
@@ -41,6 +46,7 @@ class _BoardRequests:
         self.limited = False
         self.advertised = False
         self.transient_delay = None
+        self.linkedin_listing_ending = None
 
     def _coordinates(self, url):
         from jobctrl.features.discovery.adapters.jobstreaming import detail_job_key
@@ -71,15 +77,27 @@ class _BoardRequests:
                     break
                 requested = datetime.now(timezone.utc)
                 response = send_request(method, url, **kwargs)
-                self.observe(response, requested)
+                self.observe(response, requested, url, kwargs.get("params"))
                 return response
             self.stop.wait(slot["pace"])
         raise StreamCancelledError("Discovery stopped.")
 
-    def observe(self, response, requested):
-        phase, receipt = self._coordinates(getattr(response, "url", None))
+    def observe(self, response, requested, original_url, params):
+        response_url = getattr(response, "url", None)
+        phase, receipt = self._coordinates(response_url)
         observed = datetime.now(timezone.utc)
         delay = retry_after_seconds(response.headers.get("Retry-After"), observed)
+        if self.board == "linkedin" and self._coordinates(original_url)[0] == "listing":
+            original, final = urlsplit(original_url), urlsplit(response_url or "")
+            expected_query = parse_qsl(original.query, keep_blank_values=True)
+            expected_query.extend((str(key), str(value)) for key, value in (params or {}).items())
+            same_endpoint = (
+                not getattr(response, "history", ())
+                and (original.scheme, original.netloc, original.path) == (final.scheme, final.netloc, final.path)
+                and sorted(expected_query) == sorted(parse_qsl(final.query, keep_blank_values=True))
+            )
+            self.linkedin_listing_ending = {"httpStatus": response.status_code,
+                "emptyDocument": _EMPTY_LINKEDIN_LISTINGS.fullmatch(response.text) is not None, "sameEndpoint": same_endpoint}
         if response.status_code == 429:
             self.limited = True
             self.advertised = delay is not None and delay > 0
@@ -136,7 +154,7 @@ class DiscoveryExecutionAdapter:
         try:
             if not pending and not recorded.get("sourceTerminations"):
                 self.repository.save_unit(lease, unit, status="running", result=recorded)
-                await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded)
+                await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded, transports)
                 pending = self.repository.pending_postings(lease, unit)
             def restore(receipt):
                 return self._restore_listing(lease, settings, spec, gateway, registry, *receipt)
@@ -156,8 +174,9 @@ class DiscoveryExecutionAdapter:
             if error.code.value == "transient_network" and recorded.get("networkRetries", 0) < 2:
                 count = recorded.get("networkRetries", 0) + 1
                 recorded["networkRetries"] = count
-                delay = max(5 * 2 ** (count - 1), transport.transient_delay or 0, error.retry_after or 0)
-                self.repository.defer_transient(lease, unit, recorded, board, delay)
+                advertised_delay = transport.transient_delay
+                delay = max(5 * 2 ** (count - 1), advertised_delay or 0, error.retry_after or 0)
+                self.repository.defer_transient(lease, unit, recorded, board, delay, advertised=advertised_delay == delay)
                 return True
             if error.code.value != "rate_limited":
                 raise AppError("discovery_provider_" + error.code.value, "The search source could not complete the request.", 502) from None
@@ -185,7 +204,7 @@ class DiscoveryExecutionAdapter:
         self.repository.save_unit(lease, unit, status="page_received", result=recorded)
         return True
 
-    def _receive_page(self, context, lease, unit, spec, registry, gateway, stop, recorded):
+    def _receive_page(self, context, lease, unit, spec, registry, gateway, stop, recorded, transports):
         from jobstreaming import ErrorEvent, JobEvent, ProgressEvent, SearchCompleteEvent, SiteCompleteEvent
         from jobstreaming.exception import RateLimitError, TransientNetworkError
 
@@ -224,6 +243,14 @@ class DiscoveryExecutionAdapter:
                     raise AppError("discovery_provider_" + event.code.value, "The source could not complete its search.", 502)
                 if isinstance(event, SiteCompleteEvent):
                     reason = event.reason.value if event.reason else "unknown"
+                    if reason == "unknown" and event.site.value == "linkedin":
+                        # JobStreaming 0.1.0 leaves its reason unset on a zero-card response.
+                        # A successful empty guest fragment must belong to this exact request.
+                        ending = transports["linkedin"].linkedin_listing_ending
+                        if ending is not None:
+                            recorded["linkedinListingEnding"] = ending
+                            if ending["emptyDocument"] and ending["sameEndpoint"] and ending["httpStatus"] in (200, 204):
+                                reason = "source_exhausted"
                     recorded.setdefault("sourceTerminations", {})[event.site.value] = reason
                     recorded["termination"] = reason
                     with self.repository.database.transaction() as conn:

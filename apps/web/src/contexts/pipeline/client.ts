@@ -121,11 +121,11 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
       return [];
     });
     const failures = targetSteps.filter((step) => step.status === "failed").map((step) => ({ jobId: step.jobId!, stage: step.stage, code: step.errorCode }));
-    const postingRetryAt = active && run.status === "running" ? targetSteps.reduce<number | null>((earliest, step) => {
+    const postingRetryAt = active && run.status === "running" ? targetSteps.reduce<number | null>((latest, step) => {
       const deadline = step.result?.retryAtEpochSeconds;
       if (step.stage !== "enrich" || step.status !== "pending" || step.result?.reason !== "linkedin_rate_limited"
-        || typeof deadline !== "number" || !Number.isFinite(deadline)) return earliest;
-      return earliest == null ? deadline : Math.min(earliest, deadline);
+        || typeof deadline !== "number" || !Number.isFinite(deadline)) return latest;
+      return latest == null ? deadline : Math.max(latest, deadline);
     }, null) : null;
     const completedChecks = (stage: string) => {
       const recorded = targetSteps.filter((step) => step.stage === stage);

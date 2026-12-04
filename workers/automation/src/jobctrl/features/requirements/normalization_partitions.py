@@ -19,8 +19,10 @@ BOUND_CAPABILITY_REUSE_PROMPT = "requirements-capability-demand-partition-v14-bo
 SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
 HISTORICAL_POSTING_PROMPT = "requirements-capability-demand-partition-v16-historical-postings"
 JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v17-job-refresh"
-JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v18-job-refresh-undetermined"
-JOB_REFRESH_PROMPTS = (JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+V18_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v18-job-refresh-undetermined"
+JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v19-job-refresh-demand-scope"
+JOB_PARTIAL_REFRESH_PROMPTS = (V18_JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+JOB_REFRESH_PROMPTS = (JOB_REFRESH_PROMPT, *JOB_PARTIAL_REFRESH_PROMPTS)
 SOURCE_SLOT_PROMPTS = (SOURCE_SLOT_PROMPT, HISTORICAL_POSTING_PROMPT, *JOB_REFRESH_PROMPTS)
 BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, *SOURCE_SLOT_PROMPTS)
 

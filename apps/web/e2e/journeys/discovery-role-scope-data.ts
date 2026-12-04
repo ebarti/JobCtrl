@@ -2,7 +2,8 @@ import { expect, modelCall, type ApplicationStack, type ExternalCall } from "../
 import { citeSources, modelSources } from "./requirements-data.js";
 
 /** The external provider makes an explicit choice over the offered synthetic sources. */
-export type InvalidRoleTarget = "missing_field" | "unknown_verdict" | "foreign_source" | "extra_field" | "nonverbatim" | "title_only";
+export type InvalidRoleTarget = "missing_field" | "unknown_verdict" | "foreign_source" | "extra_field" | "authored_quote" | "title_only";
+export const roleEvidenceSuffix = "-source-passages-v1";
 
 export function roleTargetStream(app: ApplicationStack): ApplicationStack {
   return { ...app, external: { ...app.external, next: (options) => app.external.next({
@@ -17,23 +18,33 @@ export async function serveRoleTarget(app: ApplicationStack, verdict: "match" | 
 
 type WorkLocation = "local_match" | "remote_match" | "mismatch" | "unknown";
 
+export function roleSourceSelections(call: ExternalCall, sourceIds: string[]): { source_id: string; quote?: string }[] {
+  if (!String(call.body["prompt_version"]).endsWith(roleEvidenceSuffix)) return citeSources(call, sourceIds);
+  const offered = modelSources(call);
+  return sourceIds.map(id => {
+    const source = offered.find(row => row.source_id === id || row.source_id.startsWith(id + ":passage-"));
+    expect(source, `Offered evidence for ${id}`).toBeDefined();
+    return { source_id: source!.source_id };
+  });
+}
+
 export function replyRoleTarget(call: ExternalCall, verdict: "match" | "mismatch" | "unknown", invalid?: InvalidRoleTarget,
-  location: WorkLocation = verdict === "match" ? "remote_match" : "unknown") {
+  location: WorkLocation = verdict === "match" ? "remote_match" : "unknown", remotePassage = "posting:description") {
   expect(call.path).toBe("/model");
   expect(call.body["operation"]).toBe("discovery.role_target_match");
   expect(call.body["lane"]).toBe("discovery");
-  const sourceIds = modelSources(call).map((source) => source.source_id);
+  const sourceIds = modelSources(call).map((source) => source.source_id.replace(/:passage-\d+$/u, ""));
   expect(sourceIds).toEqual(expect.arrayContaining(["target:roles", "posting:title"]));
   expect(sourceIds.every((id) => ["target:roles", "target:tracks", "target:seniority", "target:functions", "target:specializations", "target:work_locations", "posting:title", "posting:location", "posting:description"].includes(id))).toBe(true);
-  const citations = citeSources(call, ["target:roles", "posting:description"]);
-  if (invalid === "nonverbatim") citations[1] = { source_id: "posting:description", quote: "A sentence outside the offered description." };
+  const citations = roleSourceSelections(call, ["target:roles", "posting:description"]);
+  if (invalid === "authored_quote") citations[1] = { ...citations[1]!, quote: "A sentence outside the offered description." };
   if (invalid === "foreign_source") citations[1] = { ...citations[1]!, source_id: "another-posting:description" };
-  if (invalid === "title_only") citations[1] = citeSources(call, ["posting:title"])[0]!;
+  if (invalid === "title_only") citations[1] = roleSourceSelections(call, ["posting:title"])[0]!;
   const decision: Record<string, unknown> = { verdict, citations, rationale: "Explicit source-bound choice for this synthetic role review." };
   if (sourceIds.includes("target:work_locations")) {
     decision["work_location"] = location;
     decision["work_location_citations"] = location === "remote_match" || location === "local_match"
-      ? citeSources(call, ["target:work_locations", location === "local_match" ? "posting:location" : "posting:description"])
+      ? roleSourceSelections(call, ["target:work_locations", location === "local_match" ? "posting:location" : remotePassage])
       : [];
   }
   if (invalid === "missing_field") delete decision["rationale"];
@@ -43,10 +54,10 @@ export function replyRoleTarget(call: ExternalCall, verdict: "match" | "mismatch
 }
 
 export function replyExplicitWorkLocation(call: ExternalCall, work_location: WorkLocation, sourceIds: string[] = []) {
-  expect(call.body["prompt_version"]).toBe("explicit-work-location-v1");
+  expect(call.body["prompt_version"]).toBe("explicit-work-location-v1" + roleEvidenceSuffix);
   expect(call.body["lane"]).toBe("discovery");
   expect(modelSources(call).some((source) => source.source_id === "target:roles")).toBe(false);
-  call.reply({ work_location, work_location_citations: citeSources(call, sourceIds),
+  call.reply({ work_location, work_location_citations: roleSourceSelections(call, sourceIds),
     rationale: "Explicit source-bound choice for this synthetic work-location review." });
 }
 
