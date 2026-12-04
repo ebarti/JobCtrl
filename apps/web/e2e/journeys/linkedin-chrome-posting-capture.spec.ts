@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
-import { postingV13Predecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
-import { serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
+import { previousSearchTest, serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
 
 const claimRoute = "/v1/extension/posting-capture/claim";
 const dispatchRoute = "/v1/extension/posting-capture/dispatch";
@@ -217,9 +216,6 @@ for (const existing of ["captured", "unavailable"] as const) {
     expect((await throttles(api, search.runId)).map(event => event.captureTransport)).toEqual([undefined]);
   });
 }
-
-// Older Search runs can already own saved-posting rechecks when the application upgrades.
-const previousSearchTest = test.extend({ sourceRevision: postingV13Predecessor });
 
 for (const existingPage of [false, true]) {
 previousSearchTest(existingPage ? "a paired Chrome existing-page assessment receipt refreshes the same saved posting before the cutoff" :

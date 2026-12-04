@@ -22,7 +22,7 @@ function roleModel(app: ApplicationStack) {
 }
 
 function assessmentModel(app: ApplicationStack) {
-  return modelStream(app, (call) => call.path === "/model" && call.body["operation"] !== "discovery.role_target_match");
+  return modelStream(app, (call) => call.path === "/model" && !String(call.body["operation"]).startsWith("discovery."));
 }
 
 async function configureSearch(api: APIRequestContext, newJobLimit: number) {
