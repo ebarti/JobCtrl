@@ -61,7 +61,7 @@ function groupSourceFailures(failures: DiscoverySearchController["sourceFailures
 /** Shared factual feedback for the Jobs header and the independent run panel. */
 export function DiscoverySearchFeedback({ controller, spendingAction, assessmentProgress }: { readonly controller: DiscoverySearchController; readonly spendingAction?: ReactNode; readonly assessmentProgress?: DiscoveryAssessmentProgress | undefined }) {
   const { action, recovery, counts } = controller;
-  const current = assessmentProgress?.currentPreparation;
+  const current = assessmentProgress?.unavailable ? undefined : assessmentProgress?.currentPreparation;
   const assessment = current ?? controller.assessment;
   const status = controller.status === "partial" && current?.status === "succeeded" &&
     controller.acquisitionStatus === "completed" && !controller.sourceFailures.length ? "completed" : controller.status;
@@ -113,7 +113,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const assessmentCount = assessedJobs === null ? null : assessmentProgress?.totalJobs != null
     ? `${assessedJobs} of ${assessmentProgress.totalJobs} jobs assessed`
     : `${assessedJobs} jobs assessed`;
-  const staleCounts = controller.countsStale || (assessmentProgress?.unavailable && !controller.assessment);
+  const staleCounts = controller.countsStale || assessmentProgress?.unavailable;
   return <section className="discovery-search-feedback" aria-label="Job search progress" data-search-state={status}>
     {!feedback.dismissed && !feedback.loading ? <>
     <div className="discovery-search-status">

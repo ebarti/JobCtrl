@@ -454,8 +454,8 @@ class PreparationService:
                 "posting_hash": requirements["postingHash"], "revision": fit["revision"],
                 "minimum": request["min_fit_score"], "override": request["allow_below_threshold"]}
 
-    def _resume_fit_gate(self, job_id, request, prior):
-        fit = self.fit.get_job_fit(job_id, include_coverage=False)
+    def _resume_fit_gate(self, job_id, request, prior, *, connection=None):
+        fit = self.fit.get_job_fit(job_id, include_coverage=False, connection=connection)
         score = fit.get("score")
         if not fit.get("qualifications_current") or not fit.get("requirements_current") or not score:
             raise AppError("fit_not_current", "Current person fit is required before resume preparation.", 409)

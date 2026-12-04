@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 import ctypes
 import errno
@@ -29,6 +30,7 @@ class ResumeRenderer:
         self.browser_executable = browser_executable
         self.file_intent = file_intent
         self.file_abandon = file_abandon
+        self._verified_search_files = {}
         self.root.mkdir(parents=True, exist_ok=True)
         if self.root.is_symlink():
             raise ResumeError("unsafe_resume_artifact_root")
@@ -199,7 +201,8 @@ class ResumeRenderer:
             os.close(root_fd)
         return identity
 
-    def read_pdf(self, artifact):
+    @contextmanager
+    def _open_pdf(self, artifact):
         filename = artifact.get("filename", "")
         if not re.fullmatch(r"[0-9a-f-]{36}\.pdf", filename) or str(self.root / filename) != artifact.get("path"):
             raise ResumeError("unsafe_resume_artifact_path")
@@ -215,14 +218,31 @@ class ResumeRenderer:
                     raise ResumeError("resume_artifact_identity_changed")
                 if artifact.get("root_identity", self.root_identity) != self.root_identity:
                     raise ResumeError("resume_artifact_root_changed")
-                data = stream.read(artifact["size_bytes"] + 1)
+                yield stream, info
         except OSError:
             raise ResumeError("resume_artifact_unavailable") from None
         finally:
             os.close(root_fd)
+    @staticmethod
+    def _verified_bytes(stream, artifact):
+        data = stream.read(artifact["size_bytes"] + 1)
         if sha256(data).hexdigest() != artifact["sha256"] or len(data) != artifact["size_bytes"]:
             raise ResumeError("resume_artifact_bytes_changed")
         return data
+
+    def read_pdf(self, artifact):
+        with self._open_pdf(artifact) as (stream, _):
+            return self._verified_bytes(stream, artifact)
+
+    def verify_published_pdf(self, artifact):
+        """Cache only a checksum proof for the exact physical file seen by the search status reader."""
+        with self._open_pdf(artifact) as (stream, info):
+            signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, artifact["sha256"])
+            if self._verified_search_files.get(artifact["artifact_id"]) != signature:
+                self._verified_bytes(stream, artifact)
+                if len(self._verified_search_files) >= 256:
+                    self._verified_search_files.clear()
+                self._verified_search_files[artifact["artifact_id"]] = signature
 
     def retire_pdf(self, artifact, claim_name, *, allow_partial=False):
         """Retire a committed journal's exact inode through an exclusive claim.
