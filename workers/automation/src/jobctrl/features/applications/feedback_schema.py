@@ -64,3 +64,8 @@ CREATE TABLE application_feedback_corrections (
 );
 CREATE INDEX application_feedback_corrections_job ON application_feedback_corrections(tenant_id,job_id,original_outcome_id,revision);
 """
+
+
+ATTACHMENT_SCHEMA = """
+ALTER TABLE application_feedback_outcomes ADD COLUMN submitted_attachment_json TEXT;
+"""

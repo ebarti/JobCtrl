@@ -106,6 +106,15 @@ When inspection identifies an email-only route, treat the suggestion as a new
 email candidate. Review its destination and content, prepare and rehearse that
 candidate, and explicitly approve it before any send.
 
+## Record the submitted resume
+
+When recording an **Applied confirmation** after applying outside JobCtrl, choose
+the verified PDF you actually submitted if you know it. JobCtrl saves its resume
+revision, artifact ID and SHA-256 with that outcome. Leave the file unspecified
+to record the attachment as **Unknown**. Either choice stops automatic wording
+refreshes for this job. An owned email submission pins the approved attachment
+at send intent and records its confirmed result after the provider receipt.
+
 ## Skip And Safe Reset
 
 Skip or cancellation records a local stop and prevents new claims. It cannot
@@ -119,6 +128,8 @@ and prior history remain available.
 ## Repeat-Application Protection
 
 A confirmed application to the same opening blocks another automatic attempt.
+This includes separate saved jobs linked to the same verified employer vacancy.
+The repeat check identifies the original job on which you recorded the application.
 For a different opening at the same employer with an equivalent role, a
 source-bound assessment can require your reasoned, one-use confirmation. A
 similar title or employer name alone does not prove equivalence. Pending email

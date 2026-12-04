@@ -7,7 +7,7 @@ import json
 
 from jobctrl.app.errors import ConflictError
 
-from .feedback_schema import CORRECTION_SCHEMA, SCHEMA
+from .feedback_schema import ATTACHMENT_SCHEMA, CORRECTION_SCHEMA, SCHEMA
 
 
 _EFFECTIVE = """ AND NOT EXISTS (
@@ -45,6 +45,7 @@ class PostgresFeedbackRepository:
         self.database, self.events = runtime.database, runtime.events
         self.database.initialize_feature("application_feedback", SCHEMA)
         self.database.initialize_feature("application_feedback_corrections_v1", CORRECTION_SCHEMA)
+        self.database.initialize_feature("application_submitted_attachments_v1", ATTACHMENT_SCHEMA)
 
     @contextmanager
     def read(self, connection=None):
@@ -169,8 +170,8 @@ class PostgresFeedbackRepository:
 
     def store_outcome(self, value, connection):
         columns = ("tenant_id", "outcome_id", "job_id", "kind", "source", "note", "occurred_at", "recorded_at", "suggestion_id",
-                   "evidence_id", "interview_prep_generation", "created_by", "owned_intent_id")
-        connection.execute("INSERT INTO application_feedback_outcomes VALUES(" + ",".join("?" for _ in columns) + ")", _values(value, columns))
+                   "evidence_id", "interview_prep_generation", "created_by", "owned_intent_id", "submitted_attachment_json")
+        connection.execute("INSERT INTO application_feedback_outcomes (" + ",".join(columns) + ") VALUES(" + ",".join("?" for _ in columns) + ")", _values(value, columns))
 
     def action_receipt(self, operation, job_id, request_id, tenant_id, connection=None):
         with self.read(connection) as conn:

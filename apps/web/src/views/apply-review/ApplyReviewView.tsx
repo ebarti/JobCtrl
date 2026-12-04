@@ -128,6 +128,7 @@ export function ApplyReviewView({
   targetTab = "resume",
   onTargetTabChange,
 }: ApplyReviewViewProps) {
+  const features = useMountedFeatures();
   const queue = useApplicationQueueQuery();
   const profile = useProfileQuery();
   const settings = useApplicationSettings();
@@ -341,7 +342,7 @@ export function ApplyReviewView({
                 <ScreeningAnswerLibrary jobId={selected} embedded />
               </TabsContent>
               <TabsContent value="application" forceMount>
-                <ApplicationPanel jobId={selected} />
+                <ApplicationPanel jobId={selected} canOpenPdf={features.has("resumes")} />
               </TabsContent>
             </Tabs>
           </section>

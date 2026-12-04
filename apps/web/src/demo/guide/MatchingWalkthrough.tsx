@@ -76,8 +76,8 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
         </div>
 
         {step === 0 ? <>
-          <p data-typography="body">The reusable catalog contains Skills and Professional Experience. One source-bound comparison considers the complete incoming batch and the entire retained catalog, using each category, name and definition.</p>
-          <p data-typography="body">In the local app, Start search reports saved jobs and completed Fit assessments. Searches that save up to ten new jobs compare requirements together and reuse assessments where the inputs match. A search result with only a summary keeps the full posting you already saved.</p>
+          <p data-typography="body">The reusable catalog contains Skills and Professional Experience. Each new requirement is compared with versioned catalog candidates, including its conditions and alternatives. A possible new meaning is checked against the full catalog before it can be added.</p>
+          <p data-typography="body">Start search assesses complete job descriptions. Searches that find the same vacancy can join work in progress or reuse its current Fit. Each search keeps its own résumé cutoff. A search result with only a summary keeps the full posting you already saved.</p>
           <div className="grid gap-2 border border-border bg-muted/40 p-3">
             <p data-typography="label">Authored synthetic capability</p>
             <p data-typography="strong-body">Guide reliable platform delivery</p>
@@ -88,7 +88,7 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
             </div>
             <p data-typography="body">One capability can have distinct job demands and different support. The demo library shows this as “Varies by job”; neither outcome is a model result.</p>
           </div>
-          <p data-typography="body">Different capabilities remain separate. Ordinary facets can share a capability when the model confirms the complete grouping; each job keeps its own demand. An uncertain or refused comparison stays unresolved and preserves accepted results.</p>
+          <p data-typography="body">Different capabilities remain separate. Ordinary facets can share a capability when the model confirms the complete grouping; each job keeps its own demand. If the employer’s meaning is clear but its catalog match is uncertain, Fit can assess the job’s own requirement. An unclear demand stays open for review.</p>
           <div className="grid gap-2 border border-border p-3" data-typography="body">
             <p><strong>Education:</strong> “Engineering degree or equivalent professional experience” stays with this job. The recorded route can use Education or the explicitly offered experience alternative without asserting a degree.</p>
             <p><strong>Languages:</strong> “English at professional working proficiency” uses a structured Language / Proficiency entry. Skills and experience cannot establish language proficiency.</p>
@@ -113,13 +113,13 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
               <p data-typography="body">A new saved fact, Education record or Language / Proficiency entry can affect an earlier unknown or missing match. The accepted assessment remains available until an explicit update. Each category uses its permitted source sections.</p>
             </> : edit === "wording" ? <>
               <p data-typography="label">Example: wording coverage needs review</p>
-              <p data-typography="body">Changing approved wording does not change person qualification or its score. Current exact coverage links are reused; new coverage waits for an explicit update.</p>
+              <p data-typography="body">Changing approved wording does not change person qualification or its score. A new approval queues updates for unapplied drafts using that achievement. An edit to the same passage needs review.</p>
             </> : <>
               <p data-typography="label">Example: saved Fit stays current</p>
               <p data-typography="body">The catalog combines designing recovery workflows and checking their readiness into one group. The posting and saved evidence are the same, so the 7/10 score stays current. New tailoring can assess the combined group when it needs that qualification.</p>
             </>}
           </div>
-          <p data-typography="body">Saving a fact, source or wording decision does not itself run a model or regenerate a resume.</p>
+          <p data-typography="body">A fact or source edit keeps the last accepted assessment available until you request an update.</p>
           <div><Button variant="ghost" size="sm" className="h-auto whitespace-normal px-0 text-left" nativeButton={false}
             render={<Link to="/profile" onClick={() => navigate("profile")} role="link" />}>
             Open demo Profile <IconArrowRight aria-hidden="true" size={15} />
@@ -140,7 +140,7 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
               : update === "partial" ? <><p data-typography="label">Example: partial result</p><p data-typography="body">The factual stage published, but later wording preparation failed. The recorded result shows that boundary and keeps existing accepted artifacts.</p><p data-typography="body">In the local app, Retry failed wording explicitly retries selected eligible failures without rerunning factual assessments or updating scores. Approval remains separate.</p></>
               : <p data-typography="body">Select an outcome to see what remains available.</p>}
           </div>
-          <p data-typography="body">Each distinct requirement or direct demand counts once: direct support 1, strong 0.85, transferable 0.6, missing/blocked 0. The average maps to 1–10; no demands means no score. Earlier scoring contracts remain historical until a manual refresh. The local action has limits, cancellation and recorded status; this illustration does not submit it.</p>
+          <p data-typography="body">Fit counts each distinct demand once. Meeting every confirmed must-have starts the score at 7/10, and preferred requirements can raise it to 10. Unassessed evidence or unspecified priorities can widen the range across a search’s cutoff.</p>
         </> : null}
 
         {step === 3 ? <>
@@ -172,7 +172,7 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
             <Button type="button" size="sm" variant={wording === "deferral" ? "default" : "outline"} aria-pressed={wording === "deferral"} onClick={() => setWording("deferral")}>Show deferral example</Button>
           </div>
           <div className="grid gap-2 border border-border bg-muted/40 p-3" role="status">
-            {wording === "approval" ? <><p data-typography="label">Example: approval outcome</p><p data-typography="body">If approved in the local app, that expression can be reused where its recorded coverage applies. Tailoring retains every baseline section, including Languages, and changes only approved achievement wording. This example did not save an approval.</p></>
+            {wording === "approval" ? <><p data-typography="label">Example: approval outcome</p><p data-typography="body">Approval makes this the current wording for the achievement. Unapplied drafts using it can refresh. The application record keeps the exact PDF already submitted. This example did not save an approval.</p></>
               : wording === "deferral" ? <><p data-typography="label">Example: deferral outcome</p><p data-typography="body">A deferred decision remains recorded rather than being regenerated for every posting. This example did not change the Profile.</p></>
               : <p data-typography="body">Select a decision to see the example outcome.</p>}
           </div>

@@ -37,6 +37,8 @@ import { JobCtrlApiError } from "@jobctrl/api-client";
 import { ContactAttributeInputSchema, ContactUpdateRequestSchema, ManualApplicationOutcomeRequestSchema, ManualCaptureDismissSchema, OutcomeSuggestionDecisionRequestSchema, ResumeTemplateDefaultSelectionRequestSchema, ResumeTemplateVersionSaveRequestSchema, compareOutcomeSuggestionDecision } from "@jobctrl/contracts";
 import type { ApplicationOutcome, ApplyReviewApprovalGateReason, ContactDetail, OutcomeSuggestion } from "@jobctrl/contracts";
 import { demoContactFingerprint } from "./contact-fingerprint.js";
+import { demoSubmittedAttachment, verifyDemoSubmittedAttachment } from "./submitted-attachment.js";
+import { stableDemoStringify } from "./digest.js";
 import { demoProfileDocument, retainDemoProfile, reconcileDemoProfile, validateDemoProfileSave } from "./profile-library.js";
 import { demoRequirementAssociations } from "./requirement-library.js";
 import { LOCAL_TENANT } from "@jobctrl/domain-types";
@@ -343,6 +345,9 @@ export class DemoLocalCommandExecutor {
     const selection = selectionId ? this.permanentDeleteSelections.get(selectionId) : undefined;
     if (selectionId) this.permanentDeleteSelections.delete(selectionId);
     const current = await this.workspace.snapshot();
+    if (method === "recordManualApplicationOutcome") {
+      await verifyDemoSubmittedAttachment(this.workspace, current, String(args[0]), ManualApplicationOutcomeRequestSchema.parse(args[1]));
+    }
     const update = method === "updateContact" ? ContactUpdateRequestSchema.parse(args[1]) : null;
     const source = update ? requireMapValue(current.state.readModel.contacts.details, String(args[0])).contact : null;
     const sourceFingerprint = source ? await demoContactFingerprint(source) : null;
@@ -916,12 +921,14 @@ export class DemoLocalCommandExecutor {
         const jobKey = requiredString(args[0], "jobKey");
         requireMapValue(draft.state.readModel.jobs.details, jobKey);
         const body = ManualApplicationOutcomeRequestSchema.parse(args[1]);
+        const attachment = demoSubmittedAttachment(draft, jobKey, body);
         const key = JSON.stringify([jobKey, body.interviewPrepGeneration === undefined ? "manual-outcome" : "interview-reflection", body.requestId]);
         const receipts = (draft.state.actionReceipts ??= {});
         const receipt = receipts[key];
         if (receipt) {
           const outcome = draft.state.readModel.analytics.outcomes.outcomes.find((outcome) => outcome.outcomeId === receipt.outcomeId && outcome.jobKey === jobKey);
           if (!outcome || receipt.occurredAtOmitted !== (body.occurredAt === undefined)
+            || (body.kind === "applied_confirmation" && stableDemoStringify((outcome as ApplicationOutcome).submittedAttachment ?? { status: "unknown" }) !== stableDemoStringify(attachment.submittedAttachment))
             || outcome.kind !== body.kind || outcome.note !== (body.note ?? null)
             || outcome.interviewPrepGeneration !== (body.interviewPrepGeneration ?? null)
             || (body.occurredAt !== undefined && outcome.occurredAt !== body.occurredAt)) throw new Error("This request identity conflicts with a recorded action. Start a new action.");
@@ -936,6 +943,7 @@ export class DemoLocalCommandExecutor {
           "kind",
         ) satisfies ApplicationOutcomeKindValue;
         const outcome = {
+          ...attachment,
           outcomeId: this.createId("outcome"),
           jobKey,
           kind,

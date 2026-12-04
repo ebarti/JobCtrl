@@ -499,16 +499,16 @@ test("demo tour retains local exact wording approval, durable edits and a real a
       "The real update action is unavailable in this demo.",
     );
     await expect(previous).toBeDisabled();
-    await expect(walkthrough).toContainText("the complete incoming batch and the entire retained catalog");
+    await expect(walkthrough).toContainText("checked against the full catalog before it can be added");
     await expect(walkthrough).toContainText("The reusable catalog contains Skills and Professional Experience.");
     await expect(walkthrough).toContainText("A search result with only a summary keeps the full posting you already saved.");
-    await expect(walkthrough).toContainText("Searches that save up to ten new jobs compare requirements together");
+    await expect(walkthrough).toContainText("Each search keeps its own résumé cutoff");
     await expect(walkthrough).toContainText("Direct education/language demands never enter the catalog or request achievement wording.");
     await expect(walkthrough).toContainText("Skills and experience cannot establish language proficiency.");
     await expect(walkthrough).toContainText("Posting 1:");
     await expect(walkthrough).toContainText("Posting 2:");
     await expect(walkthrough).toContainText(
-      "An uncertain or refused comparison stays unresolved",
+      "Fit can assess the job’s own requirement",
     );
     // The modal intercepts background guide controls and keeps both forward
     // and reverse keyboard navigation inside the dialog.
@@ -601,7 +601,7 @@ test("demo tour retains local exact wording approval, durable edits and a real a
       "an earlier unknown or missing match",
     );
     await expect(walkthrough).toContainText(
-      "does not itself run a model or regenerate a resume",
+      "keeps the last accepted assessment available until you request an update",
     );
     await next.click();
     await walkthrough
@@ -625,6 +625,7 @@ test("demo tour retains local exact wording approval, durable edits and a real a
     await expect(walkthrough.getByRole("status")).toContainText(
       "without rerunning factual assessments or updating scores",
     );
+    await expect(walkthrough).toContainText("Meeting every confirmed must-have starts the score at 7/10");
     await testInfo.attach("demo-matching-partial-mobile", {
       contentType: "image/png",
       body: await page.screenshot(),
@@ -969,6 +970,15 @@ test("demo tour retains local exact wording approval, durable edits and a real a
   expect(recordedHash.digest("hex")).toBe(
     createHash("sha256").update(bytes).digest("hex"),
   );
+  const artifactPath = new URL(page.url()).pathname;
+  const artifactId = artifactPath.split("/").at(-1)!;
+  await page.goto("/jobs/6e2f4a10-20be-4d5f-98a4-a4bb9a877a35?jobTab=application");
+  await page.getByLabel("Submitted résumé", { exact: true }).selectOption(artifactId);
+  await page.getByRole("button", { name: "Record outcome", exact: true }).click();
+  await expect(page.getByText("Outcome recorded", { exact: true })).toBeVisible();
+  await page.locator("summary").filter({ hasText: /^Submitted résumé$/ }).click();
+  await expect(page.getByText(createHash("sha256").update(bytes).digest("hex"), { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open submitted PDF" })).toHaveAttribute("href", artifactPath);
   // Reset is a real browser-local destructive action with its own confirmation.
   // Cancelling it preserves the accepted edit; confirming restores the seeds
   // while consent remains independently accepted.
