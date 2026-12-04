@@ -458,6 +458,7 @@ class ProfileRepository:
         if derived_ids:
             conn.execute("UPDATE profile_sources SET active=0 WHERE profile_id=? AND source_id=ANY(?::text[])",
                          (profile_id, derived_ids))
+        changed_wordings = []
         old_achievements = [dict(row) for row in conn.execute("SELECT * FROM profile_achievements WHERE profile_id=? AND active=1 ORDER BY position", (profile_id,))]
         conn.execute("UPDATE profile_achievements SET active=0 WHERE profile_id=?", (profile_id,))
         for section in ("personal", "work_authorization", "compensation", "experience", "availability", "application_attestations", "application_preferences", "eeo_voluntary"):
@@ -522,8 +523,8 @@ class ProfileRepository:
                     conn.execute("INSERT INTO profile_variants VALUES(?,?,1,?,?,?,'approved',?,NULL,?,?)",
                                  (profile_id, variant_id, achievement_id, text, canonical([ref]), approval_id,
                                   canonical({"kind": "authored_baseline", "authority": authority, "historical_confirmation": "unknown" if imported else "authored"}), now()))
-                    if any(item["achievement_id"] == achievement_id for item in previous):
-                        self.select_wording(conn, profile_id, achievement_id, approval_id, variant_id)
+                    changed_wordings.append((achievement_id, approval_id, variant_id,
+                                             any(item["achievement_id"] == achievement_id for item in previous)))
                 conn.execute("INSERT INTO profile_achievements VALUES(?,?,?,?,?,?,1) ON CONFLICT(profile_id,achievement_id) DO UPDATE SET role_id=excluded.role_id,position=excluded.position,baseline_variant_id=excluded.baseline_variant_id,source_refs_json=excluded.source_refs_json,active=1",
                              (profile_id, achievement_id, role_id, position, variant_id, canonical([ref])))
             role["achievement_ids"] = assigned_ids
@@ -533,6 +534,11 @@ class ProfileRepository:
                 self.upsert_source(conn, profile_id, source_id, {"kind": "evidence", "origin": "profile", "text": canonical(body), "role_id": role_id, "evidence_id": evidence["id"], "record": body},
                                    confirmation="review_required" if imported and evidence.get("user_confirmed") else "unconfirmed")
         conn.execute("UPDATE profile_documents SET document_json=? WHERE profile_id=?", (canonical(document), profile_id))
+        for achievement_id, approval_id, variant_id, supersedes in changed_wordings:
+            if supersedes:
+                self.select_wording(conn, profile_id, achievement_id, approval_id, variant_id)
+            elif self.wording_changed:
+                self.wording_changed(profile_id, achievement_id, approval_id, connection=conn)
 
     def library(self, profile_id="default", connection=None) -> dict:
         with self.reader(connection) as conn:

@@ -183,7 +183,7 @@ class InitialWordingDrafts:
         try:
             state = p.resumes.compose(job_id=row["job_id"], profile_id=row["profile_id"],
                                       expected_profile_revision=current["profile_revision"], mode=inputs["mode"],
-                                      _draft_fit_binding=binding, cancelled=context.cancelled, _initial_draft_guard=published)
+                                      _draft_fit_binding=binding, operation_id=context.run_id, cancelled=context.cancelled, _initial_draft_guard=published)
         except ResumeError as error:
             if error.code == "profile_revision_conflict" and not context.cancelled():
                 # A second approval can arrive while the PDF is rendered. Recheck the

@@ -13,6 +13,7 @@ import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import { useResumeActions, useResumeHtml, useResumes, type Resume, type ResumeDocument } from "./client.js";
+import { AchievementSelection } from "./AchievementSelection.js";
 import { AcceptedMaterialHandoff } from "./AcceptedMaterialHandoff.js";
 import { resumeEditorDraftKey, useResumeEditorDraftStore } from "./editorDrafts.js";
 import "../../styles/resume-workspace.css";
@@ -150,7 +151,7 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
   const verifiedPdf = verifiedRevision?.renders.findLast((file) => file.format === "pdf" && file.text_verified && !file.layout_conflicts?.length);
   const refreshLabel = refresh ? {
     pending: "Approved wording update queued.", rendering: "Rendering the approved wording update.",
-    failed: "Wording update failed. The last saved PDF is retained.",
+    waiting_fit: "Waiting for a current Fit that qualifies for this résumé.", failed: "Wording update failed. The last saved PDF is retained.",
     conflict: "Wording update paused to preserve manual edits.", frozen: "The submitted résumé is frozen.",
     current: "Approved wording update complete.", superseded: "A newer wording update replaced this request.",
   }[refresh.status] : null;
@@ -189,6 +190,7 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
       <ul>{changedBullets.map((bullet) => <li key={bullet.id}>{bullet.text}</li>)}</ul>
       <Button type="button" disabled={busy || dirty || latestChanged} onClick={() => run("approve-edits", { user_confirmed: true })}>Approve these exact edits</Button>
     </section> : null}
+    <AchievementSelection revision={revision} />
     <details><summary>Document coverage and source version</summary><p>Profile revision {revision.profile_revision}. Coverage: {coverageManifest?.status ?? fixedCoverage?.status ?? "recorded"}. This describes document wording, separately from person fit.</p>
     {coverageManifest?.requirements?.length ? <ul>{coverageManifest.requirements.map((item, index) => {
       const row = item as { requirement_id?: string; covered?: boolean; wording_eligible?: boolean };

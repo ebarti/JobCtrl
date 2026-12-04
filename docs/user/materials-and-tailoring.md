@@ -68,7 +68,8 @@ the evidence already recorded by Fit. If several bullets show the same skill, Jo
 together, taking account of the job’s priorities. It also checks requirements
 that have no achievement links. A role can
 appear with no bullets. You can have as many relevant achievements as the job
-calls for.
+calls for. Open **Achievement selection** in the job’s **Resume** tab to see
+which bullets were included and the requirements they support.
 
 **Full baseline** includes all your achievements and uses no model calls. Neither
 mode changes your global résumé. You can request a separate coherence review

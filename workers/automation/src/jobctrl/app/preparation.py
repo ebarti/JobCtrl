@@ -580,7 +580,9 @@ class PreparationService:
                         "expected_version": documents[-1]["version"], "_draft_fit_binding": fit_binding,
                         **({"_verify_committed_pdf": committed["artifact_id"]} if committed.get("artifact_id")
                            else {"_verify_committed_compose": True})}
-            compatible = bool(existing_revision and existing_revision["mode"] == requested_mode
+            upgrade_selection = bool(requested_mode == "tailored" and existing_revision and existing_revision["mode"] == "tailored"
+                                     and not existing_revision.get("achievement_selection") and not existing_revision.get("edit_draft"))
+            compatible = bool(not upgrade_selection and existing_revision and existing_revision["mode"] == requested_mode
                               and documents[-1]["composition_freshness"]["current"])
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
@@ -588,12 +590,12 @@ class PreparationService:
                     return {"skip": "resume_already_accepted", "resume_id": existing["resume_id"]}
                 return {"reuse_resume_id": existing["resume_id"], "expected_version": existing["version"],
                         "revision_id": existing["current_revision"], **({"_draft_fit_binding": fit_binding} if fit_binding else {})}
-            if existing_revision and request.get("_shared_delivery") and existing_revision["mode"] == requested_mode:
+            if not upgrade_selection and existing_revision and request.get("_shared_delivery") and existing_revision["mode"] == requested_mode:
                 reasons = set(documents[-1]["composition_freshness"].get("stale_reasons", []))
                 if reasons and reasons <= {"template_changed", "renderer_changed"}:
                     return {"refresh_presentation": documents[-1]["resume_id"], "expected_version": documents[-1]["version"],
                             "_draft_fit_binding": fit_binding}
-            if documents and (request.get("prepare_search_drafts") or fit_binding and existing_revision and existing_revision.get("edit_draft")):
+            if documents and not upgrade_selection and (request.get("prepare_search_drafts") or fit_binding and existing_revision and existing_revision.get("edit_draft")):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             early = fixed_wording and "wording" not in prior
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(early_wording=early), "mode": request["resume_mode"]}

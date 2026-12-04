@@ -29,6 +29,12 @@ copies retain the full Profile inventory and require no selection call.
 Approval changes enqueue one refresh per affected unapplied draft. The worker
 coalesces waiting changes, guards edited sections and preserves the prior
 revision and verified PDF until its replacement has passed the rendered checks.
+When a new achievement invalidates a search-created draft’s Fit, the update
+waits for the next authorized score publication. That publication wakes the
+pending draft in the same transaction. The old PDF remains available. A
+manual wording approval that invalidates selection citations queues a fresh
+selection. Disjoint edits carry forward. A conflict with an edited bullet
+remains visible for review.
 Publication re-reads current wording, editor revision, posting identity and application
 state in one transaction. When Search renders or reuses a saved draft, it also
 checks the representative vacancy, posting revision and hash, effective Fit score
