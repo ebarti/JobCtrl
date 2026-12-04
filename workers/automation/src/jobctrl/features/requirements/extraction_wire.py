@@ -1,10 +1,12 @@
 """Versioned provider contracts for source-bound requirements extraction."""
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictStr
 
-from .domain import CredentialDemand, EXTRACTION_INSTRUCTION, ExtractionSelection, RequirementError, SelectedRequirement
+from .domain import (BoundQuote, CredentialDemand, EXTRACTION_INSTRUCTION, ExtractionFields, ExtractionSelection,
+                     RequirementError, SelectedRequirement)
 
 
 LEGACY_EXTRACTION_VERSION = "requirements-v2-extract-v5-content-bound"
@@ -14,8 +16,12 @@ V8_EXTRACTION_VERSION = "requirements-v2-extract-v8-independent-demands"
 V9_EXTRACTION_VERSION = "requirements-v2-extract-v9-incomplete-preferences"
 EXTRACTION_VERSION = "requirements-v2-extract-v10-credentials"
 V11_EXTRACTION_VERSION = "requirements-v2-extract-v11-undetermined"
-PARTIAL_EXTRACTION_VERSION = "requirements-v2-extract-v12-demand-scope"
-PARTIAL_EXTRACTION_VERSIONS = (V11_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION)
+V12_EXTRACTION_VERSION = "requirements-v2-extract-v12-demand-scope"
+PARTIAL_EXTRACTION_VERSION = "requirements-v2-extract-v13-source-passages"
+PARTIAL_EXTRACTION_VERSIONS = (V11_EXTRACTION_VERSION, V12_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION)
+PASSAGE_LIMIT = 4000
+PASSAGE_GROUP_LIMIT = 256
+PASSAGE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]|(?<=[.!?])[ \t]+")
 Rationale = Annotated[StrictStr, Field(min_length=1, max_length=2000, pattern=r"\S")]
 
 
@@ -35,6 +41,32 @@ class InferenceBoundSelection(ExtractionSelection):
 
 class CredentialBoundSelection(InferenceBoundSelection):
     credentials: list[CredentialDemand] = Field(max_length=30)
+
+
+class PassageBoundSelection(ExtractionFields):
+    requirements: list[ExplicitRequirement | InferredRequirement] = Field(max_length=100)
+    credentials: list[CredentialDemand] = Field(max_length=30)
+
+
+def extraction_passages(source_id: str, text: str) -> dict[str, BoundQuote]:
+    """Offer structural spans in source order without interpreting posting text."""
+    boundaries = [0, *(match.end() for match in PASSAGE_BREAK.finditer(text)), len(text)]
+    spans = [(left, right) for left, right in zip(boundaries, boundaries[1:]) if text[left:right].strip()]
+    group_count = min(len(spans), PASSAGE_GROUP_LIMIT)
+    passages = {}
+    # Blank lines consume no choices. Group only adjacent nonblank spans in dense postings.
+    for group in range(group_count):
+        left = spans[group * len(spans) // group_count][0]
+        right = spans[(group + 1) * len(spans) // group_count - 1][1]
+        for offset in range(left, right, PASSAGE_LIMIT):
+            part = text[offset:min(offset + PASSAGE_LIMIT, right)]
+            quote = part.strip()
+            if quote:
+                start = offset + len(part) - len(part.lstrip())
+                ident = f"p{len(passages) + 1:03}"
+                passages[ident] = BoundQuote(evidence_id=ident, source_id=source_id,
+                    start=start, end=start + len(quote), quote=quote)
+    return passages
 
 
 INFERENCE_INSTRUCTION = EXTRACTION_INSTRUCTION + """
@@ -92,8 +124,23 @@ change across plausible readings. Use unresolved only when the posting leaves th
 Do not flag uncertainty introduced by a split or a qualifier the posting did not demand."""
 
 
+SOURCE_PASSAGE_INSTRUCTION = DEMAND_SCOPE_INSTRUCTION.replace(
+    "Each quoted evidence item must be nonempty, verbatim, contiguous and unique within its exact source. "
+    "Store it once with an evidence_id; reference that ID from the relevant posting entries. "
+    "Never paraphrase quotations, invent source IDs, calculate offsets or share evidence from another posting. "
+    "Reuse one quote across several supported entries when appropriate. No unused evidence.",
+    "Choose evidence_refs directly from context.posting_evidence_passages. Each key identifies one exact passage "
+    "of the supplied posting. Its start, end and preview locate that passage in the full posting. Read the "
+    "surrounding text before choosing the specific IDs that support each judgment. Use multiple IDs when the "
+    "demand needs multiple passages. The app supplies "
+    "the exact quotations and coordinates. Never return quotes, write offsets or invent evidence IDs.",
+).replace("including language, quotes, requirements", "including language, requirements")
+
+
 def extraction_wire(version):
     if version == PARTIAL_EXTRACTION_VERSION:
+        return PassageBoundSelection, SOURCE_PASSAGE_INSTRUCTION
+    if version == V12_EXTRACTION_VERSION:
         return CredentialBoundSelection, DEMAND_SCOPE_INSTRUCTION
     if version == V11_EXTRACTION_VERSION:
         return CredentialBoundSelection, PARTIAL_EXTRACTION_INSTRUCTION

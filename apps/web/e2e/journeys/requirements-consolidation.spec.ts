@@ -507,7 +507,7 @@ test.describe("retained capability authority", () => {
         const source = multilineSource(call);
         const slot = occurrenceRoots(invalid).find(({ slot }) => slot.citations.some((row) => row.source_id === source.sourceId))!.slot;
         const citation = slot.citations.find((row) => row.source_id === source.sourceId)!;
-        expect(citation).toBeTruthy();
+        if (!citation || !("segment_id" in citation)) throw new Error("This catalog consolidation uses absolute segment IDs");
         if (fault === "foreign occurrence segment") citation.segment_id = "unowned:occurrence-segment";
         else if (fault === "short occurrence segment") citation.segment_id = "c001";
         else if (fault === "past-end occurrence segment") {

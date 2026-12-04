@@ -247,6 +247,49 @@ test("overlapping wording checks can publish the same accepted coverage receipt"
   expect(await json(api, "get", path)).toEqual(before);
 });
 
+test("durable wording coverage waits for scoring capacity and cancels without spending", async ({ api, app }) => {
+  const seed = await createScoredFit(api, app, "coverage-capacity");
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 1 } });
+  const text = "Lead an independent operational ownership review.";
+  const holder = await captureReusePosting(api, "coverage-capacity-holder", text);
+  const holderRequirements = await acceptReuseRequirements(api, app, holder, [{ localId: "ownership", text }], { ownership: { verdict: "new" } });
+  const first = await action(api, "fit.assess", { job_id: holder.job_id, ...assessBody });
+  const held = await modelCall(app, "fit.qualification-batch");
+  const payload = { job_id: seed.posting.job_id, prepare_wording: false };
+  const continuing = await action(api, "fit.refresh_coverage", payload);
+  await expect.poll(async () => (await json<{ events: { payload: unknown }[] }>(api, "get",
+    `/v1/events?aggregateId=${continuing.runId}&type=FitCoverageWaitingForCapacity`)).events.map(event => event.payload))
+    .toEqual([{ jobId: seed.posting.job_id, reason: "model_lane_busy" }]);
+  const peer = await action(api, "fit.refresh_coverage", payload);
+  const cancelled = await action(api, "fit.refresh_coverage", payload);
+  for (const { runId } of [peer, cancelled]) {
+    await expect.poll(async () => (await json<{ status: string }>(api, "get", `/v1/action-runs/${runId}`)).status).toBe("running");
+  }
+  const calls = app.external.calls.length;
+  await json(api, "post", `/v1/action-runs/${cancelled.runId}/cancel`, {});
+  expect(await terminal(api, cancelled.runId)).toMatchObject({ status: "cancelled", errorCode: "action_cancelled" });
+  expect(app.external.calls).toHaveLength(calls);
+
+  const achievement = seed.library.roles[0]!.achievements[0]!;
+  const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
+  held.reply(qualificationBatchDecision(held, () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [evidenceSourceId] })));
+  const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+  const { approved_variants: variants, requirements } = (coverage.body["context"] as GroupedCoverageContext).binding;
+  expect(requirements.map(row => row.requirement_id).sort()).toEqual([
+    seed.requirements.requirements[0]!.requirement_id, holderRequirements.snapshot.requirements[0]!.requirement_id,
+  ].sort());
+  coverage.reply(groupedCoverageDecision(coverage, { evidenceSourceId, status: "covered", action: "reuse_approved",
+    reusableVariantId: variants[0]!.variant_id }));
+  const [, checked, reused] = await Promise.all([completed(api, first.runId), completed(api, continuing.runId), completed(api, peer.runId)]);
+  expect(checked).toMatchObject({ result: { coverage_preparation: { assessed_groups: 1, reused_groups: 0 } } });
+  expect(reused).toMatchObject({ result: { coverage_preparation: { assessed_groups: 0, reused_groups: 1 } } });
+  expect(app.external.calls.slice(calls).map(call => call.body["operation"])).toEqual(["fit.wording-coverage-grouped"]);
+  expect(await json(api, "get", fitPath(seed.posting))).toMatchObject({ current: true, coverage: {
+    relations: expect.arrayContaining([expect.objectContaining({ covered: true })]),
+  } });
+});
+
 for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement", "cross-row citation", "non-verbatim evidence", "stale revision"] as const) {
   test(`Fit qualification batch ${defect} publishes no partial authority and keeps accepted scores`, async ({ api, app }) => {
     const seed = await createScoredFit(api, app, `batch-guard-${defect.replaceAll(" ", "-")}`, { twoRequirements: true });

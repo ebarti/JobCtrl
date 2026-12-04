@@ -245,9 +245,14 @@ test("posting checks show the later shared cooldown after acquisition completes"
   const waiting = page.getByText(/^LinkedIn paused posting checks\. JobCtrl will retry automatically/);
   await expect(waiting.locator("time")).toHaveAttribute("datetime", new Date(short!.retryAtEpochSeconds * 1000).toISOString());
   // Hold the real runs read while the independent assessment read catches up.
-  const held: import("@playwright/test").Route[] = [];
-  const holdRuns = (route: import("@playwright/test").Route) => { held.push(route); };
-  await page.route(runsUrl, holdRuns);
+  let releaseRuns!: () => void;
+  const runsAvailable = new Promise<void>(resolve => { releaseRuns = resolve; });
+  let heldRuns = 0;
+  await page.route(runsUrl, async route => {
+    heldRuns++;
+    await runsAvailable;
+    await route.continue();
+  });
   let latestDeadline: string;
   try {
     throttlePosting(second, null);
@@ -262,13 +267,12 @@ test("posting checks show the later shared cooldown after acquisition completes"
     expect((await runs()).activeCooldowns).toContainEqual(expect.objectContaining({
       board: "linkedin", retryAtEpochSeconds: long!.retryAtEpochSeconds, retryDelaySource: "estimated",
     }));
-    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await expect.poll(() => heldRuns).toBeGreaterThan(0);
     latestDeadline = new Date(long!.retryAtEpochSeconds * 1000).toISOString();
     await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
     await expect(waiting).not.toContainText("(estimated)");
   } finally {
-    await page.unroute(runsUrl, holdRuns);
-    await Promise.all(held.map(route => route.continue()));
+    releaseRuns();
   }
   await expect(waiting).toContainText("(estimated)");
   await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);

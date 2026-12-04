@@ -147,7 +147,7 @@ class ExtractionSelection(ExtractionFields):
 
 class Extraction(ExtractionFields):
     credentials: list[CredentialDemand] | None = None
-    quotes: list[BoundQuote] = Field(min_length=1, max_length=200)
+    quotes: list[BoundQuote] = Field(min_length=1)
     requirements: list[ExtractedRequirement] = Field(max_length=100)
 
 
@@ -391,9 +391,27 @@ def bind_extraction(value: ExtractionSelection, *, source_id: str, text: str, al
     """Bind unique exact quotes and owned references without interpreting prose."""
     _nonblank(value.model_dump())
     evidence, quotes = _bind_quotes(value.quotes, source_id, text)
+    return _finish_extraction(value, evidence, quotes, allow_undetermined)
+
+
+def _extraction_entries(value):
+    return [value.language, *value.requirements, *value.education, *value.languages,
+            *getattr(value, "credentials", []), *value.unresolved]
+
+
+def bind_extraction_passages(value, passages: dict[str, BoundQuote]) -> Extraction:
+    _nonblank(value.model_dump())
+    refs = dict.fromkeys(ref for row in _extraction_entries(value) for ref in row.evidence_refs)
+    if not set(refs).issubset(passages):
+        raise RequirementError("foreign_or_duplicate_evidence_id")
+    evidence = {ref: passages[ref] for ref in refs}
+    return _finish_extraction(value, evidence, list(evidence.values()), True)
+
+
+def _finish_extraction(value, evidence, quotes, allow_undetermined):
     used = set()
     credentials = getattr(value, "credentials", [])
-    for row in [value.language, *value.requirements, *value.education, *value.languages, *credentials, *value.unresolved]:
+    for row in _extraction_entries(value):
         if len(row.evidence_refs) != len(set(row.evidence_refs)) or not set(row.evidence_refs).issubset(evidence):
             raise RequirementError("foreign_or_duplicate_evidence_id")
         used.update(row.evidence_refs)

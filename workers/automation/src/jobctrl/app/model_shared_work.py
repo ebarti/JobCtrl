@@ -29,10 +29,10 @@ def owned_validation_refusal(connection, owner_keys, operation, failure_code):
 
 
 @asynccontextmanager
-async def coordinate_work(database, keys, cancelled):
+async def coordinate_work(database, keys, cancelled, *, require_model_owner=True):
     """Hold only the named dependencies. Writers and independent provider calls remain free."""
     keys = sorted(set(keys))
-    if not keys or current_owner() is None:
+    if not keys or require_model_owner and current_owner() is None:
         yield False
         return
     while True:
