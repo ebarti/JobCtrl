@@ -130,7 +130,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
 
     def publish_assessments(self, records, facts, profile_snapshot, requirements_snapshot,
                             expected_assessment_ids, *, expected_prior_assessment_ids=None, initial_job_id=None,
-                            full_profile=False, cancelled=lambda: False):
+                            full_profile=False, cancelled=lambda: False, on_published=None):
         identifiers = [qualification_key(record) for record in records]
         if (len(identifiers) != len(set(identifiers)) or set(identifiers) != set(expected_assessment_ids)
                 or expected_prior_assessment_ids is not None and set(identifiers) != set(expected_prior_assessment_ids)
@@ -165,6 +165,9 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             for record in records:
                 self._check_cancelled(cancelled)
                 published.append(self.save_assessment(connection, record, facts))
+            if on_published is not None:
+                self._check_cancelled(cancelled)
+                on_published(connection)
             return published
 
     def publish_score(self, candidate, profile_snapshot, requirements_snapshot, expected_revision,

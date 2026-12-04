@@ -164,8 +164,11 @@ Qualification and exact-reuse clarification (2026-11-13): initial person-fit
 assessment must reuse current Profile/canonical-requirement/revision/factual-
 source authority first, then send the entire missing set in one source-bound
 qualification request. Require a complete, exact per-requirement partition,
-independent row identities and citations, and atomic publication of all new
-assessments. A job with no prior score may resolve only its fixed requirement
+independent row identities and citations, and atomic publication of verified
+assessments. In a single-job check, an invalid quotation on one requirement
+must preserve independently verified siblings. A settled quotation failure
+must release the affected work for a later admitted check. A new job score
+still requires the complete accepted set. A job with no prior score may resolve only its fixed requirement
 set during explicit initial preparation even when older shared qualifications
 predate saved changes. Publication must recheck the absence of a score, compare
 captured current-source and historical assessment heads, retain history and

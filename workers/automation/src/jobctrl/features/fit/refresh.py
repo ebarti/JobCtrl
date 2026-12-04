@@ -571,7 +571,7 @@ class ManualRefresh:
                         restrict_citation_ids=state.get("restrict_citation_ids", False),
                         use_citation_indices=state.get("use_citation_indices", False))
                     batch = {qualification_key(row): {**row, "refresh_operation_id": operation_id,
-                             **_selection_authority(selection, row)} for row in prepared}
+                             **_selection_authority(selection, row)} for row in prepared.accepted}
                     operation.check()
                     operation.checkpoint("qualification_batch", batch)
                 candidates = {}

@@ -179,7 +179,11 @@ records a cited factual mismatch for a typed demand and contributes zero credit.
 
 The accepted raw batch is reread through its immutable gateway receipt and
 checked for exact result, operation, prompt, provider/model, lane and input
-provenance. Every row validates before atomic publication. Rows have independent
+provenance. In ordinary per-job qualification, the receipt and complete
+partition validate first. If individual quotations fail exact source checks,
+verified siblings can publish together with their original receipt. The job
+can retry its outstanding rows. Whole-batch validation still applies to
+fixed-cohort and manual affected-match refreshes. Rows have independent
 assessment IDs and `provenance.qualification_result_fingerprint`; they share the
 batch receipt and `provenance.accepted_result_fingerprint`. The shared fingerprint
 is never presented as the individual row fingerprint. Source fingerprints include
