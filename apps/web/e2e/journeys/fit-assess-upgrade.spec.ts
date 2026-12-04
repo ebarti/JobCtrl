@@ -8,16 +8,17 @@ test.use({ sourceRevision: "bc1b7f432cf869c9ed81e6aa86a6189d1d58761e", modelRece
 
 function offeredAchievements(call: ExternalCall) {
   const schema = call.body["response_schema"] as {
-    $defs: { QualificationDecision: { properties: { achievement_ids: { items: { enum?: string[] } } } } };
+    $defs: Record<string, { properties: { achievement_ids?: { items: { enum?: string[] } } } }>;
   };
-  return schema.$defs.QualificationDecision.properties.achievement_ids.items.enum;
+  const row = schema.$defs["IndexedQualification"] ?? schema.$defs["QualificationDecision"];
+  return row?.properties.achievement_ids?.items.enum;
 }
 
-function offeredRequirementSources(call: ExternalCall) {
+function requirementSourceBounds(call: ExternalCall) {
   const schema = call.body["response_schema"] as {
-    $defs: { RequirementCitation?: { properties: { source_id: { enum: string[] } } } };
+    $defs: { RequirementCitation?: { properties: { source_id: { type: string; minimum: number; maximum: number } } } };
   };
-  return schema.$defs.RequirementCitation?.properties.source_id.enum;
+  return schema.$defs.RequirementCitation?.properties.source_id;
 }
 
 test("standalone Fit upgrades with an already settled qualification and retains accepted scores", async ({ api, app }) => {
@@ -57,7 +58,7 @@ test("standalone Fit upgrades with an already settled qualification and retains 
   const interrupted = await pending.start();
   const predecessorCall = await modelCall(app, "fit.qualification-batch");
   expect(offeredAchievements(predecessorCall)).toBeUndefined();
-  expect(offeredRequirementSources(predecessorCall)).toBeUndefined();
+  expect(requirementSourceBounds(predecessorCall)).toBeUndefined();
   predecessorCall.reply(qualify(predecessorCall));
   const receiptId = await app.waitForModelReceiptPause();
   const providerReceipts = await app.fitProviderReceipts();
@@ -89,7 +90,8 @@ test("standalone Fit upgrades with an already settled qualification and retains 
   expect(offeredAchievements(currentCall))
     .toEqual(library.roles.flatMap((role) => role.achievements.map((row) => row.achievement_id)).sort());
   const currentDecision = qualify(currentCall);
-  expect(offeredRequirementSources(currentCall)).toEqual(currentDecision.requirements.map((row) => row.requirement_citations[0]!.source_id).sort());
+  expect(requirementSourceBounds(currentCall)).toMatchObject({ type: "integer", minimum: 1, maximum: 1 });
+  expect(currentDecision.requirements.map((row) => row.requirement_citations[0]!.source_id)).toEqual([1]);
   currentCall.reply(currentDecision);
   const freshReceiptId = await app.waitForModelReceiptPause();
   const beforeRestart = await app.fitProviderReceipts();

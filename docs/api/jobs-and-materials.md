@@ -68,6 +68,11 @@ provider/model/effort/configuration fingerprint, recorded source binding and
 immutable receipt/citation authority still match. This structural upgrade does
 not sweep existing jobs or promote an unaccepted v2 cached response.
 
+Each `GET /v1/jobs/query` row includes `current_role_analysis` with
+`posting_revision` and `source_hash` when the latest accepted analysis matches
+that exact posting. Otherwise it is null. The preparation-run and Fit fields
+retain their own recorded status.
+
 ## Typed Job Requirements
 
 `GET /v1/jobs/{job_id}/requirements` exposes the accepted job snapshot.

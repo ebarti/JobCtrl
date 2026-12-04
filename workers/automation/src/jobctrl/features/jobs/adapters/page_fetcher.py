@@ -24,8 +24,10 @@ from contextvars import copy_context
 import json
 import hashlib
 import logging
+import math
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,7 +36,7 @@ from bs4 import BeautifulSoup, Comment
 
 from jobctrl.network.async_routes import AsyncPublicHttpUrlRouteGuard, await_owned, start_blocking
 from jobctrl.network.policy import ENRICHMENT_CRAWL_POLICY
-from jobctrl.network.ports import default_honest_user_agent
+from jobctrl.network.ports import PolitenessOutcome, default_honest_user_agent
 from jobctrl.features.jobs.domain.capture import DetailPage, navigation_observer, report_navigation
 from jobctrl.network import (
     PolitenessGateway,
@@ -67,6 +69,14 @@ class DetailPageFetchBlocked(RuntimeError):
     def __init__(self, reason_code: str, detail: str = "") -> None:
         super().__init__(detail or reason_code)
         self.reason_code = reason_code
+
+
+class DetailPageHostCooldown(DetailPageFetchBlocked):
+    """The local host gate refused navigation before an HTTP response existed."""
+
+    def __init__(self, remaining, detail=""):
+        super().__init__(PolitenessOutcome.RATE_LIMITED.value, detail)
+        self.retry_at = time.time() + remaining if remaining and remaining > 0 and math.isfinite(remaining) else None
 
 
 class DetailPageFetchUnavailable(RuntimeError):
@@ -284,6 +294,8 @@ class PlaywrightDetailPageFetcher:
                     decision.reason,
                 )
                 if self._raise_on_unavailable:
+                    if decision.outcome == PolitenessOutcome.RATE_LIMITED:
+                        raise DetailPageHostCooldown(decision.retry_after_seconds, decision.reason)
                     raise DetailPageFetchBlocked(
                         decision.outcome.value,
                         decision.reason or "navigation blocked by crawl policy",

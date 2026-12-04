@@ -17,6 +17,8 @@ from jobctrl.features.jobs.review import SCHEMA as REVIEW_SCHEMA, JobReview
 from jobctrl.features.jobs.review_comparison import ACTION as COMPARE_EXAMPLE
 from jobctrl.features.jobs.review_comparison import VERSION as COMPARE_EXAMPLE_VERSION
 from jobctrl.features.jobs.review_comparison import ReviewComparison, scope as comparison_scope
+from jobctrl.features.jobs.saved_refresh import SCHEMA as SAVED_REFRESH_SCHEMA
+from jobctrl.features.jobs.saved_refresh import SavedPostingRefresh, job_id_for
 from jobctrl.features.jobs.schema import RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA
 from jobctrl.features.jobs.service import JobsService
 from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlImports
@@ -27,6 +29,7 @@ def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs_recover_discovery_details_v1", RECOVER_DISCOVERY_DETAILS)
     runtime.database.initialize_feature("jobs_recover_provider_details_v1", RECOVER_PROVIDER_DETAILS)
     runtime.database.initialize_feature("jobs_url_imports_v1", URL_IMPORT_SCHEMA)
+    runtime.database.initialize_feature("jobs_saved_refreshes_v1", SAVED_REFRESH_SCHEMA)
     runtime.database.initialize_feature("jobs_review_v1", REVIEW_SCHEMA)
     imports = UrlImports(runtime.database)
     repository = PostgresJobsRepository(runtime.database, runtime.events)
@@ -40,6 +43,8 @@ def build_feature(runtime, **ports):
     service = JobsService(
         repository, SourceBoundPostingAcquirer(runtime.model, fetcher=fetcher), SourceBoundRoleAnalysis(runtime.model)
     )
+
+    service.saved_refresh = SavedPostingRefresh(runtime.database, runtime.events, service)
 
     async def index(request):
         if request.method == "POST":
@@ -83,9 +88,11 @@ def build_feature(runtime, **ports):
         return JSONResponse(service.history(request.path_params["job_id"]))
 
     async def refresh(request):
+        if request.method == "GET":
+            return JSONResponse({"refresh": service.saved_refresh.latest(request.path_params["job_id"])})
         body = await json_object(request) if request.headers.get("content-length", "0") != "0" else {}
         return JSONResponse(
-            await service.refresh(
+            await service.saved_refresh.direct(
                 request.path_params["job_id"],
                 expected_revision=body.get("expectedRevision"),
                 receipt_key=body.get("operationId"),
@@ -169,7 +176,7 @@ def build_feature(runtime, **ports):
         return result
 
     async def refresh_action(context, payload):
-        job_id = payload.get("job_id") or payload.get("jobId") or payload.get("jobKey")
+        job_id = job_id_for(payload)
         if not job_id:
             raise AppError("job_id_required", "Select a saved job to refresh.")
         receipt_key = payload.get("operationId") or context.run_id
@@ -181,7 +188,7 @@ def build_feature(runtime, **ports):
                     raise AppError("capture_replay_mismatch", "The operation belongs to another saved job.", 409)
                 return accepted
             expected = service.get_job(job_id)["revision"]
-        return await service.refresh(
+        return await service.saved_refresh.direct(
             job_id, expected_revision=expected, receipt_key=receipt_key, cancelled=context.cancelled
         )
 
@@ -219,7 +226,7 @@ def build_feature(runtime, **ports):
         Route("/v1/jobs/quarantine", quarantine, methods=["GET"]),
         Route("/v1/jobs/quarantine/{quarantine_id}/decision", quarantine_decision, methods=["POST"]),
         Route("/v1/jobs/{job_id}/snapshots", history, methods=["GET"]),
-        Route("/v1/jobs/{job_id}/refresh", refresh, methods=["POST"]),
+        Route("/v1/jobs/{job_id}/refresh", refresh, methods=["GET", "POST"]),
         Route("/v1/jobs/{job_id}/analysis", analysis, methods=["GET", "POST"]),
         Route("/v1/jobs/{job_id}/availability", availability, methods=["GET", "POST"]),
         Route("/v1/jobs/{job_id}/actions/check-availability", availability, methods=["POST"]),
@@ -234,10 +241,10 @@ def build_feature(runtime, **ports):
         service=service,
         routes=routes,
         capabilities=("jobs.url_import_queue", "jobs.curated_review", "jobs.compare_example"),
-        action_scopes={"jobs.capture_url": imports.scope, COMPARE_EXAMPLE: comparison_scope},
-        action_admissions={"jobs.capture_url": imports.admit, COMPARE_EXAMPLE: comparison.admit},
+        action_scopes={"jobs.capture_url": imports.scope, "jobs.refresh": service.saved_refresh.scope, COMPARE_EXAMPLE: comparison_scope},
+        action_admissions={"jobs.capture_url": imports.admit, "jobs.refresh": service.saved_refresh.admit, COMPARE_EXAMPLE: comparison.admit},
         action_versions={COMPARE_EXAMPLE: COMPARE_EXAMPLE_VERSION},
-        action_finalizers={"jobs.capture_url": imports.finish},
+        action_finalizers={"jobs.capture_url": imports.finish, "jobs.refresh": service.saved_refresh.finish},
         actions={
             "jobs.capture_url": capture_action,
             COMPARE_EXAMPLE: comparison.execute,

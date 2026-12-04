@@ -28,6 +28,10 @@ const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringi
 /** Decode the actual wire; exact hashes prove mechanical scope expansion. */
 export function qualificationBindings(call: ExternalCall): QualificationBinding[] {
   const context = structuredClone(call.body["context"]) as Record<string, unknown>;
+  if (context["qualification_citation_version"] !== undefined) {
+    expect(context["qualification_citation_version"]).toBe("fit-qualification-citation-indices-v1");
+    expect(context["qualification_citation_source_ids"]).toEqual(modelSources(call).map((source) => source.source_id));
+  }
   if (context["cohort_citation_version"] !== undefined) {
     expect(context["cohort_citation_version"]).toBe("fit-qualification-citation-refs-v1");
     const inventory = context["cohort_citation_sources"] as Record<string, string>;
@@ -60,24 +64,54 @@ export function qualificationBindings(call: ExternalCall): QualificationBinding[
 
 /** Select an exact supplied cohort source, without matching or rewriting it. */
 export function cohortCitationSelection(call: ExternalCall, sourceId: string, line: number | null) {
-  const context = call.body["context"] as { cohort_citation_version?: string; cohort_citation_sources?: Record<string, string> };
+  const context = call.body["context"] as { cohort_citation_version?: string; cohort_citation_sources?: Record<string, string>;
+    qualification_citation_source_ids?: string[] };
   expect(context.cohort_citation_version).toBe("fit-qualification-citation-refs-v1");
   const matches = Object.entries(context.cohort_citation_sources ?? {}).filter(([, id]) => id === sourceId);
   expect(matches).toHaveLength(1);
   const source = modelSources(call).find((row) => row.source_id === sourceId);
   expect(source).toBeTruthy();
   if (line !== null) expect(source!.text.split(/\r?\n/)[line - 1]).toBeTruthy();
-  return { source_ref: matches[0]![0], line };
+  const index = context.qualification_citation_source_ids?.indexOf(sourceId);
+  if (index !== undefined) expect(index).toBeGreaterThanOrEqual(0);
+  return { source_ref: index === undefined ? matches[0]![0] : index + 1, line };
 }
 
-/** Current authored choices bind to the request's exact IDs and sources. */
-export function qualificationBatchDecision(
+/** Author a canonical choice before encoding it in the request's admitted wire. */
+export function authoredQualificationBatchDecision(
   call: ExternalCall,
   choose: (binding: QualificationBinding, index: number) => QualificationChoice,
 ) {
   expect(call.body["operation"]).toBe("fit.qualification-batch");
   expect(call.body["prompt_version"]).toBe("fit-qualification-batch-v4-demand");
   return qualificationResponse(call, choose, true);
+}
+
+export function qualificationBatchDecision(
+  call: ExternalCall,
+  choose: (binding: QualificationBinding, index: number) => QualificationChoice,
+) {
+  return qualificationWireDecision(call, authoredQualificationBatchDecision(call, choose));
+}
+
+export function qualificationWireDecision(call: ExternalCall, authored: ReturnType<typeof authoredQualificationBatchDecision>) {
+  const context = call.body["context"] as { qualification_citation_source_ids?: string[]; qualification_achievement_version?: string;
+    achievements?: { achievement_id: string }[] };
+  if (!context.qualification_citation_source_ids) return authored;
+  const sourceIds = context.qualification_citation_source_ids;
+  const achievementIds = context.qualification_achievement_version ? context.achievements!.map((entry) => entry.achievement_id) : null;
+  const position = (id: string, offered: string[]) => {
+    const index = offered.indexOf(id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return index + 1;
+  };
+  const citations = (rows: { source_id: string; quote: string }[]) => rows.map((row) => ({
+    ...row, source_id: position(row.source_id, sourceIds),
+  }));
+  return { requirements: authored.requirements.map((row) => ({
+    ...row, evidence: citations(row.evidence), requirement_citations: citations(row.requirement_citations),
+    achievement_ids: achievementIds ? row.achievement_ids.map((id) => position(id, achievementIds)) : row.achievement_ids,
+  })) };
 }
 
 /** Only for a public predecessor running before capability/demand authority. */

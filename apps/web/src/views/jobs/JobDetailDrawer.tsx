@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { jobFitPreparation, usePreparationRuns } from "../../contexts/pipeline/index.js";
 import { PersonFitPanel, useJobFit } from "../../contexts/fit/index.js";
-import { PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions } from "../../contexts/jobs/index.js";
+import { PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions, useJobRoleAnalysis } from "../../contexts/jobs/index.js";
 import { useProfileQuery, useProfileSources, useWordingLibrary } from "../../contexts/profile/index.js";
 import { RequirementsPanel, useJobRequirements } from "../../contexts/requirements/index.js";
 import { ResumePanel, useResumeDraftStatus, useResumes } from "../../contexts/resumes/index.js";
@@ -59,20 +59,28 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
   const wording = useWordingLibrary();
   const settings = useApplicationSettings();
   const fit = useJobFit(jobId);
+  const roleAnalysis = useJobRoleAnalysis(jobId, Boolean(job.data));
   const requirements = useJobRequirements(jobId);
   const resumes = useResumes(jobId);
   const resumeDirty = useResumeDraftStatus(jobId);
-  const { refresh } = useJobActions(jobId);
+  const { refresh, latestRefresh } = useJobActions(jobId, postingRefresh.available);
+  const refreshRun = latestRefresh.data;
+  const refreshing = Boolean(refreshRun && ["pending", "queued", "running", "start_failed"].includes(refreshRun.status));
+  const retryDate = refreshRun?.retryAtEpochSeconds ? new Date(refreshRun.retryAtEpochSeconds * 1000) : null;
+  const formatRetryDate = retryDate && Number.isFinite(retryDate.getTime()) ? retryDate : null;
   const posting = job.data;
   const runs = usePreparationRuns({ enabled: Boolean(preparationControls && posting && fit.data?.score === null) });
   const currentRequirements = requirements.data && !requirements.data.stale && posting &&
     requirements.data.posting_hash === posting.source_hash ? requirements.data : null;
   const reason = useMemo(() => {
     if (!posting || fit.data?.score !== null) return null;
+    const role = roleAnalysis.data;
     return jobFitPreparation([{ job: posting, currentRequirements: currentRequirements?.status
-      ? { status: currentRequirements.status, revision: currentRequirements.revision } : null }],
+      ? { status: currentRequirements.status, revision: currentRequirements.revision } : null,
+    currentRoleAnalysis: role?.current && role.accepted && role.posting_revision && role.source_hash
+      ? { posting_revision: role.posting_revision, source_hash: role.source_hash } : null }],
     preparationControls && !runs.isError ? runs.data ?? [] : []).get(posting.job_id);
-  }, [posting, fit.data, currentRequirements, preparationControls, runs.data, runs.isError]);
+  }, [posting, fit.data, roleAnalysis.data, currentRequirements, preparationControls, runs.data, runs.isError]);
   const latestResume = resumes.data?.at(-1);
   const acceptedResumeAvailable = resumes.data?.some((resume) => resume.accepted_revision_id);
   const resumeState = latestResume
@@ -153,7 +161,13 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
             <RoleAnalysisPanel jobId={jobId} postingRevision={posting.revision} />
             <RequirementsPanel jobId={jobId} postingRevision={posting.revision} />
             <p>Posting revision {posting.revision} · source {posting.source_id}, revision {posting.source_revision}</p>
-            <Button type="button" variant="outline" disabled={!postingRefresh.available || refresh.isPending} onClick={() => refresh.mutate(posting.revision)}>Refresh posting</Button>
+            <Button type="button" variant="outline" disabled={!postingRefresh.available || refresh.isPending || refreshing} onClick={() => refresh.mutate(posting.revision)}>Refresh posting</Button>
+            {refreshRun && refreshing ? <p role="status">{refreshRun.waitReason === "source_cooldown"
+              ? <>The source asked JobCtrl to wait. Refresh resumes {formatRetryDate
+                ? <>after <time dateTime={formatRetryDate.toISOString()}>{formatRetryDate.toLocaleString()}</time></>
+                : "when the source is available"}. </>
+              : "Posting refresh queued. "}<Link to="/runs/$runId" params={{ runId: refreshRun.runId }}>View or stop refresh</Link></p> : null}
+            {refreshRun?.status === "failed" ? <p role="status">The refresh could not finish. The saved posting remains available. <Link to="/runs/$runId" params={{ runId: refreshRun.runId }}>View refresh details</Link></p> : null}
             {!postingRefresh.available ? <p>{postingRefresh.reason}</p> : null}
           </details>
           {affectedMatches ? <details className="job-workspace-inspection"><summary>Update affected matches</summary>{affectedMatches}</details> : null}

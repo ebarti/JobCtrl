@@ -21,6 +21,7 @@ export const jobsKeys = {
   all: (tenantId: string) => ["tenant", tenantId, "jobs"] as const,
   lists: (tenantId: string) => [...jobsKeys.all(tenantId), "list"] as const,
   urlImports: (tenantId: string) => [...jobsKeys.all(tenantId), "url-imports"] as const,
+  refreshes: (tenantId: string) => [...jobsKeys.all(tenantId), "refresh"] as const,
   review: (tenantId: string) => [...jobsKeys.all(tenantId), "review"] as const,
   list: (tenantId: string, q: string, offset: number, limit: number, status: string, sort: string, direction: string) => [...jobsKeys.lists(tenantId), { q, offset, limit, status, sort, direction }] as const,
   detail: (tenantId: string, jobId: string) => [...jobsKeys.all(tenantId), "detail", jobId] as const,
@@ -64,8 +65,14 @@ export function usePostingAvailability(jobId: string, enabled: boolean) {
     meta: { suppressGlobalErrorToast: true },
   });
 }
-export function useJobActions(jobId?: string) {
-  const tenantId = useTenantId(); const { http } = usePorts(); const client = useQueryClient();
+const refreshStatus = z.object({
+  refresh: z.object({ runId: z.string(), status: z.string(), postingRevision: z.number(), errorCode: z.string().nullable(),
+    waitReason: z.enum(["source_cooldown", "source_pacing"]).nullable(), retryAtEpochSeconds: z.number().nullable() }).nullable(),
+});
+const refreshAdmission = z.object({ runId: z.string().min(1) });
+
+export function useJobActions(jobId?: string, refreshEnabled = false) {
+  const tenantId = useTenantId(); const { http, requestIdentity } = usePorts(); const client = useQueryClient();
   const update = (job: PostingSnapshot) => {
     client.setQueryData<PostingSnapshot>(jobsKeys.detail(tenantId, job.job_id), (current) =>
       current && (current.revision > job.revision || current.state_revision > job.state_revision) ? current : job);
@@ -73,15 +80,28 @@ export function useJobActions(jobId?: string) {
   };
   const capture = useMutation({ mutationFn: async (body: { url: string; title: string; company: string; description: string; location: string }) =>
     parseJob(await http.json<unknown>("POST", "/v1/jobs/capture", { body })), onSuccess: update });
+  const refreshKey = [...jobsKeys.refreshes(tenantId), jobId] as const;
+  const latestRefresh = useQuery({
+    queryKey: refreshKey, enabled: Boolean(jobId && refreshEnabled),
+    queryFn: async () => refreshStatus.parse(await http.json("GET", `/v1/jobs/${encodeURIComponent(jobId ?? "")}/refresh`)).refresh,
+    meta: { suppressGlobalErrorToast: true },
+  });
   const refresh = useMutation({ mutationFn: async (revision: number) => {
     if (!jobId) throw new Error("No job selected.");
-    return parseJob(await http.json<unknown>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/refresh`, { body: { expectedRevision: revision } }));
-  }, onSuccess: update });
+    const path = "/v1/actions/jobs.refresh";
+    const { databaseInstanceId } = await requestWorkspace(http);
+    const result = refreshAdmission.safeParse(await http.json<unknown>("POST", path, {
+      body: { job_id: jobId, expectedRevision: revision }, idempotencyKey: requestIdentity.create(),
+      expectedDatabaseInstanceId: databaseInstanceId,
+    }));
+    if (!result.success) throw createUnconfirmedWriteError("POST", path, result.error);
+    return result.data;
+  }, onSettled: () => client.invalidateQueries({ queryKey: refreshKey }) });
   const checkAvailability = useMutation({ mutationFn: async (revision: number) => {
     if (!jobId) throw new Error("No job selected.");
     return parseJob(await http.json<unknown>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/availability`, { body: { expectedRevision: revision } }));
   }, onSuccess: update, onSettled: () => client.invalidateQueries({ queryKey: jobsKeys.detail(tenantId, jobId ?? "") }) });
-  return { capture, refresh, checkAvailability };
+  return { capture, refresh, latestRefresh, checkAvailability };
 }
 const deletionSelectionSchema = z.object({ selectionId: z.string(), jobIds: z.array(z.string()), count: z.number(), expiresAt: z.string(),
   retentionNotice: z.string(), retainedIndependentData: z.array(z.string()),
@@ -133,15 +153,26 @@ export function useJobBulkActions() {
   return { bulk, previewDelete, permanentDelete };
 }
 export const jobsInvalidation: FeatureEventHandler = {
-  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "JobReviewChanged", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
+  eventTypes: ["JobCaptured", "JobSourceObserved", "JobUpdated", "JobCaptureAttempted", "PostingQuarantined", "JobAnalysisUpdated", "JobReviewChanged", "JobPostingRefreshWaiting", "JobPostingRefreshResumed", "JobPostingHostCooldown", "DiscoverySourceRateLimited", "ActionQueued", "ActionStarted", "ActionCompleted", "ActionFailed", "ActionCancellationRequested", "ActionCancellationAcknowledged"] as const,
   handle(event, invalidate) {
     if (event.eventType === "JobReviewChanged") {
       invalidate(jobsKeys.review(event.tenantId));
       return;
     }
+    if (event.eventType === "JobPostingRefreshWaiting" || event.eventType === "JobPostingRefreshResumed") {
+      invalidate(jobsKeys.refreshes(event.tenantId));
+      return;
+    }
+    if (event.eventType === "DiscoverySourceRateLimited" || event.eventType === "JobPostingHostCooldown") {
+      if (event.payload && typeof event.payload === "object" && "board" in event.payload && event.payload.board === "linkedin")
+        invalidate(jobsKeys.refreshes(event.tenantId));
+      return;
+    }
     if (event.eventType.startsWith("Action")) {
-      if (event.payload && typeof event.payload === "object" && "action" in event.payload && event.payload.action === "jobs.capture_url")
-        invalidate(jobsKeys.urlImports(event.tenantId));
+      if (event.payload && typeof event.payload === "object" && "action" in event.payload) {
+        if (event.payload.action === "jobs.capture_url") invalidate(jobsKeys.urlImports(event.tenantId));
+        if (event.payload.action === "jobs.refresh") invalidate(jobsKeys.refreshes(event.tenantId));
+      }
       return;
     }
     invalidate(jobsKeys.all(event.tenantId));

@@ -16,6 +16,7 @@ class PostingNavigationResponse:
     requested: datetime
     received: datetime
     retry_after: str | None
+    url: str
 
 
 # The browser thread inherits the owning refresh's context. Manual refreshes,
@@ -29,7 +30,7 @@ def report_navigation(observer, url, status, requested, received, retry_after):
         if target.scheme in {"http", "https"} and target.hostname and target.username is None and target.password is None:
             return observer(PostingNavigationResponse(target.hostname.lower().rstrip("."), status, requested.astimezone(timezone.utc),
                                                       received.astimezone(timezone.utc),
-                                                      retry_after if retry_after and len(retry_after) <= 128 else None))
+                                                      retry_after if retry_after and len(retry_after) <= 128 else None, url))
     return None
 
 

@@ -26,6 +26,7 @@ from jobctrl.features.jobs.domain.postings import normalize_url, posting_url, ut
 from jobctrl.features.jobs.adapters.page_fetcher import (
     DetailPageFetchBlocked,
     DetailPageFetchUnavailable,
+    DetailPageHostCooldown,
     PlaywrightDetailPageFetcher,
 )
 from jobctrl.features.jobs.adapters.posting_sources import posting_page_sources, rendered_page_text
@@ -81,8 +82,10 @@ class SourceBoundPostingAcquirer:
             raise
         except DetailPageFetchBlocked as error:
             reason = error.reason_code if isinstance(error.reason_code, str) and error.reason_code in _FETCH_BLOCK_REASONS else "unknown"
-            raise AppError("posting_fetch_blocked", "The posting fetch was blocked; review its recorded acquisition reason.", 409,
-                           {"captureFailure": {"stage": "posting_fetch", "kind": "blocked", "reason_code": reason}}) from None
+            details = {"captureFailure": {"stage": "posting_fetch", "kind": "blocked", "reason_code": reason}}
+            if isinstance(error, DetailPageHostCooldown):
+                details["hostCooldown"] = {"retryAtEpochSeconds": error.retry_at}
+            raise AppError("posting_fetch_blocked", "The posting fetch was blocked; review its recorded acquisition reason.", 409, details) from None
         except DetailPageFetchUnavailable:
             raise AppError("posting_fetch_unavailable", "The posting fetch was unavailable; no replacement source was accepted.", 503,
                            {"captureFailure": {"stage": "posting_fetch", "kind": "unavailable", "reason_code": "unknown"}}) from None
