@@ -5,12 +5,12 @@ import { getBrowserApi, type BrowserApi, type BrowserTab } from "./browser";
 import { EXTENSION_MESSAGE_PROTOCOL_VERSION } from "./message-protocol";
 import {
   checkLocalApiReady,
-  authenticateExtension,
   getExtensionAutofillProfile,
   getExtensionFormMapping,
   LocalApiError,
 } from "./local-api";
 import { CaptureQueueUnavailableError, clearCaptureQueue, discardQueuedCapture, enqueueCapture, flushCaptureQueue, loadCaptureQueue } from "./queue";
+import { registerPostingCapture } from "./posting-capture";
 
 const TOKEN_STORAGE_KEY = "jobctrlExtensionCapabilityToken";
 
@@ -49,6 +49,7 @@ type AutofillProbeResponse =
   | { ok: false; error: string; message: string };
 
 const browserApi = getBrowserApi();
+const savePostingCapturePairing = registerPostingCapture(browserApi, TOKEN_STORAGE_KEY);
 // Keep one storage handle for every queue operation in this worker.
 const captureQueueStorage = browserApi.storage.local;
 
@@ -99,8 +100,7 @@ async function handleMessage(browser: BrowserApi, message: unknown): Promise<Bac
       if (!token) {
         return { ok: false, error: "missing_token", message: "Paste the pairing token from JobCtrl Settings." };
       }
-      await authenticateExtension(token);
-      await browser.storage.local.set({ [TOKEN_STORAGE_KEY]: token });
+      await savePostingCapturePairing(token);
       return { ok: true, status: "token_saved" };
     }
   }

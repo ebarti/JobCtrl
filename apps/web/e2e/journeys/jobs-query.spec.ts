@@ -791,6 +791,65 @@ test("Jobs sorts and facets the complete set, then restores a source-bound filte
   expect((await json<Query>(api, "get", "/v1/jobs/query")).total).toBe(51);
 });
 
+test("Jobs Resume tab keeps its click target as preparation status arrives", async ({ page, api, app }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const title = "Synthetic Resume navigation";
+  const { job_id: jobId } = await capture(api, "resume-tab-preparation-status", title);
+  await createBaseline(api);
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, resumeMode: "baseline" });
+  const preparation = await action(api, "preparation.run", {
+    recipe: "prepare", scope: "selected", job_ids: [jobId], limit: 1, resume_mode: "baseline",
+  });
+  await completed(api, preparation.runId);
+
+  // Hold delivery of the genuine preparation status until the user can aim
+  // at the Resume tab. The browser still receives the unmodified API response.
+  let releaseStatus!: () => void;
+  const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
+  const preparationList = new URL("/v1/preparation/runs", app.baseURL).href;
+  await page.route(preparationList, async (route) => {
+    const response = await route.fetch();
+    try {
+      await statusGate;
+      await route.fulfill({ response });
+    } finally {
+      await response.dispose();
+    }
+  });
+
+  try {
+    await page.goto("/jobs");
+    await page.getByRole("link", { name: title, exact: true }).click();
+    const detail = page.getByRole("main", { name: "Job details", exact: true });
+    const resume = detail.getByRole("tab", { name: "Resume", exact: true });
+    const status = detail.getByText("Preparation ready for review.", { exact: true });
+    await expect(detail.getByRole("tab", { name: "Fit & overview", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(detail.getByRole("button", { name: "Prepare resume", exact: true })).toBeEnabled();
+    await expect(status).toHaveCount(0);
+    await resume.scrollIntoViewIfNeeded();
+    const aim = await resume.evaluate((tab) => {
+      const box = tab.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 4 };
+    });
+    const aimHitsResume = () => resume.evaluate((tab, { x, y }) =>
+      document.elementFromPoint(x, y)?.closest('[role="tab"]') === tab, aim);
+    expect(await aimHitsResume()).toBe(true);
+
+    releaseStatus();
+    await expect(status).toBeVisible();
+    expect(await aimHitsResume(), "the original pointer location must still hit Resume after status loads").toBe(true);
+    await page.mouse.click(aim.x, aim.y);
+    await expect(page).toHaveURL(/[?&]jobTab=resume(?:&|$)/);
+    await expect(resume).toHaveAttribute("aria-selected", "true");
+    await expect(detail.getByRole("link", { name: "Open PDF preview", exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("resume-tab-after-preparation-status.png") });
+  } finally {
+    releaseStatus();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("Jobs keeps selected actions compact while secondary workflows preserve the selection", async ({ api, app, page }, testInfo) => {
   const first = await capture(api, "selection-first", "Synthetic Selection Engineer");
   const second = await capture(api, "selection-second", "Synthetic Selection Lead");

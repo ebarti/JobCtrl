@@ -2,38 +2,102 @@
 
 from __future__ import annotations
 
-from jobctrl.app.errors import ConflictError
+from dataclasses import dataclass
+
+from jobctrl.app.errors import AppError, ConflictError
 
 from .coverage_groups import owned_support
 from .contract import current_contract, qualification_key, wording_demands
-from .sources import fingerprint, qualification_fingerprint, wording_eligible
+from .sources import achievements, approved_fingerprint, fact_fingerprint, fact_sources, fingerprint, qualification_fingerprint, requirement_source, wording_eligible
 
 
-def expand_groups(read, profile, groups, inventory, source_hash):
-    """Join accepted catalog IDs, including supported bindings outside this job."""
+@dataclass
+class QualificationLookupCache:
+    """Keep immutable lookup inputs for one job coverage pass."""
+
+    source_key: tuple[str, str] | None = None
+    inputs: tuple[list, list] | None = None
+
+
+def collect_groups(read, profile, requirements, *, lookup_cache=None):
+    """Join exact qualifications to the original and other relevant active demands."""
+    inventory = achievements(profile)
+    facts = fact_sources(profile)
+    groups = {}
+
+    def assessment_key(requirement):
+        return (requirement["requirement_id"], str(requirement["requirement_revision"]),
+                qualification_fingerprint(profile, requirement, facts))
+
+    def eligible(assessment):
+        return assessment["kind"] in {"matched", "transferable"} and wording_eligible(assessment)
+
     catalog = read.demand_catalog_snapshot(active_only=True)
-    meanings = {qualification_key(row): row for row in wording_demands(catalog)}
+    source_key = (catalog["fingerprint"], fact_fingerprint(profile, facts)) if lookup_cache is not None else None
+    if lookup_cache is not None and lookup_cache.source_key == source_key and lookup_cache.inputs is not None:
+        initial, active = lookup_cache.inputs
+    else:
+        initial = [(requirement, assessment_key(requirement)) for requirement in requirements]
+        active = [(requirement, assessment_key(requirement)) for requirement in wording_demands(catalog)]
+        if lookup_cache is not None:
+            lookup_cache.source_key = source_key
+            lookup_cache.inputs = initial, active
+    # Cached hashes are only lookup inputs. Every fence reads the actual heads,
+    # including a newly accepted qualification for an existing catalog demand.
+    assessments = read.latest_assessments(profile["profile_id"], {key for _, key in initial + active})
+    for requirement, binding in initial:
+        assessment = assessments.get(binding)
+        if assessment is None:
+            raise ConflictError("Current person qualification is required before preparing wording coverage.")
+        if not eligible(assessment):
+            continue
+        key = qualification_key(requirement)
+        for ident in assessment["achievement_ids"]:
+            if ident not in inventory or not owned_support(inventory[ident], assessment):
+                raise AppError("fit_achievement_binding_invalid", "The accepted achievement support is unavailable.", 409)
+            groups.setdefault(ident, {})[key] = (requirement, assessment)
+
     heads = [row for row in read.current_wordings(profile["profile_id"], achievement_ids=list(groups)) if current_contract(row)]
     # Old alias heads remain inspectable history. Only exact active root/demand
     # tuples can join the new group; an alias never supplies positive coverage.
-    for ident, entries in groups.items():
-        indexed = {qualification_key(row): (row, assessment) for row, assessment in entries}
-        retained = {qualification_key({**row, **binding}) for row in heads if row["achievement_id"] == ident
-                    for binding in row.get("demand_bindings", [])}
-        for key, requirement in meanings.items():
-            if key in indexed:
-                continue
-            assessment = read.latest_assessment(profile["profile_id"], requirement["requirement_id"],
-                requirement["requirement_revision"], source_fingerprint=qualification_fingerprint(profile, requirement))
+    retained = {qualification_key({**row, **binding}) for row in heads for binding in row.get("demand_bindings", [])}
+    if groups:
+        for requirement, binding in active:
+            key = qualification_key(requirement)
+            assessment = assessments.get(binding)
             if assessment is None:
                 if key in retained:
                     raise ConflictError("A maintained wording needs current qualification before grouped refresh.")
                 continue
-            if (wording_eligible(assessment) and assessment["kind"] in {"matched", "transferable"} and ident in assessment["achievement_ids"]
-                    and owned_support(inventory[ident], assessment)):
-                indexed[key] = (requirement, assessment)
-        groups[ident] = list(indexed.values())
-    return catalog, heads
+            if eligible(assessment):
+                for ident in assessment["achievement_ids"]:
+                    if ident in groups and owned_support(inventory[ident], assessment):
+                        groups[ident].setdefault(key, (requirement, assessment))
+    return {ident: list(entries.values()) for ident, entries in groups.items()}, catalog, heads
+
+
+def group_bindings(groups):
+    return {ident: fingerprint([
+        [qualification_key(requirement), requirement_source(requirement), assessment["assessment_id"]]
+        for requirement, assessment in sorted(entries, key=lambda entry: qualification_key(entry[0]))
+    ]) for ident, entries in groups.items()}
+
+
+@dataclass(frozen=True)
+class JobCoverageSources:
+    job_requirements: dict
+    requirements: list[dict]
+    bindings: dict[str, str]
+    approved_variants: str
+    lookup_cache: QualificationLookupCache
+
+    def assert_current(self, read, profile):
+        if approved_fingerprint(profile) != self.approved_variants:
+            raise ConflictError("The approved wording inventory changed during coverage.", reason="stale_approved_wording")
+        groups, _, _ = collect_groups(read, profile, self.requirements, lookup_cache=self.lookup_cache)
+        if group_bindings(groups) != self.bindings:
+            raise ConflictError("The demands or qualifications for this wording group changed.",
+                                reason="stale_coverage_requirements")
 
 
 def replacement_bindings(variant):

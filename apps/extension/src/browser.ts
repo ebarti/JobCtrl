@@ -2,6 +2,7 @@ export interface BrowserTab {
   id?: number;
   title?: string;
   url?: string;
+  pendingUrl?: string;
 }
 
 export interface BrowserStorageArea {
@@ -14,6 +15,10 @@ export interface BrowserRuntimeMessageSender {
   tab?: BrowserTab;
 }
 
+interface BrowserEvent<TListener> {
+  addListener(listener: TListener): void;
+}
+
 export type BrowserMessageListener = (
   message: unknown,
   sender: BrowserRuntimeMessageSender,
@@ -21,16 +26,26 @@ export type BrowserMessageListener = (
 ) => boolean | void;
 
 export interface BrowserRuntime {
+  getURL(path: string): string;
   getManifest(): { version?: string };
   sendMessage<TResponse = unknown>(message: unknown): Promise<TResponse>;
-  onMessage: {
-    addListener(listener: BrowserMessageListener): void;
-  };
+  onMessage: BrowserEvent<BrowserMessageListener>;
+  onInstalled: BrowserEvent<() => void>;
+  onStartup: BrowserEvent<() => void>;
 }
 
 export interface BrowserTabs {
   query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<BrowserTab[]>;
-  sendMessage<TResponse = unknown>(tabId: number, message: unknown): Promise<TResponse>;
+  create(options: { url: string; active: boolean }): Promise<BrowserTab>;
+  update(tabId: number, options: { url: string }): Promise<BrowserTab | undefined>;
+  remove(tabId: number): Promise<void>;
+  sendMessage<TResponse = unknown>(
+    tabId: number, message: unknown, options?: { frameId: number },
+  ): Promise<TResponse>;
+}
+
+interface BrowserAlarm {
+  name: string;
 }
 
 export interface BrowserScripting {
@@ -42,6 +57,11 @@ export interface BrowserScripting {
 }
 
 export interface BrowserApi {
+  alarms: {
+    get(name: string): Promise<BrowserAlarm | undefined>;
+    create(name: string, options: { periodInMinutes: number }): void | Promise<void>;
+    onAlarm: BrowserEvent<(alarm: BrowserAlarm) => void>;
+  };
   runtime: BrowserRuntime;
   scripting: BrowserScripting;
   storage: {

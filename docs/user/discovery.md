@@ -436,8 +436,9 @@ the existing retry turn. It opens the posting after the saved cooldown, then
 returns the readable details to the same search or assessment. For an assessment,
 JobCtrl checks the captured details against the saved posting revision before
 updating it. If Chrome is offline or reports the posting unavailable, the
-normal retry continues under the shared pacing rules. Listing pages use their
-normal automatic retry.
+normal retry continues under the shared pacing rules. If Chrome observes
+HTTP 429 on the posting, JobCtrl saves a new cooldown before continuing.
+Listing pages use their normal automatic retry.
 
 The activity log records when LinkedIn returns HTTP 429 to a listing, a
 targeted detail, or a search-owned posting-page check, including a selected

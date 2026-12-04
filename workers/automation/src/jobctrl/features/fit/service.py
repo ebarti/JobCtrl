@@ -88,7 +88,11 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
         reasons.append("scoring_guidance_changed")
     elif not semantics_changed and job_fingerprint(profile, assessments) != binding["source_fingerprint"]:
         # Use the score's original criteria to test only a change in evidence.
-        reasons.append("profile_facts_changed")
+        facts = fact_sources(profile)
+        changed_categories = {row["category"] for row in assessments
+                              if qualification_fingerprint(profile, row, facts) != row.get("source_fingerprint")}
+        reasons.append("profile_language_evidence_changed" if changed_categories == {"language"}
+                       else "profile_facts_changed")
     if (binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
             or scored is not None and scored["job_demands"] != requirements["job_demands"] and not requirements["regrouped"]):
         reasons.append("requirements_changed")
@@ -295,7 +299,9 @@ class FitService(InitialCohortService):
             return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
                                                prepare_wording=prepare_wording, cancelled=cancelled)
         except ConflictError as conflict:
-            if (conflict.details or {}).get("reason") not in {"stale_profile_version", "stale_approved_wording"}:
+            if (conflict.details or {}).get("reason") not in {
+                "stale_profile_version", "stale_approved_wording", "stale_coverage_requirements",
+            }:
                 raise
             self._check_cancelled(cancelled)
             job_id, profile_id = score["job_id"], score["source_binding"]["profile_id"]

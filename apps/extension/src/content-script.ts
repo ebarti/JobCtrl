@@ -1,4 +1,7 @@
 import { leverPage, observeSelection, readControl, validatePage } from "./lever-controls";
+import {
+  linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type PostingCapturePageResponse,
+} from "./posting-capture-protocol";
 import { FormMappingResponseSchema, type FormQuestion, type FormSnapshot, type FormMappingResponse } from "@jobctrl/contracts";
 import type {
   ExtensionAutofillProfileField,
@@ -45,6 +48,10 @@ declare const chrome: {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message && typeof message === "object" && "type" in message) {
     const request = message as Record<string, unknown>;
+    if (request.type === POSTING_CAPTURE_MESSAGE) {
+      sendResponse(readPostingDescription(request.jobId));
+      return;
+    }
     if (request.type === "jobctrl.lever.inspect" || request.type === "jobctrl.lever.observe" || request.type === "jobctrl.lever.check" || request.type === "jobctrl.lever.validate") {
       void (async () => {
         if (request.type === "jobctrl.lever.inspect") return leverPage();
@@ -71,6 +78,64 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   return undefined;
 });
+
+function readPostingDescription(expectedJobId: unknown): PostingCapturePageResponse {
+  const posting = linkedinPosting(location.href);
+  if (window !== window.top || !posting || posting.jobId !== expectedJobId) {
+    return { outcome: "unavailable" };
+  }
+  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const status = navigation?.responseStatus;
+  // History API changes can update the address without loading new content.
+  if (linkedinPosting(navigation?.name)?.jobId !== posting.jobId || typeof status !== "number") {
+    return { outcome: "unavailable" };
+  }
+  if (status === 429) return { outcome: "rate_limited" };
+  if (status < 200 || status >= 300) return { outcome: "unavailable" };
+  const description =
+    document.querySelector<HTMLElement>(".jobs-description__content .jobs-box__html-content") ??
+    document.querySelector<HTMLElement>("#job-details") ??
+    document.querySelector<HTMLElement>(".description__text .show-more-less-html__markup");
+  const text = visiblePostingText(description);
+  if (!description || !text) return { outcome: "loading" };
+  if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
+  const postingText = readPostingPanel(description, text, posting.jobId);
+  return {
+    outcome: "captured", capturedUrl: posting.url, description: text,
+    ...(postingText ? { postingText } : {}),
+  };
+}
+
+function readPostingPanel(description: HTMLElement, text: string, jobId: string): string | undefined {
+  const memberPane = description.closest(".jobs-details__main-content, .jobs-search__job-details--container");
+  const pane = memberPane ?? description.closest(".core-rail");
+  if (!pane) return undefined;
+
+  const title = pane.querySelector<HTMLElement>(memberPane
+    ? ".job-details-jobs-unified-top-card__job-title h1, h1.job-details-jobs-unified-top-card__job-title, h1.jobs-unified-top-card__job-title"
+    : ".top-card-layout h1.top-card-layout__title, h1.topcard__title");
+  const titleText = visiblePostingText(title);
+  if (!titleText || !title) return undefined;
+  const titleLink = title.closest<HTMLAnchorElement>("a[href]") ?? title.querySelector<HTMLAnchorElement>("a[href]");
+  if (titleLink && linkedinPosting(titleLink.href)?.jobId !== jobId) return undefined;
+
+  const employer = pane.querySelector<HTMLElement>(memberPane
+    ? ".job-details-jobs-unified-top-card__company-name, .jobs-unified-top-card__company-name"
+    : ".top-card-layout .topcard__org-name-link");
+  const location = pane.querySelector<HTMLElement>(memberPane
+    ? ".job-details-jobs-unified-top-card__primary-description-container [itemprop='jobLocation'], .jobs-unified-top-card__bullet"
+    : ".top-card-layout .topcard__flavor--bullet");
+  const heading = [titleText, visiblePostingText(employer), visiblePostingText(location)]
+    .filter(Boolean).join("\n");
+  const postingText = `${heading}\n\n${text}`;
+  return postingText.length <= POSTING_CAPTURE_TEXT_LIMIT ? postingText : undefined;
+}
+
+function visiblePostingText(element: HTMLElement | null): string {
+  if (!element?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+      element.closest("[hidden], [inert], [aria-hidden='true']")) return "";
+  return element.innerText.trim();
+}
 
 export function showAutofillReview(
   profile: ExtensionAutofillProfileResponse,

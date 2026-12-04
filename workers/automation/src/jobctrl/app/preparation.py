@@ -1211,6 +1211,12 @@ class PreparationService:
         except (ConflictError, NotFoundError):
             return None
 
+    def defer_chrome_assessment(self, connection, payload, retry_at):
+        self.checkpoints.finish_step(
+            payload["search_id"], payload["job_id"], "enrich", "pending",
+            result={"reason": "linkedin_rate_limited", "retryAtEpochSeconds": retry_at}, connection=connection,
+        )
+
     async def assess_discovered(self, context, payload, *, durable=False):
         search, job = payload["search_id"], payload["job_id"]
         if not self.checkpoints.owns_handoff(context.run_id, payload):

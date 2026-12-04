@@ -218,13 +218,17 @@ honors the browser's 60-second host cooldown fallback.
 SDK listing and detail retry turns continue to belong to their interrupted unit.
 A raw LinkedIn detail 429 on an active search may offer that exact pending
 listing receipt to the authenticated paired Chrome installation after the
-persisted source deadline. The claim reserves the ordinary shared request
+persisted source deadline. The extension requests one-use dispatch
+authorization just before navigation. The server rechecks the exact posting,
+active action, lease, and latest shared cooldown before reserving the request
 slot. Discovery consumes an accepted description through the same detail
 checkpoint and records Chrome provenance. A raw assessment 429 can use the
 same lease broker when the still-active preparation handoff pins the same
 saved posting revision and source hash. The existing Jobs parser receives the
 exact visible detail text and publishes under that handoff's refresh receipt.
 Missing, expired, or unavailable Chrome capture leads back to the native retry.
+An observed Chrome document 429 renews the shared and exact pending cooldowns
+in the receipt transaction. Chrome provides no Retry-After or dispatch timing.
 Listing cooldowns use their normal transport.
 Standalone Discovery remains acquisition-only and reports
 `preparationAvailable: false`. The separate explicit `assess` preparation recipe
