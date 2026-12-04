@@ -3,6 +3,7 @@ export interface BrowserTab {
   title?: string;
   url?: string;
   pendingUrl?: string;
+  status?: string;
 }
 
 export interface BrowserStorageArea {

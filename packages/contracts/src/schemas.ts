@@ -4622,6 +4622,7 @@ export type EffectiveSetting<T> = {
 
 export const EXTENSION_CAPABILITY_VALUES = [
   "capture",
+  "posting_capture",
   "autofill_read",
   "discovery_browser",
 ] as const;
@@ -4633,6 +4634,7 @@ export const ExtensionCapabilityTokenResponseSchema = z
     token: z.string().trim().min(32),
     tokenPath: z.string().trim().min(1),
     created: z.boolean(),
+    apiOrigin: z.url().optional(),
   })
   .strict();
 export type ExtensionCapabilityTokenResponse = z.infer<

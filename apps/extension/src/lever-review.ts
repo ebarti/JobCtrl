@@ -1,6 +1,6 @@
 import { getBrowserApi } from "./browser";
 import type { CheckResult, LeverPage, Observation } from "./lever-controls";
-import { readReviewedForm } from "./local-api";
+import { API_ORIGIN_STORAGE_KEY, normalizeLoopbackBaseUrl, readReviewedForm } from "./local-api";
 
 export interface ReviewedPacket {
   jobId: string; title: string; pageUrl: string; payloadSha256: string; approvalId: string;
@@ -83,7 +83,8 @@ async function packetFor(jobId: string, pageUrl: string) {
   const key = "jobctrlExtensionCapabilityToken";
   const token = (await browser.storage.local.get(key))[key];
   if (typeof token !== "string" || !token) throw new Error("Pair the extension with JobCtrl first.");
-  return readReviewedForm(token, jobId, pageUrl);
+  const baseUrl = normalizeLoopbackBaseUrl((await browser.storage.local.get(API_ORIGIN_STORAGE_KEY))[API_ORIGIN_STORAGE_KEY]);
+  return readReviewedForm(token, jobId, pageUrl, baseUrl);
 }
 
 action(inspect, async request => {

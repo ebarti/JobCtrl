@@ -600,7 +600,8 @@ class PreparationService:
                 binding = request["_acquired_posting"]
                 def guard(connection):
                     if not self.chrome_assessment_target(connection, request["_assessment_action_id"], binding,
-                                                         request["_chrome_observed_at"], time.time(), allow_running=True):
+                                                         request["_chrome_observed_at"], time.time(), allow_running=True,
+                                                         open_page=capture.get("captureMode") == "existing_page"):
                         raise ConflictError("The Chrome capture no longer owns the saved posting assessment.")
 
                 value = await self.jobs.refresh(job_id, **inputs, expected_source_hash=binding["source_hash"],
@@ -1399,7 +1400,7 @@ class PreparationService:
                                       idempotency_key=_operation(search_id, posting["job_id"], f"assess:{posting['revision']}"))
         self.checkpoints.add_handoff(payload, receipt["runId"], connection)
 
-    def chrome_assessment_target(self, connection, child_action_id, payload, observed_at, clock, *, allow_running=False):
+    def chrome_assessment_target(self, connection, child_action_id, payload, observed_at, clock, *, allow_running=False, open_page=False):
         search, job = payload["search_id"], payload["job_id"]
         if not self.checkpoints.owns_handoff(child_action_id, payload, connection=connection, pending_only=True):
             return None
@@ -1414,7 +1415,7 @@ class PreparationService:
             result = step["result"] or {}
             if (result.get("chromeRetryObservedAt") != observed_at
                     or result.get("reason") != "linkedin_rate_limited"
-                    or result.get("retryAtEpochSeconds", float("inf")) > clock):
+                    or not open_page and result.get("retryAtEpochSeconds", float("inf")) > clock):
                 return None
             posting = self.jobs.assert_posting_current(job, payload["posting_revision"], payload["source_hash"], connection=connection)
             return posting["url"] if posting["source_id"] == "jobstreaming:linkedin" else None
@@ -1445,24 +1446,38 @@ class PreparationService:
             if waiting and waiting["status"] in {"pending", "running"}:
                 result = waiting["result"] or {}
                 retry_at = result.get("retryAtEpochSeconds", 0)
-                if retry_at > time.time():
-                    return {"done": False, "wakeAt": min(retry_at, time.time() + 3600)}
                 observed_at = result.get("chromeRetryObservedAt")
                 chrome = self.discovery.chrome_capture
+                clock = time.time()
+                cooling = retry_at > clock
+                outcome = None
                 if chrome is not None and observed_at is not None:
-                    outcome = chrome.assessment(context.run_id, payload, observed_at)
+                    outcome = chrome.assessment(context.run_id, payload, observed_at, open_page=True, create=cooling)
                     if outcome and "wakeAt" in outcome:
-                        return {"done": False, "wakeAt": outcome["wakeAt"]}
-                    if outcome:
-                        request.update(_chrome_posting_capture=outcome, _chrome_observed_at=observed_at,
-                                       _assessment_action_id=context.run_id)
+                        if cooling:
+                            return {"done": False, "wakeAt": min(outcome["wakeAt"], retry_at)}
+                        outcome = None
+                    if not outcome and not cooling:
+                        outcome = chrome.assessment(context.run_id, payload, observed_at)
+                        if outcome and "wakeAt" in outcome:
+                            return {"done": False, "wakeAt": outcome["wakeAt"]}
+                if outcome:
+                    request.update(_chrome_posting_capture=outcome, _chrome_observed_at=observed_at,
+                                   _assessment_action_id=context.run_id)
+                elif cooling:
+                    return {"done": False, "wakeAt": min(retry_at, clock + 3600)}
             usage = model_usage_run(search) if retry_acquisition else nullcontext()
             with usage:
                 failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
                 self._prepare_search_fit(parent, [job], request)
                 failed = await self._run_job(parent, job, request, stages=self._search_job_stages(request)) or failed
         except PostingCooldown as wait:
-            return {"done": False, "wakeAt": min(wait.retry_at, time.time() + 3600)}
+            wake = min(wait.retry_at, time.time() + 3600)
+            if wait.observed_at is not None and (chrome := self.discovery.chrome_capture) is not None:
+                offer = chrome.assessment(context.run_id, payload, wait.observed_at, open_page=True)
+                if offer:
+                    wake = min(wake, offer.get("wakeAt", time.time()))
+            return {"done": False, "wakeAt": wake}
         except SupplementalWordingWait as wait:
             return {"done": False, "wakeAt": wait.wake_at}
         except asyncio.CancelledError:

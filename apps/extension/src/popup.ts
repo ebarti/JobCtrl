@@ -25,12 +25,13 @@ let queueDetailRequest = 0;
 const saveTokenButton = requiredButton("save-token");
 const statusText = requiredElement("status");
 const tokenInput = requiredInput("token-input");
+const apiOriginInput = requiredInput("api-origin");
 
 setProtocolControlsEnabled(false);
 void refreshStatus();
 
 saveTokenButton.addEventListener("click", () => {
-  void sendMessage({ type: "saveToken", token: tokenInput.value }).then((response) => {
+  void sendMessage({ type: "saveToken", token: tokenInput.value, apiOrigin: apiOriginInput.value }).then((response) => {
     if (response.ok && response.status === "token_saved") {
       tokenInput.value = "";
       setStatus("Pairing token saved.");
@@ -195,6 +196,7 @@ async function refreshStatus(options: { preserveStatus?: boolean } = {}): Promis
     return;
   }
   setProtocolControlsEnabled(true);
+  if (!options.preserveStatus || !apiOriginInput.value) apiOriginInput.value = response.apiOrigin;
   apiState.textContent = response.apiReady ? "Local app ready" : "Local app down";
   autofillButton.disabled = !response.paired;
   captureButton.disabled = !response.paired;
@@ -226,6 +228,7 @@ function showVersionSkew(): void {
 
 function setProtocolControlsEnabled(enabled: boolean): void {
   tokenInput.disabled = !enabled;
+  apiOriginInput.disabled = !enabled;
   saveTokenButton.disabled = !enabled;
   autofillButton.disabled = !enabled;
   captureButton.disabled = !enabled;
@@ -242,6 +245,7 @@ function isCurrentReadyResponse(
     response.protocolVersion === EXTENSION_MESSAGE_PROTOCOL_VERSION &&
     typeof response.paired === "boolean" &&
     typeof response.apiReady === "boolean" &&
+    typeof response.apiOrigin === "string" &&
     typeof response.queueSize === "number"
   );
 }
@@ -291,6 +295,7 @@ type PopupResponse =
       protocolVersion?: unknown;
       paired?: unknown;
       apiReady?: unknown;
+      apiOrigin?: unknown;
       queueSize?: unknown;
     }
   | { ok: true; status: "review_opened"; suggestions: number; missing: number }
@@ -303,5 +308,6 @@ interface CurrentReadyResponse {
   protocolVersion: number;
   paired: boolean;
   apiReady: boolean;
+  apiOrigin: string;
   queueSize: number;
 }
