@@ -55,6 +55,12 @@ def preserve_editor(previous, approved, selected):
         return None, None
     edits.pop("verified_revision_id", None)
     prior = {row["achievement_id"]: row for row in previous["selected_variants"]}
+    new_ids = {row["achievement_id"] for row in selected}
+    membership_changed = prior.keys() ^ new_ids
+    if membership_changed and (edits.get("user_authored") or edits.get("manual_achievement_ids")):
+        raise manual_conflict(membership_changed)
+    if membership_changed:
+        return None, None
     updated = {row["achievement_id"] for row in selected if prior.get(row["achievement_id"]) != row}
     local = edited_sections(previous)
     protected = (local | set(edits.get("manual_achievement_ids", ()))).intersection(updated)
@@ -139,20 +145,19 @@ class WordingRefresh:
             source = self.resumes._draft_source({}, state["job_id"], None)
             previous = head(state)
             snapshot = self.resumes._snapshot(state["profile_id"])
-            selected = current_choices(snapshot)
-            if selected == previous["selected_variants"]:
-                return self._settle(resume_id, token, "current")
-            if (previous.get("edit_draft") and not self.resumes._same_authored_inputs(previous["profile_snapshot"], snapshot)):
-                # Wording refresh cannot replace an edited document with unrelated Profile changes.
-                raise manual_conflict(request["desired"].keys())
             binding = self.resumes._draft_fit(previous.get("draft_fit_binding"), state["job_id"], None, latest=True)
-            requirements, coverage = (None, None)
-            if previous["mode"] == "tailored":
-                requirements, coverage = self.resumes._coverage(state["job_id"], snapshot, fixed_variants=selected, draft_fit=binding)
-                # A wording change cannot override a newer Fit/Requirements decision.
-                if (previous["requirements_snapshot"] or {}).get("revision") != requirements.get("revision"):
-                    raise ResumeError("requirements_source_changed")
-            prepared = compose(snapshot, coverage or {}, mode=previous["mode"], cancelled=cancelled)
+            requirements, coverage, relevance = self.resumes._composition_sources(
+                state["job_id"], snapshot, previous["mode"], binding, cancelled)
+            if requirements and (previous["requirements_snapshot"] or {}).get("revision") != requirements["revision"]:
+                raise ResumeError("requirements_source_changed")
+            selected = current_choices(snapshot, relevance)
+            if (selected == previous["selected_variants"]
+                    and self.resumes._document_profile_current(previous, snapshot, None)
+                    and (relevance or {}).get("requirements") == (previous.get("achievement_selection") or {}).get("requirements")):
+                return self._settle(resume_id, token, "current")
+            if previous.get("edit_draft") and not self.resumes._same_authored_inputs(previous["profile_snapshot"], snapshot):
+                raise manual_conflict(request["desired"].keys())
+            prepared = compose(snapshot, coverage or {}, mode=previous["mode"], selection=relevance, cancelled=cancelled)
             chosen, theme = self.resumes.presentation_inputs(previous)
             revision = self.resumes._revision(snapshot, prepared, requirements, coverage, theme, template=chosen)
             if binding:
@@ -166,7 +171,7 @@ class WordingRefresh:
                 # continue to carry unapproved local content without misrepresenting those bytes.
                 editor = deepcopy(revision)
                 editor.update(revision_id=str(uuid4()), number=revision["number"] + 1, document=staged,
-                              mechanical=mechanical_check(snapshot, staged, selected),
+                              mechanical=mechanical_check(snapshot, staged, selected, relevance),
                               edit_draft={**edits, "verified_revision_id": revision["revision_id"]},
                               coverage_manifest={"status": "not_assessed", "reason": "unapproved_manual_edits",
                                                  "requirements": [], "selected_relations": [], "objective": None})

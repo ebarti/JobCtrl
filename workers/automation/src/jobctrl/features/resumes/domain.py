@@ -60,9 +60,6 @@ def variants_for(snapshot: dict) -> tuple[list[dict], dict[str, list[dict]]]:
         options[variant["achievement_id"]].append(deepcopy(variant))
     for achievement in achievements:
         key = achievement["achievement_id"]
-        if not options[key]:
-            raise ResumeError("wording_approval_required", "Approve wording for this achievement in Profile.",
-                              details={"achievement_id": key})
         options[key].sort(key=lambda row: (row["variant_id"], str(row["revision"])))
     return achievements, options
 
@@ -137,20 +134,29 @@ def _relations(coverage: dict, requirements: list[dict], options: dict[str, list
     return result
 
 
-def current_choices(snapshot: dict) -> list[dict]:
+def current_choices(snapshot: dict, selection: dict | None = None) -> list[dict]:
     from jobctrl.features.profile import current_wording
     achievements, options = variants_for(snapshot)
     selected = []
+    required = set(selection["selected_achievement_ids"]) if selection is not None else set(options)
+    unresolved = []
     for achievement in achievements:
         ident = achievement["achievement_id"]
+        if ident not in required:
+            continue
         head = current_wording(achievement, options[ident])
         choice = next((row for row in options[ident] if row["approval_id"] == head["approval_id"]
                        and row["variant_id"] == head["variant_id"]), None)
         if choice is None:
             code = "wording_choice_required" if head["status"] == "choice_required" else "wording_approval_required"
-            raise ResumeError(code, "Choose an approved current wording for this achievement in Profile.",
-                              details={"achievement_id": ident, "variant_ids": [v["variant_id"] for v in options[ident]]})
-        selected.append(choice)
+            unresolved.append((code, ident))
+        else:
+            selected.append(choice)
+    if unresolved:
+        code, ident = next((item for item in unresolved if item[0] == "wording_approval_required"), unresolved[0])
+        raise ResumeError(code, "Choose an approved current wording for this achievement in Profile.",
+                          details={"achievement_id": ident, "achievement_ids": [key for _, key in unresolved],
+                                   "variant_ids": [v["variant_id"] for v in options[ident]]})
     return selected
 
 
@@ -248,7 +254,7 @@ def baseline_document(snapshot: dict) -> dict:
 
 
 def assemble(snapshot: dict, selected: list[dict]) -> dict:
-    """Copy every authored field and replace only achievement wording by ID."""
+    """Keep the authored role chronology and emit the selected approved bullets in place."""
     document = baseline_document(snapshot)
     choices = {row["achievement_id"]: row for row in selected}
     source_roles = snapshot.get("roles", [])
@@ -263,6 +269,8 @@ def assemble(snapshot: dict, selected: list[dict]) -> dict:
             raise ResumeError("baseline_achievement_inventory_mismatch")
         replacement = []
         for bullet, achievement in zip(bullets, source.get("achievements", [])):
+            if achievement["achievement_id"] not in choices:
+                continue
             choice = choices[achievement["achievement_id"]]
             original = deepcopy(bullet) if isinstance(bullet, dict) else {}
             original.update(id=achievement["achievement_id"], achievement_id=achievement["achievement_id"],
@@ -274,13 +282,20 @@ def assemble(snapshot: dict, selected: list[dict]) -> dict:
     return document
 
 
-def mechanical_check(snapshot: dict, document: dict, selected: list[dict]) -> dict:
+def mechanical_check(snapshot: dict, document: dict, selected: list[dict], selection: dict | None = None) -> dict:
     """Exact authority checks, including all non-wording baseline fields."""
     failures = []
     achievements, options = variants_for(snapshot)
     expected_ids = [row["achievement_id"] for row in achievements]
     selected_ids = [row.get("achievement_id") for row in selected]
-    if selected_ids != expected_ids:
+    if selection is not None:
+        included = set(selection["selected_achievement_ids"])
+        if (selection["selected_achievement_ids"] != [key for key in expected_ids if key in included]
+                or selection["omitted_achievement_ids"] != [key for key in expected_ids if key not in included]
+                or selected_ids != selection["selected_achievement_ids"]):
+            failures.append("selected_achievements_must_match_job_relevance")
+        expected_ids = selection["selected_achievement_ids"]
+    elif selected_ids != expected_ids:
         failures.append("every_baseline_achievement_exactly_once_in_authored_order")
     for row in selected:
         approved = [item for item in options.get(row.get("achievement_id"), [])
@@ -299,12 +314,12 @@ def mechanical_check(snapshot: dict, document: dict, selected: list[dict]) -> di
             "selected_variant_ids": [row.get("variant_id") for row in selected]}
 
 
-def compose(snapshot: dict, coverage: dict, *, mode: str = "tailored", cancelled=lambda: False) -> dict:
+def compose(snapshot: dict, coverage: dict, *, mode: str = "tailored", selection=None, cancelled=lambda: False) -> dict:
     if mode not in {"tailored", "baseline_copy"}:
         raise ResumeError("unsupported_composition_mode")
     if cancelled():
         raise ResumeError("resume_action_cancelled")
-    selected = current_choices(snapshot)
+    selected = current_choices(snapshot, selection)
     if mode == "baseline_copy":
         manifest = {"status": "not_assessed", "reason": "resume_tailoring_disabled",
                     "requirements": [], "selected_relations": [], "objective": None}
@@ -316,7 +331,8 @@ def compose(snapshot: dict, coverage: dict, *, mode: str = "tailored", cancelled
     if not document.get("personal", {}).get("full_name") or not document.get("experience"):
         raise ResumeError("baseline_resume_incomplete")
     return {"mode": mode, "document": document, "selected_variants": selected,
-            "coverage_manifest": manifest, "mechanical": mechanical_check(snapshot, document, selected)}
+            **({"achievement_selection": selection} if selection is not None else {}),
+            "coverage_manifest": manifest, "mechanical": mechanical_check(snapshot, document, selected, selection)}
 
 
 def document_section_lines(document: dict, *, print_sections=None) -> list[tuple[str, list[dict]]]:

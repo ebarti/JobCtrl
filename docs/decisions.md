@@ -3919,3 +3919,17 @@ Unassessed evidence widens the reported range. Explicit eligibility blockers,
 stale inputs and the absence of a numeric score still hold a draft. The
 [scoring architecture](architecture/scoring.md#deterministic-score-resolution)
 defines the calculation and its inputs.
+
+
+## 2026-12-04 — Job-specific achievement selection
+
+The full baseline remains the complete Profile document. This decision supersedes
+the full-inventory rule for tailored résumés. They retain each role and section
+and use exact approved wording for achievements relevant to the job. A tailored
+revision records its selection and the sources behind it. Current Fit evidence
+and positive wording relations are reused first. Competing examples and missing
+achievement links across Skills and Professional Experience requirements share
+one source-bound selection call.
+A recorded missing or blocked qualification cannot acquire achievement credit
+through composition. There is no page target or bullet quota. See the
+[tailoring contract](architecture/tailoring.md).
