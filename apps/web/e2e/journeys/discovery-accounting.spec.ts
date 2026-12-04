@@ -83,12 +83,7 @@ test.describe("literal search and downstream model budgeting", () => {
     const board = await app.external.next();
     expect(board.path).toBe("/jobstreaming/indeed");
     board.respond(indeedPage({ jobs: [row], cursor: null, complete: true }));
-    const page = await app.external.next();
-    expect(page.path).toBe("/posting-page");
-    respondProducer(page, [row]);
-    for (const operation of ["page_interpretation", "posting_extraction", "description_quality", "jobs.role_analysis", "requirements.extract"]) {
-      respondProducer(await modelCall(app, operation), [row]);
-    }
+    respondProducer(await modelCall(app, "requirements.extract"), [row]);
     const normalize = await modelCall(app, "requirements.match_catalog");
     normalize.respond({
       value: catalogMatching(normalize, { r1: { verdict: "new" } }),
@@ -107,5 +102,7 @@ test.describe("literal search and downstream model budgeting", () => {
     const operations = app.external.calls.map((call) => call.body?.["operation"]);
     expect(operations).not.toContain("discovery.role_target_match");
     expect(operations).not.toContain("fit.qualification-batch");
+    expect(operations).not.toContain("jobs.role_analysis");
+    expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
   });
 });

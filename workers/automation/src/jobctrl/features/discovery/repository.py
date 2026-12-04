@@ -1334,7 +1334,7 @@ class DiscoveryRepository:
             if cancelled():
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409)
             previous = conn.execute("SELECT job_id,outcome FROM discovery_intake_receipts WHERE receipt_key=?", (key,)).fetchone()
-            at_limit = run["new_jobs"] >= limit
+            at_limit = limit is not None and run["new_jobs"] >= limit
             if previous:
                 return {"job_id": previous["job_id"], "outcome": previous["outcome"], "replayed": True,
                         "budget_reached": at_limit, "created": False}
@@ -1380,7 +1380,8 @@ class DiscoveryRepository:
 
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
                        role_target_decision=None, role_target_unavailable=None, posting_rule_decision=None,
-                       qualification_source=None, existing_only=False, handoff=None):
+                       qualification_source=None, existing_only=False, handoff=None, verified_opening=None, missing_detail=None,
+                       known_at_limit=False):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1390,9 +1391,9 @@ class DiscoveryRepository:
             ).fetchone()
             if previous:
                 return {"job_id": previous["job_id"], "outcome": previous["outcome"], "replayed": True, "budget_reached": limit is not None and run["new_jobs"] >= limit, "created": False}
-            if limit is not None and run["new_jobs"] >= limit:
+            if limit is not None and run["new_jobs"] >= limit and not (existing_only or known_at_limit):
                 return {"job_id": None, "outcome": "budget_exhausted", "replayed": False, "budget_reached": True, "created": False}
-            if qualification_source is not None:
+            if qualification_source is not None and not qualification_source["deleted"]:
                 jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
                                             qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
@@ -1405,13 +1406,15 @@ class DiscoveryRepository:
                     receipt_key=receipt_key,
                     connection=conn,
                     guard=lambda current_conn: self.guard_run(current_conn, lease),
-                    existing_only=existing_only,
+                    existing_only=existing_only, verified_opening=verified_opening,
                 )
                 if saved is None:
                     return None
                 if saved.get("deleted"):
                     outcome = "operator_deleted"
                 created = outcome == "accepted" and saved.get("capture_created") is True
+                if known_at_limit and created:
+                    raise ConflictError("The previously observed posting changed identity during admission.")
                 conn.execute(
                     "UPDATE discovery_runs SET new_jobs=new_jobs+?,observed_jobs=observed_jobs+1,updated_at=? WHERE run_id=?",
                     (int(created), now(), lease["run_id"]),
@@ -1426,7 +1429,16 @@ class DiscoveryRepository:
                         now(),
                     ),
                 )
+            assessed = saved
+            if saved and not saved["deleted"] and saved["vacancy_id"] != saved["job_id"]:
+                assessed = jobs.get_posting_snapshot(saved["vacancy_id"], connection=conn)
             evidence = {}
+            if assessed and assessed["job_id"] != saved["job_id"]:
+                evidence.update(assessedJobId=assessed["job_id"], assessedRevision=assessed["revision"])
+            if assessed and assessed.get("vacancy_source_conflict"):
+                evidence["assessmentHeld"] = "vacancy_source_conflict"
+            if missing_detail:
+                evidence["detailUnavailable"] = missing_detail
             if posting_rule_decision:
                 evidence["postingRuleDecision"] = posting_rule_decision
             if role_target_unavailable:
@@ -1436,8 +1448,15 @@ class DiscoveryRepository:
                 policy = role_target_decision["policy"]
                 if excluded:
                     evidence["roleTargetPosting"] = posting_role_evidence(qualification_source or posting, policy)
-                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(qualification_source or saved, policy)):
-                    self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"], policy),
+                elif assessed and not assessed.get("deleted") and not assessed.get("vacancy_source_conflict"):
+                    accepted = assessed
+                    if (qualification_source and qualification_source["job_id"] == assessed["job_id"]
+                            and qualification_source["revision"] == assessed["revision"]
+                            and qualification_source["source_hash"] == assessed["source_hash"]):
+                        accepted = qualification_source
+                    if role_target_decision["postingEvidenceFingerprint"] != fingerprint(posting_role_evidence(accepted, policy)):
+                        raise ConflictError("The posting changed during qualification. Retry Discovery against the current revision.")
+                    self.role_review(role_binding(lease["run_id"], assessed, role_target_decision["targetPlanId"], policy),
                                      decision=role_target_decision, connection=conn)
             conn.execute(
                 "INSERT INTO discovery_intake_receipts VALUES(?,?,?,?,?,?,?)",
@@ -1465,7 +1484,9 @@ class DiscoveryRepository:
             if posting["source_id"] == "jobstreaming:linkedin":
                 self.commit_linkedin_retry_progress(conn, lease, unit["unit_id"], "detail", "intake_settled",
                                                     receipt_key=receipt_key, postingStatus=state)
-            if created and handoff is not None:
+            if outcome == "accepted" and handoff is not None and not assessed.get("vacancy_source_conflict"):
+                if assessed["content_state"] not in {"accepted_detail", "provider_detail"} or not assessed["full_description"].strip():
+                    raise ConflictError("The accepted posting has no complete description. Retry Discovery to obtain it.")
                 handoff(lease["run_id"], saved, conn)
             budget_reached = limit is not None and conn.execute(
                 "SELECT new_jobs FROM discovery_runs WHERE run_id=?", (lease["run_id"],)
@@ -1486,7 +1507,13 @@ class DiscoveryRepository:
                    ) decisions WHERE decision IS NOT NULL GROUP BY decision""",
                 (run_id,),
             ).fetchall()
+            detail_issues = dict(conn.execute(
+                """SELECT data_json::jsonb->>'detailUnavailable',COUNT(*) FROM discovery_intake_receipts
+                   WHERE run_id=? AND data_json::jsonb->>'detailUnavailable' IS NOT NULL GROUP BY 1""",
+                (run_id,),
+            ))
         return {
+            **({"detailUnavailable": detail_issues} if detail_issues else {}),
             "jobIds": list(dict.fromkeys(row["job_id"] for row in rows)),
             "newJobIds": list(
                 dict.fromkeys(row["job_id"] for row in rows if json.loads(row["data_json"]).get("isNew"))
@@ -1496,8 +1523,9 @@ class DiscoveryRepository:
 
     def observed_job(self, run_id, job_id):
         with self.database.connect() as conn:
-            return conn.execute("SELECT 1 FROM discovery_intake_receipts WHERE run_id=? AND job_id=? LIMIT 1",
-                                (run_id, job_id)).fetchone() is not None
+            return conn.execute("SELECT 1 FROM discovery_intake_receipts WHERE run_id=? AND "
+                                "(job_id=? OR data_json::jsonb->>'assessedJobId'=?) LIMIT 1",
+                                (run_id, job_id, job_id)).fetchone() is not None
 
     @staticmethod
     def _acquired_posting_receipt(conn, run_id, job_id, revision, source_id):

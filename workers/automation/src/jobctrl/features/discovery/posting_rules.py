@@ -32,10 +32,6 @@ def validate_posting_rules(policy):
     return policy
 
 
-def has_description_rules(settings):
-    return any(rule["field"] == "description" for rule in settings.get("postingRulePolicy", EMPTY_POSTING_RULE_POLICY)["rules"])
-
-
 def posting_description(posting):
     return (posting.get("full_description") or "").strip() or (posting.get("description") or "").strip()
 

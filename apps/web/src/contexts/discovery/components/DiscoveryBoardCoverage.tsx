@@ -23,6 +23,14 @@ const reasons: Readonly<Record<string, string>> = {
   unattributed: "Board outcome unavailable for shared search unit",
 };
 
+const detailReasons: Readonly<Record<string, string>> = {
+  posting_description_missing: "The source returned no full description",
+  posting_detail_invalid_request: "The board rejected the request for this posting’s details",
+  posting_detail_adapter_failure: "The connector could not retrieve this posting’s details",
+  posting_detail_unsupported: "The board does not identify a complete description for this listing",
+  posting_detail_identity_mismatch: "The detail response identified another posting",
+};
+
 function formatOutcomes(counts: Record<string, number>) {
   return Object.entries(counts).map(([code, count]) =>
     `${reasons[code] ?? code} (${count} ${count === 1 ? "search unit" : "search units"})`).join(" · ");
@@ -37,11 +45,16 @@ export function DiscoveryBoardCoverage({ run }: { run: DiscoverySearchController
   return <section aria-label="Board coverage">
     <p>Run started {timestamp(run.createdAt)} · Last recorded update {timestamp(run.updatedAt)}
       {run.newJobLimit !== undefined ? ` · New-job limit ${run.newJobLimit}` : ""}</p>
-    <ul>{run.boardCoverage.map(({ sourceId, sourceStateAtStart, lastUnitUpdatedAt, outcomes, additionalProviderStops, postings, rateLimitCount }) => {
+    <ul>{run.boardCoverage.map(({ sourceId, sourceStateAtStart, lastUnitUpdatedAt, outcomes, additionalProviderStops, detailUnavailable, assessmentHeld, postings, rateLimitCount }) => {
       const recorded = formatOutcomes(outcomes);
       return <li key={sourceId}><strong>{boardLabel(sourceId.replace(/^jobstreaming:/, ""))}</strong>
         <p>{recorded || "No search unit recorded"}{!recorded && sourceStateAtStart ? ` · Board was ${sourceStateAtStart} at run start` : ""}</p>
         {additionalProviderStops ? <p>Listing stage · {formatOutcomes(additionalProviderStops)}</p> : null}
+        {detailUnavailable ? <div>
+          {Object.entries(detailUnavailable).map(([reason, count]) => <p key={reason}>{detailReasons[reason] ?? reason} · {count} {count === 1 ? "listing" : "listings"}</p>)}
+          <p>Retry the search when the full posting is available, or import the employer’s posting URL in Jobs.</p>
+        </div> : null}
+        {assessmentHeld?.vacancy_source_conflict ? <p>{assessmentHeld.vacancy_source_conflict} {assessmentHeld.vacancy_source_conflict === 1 ? "sighting has" : "sightings have"} conflicting posting sources. Review the employer sources in Jobs before assessing Fit.</p> : null}
         {lastUnitUpdatedAt ? <p>Last board update {timestamp(lastUnitUpdatedAt)}</p> : null}
         {postings ? <p>{postings.received} received{postings.saved !== undefined ? ` · ${postings.saved} newly saved` : ""} · {postings.duplicate} already saved · {postings.excluded} excluded
           {postings.pending ? ` · ${postings.pending} pending` : ""}{postings.beyond_limit ? ` · ${postings.beyond_limit} beyond the limit` : ""}

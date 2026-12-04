@@ -44,9 +44,9 @@ escape hatch.
   description of an exact known posting and record the result without replacing
   the saved revision. A pending pre-policy Remote run reports that it needs a
   new search before admitting further postings.
-  An exact saved LinkedIn card records an observation at the existing Jobs
-  revision before targeted detail or role qualification. It uses no new-job
-  slot and provides no role verdict for the current run.
+  An exact saved card can reuse the complete accepted Jobs revision. The
+  intake still checks applicable role and work-location criteria, reusing
+  a valid role receipt for the same inputs.
   Gateway admission atomically records the paid receipt for the run and candidate,
   or for the exact historical review revision. Recovery resolves that receipt
   before any provider call. A matching interrupted legacy receipt also blocks
@@ -106,9 +106,9 @@ escape hatch.
   At that limit, existing running units become `budget_exhausted`; failed units
   remain failed and unstarted/scoped-out sources do not count as completed.
   The quota-filling admission transaction returns its committed budget state.
-  The transactional gate closes admissions at capacity with
-  `termination=budget_exhaustion`. Additional postings already received on the
-  same page remain recorded as beyond the limit.
+  At capacity, Discovery inspects received cards for exact saved postings,
+  records their eligible observations and marks the remaining cards
+  `beyond_limit`. It opens no further board pages.
   A completed empty source still constitutes completed acquisition. `partial`
   requires both fulfilled bounded work and a failed source; all-source failure
   remains `failed`, independently of how many jobs were accepted.
@@ -131,7 +131,9 @@ escape hatch.
   The read uses the same source pacing and persists to its own receipt. The
   worker settles the current intake before acting on a later detail failure
   and joins the read within its lease. Accepting a new job, its intake receipt, the
-  new-job count and its independent DBOS assessment enqueue share a transaction.
+  new-job count and subscription to the vacancy assessment share a transaction.
+  A later eligible sighting subscribes to the same work without spending a
+  place. Already received known sightings can still settle at the limit.
   Cursor schema/fingerprint errors fail explicitly. Epoch checks fence stale writers.
 - When LinkedIn returns the same native posting ID to overlapping queries in one run,
   Discovery reuses the first nonblank targeted description recorded in PostgreSQL,
@@ -180,8 +182,8 @@ time of each returned posting.
 
 The complete application composes that existing action with Preparation's
 `search` recipe, using the same public run ID for source progress, checkpointed
-job stages and cancellation. Only newly committed `newJobIds` enter initial
-assessment. The Jobs launch requests `prepareResumes: true`, which adds
+job stages and cancellation. Eligible new and duplicate sightings with a
+complete accepted posting subscribe to the vacancy assessment. The Jobs launch requests `prepareResumes: true`, which adds
 composition and rendering for eligible jobs at the saved Fit threshold.
 Tailored draft admissions also run job-scoped wording preparation after factual
 Fit. Profile keeps any new proposal pending and composition uses approved wording.
@@ -193,8 +195,8 @@ contains source failures only. Either kind makes the overall result `partial`.
 The composite's `ok` is true only on complete success; `acquisitionStatus` retains
 the independent source status. `search_outcome(run_id)` returns that exact
 committed acquisition outcome for application recovery, including failed sources
-that already saved jobs. Preparation assesses only those recorded new IDs and
-does not repeat acquisition to recover them. Source failure with no new jobs
+that already saved jobs. Preparation uses the committed subscriptions to
+recover without repeating acquisition. Source failure with no admitted observations
 remains failed. Its action finalizer seals interrupted preparation, and worker
 replay preserves failed job stages until an explicit retry.
 An assessment and its explicit search retries can reuse a complete targeted
@@ -236,9 +238,9 @@ Standalone Discovery remains acquisition-only and reports
 `preparationAvailable: false`. The separate explicit `assess` preparation recipe
 recovers selected saved jobs without another acquisition.
 
-Search registers a constant workspace admission scope. The foundation's write
-transaction admits one active search across tabs, CLI and schedules, before
-planning or acquisition. It includes pending, dispatch-failed, queued and running
+Search registers its exact request fingerprint as the admission scope. The
+foundation admits one active search per set of controls across tabs, CLI and
+schedules before planning or acquisition. It includes pending, dispatch-failed, queued and running
 states; competing new keys receive `action_scope_busy` with the existing run ID.
 Exact-key retries retain their original identity. The admitted search owns the shared new-job budget.
 

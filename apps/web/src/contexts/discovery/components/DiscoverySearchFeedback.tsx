@@ -13,6 +13,7 @@ import "./discovery-search-feedback.css";
 export interface DiscoveryAssessmentProgress {
   phase: "acquiring" | "assessing" | "preparing" | null;
   readyResumes: number | null;
+  joined?: number; reused?: number; belowCutoff?: number;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
   checkpoint: { postingsChecked: number | null; requirementsChecked: number | null; phase: "checking" | "checking_each_job" | "normalizing" | "qualifying" } | null;
   postingRetryAt: number | null;
@@ -159,6 +160,9 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
       {controller.canStop ? <Button type="button" size="sm" variant="outline" disabled={controller.isStopping} onClick={() => controller.requestStop()}>{controller.isStopping ? "Requesting stop…" : action?.cancellationDelivery === "pending" ? "Retry stop" : "Request stop"}</Button> : null}
       {controller.statusUnavailable || controller.historyError ? <Button type="button" size="sm" variant="outline" onClick={controller.refresh}>Check search status</Button> : null}
       {action || controller.sourceFailures.length ? <details className="discovery-search-details"><summary>Search details</summary>
+        {assessmentProgress?.joined ? <p>Joined an assessment already in progress for {assessmentProgress.joined} {assessmentProgress.joined === 1 ? "job" : "jobs"}.</p> : null}
+        {assessmentProgress?.reused ? <p>Reused a saved assessment for {assessmentProgress.reused} {assessmentProgress.reused === 1 ? "job" : "jobs"}.</p> : null}
+        {assessmentProgress?.belowCutoff ? <p>{assessmentProgress.belowCutoff} {assessmentProgress.belowCutoff === 1 ? "job fell" : "jobs fell"} below this search’s résumé cutoff.</p> : null}
         {action ? <p>Run {action.runId}{action.errorCode ? ` · ${action.errorCode}` : ""}</p> : null}
         {feedback.dismissed ? <p>{label}{counts ? ` · ${counts.newJobs} new jobs` : ""}</p> : null}
         {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs && !wordingOnlyRecheck ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
@@ -180,7 +184,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
           <p>Code: {failure.code}{failure.boards ? ` · Boards: ${failure.boards.join(", ")}` : ""}{failure.sourceFamily ? ` · Family: ${failure.sourceFamily}` : ""}{failure.sourceId ? ` · Source: ${failure.sourceId}` : ""}{failure.unitId ? ` · Search unit: ${failure.unitId}` : ""}</p>
         </li>)}</ol> : null}
         {assessmentFailures.length ? <ol aria-label="Recorded preparation failures">{assessmentFailures.map((failure, index) => <li key={`${failure.jobId}:${failure.stage}:${index}`}><p>Job: {failure.jobId} · Stage: {failure.stage} · Code: {failure.code ?? "Not recorded"}</p></li>)}</ol> : null}
-        {skipped.length ? <ol aria-label="Skipped fit assessments">{skipped.map((item) => <li key={item.jobId}>Job: {item.jobId} · {item.reason === "unsupported_posting_language" ? "English postings only" : item.reason === "no_extractable_requirements" ? "No in-scope requirements" : item.reason === "requirements_undetermined" ? "All requirements undetermined" : "Skipped"}</li>)}</ol> : null}
+        {skipped.length ? <ol aria-label="Skipped fit assessments">{skipped.map((item) => <li key={item.jobId}>Job: {item.jobId} · {item.reason === "unsupported_posting_language" ? "English postings only" : item.reason === "no_extractable_requirements" ? "No in-scope requirements" : item.reason === "posting_language_undetermined" ? "Posting language uncertain" : item.reason === "requirements_undetermined" ? "All requirements undetermined" : "Skipped"}</li>)}</ol> : null}
       </details> : null}
     </div>
     {feedback.error ? <p role="alert">{feedback.error}</p> : null}
