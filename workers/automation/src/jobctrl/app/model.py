@@ -23,7 +23,7 @@ from jobctrl.app.events import now
 from jobctrl.app.model_capacity import ModelCapacityBusy, ScoringAdmission, admit_model_call, check_model_admission_cancelled
 from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, assert_retryable_owners, current_owner
 from jobctrl.app.model_shared_work import (
-    SCHEMA as SHARED_WORK_SCHEMA, RetiredFitQualification, active_shared_receipt, coordinate_work, share_receipt,
+    SCHEMA as SHARED_WORK_SCHEMA, SHARED_REBIND_REQUIRED, RetiredFitQualification, active_shared_receipt, coordinate_work, share_receipt,
 )
 from jobctrl.app.provider_support.errors import ProviderCallError
 from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
@@ -425,14 +425,16 @@ class ModelGateway:
         return (self._needs_weekly_read(settings) or settings.get(JOBCTRL_LIMIT) is not None
                 or not self.synthetic and bool(settings["dailyBudgetUsd"] or require_accounting))
 
-    def _owned_model_result(self, connection, *, owner, shared, payload, digest, release_retired=False):
+    def _owned_model_result(self, connection, *, owner, shared, payload, digest, admitting=False):
         if owner is not None:
             prior = connection.execute(
                 "SELECT input_fingerprint,receipt_id FROM app_model_operation_receipts WHERE owner_key=? AND operation=?",
                 (owner, payload["operation"])).fetchone()
             if shared:
                 peer = shared.prior(connection, payload["operation"], digest,
-                                    owned_receipt=prior["receipt_id"] if prior else None, release_retired=release_retired)
+                                    owned_receipt=prior["receipt_id"] if prior else None, admitting=admitting)
+                if peer is SHARED_REBIND_REQUIRED:
+                    return None
                 if peer is not None and prior is not None and peer["receipt_id"] != prior["receipt_id"]:
                     raise AppError("model_shared_publication_pending", "The shared requirement is awaiting an earlier publication.",
                                    409, {"receiptId": peer["receipt_id"]})
@@ -513,7 +515,7 @@ class ModelGateway:
             shared = active_shared_receipt()
             digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
             recorded = self._owned_model_result(
-                connection, owner=owner, shared=shared, payload=payload, digest=digest, release_retired=True,
+                connection, owner=owner, shared=shared, payload=payload, digest=digest, admitting=True,
             )
             if recorded is not None:
                 return recorded
