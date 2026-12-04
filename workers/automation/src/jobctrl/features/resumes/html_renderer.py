@@ -742,7 +742,7 @@ def _render_resume_pdf_playwright(
                 separator.style.marginInlineStart = '-0.28em';
               }
               const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-              const compound = /\S[-\u2010]\S/u;
+              const compound = /\S\p{Dash_Punctuation}\S/u;
               const leaves = [];
               while (walker.nextNode()) {
                 if (compound.test(walker.currentNode.data)) leaves.push(walker.currentNode);
