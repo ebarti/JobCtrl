@@ -276,7 +276,7 @@ test("Prepare resume retains grouped coverage across two unrelated Requirements 
   expect(current(resumes[0]!).renders).toHaveLength(1);
 });
 
-test("approved wording composes the full baseline and failed model or render refresh retains the accepted PDF", async ({
+test("a tailored draft uses the relevant approved wording and a failed refresh retains the accepted PDF", async ({
   page,
   api,
   app,
@@ -531,10 +531,7 @@ test("approved wording composes the full baseline and failed model or render ref
   expect(composed.document.experience.map((role) => role.id)).toEqual(
     baseline.resume.experience_entries.map((role) => role.id),
   );
-  expect(composed.selected_variants).toHaveLength(3);
-  expect(composed.selected_variants[0]!.variant_id).toBe(
-    proposedVariant.variant_id,
-  );
+  expect(composed.selected_variants.map(row => row.variant_id)).toEqual([proposedVariant.variant_id]);
   expect(composed.document.experience[0]!.bullets[0]!.text).toBe(alternative);
   const repeat = (
     await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
@@ -758,7 +755,7 @@ test("approved wording composes the full baseline and failed model or render ref
     const overridden = await getResume(api, resume.resume_id);
     expect(overridden.acceptances.at(-1)!.review_status).toBe("failed");
     expect(overridden.acceptances.at(-1)!.review_override).toBe(true);
-    expect(current(overridden).selected_variants).toHaveLength(3);
+    expect(current(overridden).selected_variants.map(row => row.achievement_id)).toEqual([achievement.achievement_id]);
     await testInfo.attach("full-baseline-approval", {
       body: await page.screenshot(),
       contentType: "image/png",
