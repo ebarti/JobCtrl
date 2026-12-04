@@ -100,6 +100,26 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
   await testInfo.attach("profile-page-break-compound", { path: crossPagePath, contentType: "application/pdf" });
 });
 
+test("baseline PDF preserves unspaced typographic dashes at a wrap", async ({ api, app }) => {
+  const phrase = "the inbound signal";
+  // Vary the prefix so at least one pair reaches the edge of a printable line.
+  const paragraphs = ["NorthboundQueue–SouthboundQueue", "SamplingWindow—ReportingWindow"]
+    .map((pair) => Array.from({ length: 8 }, (_, index) =>
+      `${Array(index + 1).fill(phrase).join(" ")} ${pair}`,
+    ).join(". ") + ".");
+  const summary = paragraphs.join(" ");
+  await createBaseline(api, {
+    ...baseline,
+    resume: { ...baseline.resume, executive_profile: { baseline_text: summary } },
+  });
+  const download = await api.get("/v1/profile/preview.pdf");
+  expect(download.status()).toBe(200);
+  const { text, pdfKitSelection } = await app.inspectPdf(await download.body(), { selectWithPdfKit: true });
+  for (const extracted of [text, ...(process.platform === "darwin" ? [pdfKitSelection!] : [])]) {
+    expect(extracted.replace(/\s+/gu, " ")).toContain(summary);
+  }
+});
+
 test("accepted PDFs preserve contact spacing and reading order across pages", async ({ api, app }, testInfo) => {
   const roleSummary = 'Led the reviewed rollout of the service "Relay". Documented ownership and staged handover checks across three synthetic teams.';
   const location = "West Harbor";
