@@ -20,6 +20,7 @@ from jobctrl.app.errors import AppError
 from jobctrl.app.events import now
 from jobctrl.app.execution import ExecutionCustody
 from jobctrl.app.scheduling import SCHEMA as SCHEDULE_SCHEMA, maintain
+from jobctrl.app.worker_activity import WorkerActivity
 from jobctrl.app.worker_identity import DBOS_APPLICATION, DBOS_SCHEMA, READY_WORKFLOW, WORKER_QUEUES
 from jobctrl.app.workflow_compat import inspect_pending
 
@@ -62,10 +63,9 @@ async def run_worker(workspace: Path, *, enabled_features=None):
         binding.application = application
         binding.registration = worker_id
         binding.stopping = stop.is_set
-        slots = application.runtime.settings.get("workerActivitySlots", 4)
-        binding.action_slots = asyncio.Semaphore(slots)
-        binding.assessment_slots = asyncio.Semaphore(max(1, slots - 1))
-        # Waiting supplemental work queues before acquiring either shared permit.
+        slots = application.runtime.settings.get("workerActivitySlots")
+        binding.activity = WorkerActivity(slots)
+        # Supplemental wording waits before acquiring a shared activity slot.
         binding.supplemental_wording_slot = asyncio.Semaphore(1)
         DBOS(config={
             "name": DBOS_APPLICATION, "system_database_engine": application.runtime.database.engine,
@@ -80,9 +80,9 @@ async def run_worker(workspace: Path, *, enabled_features=None):
         if DBOS.get_latest_application_version()["version_name"] != identity["workflowVersion"]:
             DBOS.set_latest_application_version(identity["workflowVersion"])
         # DBOS counts a workflow waiting on a timer as pending queue work.
-        # Bound active assessment turns via the step semaphore instead.
+        # The shared activity gate bounds runnable steps across queues.
         for queue, capacity in (("taskQueue", slots), ("assessmentQueue", None),
-                                ("searchQueue", 1), ("scheduleQueue", 1)):
+                                ("searchQueue", None), ("scheduleQueue", 1)):
             DBOS.register_queue(identity[queue], worker_concurrency=capacity, polling_interval_sec=0.15)
 
     started = now()
