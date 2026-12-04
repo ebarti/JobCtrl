@@ -21,11 +21,11 @@ BOARD_RATE_LIMIT_CODE = "discovery_provider_rate_limited"
 BOARD_RATE_LIMIT_MESSAGE = "The board rate-limited this search. Wait before running another search on this board."
 
 
-def with_provider_detail(posting, description):
+def with_provider_detail(posting, description, *, method=None):
     """Attach the exact description returned for the requested provider posting."""
     return {**posting, "description": description, "full_description": description,
             "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
-                           "detailMethod": (LINKEDIN_CHROME_DETAIL_METHOD if posting["provenance"].get("chromePostingCapture")
+                           "detailMethod": method or (LINKEDIN_CHROME_DETAIL_METHOD if posting["provenance"].get("chromePostingCapture")
                                             else "jobstreaming.fetch_job_detail"), "sourceUrl": posting["url"]}}
 
 

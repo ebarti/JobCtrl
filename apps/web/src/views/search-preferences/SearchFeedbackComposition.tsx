@@ -10,7 +10,8 @@ function SearchFeedbackComposition({ controller, render }: { controller: Discove
     databaseInstanceId: controller.workspace?.databaseInstanceId, enabled, active });
   return render({ phase: progress.isError ? null : progress.data?.phase ?? null, assessedJobs: progress.data?.assessedJobs ?? null,
     failedJobs: progress.data?.failedJobs ?? null, totalJobs: progress.data?.totalJobs ?? null,
-    readyResumes: progress.data?.readyResumes ?? null,
+    readyResumes: progress.data?.readyResumes ?? null, joined: progress.data?.joined ?? 0,
+    reused: progress.data?.reused ?? 0, belowCutoff: progress.data?.belowCutoff ?? 0,
     skippedJobs: progress.data?.skippedJobs ?? null, skipped: progress.data?.skipped ?? [], checkpoint: progress.isError ? null : progress.data?.checkpoint ?? null,
     postingRetryAt: progress.isError ? null : progress.data?.postingRetryAt ?? null,
     failures: progress.data?.failures ?? [], unavailable: enabled && Boolean(progress.error) });

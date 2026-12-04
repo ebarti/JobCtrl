@@ -9,7 +9,7 @@ from starlette.routing import Route
 
 from jobctrl.app.http import json_object
 from jobctrl.app.contracts import ActionContext, Feature
-from jobctrl.features.discovery.domain import now
+from jobctrl.features.discovery.domain import fingerprint, now
 from jobctrl.features.discovery.chrome_capture import ChromePostingCapture
 from jobctrl.features.discovery.repository import DiscoveryRepository
 from jobctrl.features.discovery.schema import SCHEMA
@@ -194,9 +194,9 @@ def build_feature(runtime, *, jobs, profile=None):
             "discovery.refresh_targets": targets_action,
             "discovery.refresh_feedback": feedback_action,
         },
-        # Admission is atomic before planning or acquisition starts. Separate
-        # tabs, schedules and clients share one active search per workspace.
-        action_scopes={"discovery.search": lambda _payload: "workspace"},
+        # Identical launches share the existing run. Searches with different
+        # controls can independently observe and subscribe to the same vacancy.
+        action_scopes={"discovery.search": fingerprint},
         action_admissions={"discovery.search": service.check_search_admission},
         action_finalizers={"discovery.search": service.finalize},
         action_versions={"discovery.search": "search-pages-v1"},
