@@ -791,7 +791,6 @@ class DiscoveryService:
                 excluded = title_decision["verdict"] not in {"match", "ambiguous"}
                 if title_decision["verdict"] == "ambiguous":
                     policy = ROLE_TARGET_POLICY
-                posting = {**posting, "provenance": {**posting["provenance"], "titleScreen": title_decision}}
 
         verified_opening = None
         missing_detail = None
@@ -877,6 +876,8 @@ class DiscoveryService:
                 return previous.outcome
             posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
             excluded = decision["verdict"] != "match"
+        if title_decision:
+            posting = {**posting, "provenance": {**posting["provenance"], "titleScreen": title_decision}}
         return self.repository.accept_posting(
             lease,
             unit,
