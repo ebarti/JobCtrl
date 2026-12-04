@@ -24,7 +24,16 @@ escape hatch.
   are distinct authorities. Model suggestions do not change Profile preferences.
   Unknown or invalid refreshes preserve the previous accepted plan.
 - New searches with an accepted authored role plan freeze their role policy.
-  Searches with a Remote preference use the same determination to check
+  For new LinkedIn units, the provider’s location and remote parameters govern
+  search scope. The listing’s reported location is retained. An exact literal
+  saved role can establish a title match. Other titles are screened in batches
+  against the frozen targets, with independent batches sharing worker capacity.
+  Only an ambiguous title proceeds to a description-based role decision.
+  Accepting a job for Requirements and Fit still needs complete posting content.
+  One-run exploratory queries keep their literal role scope. Explicit posting
+  rules still apply. Other boards and older frozen runs retain their policies.
+- Under the description-based role and work-location policies, searches with a
+  Remote preference use the same determination to check
   the work location against all frozen location rows. A fully remote result
   requires affirmative posting evidence. Local results can cite the posted
   location when the user's scope allows work there.
@@ -126,7 +135,7 @@ escape hatch.
 - The pinned JobStreaming explicit-ack stream saves provider cursor headers,
   ordered seen keys and each received posting in PostgreSQL. A listing and
   its acknowledgement commit together. The adapter drains pending postings
-  before opening the next page. During saved-role LinkedIn intake, one targeted
+  before opening the next page. On the earlier LinkedIn role policy, one targeted
   detail read may overlap the preceding card's role review within that page.
   The read uses the same source pacing and persists to its own receipt. The
   worker settles the current intake before acting on a later detail failure

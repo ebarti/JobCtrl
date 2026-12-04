@@ -576,6 +576,10 @@ class ModelGateway:
                 raise AppError("spend_limit_reached", "The configured model spend or lane token limit has been reached.", 409)
             active = connection.execute("SELECT COUNT(*) FROM app_model_calls WHERE status='running' AND lane=?", (lane,)).fetchone()[0]
             capacity = _lane_capacity(settings, lane)
+            # LinkedIn pages can admit independent title batches using worker capacity.
+            # All Discovery calls still share an explicitly configured lane limit.
+            if lane == "discovery" and payload["operation"] == "discovery.title_screen":
+                capacity = settings["laneConcurrency"].get(lane)
             lane_busy = capacity is not None and active >= capacity
             token_busy = capacity is None and bool(limit and active)
             # A capped budget must settle a call before a peer can spend the

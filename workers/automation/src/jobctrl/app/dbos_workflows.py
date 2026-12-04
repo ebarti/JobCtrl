@@ -78,7 +78,8 @@ async def run_assessment(run_id: str):
 @DBOS.step(name="jobctrl.search.turn.v1", preemptible=True)
 async def search_step(run_id: str):
     return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=True, stopping=binding.stopping,
-                                                  source_activity=binding.activity.source, source_transport=binding.activity.source_transport)
+                                                  source_activity=binding.activity.source, source_transport=binding.activity.source_transport,
+                                                  model_activity=lambda: binding.activity.hold("assessment"))
 
 
 @DBOS.workflow(name=SEARCH_WORKFLOW)

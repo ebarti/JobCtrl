@@ -327,9 +327,11 @@ saved job's judgment against that run's frozen role or work-location criteria.
 A missing decision is `null`. `POST` on the same route takes
 `expectedPostingRevision` and can assess a saved job from an earlier run that
 recorded the relevant criteria. The response identifies the posting revision,
-source hash, plan, verdict, source citations and model receipt. New searches
-derive exact citations from passages selected in that receipt. Review preserves the job, its original
-admission and its Fit score. Foreign run membership, absent frozen targets and
+source hash, plan and verdict. New LinkedIn searches distinguish an exact
+authored title match, a judgment made in a title batch, and a role check that
+needed the description. A literal match needs no model receipt. Model judgments
+are tied to the posting and the sources offered for that judgment. Review
+preserves the job, its original admission and its Fit score. Foreign run membership, absent frozen targets and
 stale writes are refused. Repeating a POST for the same revision returns its
 recorded decision or failure. An in-flight or interrupted role call returns
 `discovery_role_call_unsettled` and its outcome needs review.

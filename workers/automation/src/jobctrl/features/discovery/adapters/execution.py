@@ -43,6 +43,8 @@ class _Listing:
     excluded_by_age: bool
     needs_role_check: bool
     fetch_detail: Callable[[], Awaitable[str | None]]
+    title_decision: dict | None = None
+    screen_error: AppError | None = None
 
 
 class _BoardRequests:
@@ -141,9 +143,10 @@ class DiscoveryExecutionAdapter:
         self.chrome_capture = chrome_capture
         self._signals = {}
         self._admit = None
+        self._screen_titles = None
 
-    def bind_admission(self, admission):
-        self._admit = admission
+    def bind_admission(self, admission, screen_titles):
+        self._admit, self._screen_titles = admission, screen_titles
 
     def begin(self, lease):
         key = (lease["run_id"], lease["epoch"])
@@ -173,14 +176,20 @@ class DiscoveryExecutionAdapter:
                          "source_native_id": listing["key"],
                          "application_url": (cached or {}).get("application_url") or listing["job"].get("job_url_direct")}
                         for _, listing, cached in pending]
-            for index in sorted(self.jobs.possibly_known_listings(locators)):
-                receipt = pending[index]
-                item = self._restore_listing(lease, unit["unit_id"], settings, spec, JobStreamingGateway(), None, *receipt)
+            known = [pending[index] for index in sorted(self.jobs.possibly_known_listings(locators))]
+            items = [self._restore_listing(lease, unit["unit_id"], settings, spec, JobStreamingGateway(), None, *row)
+                     for row in known]
+            await self._screen_titles(context, lease, unit, settings, items, known_only=True)
+            for item, receipt in zip(items, known):
+                if item.screen_error:
+                    continue
                 posting = item.posting
                 if receipt[2] and (description := await item.fetch_detail()):
                     posting = with_provider_detail(posting, description)
                 await self._admit(context, lease, unit, settings, posting, item.key,
-                                  forced_exclusion=item.excluded_by_age, known_only=True)
+                                  forced_exclusion=item.excluded_by_age, known_only=True, title_decision=item.title_decision)
+            if error := next((item.screen_error for item in items if item.screen_error), None):
+                raise error
             return
         validate_remote_search_scope(spec.sites, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
         scopes = [provider_scope(site, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
@@ -204,6 +213,7 @@ class DiscoveryExecutionAdapter:
                 receipt = next((row for row in pending if row[0] == existing_page_receipt and row[2]), None)
                 if receipt is not None:
                     item = self._restore_listing(lease, unit["unit_id"], settings, spec, gateway, registry, *receipt)
+                    await self._screen_titles(context, lease, unit, settings, [item])
                     result = await self._process_listing(context, lease, unit, settings, item, None)
                     if result["budget_reached"]:
                         self.repository.save_unit(lease, unit, status="budget_exhausted", result={**recorded, "termination": "budget_exhaustion"})
@@ -214,10 +224,9 @@ class DiscoveryExecutionAdapter:
                 self.repository.save_unit(lease, unit, status="running", result=recorded)
                 await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded, transports)
                 pending = self.repository.pending_postings(lease, unit)
-            def restore(receipt):
-                return self._restore_listing(lease, unit["unit_id"], settings, spec, gateway, registry, *receipt)
-
-            disposition = await self._drain_page(context, lease, unit, settings, pending, restore, turn, stop)
+            items = [self._restore_listing(lease, unit["unit_id"], settings, spec, gateway, registry, *row) for row in pending]
+            await self._screen_titles(context, lease, unit, settings, items)
+            disposition = await self._drain_page(context, lease, unit, settings, items, turn, stop)
             if disposition == "budget_exhausted":
                 self.repository.save_unit(lease, unit, status=disposition, result={**recorded, "termination": "budget_exhaustion"})
                 return
@@ -334,21 +343,22 @@ class DiscoveryExecutionAdapter:
                     return
             raise AppError("discovery_provider_incomplete", "The provider search has not completed.", 502)
 
-    async def _drain_page(self, context, lease, unit, settings, pending, restore, turn, stop):
-        upcoming = None
-        for index, receipt in enumerate(pending):
+    async def _drain_page(self, context, lease, unit, settings, items, turn, stop):
+        first_error = next((item.screen_error for item in items if item.screen_error), None)
+        for index, current in enumerate(items):
             if context.cancelled():
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-            current = upcoming or restore(receipt)
-            upcoming = None
+            if current.screen_error:
+                continue
             reading = None
 
             async def read_next_detail():
-                nonlocal upcoming
                 if context.cancelled() or self.repository.budget_remaining(lease, settings["newJobLimit"]) < 2:
                     return
-                upcoming = restore(pending[index + 1])
-                if (upcoming.needs_role_check and not upcoming.excluded_by_age
+                upcoming = items[index + 1]
+                accepts_detail = (upcoming.title_decision["verdict"] in {"match", "ambiguous"}
+                                  if settings.get("_linkedinTitlePolicy") and upcoming.title_decision else upcoming.needs_role_check)
+                if (accepts_detail and not upcoming.screen_error and not upcoming.excluded_by_age
                         and not upcoming.posting["description"].strip()
                         and not excluded_title(settings, upcoming.posting["title"])
                         and self.jobs.resolve_posting(upcoming.posting) is None):
@@ -356,7 +366,7 @@ class DiscoveryExecutionAdapter:
 
             def start_read():
                 nonlocal reading
-                if index + 1 < len(pending) and (turn is None or turn.allowance - turn.created >= 2):
+                if index + 1 < len(items) and (turn is None or turn.allowance - turn.created >= 2):
                     reading = asyncio.create_task(read_next_detail())
 
             try:
@@ -373,9 +383,13 @@ class DiscoveryExecutionAdapter:
                     await asyncio.gather(reading, return_exceptions=True)
                 raise
             if result["budget_reached"]:
+                if first_error:
+                    raise first_error
                 return "budget_exhausted"
             if turn and turn.record(result):
                 return "waiting_for_query_turn"
+        if first_error:
+            raise first_error
         return None
 
     def _restore_listing(self, lease, unit_id, settings, spec, gateway, registry, key, listing, cached):
@@ -399,6 +413,9 @@ class DiscoveryExecutionAdapter:
             posting = with_provider_detail(posting, posting["description"], method="jobstreaming.job_record")
             posting["provenance"]["descriptionField"] = description_field
         scope = provider_scope(listing["site"], location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
+        if listing["site"] == "linkedin" and settings.get("_linkedinTitlePolicy"):
+            posting["provenance"]["providerSearchScope"] = {"query": spec.query, "location": scope["location"],
+                                                            "remoteOnly": scope["remote_only"]}
         age = None
         if scope["localAgeCheck"]:
             age = posting_age_evidence(listing["site"], event.job.date_posted, hours_old=spec.hours_old, reference=settings["_criteriaAsOf"])
@@ -441,10 +458,13 @@ class DiscoveryExecutionAdapter:
             return cached.get("description")
 
         check_role = listing["site"] == "linkedin" and settings.get("_roleTargetPolicy") in ROLE_TARGET_POLICIES
-        return _Listing(key, posting, age is not None and not age["accepted"], check_role, fetch_detail)
+        return _Listing(key, posting, age is not None and not age["accepted"],
+                        check_role and not settings.get("_linkedinTitlePolicy"), fetch_detail)
 
     async def _process_listing(self, context, lease, unit, settings, item, on_role_review):
+        if item.screen_error:
+            raise item.screen_error
         return await self._admit(
             context, lease, unit, settings, item.posting, item.key, forced_exclusion=item.excluded_by_age,
-            fetch_detail=item.fetch_detail, on_role_review=on_role_review,
+            fetch_detail=item.fetch_detail, on_role_review=on_role_review, title_decision=item.title_decision,
         )
