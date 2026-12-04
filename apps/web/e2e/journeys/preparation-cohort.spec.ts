@@ -327,7 +327,7 @@ for (const fault of ["missing member", "foreign member", "foreign citation", "wo
   });
 }
 
-for (const fault of ["missing row", "foreign requirement", "foreign citation"] as const) {
+for (const fault of ["missing row", "foreign requirement slot", "foreign citation"] as const) {
   test(`qualification refuses a ${fault} without publishing a partial score`, async ({ api, app }) => {
     const seed = await createScoredFit(api, app, `qualification-${fault.replaceAll(" ", "-")}`);
     const secondDemand = "Check the assigned reviewer before authorizing a change.";
@@ -344,10 +344,10 @@ for (const fault of ["missing row", "foreign requirement", "foreign citation"] a
       evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`] }));
     expect(invalid.requirements).toHaveLength(2);
     if (fault === "missing row") invalid.requirements.pop();
-    if (fault === "foreign requirement") invalid.requirements[1]!.requirement_id = "unrequested-canonical-requirement";
+    if (fault === "foreign requirement slot") Object.assign(invalid.requirements[1]!, { requirement_index: 3 });
     if (fault === "foreign citation") invalid.requirements[1]!.evidence = [{ source_id: "foreign-unowned-evidence", quote: "A source that was never supplied." }];
     const errors = {
-      "missing row": "fit_qualification_partition_invalid", "foreign requirement": "fit_qualification_partition_invalid",
+      "missing row": "model_schema_violation", "foreign requirement slot": "model_schema_violation",
       "foreign citation": "model_schema_violation",
     };
     batch.reply(invalid);

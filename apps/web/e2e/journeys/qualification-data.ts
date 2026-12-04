@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { citeSources, modelSources } from "./requirements-data.js";
 
 export type QualificationBinding = {
+  requirement_index?: number;
   requirement_id: string;
   requirement_revision: string;
   demand_fingerprint: string | null;
@@ -96,7 +97,7 @@ export function qualificationBatchDecision(
 
 export function qualificationWireDecision(call: ExternalCall, authored: ReturnType<typeof authoredQualificationBatchDecision>) {
   const context = call.body["context"] as { qualification_citation_source_ids?: string[]; qualification_achievement_version?: string;
-    achievements?: { achievement_id: string }[] };
+    qualification_requirement_version?: string; achievements?: { achievement_id: string }[] };
   if (!context.qualification_citation_source_ids) return authored;
   const sourceIds = context.qualification_citation_source_ids;
   const achievementIds = context.qualification_achievement_version ? context.achievements!.map((entry) => entry.achievement_id) : null;
@@ -108,10 +109,24 @@ export function qualificationWireDecision(call: ExternalCall, authored: ReturnTy
   const citations = (rows: { source_id: string; quote: string }[]) => rows.map((row) => ({
     ...row, source_id: position(row.source_id, sourceIds),
   }));
-  return { requirements: authored.requirements.map((row) => ({
-    ...row, evidence: citations(row.evidence), requirement_citations: citations(row.requirement_citations),
-    achievement_ids: achievementIds ? row.achievement_ids.map((id) => position(id, achievementIds)) : row.achievement_ids,
-  })) };
+  const slots = context.qualification_requirement_version ? qualificationBindings(call) : null;
+  if (slots) {
+    expect(context.qualification_requirement_version).toBe("fit-qualification-requirement-indices-v1");
+    expect(slots.map((binding) => binding.requirement_index)).toEqual(slots.map((_, index) => index + 1));
+  }
+  return { requirements: authored.requirements.map((row) => {
+    const formatted = {
+      ...row, evidence: citations(row.evidence), requirement_citations: citations(row.requirement_citations),
+      achievement_ids: achievementIds ? row.achievement_ids.map((id) => position(id, achievementIds)) : row.achievement_ids,
+    };
+    if (!slots) return formatted;
+    const { requirement_id, requirement_revision, demand_fingerprint, ...decision } = formatted;
+    const index = slots.findIndex((entry) => qualificationKey(entry) === qualificationKey({
+      requirement_id, requirement_revision, demand_fingerprint: demand_fingerprint ?? null,
+    }));
+    expect(index).toBeGreaterThanOrEqual(0);
+    return { requirement_index: index + 1, ...decision };
+  }) };
 }
 
 /** Only for a public predecessor running before capability/demand authority. */
