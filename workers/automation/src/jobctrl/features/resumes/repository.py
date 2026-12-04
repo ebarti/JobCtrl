@@ -155,10 +155,10 @@ class PostgresResumeRepository:
                     OR EXISTS (SELECT 1 FROM resumes_wording_refresh q WHERE q.resume_id=d.resume_id
                                AND q.status IN ('pending','rendering','conflict','failed')))
                  OR rev->>'mode'='tailored' AND NOT resumes_selected_achievements(d.state_json::jsonb) @> ARRAY[?::text]
-                    AND (rev->'achievement_selection'->>'provenance' IS NOT NULL
+                    AND (rev->'achievement_selection'->'reconsider_achievement_ids' @> jsonb_build_array(?::text)
                          OR NOT COALESCE(rev->'achievement_selection'->'omitted_achievement_ids', '[]'::jsonb)
                                 @> jsonb_build_array(?::text)))
-            ORDER BY d.resume_id""", (profile_id, achievement_id, achievement_id, approval_id, achievement_id, achievement_id)))
+            ORDER BY d.resume_id""", (profile_id, achievement_id, achievement_id, approval_id, achievement_id, achievement_id, achievement_id)))
 
     def waiting_fit(self, conn, job_id):
         return list(conn.execute(

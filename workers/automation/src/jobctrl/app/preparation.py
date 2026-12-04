@@ -581,7 +581,7 @@ class PreparationService:
                         **({"_verify_committed_pdf": committed["artifact_id"]} if committed.get("artifact_id")
                            else {"_verify_committed_compose": True})}
             upgrade_selection = bool(requested_mode == "tailored" and existing_revision and existing_revision["mode"] == "tailored"
-                                     and not existing_revision.get("achievement_selection") and not existing_revision.get("edit_draft"))
+                                     and not existing_revision.get("achievement_selection"))
             compatible = bool(not upgrade_selection and existing_revision and existing_revision["mode"] == requested_mode
                               and documents[-1]["composition_freshness"]["current"])
             if documents and not request["force"] and compatible:
@@ -1173,7 +1173,7 @@ class PreparationService:
                          or (compose.get("result") or {}).get("fixedWording"))
         fit_revision = (fit.get("result") or {}).get("revision")
         if started_fixed or (fit_revision is not None and not self.checkpoints.step(run_id, job_id, "wording")
-                             and self.resumes.has_fixed_wording_choices(job_id, fit_revision)):
+                             and self.resumes.can_compose_before_wording_coverage(job_id, fit_revision)):
             yield "compose"
             compose = self.checkpoints.step(run_id, job_id, "compose") or {}
             if (compose.get("result") or {}).get("wordingFirst"):

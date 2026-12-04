@@ -66,11 +66,15 @@ def plan(snapshot, requirements, coverage, score):
         if kind in {"missing", "blocked"}:
             continue
         relations = coverage_by_requirement.get((ident, req["demand_fingerprint"]), ())
-        linked = {rel["achievement_id"] for rel in relations if rel["covered"]}
-        ruled_out = {rel["variant_id"] for rel in relations if not rel["covered"]}
+        linked = {rel["achievement_id"] for rel in relations if rel["status"] in {"covered", "partial"}}
+        ruled_out = {rel["variant_id"] for rel in relations if rel["status"] == "not_covered"}
         excluded = {key for key, options in candidates.items() if options and all(v["variant_id"] in ruled_out for v in options)}
+        if excluded:
+            row["ruled_out_achievement_ids"] = sorted(excluded)
         if relations:
             row["relation_ids"] = sorted(rel["relation_id"] for rel in relations)
+            pins = coverage.get("selection_assignment_pins", {})
+            row["assignment_pins"] = {key: pins[key] for key in row["relation_ids"] if key in pins}
         if kind in {"matched", "transferable"}:
             linked.update(assessment["achievement_ids"])
             linked.update(source_ids[ref["source_id"]] for ref in assessment.get("evidence_refs", ())
@@ -89,10 +93,18 @@ def plan(snapshot, requirements, coverage, score):
             # has evidence, not that every example adds something useful to their résumé.
             pool = sorted(available) if linked else [key for key, options in candidates.items() if options and key not in excluded]
             row["candidate_achievement_ids"] = pool
+            allowed_variants = {v["variant_id"] for key in pool for v in candidates[key]}
             pending.append({"requirement_id": ident, "source_id": "requirement:" + ident, "text": req["definition"],
                             "priority": row["priority"], "fit_kind": kind, "candidate_achievement_ids": pool,
-                            "excluded_variant_ids": sorted(ruled_out)})
+                            "excluded_variant_ids": sorted(allowed_variants & ruled_out)})
     return candidates, decisions, pending
+
+
+def evidence_scope(rows, pending):
+    # Compare eligibility, independently of incidental coverage receipts and refinements
+    # that cannot change which approved examples the selector was allowed to use.
+    return digest({"fixed": {key: row["achievement_ids"] for key, row in rows.items() if row["authority"] != "supplemental"},
+                   "pending": {row["requirement_id"]: [row["candidate_achievement_ids"], row["excluded_variant_ids"]] for row in pending}})
 
 
 def _validate(value, pending, candidates):
@@ -216,6 +228,7 @@ def select(service, snapshot, requirements, coverage, *, cancelled, operation_id
     fit = service.fit.get_job_fit(job_id, profile_id=snapshot["profile_id"], include_coverage=False)
     score = fit["score"] if fit["qualifications_current"] and fit["requirements_current"] else None
     candidates, rows, pending = plan(snapshot, requirements, coverage, score)
+    scope = evidence_scope(rows, pending)
     provenance = None
     if pending and any(candidates[key] for row in pending for key in row["candidate_achievement_ids"]):
         fit_revision = score["revision"] if score else None
@@ -223,14 +236,18 @@ def select(service, snapshot, requirements, coverage, *, cancelled, operation_id
         def check_inputs(connection):
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
-            guard(connection, fit_revision)
+            guard(connection, fit_revision, scope)
 
         resolved, provenance = asyncio.run(_supplement(service.model, candidates, pending, rows, requirements,
             cancelled=cancelled, operation_id=operation_id, guard=check_inputs))
         for key, evidence in resolved.items():
             rows[key].update(evidence)
     selected = {ident for row in rows.values() for ident in row["achievement_ids"]}
-    return {"policy": POLICY, "job_id": job_id, "profile_revision": snapshot["profile_revision"],
+    reconsider = {key for row in rows.values() for key in (*row.get("candidate_achievement_ids", ()),
+                                                            *row.get("ruled_out_achievement_ids", ()))}
+    return {"policy": POLICY, "evidence_scope": scope,
+            "reconsider_achievement_ids": [key for key in candidates if key in reconsider and key not in selected],
+            "job_id": job_id, "profile_revision": snapshot["profile_revision"],
             "requirements_revision": requirements["revision"], "fit_revision": score["revision"] if score else None,
             "selected_achievement_ids": [key for key in candidates if key in selected],
             "omitted_achievement_ids": [key for key in candidates if key not in selected],

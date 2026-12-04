@@ -277,7 +277,7 @@ class WordingRefresh:
                     raise ResumeError("application_submission_frozen")
                 if cancelled():
                     raise ResumeError("resume_action_cancelled")
-                self.resumes._fence_revision(revision, conn)
+                self.resumes._fence_revision(revision, conn, check_selection_scope=True)
                 latest["revisions"].append(revision)
                 if editor:
                     latest["revisions"].append(editor)
