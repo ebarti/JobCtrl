@@ -6,8 +6,8 @@ from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.errors import AppError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 
-from .domain import CONTRACT_VERSION, RequirementError
-from .http import ConsolidateRequest, CorrectionRequest, OccurrenceCorrectionsRequest, RefreshRequest, RevisionRequest, raise_application_error, routes
+from .domain import CONTRACT_VERSION, RequirementError, raise_application_error
+from .http import ConsolidateRequest, CorrectionRequest, OccurrenceCorrectionsRequest, RefreshRequest, RevisionRequest, routes
 from .model import RequirementModelAdapter
 from .repository import PostgresRequirementStore
 from .schema import ATTEMPT_REFUSAL_SCHEMA, SCHEMA

@@ -1,4 +1,4 @@
-import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, createBaseline, current, type Resume } from "./core-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { typedExtraction } from "./requirements-data.js";
@@ -95,8 +95,31 @@ test("Weighted Fit upgrades current judgments once, preserves manual and submitt
   const generated = current(resumes[0]!).renders[0]!;
   const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf&artifact_id=" + generated.artifact_id);
   expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
+  const prepared = resumes[0]!, resumePath = "/v1/resumes/" + prepared.resume_id;
+  const accepted = await json<{ resume: Resume }>(api, "post", resumePath + "/accept", { expected_version: prepared.version, override_review: true });
+  const authored = structuredClone(current(accepted.resume).document);
+  authored.experience[0]!.bullets[0]!.text = "Pending user wording that has not been approved.";
+  const { resume: edited } = await json<{ resume: Resume }>(api, "post", resumePath + "/edit", { expected_version: accepted.resume.version, document: authored });
+  expect(current(edited).mechanical.status).not.toBe("valid");
+  expect(current(edited).renders).toHaveLength(0);
+  const retry = await action(api, "preparation.run", { recipe: "prepare", scope: "selected", job_ids: [ordinary.job.job_id] });
+  expect(await terminal(api, retry.runId)).toMatchObject({ status: "failed", errorCode: "preparation_partial" });
+  expect(await json(api, "get", "/v1/preparation/runs/" + retry.runId)).toMatchObject({ steps: expect.arrayContaining([
+    expect.objectContaining({ stage: "compose", status: "failed", errorCode: "search_resume_not_current" }),
+  ]) });
+  const { resume: unchanged } = await json<{ resume: Resume }>(api, "get", resumePath);
+  expect(unchanged.version).toBe(edited.version);
+  expect(unchanged.current_revision).toBe(edited.current_revision);
+  expect(current(unchanged)).toMatchObject({ document: authored, renders: [], render_attempts: [] });
+  const previouslyAccepted = await api.get(resumePath + "/export?format=pdf&accepted=true");
+  expect(await previouslyAccepted.body()).toEqual(await pdf.body());
   await app.restartWorker();
   expect((await history()).versions).toEqual([upgraded.score, ordinary.old.score]);
+  const { events } = await json<{ events: { payload: { reason?: string } }[] }>(api, "get",
+    "/v1/events?aggregateId=" + ordinary.job.job_id + "&type=FitAssessed");
+  expect(events.filter(event => event.payload.reason === "formula_updated")).toMatchObject([{ payload: {
+    jobId: ordinary.job.job_id, revision: upgraded.score.revision, previousRevision: ordinary.old.score.revision, formulaVersion: upgraded.score.formula_version,
+  } }]);
   expect(await json(api, "get", "/v1/jobs/" + corrected.job.job_id + "/application"))
     .toMatchObject({ application: { submittedAttachment: { status: "known", ...attachment } } });
   expect(await (await api.get(pdfPath)).body()).toEqual(originalBytes);

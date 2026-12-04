@@ -423,14 +423,15 @@ class PostgresRequirementStore(NormalizationStore, CohortStorage, QualifiedMappi
             "jobId": job_id, "requirementCount": len(requirement_ids), "catalogRevision": epoch,
         }, feature="requirements", aggregate_id=job_id)
 
-    def latest_attempt(self, job_id, connection=None):
+    def latest_attempt(self, job_id, connection=None, *, attempt_id=None):
         if connection is None:
             with self.database.connect() as connection:
-                return self.latest_attempt(job_id, connection)
+                return self.latest_attempt(job_id, connection, attempt_id=attempt_id)
         row = connection.execute(
             "SELECT a.*,r.details_json FROM requirements_attempts a LEFT JOIN requirements_attempt_refusals r "
             "ON r.attempt_id=a.attempt_id AND r.completed_at=a.completed_at "
-            "WHERE a.job_id=? ORDER BY a.started_at DESC,a.attempt_id DESC LIMIT 1", (job_id,),
+            "WHERE a.job_id=? AND (?::text IS NULL OR a.attempt_id=?) ORDER BY a.started_at DESC,a.attempt_id DESC LIMIT 1",
+            (job_id, attempt_id, attempt_id),
         ).fetchone()
         if row is None:
             return None
