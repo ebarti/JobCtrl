@@ -125,8 +125,15 @@ source for each exact capability/demand binding. There is no per-requirement cal
 loop, chunking, truncation or lexical fallback. The response must partition the
 exact requested IDs, revisions and demand fingerprints once each. Each row must cite its own
 requirement; no requirement can prove a candidate fact or substitute for another
-row's meaning. All rows pass schema, evidence and immutable gateway-receipt
-validation before the new assessments publish together in one transaction.
+row's meaning. For a single job, Fit verifies the immutable gateway receipt
+and complete requirement partition before validating each row's evidence. If
+the only validation failures are non-verbatim quotations, verified siblings
+can publish in one transaction under the original source and assessment-head
+checks. Rejected rows keep their original receipt for inspection. Publishing a
+new job score still requires a validated assessment for every resolved
+requirement. A later admitted retry uses the current accepted rows and requests
+only the missing ones. Fixed-cohort and manual affected-match refreshes keep
+their whole-batch publication contracts.
 New qualification requests use bounded one-based positions for citations in
 the complete source inventory. The same source order governs direct citations
 and cohort whole-source or line references. This wire has passed native

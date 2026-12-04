@@ -142,19 +142,23 @@ and its permitted Profile evidence agree. The new row records the original asses
 Before requesting qualification, Fit checks every category for current
 accepted support and sends the entire missing set in one model request, with
 the complete permitted factual inventory supplied once. Each item keeps its
-own citations and assessment identity. A missing, duplicate, foreign or invalid
-result refuses the batch without replacing accepted assessments or scores. An
-all-current set needs no qualification call.
+own citations and assessment identity. If a single job's Fit check includes an
+inaccurate quotation, JobCtrl saves the requirements whose evidence passed
+validation. It keeps any previous score visible. Retry the failed Fit check
+from Jobs to assess the requirements that still need evidence. If another job
+has already supplied all of them, the retry needs no model call. A reply
+with missing, duplicate or unrequested requirements fails the whole check.
 
 Each new eligible job can reach Fit as soon as its accepted Requirements are
 ready, including while the search waits for another page. Fit reuses a saved
 qualification when the capability revision, normalized demand and permitted
 Profile facts agree. The job's own posting and Requirements are checked again
 before publishing its score. A source change or a refused decision appears on
-that job. If two jobs need the same determination at once, they share the
-result, including a validation refusal. A fresh result for a failed job can be
-requested from Jobs after the earlier provider charge is settled. Other jobs
-can finish, and previously accepted scores stay available.
+that job. If two jobs need the same determination at once, they can reuse
+the verified result. An inaccurate quotation in a finished call leaves that
+requirement available for another job to assess. If the provider may still
+be processing a request, JobCtrl keeps track of it before starting more paid
+work for the same requirement.
 
 Evidence stays within the category's permitted sources:
 
