@@ -126,12 +126,15 @@ class FitReassessment:
     def scope(self, payload):
         return self._parse(payload).receipt_id
 
-    def admit(self, _run_id, payload, connection):
-        self._require_approval(self._parse(payload), connection)
+    def admit(self, run_id, payload, connection):
+        request = self._parse(payload)
+        self._require_approval(request, connection)
+        self.preparation.fit.admit_assess(run_id, request.job_id, connection)
 
     async def run(self, context, payload):
         request = self._parse(payload)
         with self.database.connect() as connection:
+            use_requirement_indices = self.preparation.fit.reassessment_uses_requirement_indices(context.run_id, connection)
             # An admitted replacement owns its own exact receipt. Recover it
             # through ordinary Fit replay and never surrender the old keys twice.
             already_dispatched = self.model.has_fit_qualification_for_run(
@@ -141,15 +144,16 @@ class FitReassessment:
         context.heartbeat({"jobId": request.job_id, "phase": "qualification"})
         with wait_for_model_capacity(context.cancelled, lane="scoring"):
             if receipt is None:
-                result = await self._assess(context, request)
+                result = await self._assess(context, request, use_requirement_indices=use_requirement_indices)
             else:
                 with retire_fit_qualification(receipt):
-                    result = await self._assess(context, request)
+                    result = await self._assess(context, request, use_requirement_indices=use_requirement_indices)
         return {**result, "reassessment": {"previousReceiptId": request.receipt_id, "previousUsageUnknown": True}}
 
-    async def _assess(self, context, request):
+    async def _assess(self, context, request, *, use_requirement_indices):
         return await self.preparation.fit.assess_job(
             request.job_id, expected_revision=0, prepare_wording=False, prepare_coverage=False,
             cancelled=context.cancelled, operation_id=context.run_id,
+            use_requirement_indices=use_requirement_indices,
             expected_reassessment_sources=request.expected.sources.model_dump(),
         )

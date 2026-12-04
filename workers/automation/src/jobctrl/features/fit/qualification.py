@@ -9,7 +9,7 @@ from typing import get_args
 
 from pydantic import ValidationError
 
-from jobctrl.app.errors import AppError
+from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment
 
 from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, current_qualification, qualification_binding,
@@ -30,7 +30,7 @@ from .cohort_citations import (
 from .sources import (
     achievement_inventory, achievements, dto, evidence_category, evidence_refs,
     fact_sources, fingerprint, permitted_facts, qualification_fingerprint,
-    semantic_sources, source_id, validate_citations,
+    semantic_sources, source_id, uncited_language_withdrawal, validate_citations,
 )
 
 ASSESS_ACHIEVEMENT_WIRE = "fit-assess-achievement-selection-v1"
@@ -144,9 +144,11 @@ class Qualification:
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
                            initial_assessment=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                           use_citation_indices=False, use_requirement_indices=False, reassessment=False, cancelled=lambda: False):
+                           use_citation_indices=False, use_requirement_indices=False, reassessment=False,
+                           retained_withdrawals=None, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
+        retained_withdrawals = retained_withdrawals or {}
         hashes = {}
         for requirement in requirements:
             require_demand(requirement)
@@ -158,6 +160,14 @@ class Qualification:
                 read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment)
                 for requirement in requirements:
                     ident = qualification_key(requirement)
+                    if ident in retained_withdrawals:
+                        previous = read.latest_requirement_assessment(profile["profile_id"], requirement["requirement_id"],
+                                                                       demand_fingerprint=requirement.get("demand_fingerprint"))
+                        if (not current_qualification(previous) or previous["assessment_id"] != retained_withdrawals[ident]
+                                or not uncited_language_withdrawal(profile, requirement, previous, facts, read.assessment_sources)):
+                            raise ConflictError("The saved language qualification changed before reuse.")
+                        current[ident] = previous
+                        continue
                     accepted = read.latest_assessment(profile["profile_id"], requirement["requirement_id"], requirement["requirement_revision"],
                                                       source_fingerprint=hashes[ident])
                     if current_qualification(accepted) and not force:

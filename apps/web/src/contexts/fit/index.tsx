@@ -53,7 +53,7 @@ const coverageSchema = z.object({
 }).passthrough();
 const fitSchema = z.object({
   job_id: z.string(), current: z.boolean(), stale_reasons: z.array(z.string()),
-  requirements_current: z.boolean().optional(),
+  requirements_current: z.boolean().optional(), qualifications_current: z.boolean().optional(),
   contract_version: z.string().optional(), synthetic: z.boolean().optional(),
   score: scoreSchema.nullable(), coverage: coverageSchema.nullable(),
 }).passthrough();
@@ -312,6 +312,9 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
   const busy = assess.isPending || correct.isPending || correctRequirement.isPending;
   const unsupportedLanguage = requirementsStatus === "unsupported_language";
   const historical = Boolean(fit?.score && fit.stale_reasons.includes("contract_changed"));
+  const qualificationsChanged = fit?.current === true && fit.qualifications_current === false;
+  const requirementCorrectionReason = !assessmentAvailability.available ? assessmentAvailability.reason
+    : qualificationsChanged ? "Use Update affected matches to review the current requirements before correcting an assessment." : null;
   const undetermined = fit?.score?.undetermined_requirements ?? [];
   const undeterminedCount = fit?.score?.summary?.undetermined_count ?? undetermined.length;
   const provisional = undeterminedCount > 0;
@@ -340,6 +343,8 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {historical ? <p role="status">The requirements contract changed. This historical result cannot establish current fit or resume readiness. Refresh requirements, then manually update affected matches to obtain a current assessment.</p>
       : fit && !fit.current && fit.score ? <p role="status">This assessment is out of date. {fit.stale_reasons.map(fitStatusLabel).join(". ") || "A source changed"}. Update affected matches manually. The saved assessment stays in place until the update succeeds.</p> : null}
     {fit?.score && fit.current && fit.requirements_current === false ? <p role="status">This score reflects the last analyzed requirements. Analyze the current posting before preparing materials.</p> : null}
+    {fit?.score && fit.requirements_current === true && qualificationsChanged
+      ? <p role="status">The score remains current. The saved assessments reflect earlier requirement records. Use Update affected matches before preparing materials.</p> : null}
     {fit?.score ? <>
       <div className="fit-score-summary" aria-label={historical || unsupportedLanguage ? "Historical person-fit result" : provisional ? "Provisional person-fit result" : "Saved person-fit result"}>
         <div className="fit-score-summary__score">{historical || unsupportedLanguage ? <span>Historical assessment</span> : null}
@@ -398,7 +403,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
               {evidence(assessment.evidence_refs)}
               <p>Requirement {assessment.requirement_id}, revision {assessment.requirement_revision}; determination {assessment.determination_id}; {fitStatusLabel(assessment.origin)}; confidence {fitStatusLabel(assessment.confidence)}.</p>
               {direct ? <p>This demand belongs to this job. Update saved evidence in the matching Profile section, then start Update affected matches manually.</p>
-                : !historical && !unsupportedLanguage ? <RequirementCorrection assessment={assessment} factVersion={fit.score!.source_binding.fact_semantics_version} sources={sources} achievements={achievements} disabled={!assessmentAvailability.available || busy || !fit.current} unavailableReason={assessmentAvailability.available ? null : assessmentAvailability.reason} onSave={(requirementId, body) => correctRequirement.mutate({ requirementId, body })} /> : null}
+                : !historical && !unsupportedLanguage ? <RequirementCorrection assessment={assessment} factVersion={fit.score!.source_binding.fact_semantics_version} sources={sources} achievements={achievements} disabled={!assessmentAvailability.available || busy || !fit.current || qualificationsChanged} unavailableReason={requirementCorrectionReason} onSave={(requirementId, body) => correctRequirement.mutate({ requirementId, body })} /> : null}
             </details>
           </article>
         </li>;

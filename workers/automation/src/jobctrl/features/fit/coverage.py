@@ -128,6 +128,12 @@ class Coverage:
                 retained_record = operation.checkpoint_value(group_key)
             execution = self.model.freeze_execution() if operation is None and retained_record is None else None
 
+            def validate_admission(connection, _receipt_id):
+                # The last source check rolls back the reservation if a peer
+                # changed the group while the gateway refreshed its capacity.
+                with self.store.read_snapshot(connection) as read:
+                    read.validate_sources(profile_snapshot, requirements_snapshot)
+
             async def accept_group():
                 record = retained_record
                 async with AsyncExitStack() as stack:
@@ -176,7 +182,8 @@ class Coverage:
                         # Preserve the existing owner and its recovery digest.
                         group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
                         with model_child_scope(model_owner, group_owner):
-                            result, provenance = await decide(self.model, schema=GroupedCoverageDecision, **request)
+                            result, provenance = await decide(self.model, schema=GroupedCoverageDecision, **request,
+                                on_admitted=validate_admission if expected_score_revision is not None else None)
                         self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
                                              missing, relations, retained_ids, outstanding, owned_ids=owned_ids)
                         record = {

@@ -47,6 +47,11 @@ def qualification_key(value):
     return encoded([row["requirement_id"], row["requirement_revision"], row["demand_fingerprint"]])
 
 
+def qualification_bindings_match(saved, current):
+    """Check every item without treating equal normalized demand text as authorization."""
+    return {qualification_key(row) for row in saved} == {qualification_key(row) for row in current}
+
+
 def wording_selection_inputs(heads):
     """Exact semantic selection pins; raw head revisions retain their separate CAS."""
     fields = ("profile_id", "achievement_id", "requirement_id", "requirement_revision",

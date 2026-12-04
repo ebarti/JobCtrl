@@ -23,10 +23,12 @@ from .serialization import encoded
 from .sources import (
     FrozenFitProfileSnapshot, achievement_inventory, achievements, approved_fingerprint,
     citations_still_bound, dto, fact_fingerprint, fact_sources, fingerprint,
-    job_fingerprint, permitted_facts, qualification_fingerprint, requirement_source, source_id, validate_citations,
+    job_fingerprint, permitted_facts, qualification_fingerprint, requirement_source, source_id, uncited_language_withdrawal,
+    validate_citations,
 )
 
 IMPACT_SCOPE_VERSION = "fit-impact-selection-scope-v1"
+LANGUAGE_WITHDRAWAL_AUTHORITY = "uncited_language_withdrawal"
 IMPACT_SCOPE_INSTRUCTIONS = """\nThe context.requirements array is the complete unresolved impact-selection scope.
 Other frozen items already have exact recorded unchanged authority or an enforced mandatory reassessment.
 Do not return those other items. Partition EVERY supplied item exactly once using the existing impact rules.
@@ -353,7 +355,8 @@ class ManualRefresh:
     def score_preview(self, profile_id, job_ids):
         with self.store.read_snapshot() as read:
             snapshot, stamp, unavailable = self._selected_score_inputs(read, profile_id, job_ids)
-        fixed, _, unresolved, _ = self._selection_inputs({"snapshot": snapshot}, frozen_requirements(snapshot))
+        state = {"snapshot": snapshot, "retain_uncited_language_withdrawal": True}
+        fixed, _, unresolved, _ = self._selection_inputs(state, frozen_requirements(snapshot))
         return {"available_job_ids": [job["job_id"] for job in snapshot["jobs"]], "unavailable_jobs": unavailable,
                 "expected_input_fingerprint": stamp, "minimum_reassessments": sum(row["verdict"] == "affected" for row in fixed.values()),
                 "possible_reassessments": len(unresolved)}
@@ -507,6 +510,7 @@ class ManualRefresh:
             "qualification_semantics_version": QUALIFICATION_SEMANTICS_VERSION,
             "qualification_prompt_version": QUALIFICATION_PROMPT_VERSION,
             "impact_selection_scope_version": IMPACT_SCOPE_VERSION,
+            "retain_uncited_language_withdrawal": True,
             "qualification_transport_version": CONTEXT_TRANSPORT_VERSION,
             "restrict_achievement_ids": True,
             "restrict_citation_ids": True,
@@ -589,7 +593,7 @@ class ManualRefresh:
                 counters = operation.state()["counters"]
                 counters.update({"requirements_assessed": len(selected), "qualifications_reused": len(requirements) - len(selected)})
                 self.store.update_refresh(operation_id, {"counters": counters, "phase": "publication"})
-                scores = self._scores(state, candidates)
+                scores = self._scores(state, candidates, selection)
                 operation.check()
                 state = self.store.publish_refresh(operation_id, candidates, scores, cancelled=cancelled)
             if not state.get("prepare_coverage", True):
@@ -636,6 +640,10 @@ class ManualRefresh:
             elif previous["source_fingerprint"] == source_hash:
                 kind, verdict = "exact_binding_reuse", "unchanged"
                 basis = "exact_current_factual_qualification"
+            elif state.get("retain_uncited_language_withdrawal") and uncited_language_withdrawal(
+                    profile, requirement, previous, facts, snapshot["prior_sources"].get):
+                kind, verdict = LANGUAGE_WITHDRAWAL_AUTHORITY, "unchanged"
+                basis = "uncited_missing_language_with_only_removed_sources"
             else:
                 unresolved.append(requirement)
                 continue
@@ -854,7 +862,8 @@ class ManualRefresh:
         if not current_qualification(previous) or qualification_key(previous) != qualification_key(requirement):
             raise ConflictError("An unchanged decision cannot inherit another demand or qualification contract.")
         source_hash = qualification_fingerprint(snapshot["profile"], requirement, snapshot["facts"])
-        if previous["source_fingerprint"] == source_hash:
+        fixed = selection.get("fixed_authorities", {}).get(qualification_key(requirement), {})
+        if previous["source_fingerprint"] == source_hash or fixed.get("kind") == LANGUAGE_WITHDRAWAL_AUTHORITY:
             return previous
         provenance = _selection_authority(selection, requirement)["impact_selection_provenance"]
         sources = {row["source_id"]: row for row in snapshot["facts"]}
@@ -871,9 +880,11 @@ class ManualRefresh:
             "evidence_refs": [{**ref, "revision": sources[ref["source_id"]]["revision"]} for ref in previous["evidence_refs"]]}
 
     @staticmethod
-    def _scores(state, candidates):
+    def _scores(state, candidates, selection):
         from .service import unique_requirements
         profile = state["snapshot"]["profile"]
+        withdrawals = {key for key, row in selection.get("fixed_authorities", {}).items()
+                       if row["kind"] == LANGUAGE_WITHDRAWAL_AUTHORITY}
         results = []
         for job in state["snapshot"]["jobs"]:
             requirements = job["requirements"]
@@ -903,9 +914,13 @@ class ManualRefresh:
             previous = job["score"]
             binding = candidate["source_binding"]
             if current_contract(previous) and all(previous["source_binding"].get(key) == binding.get(key) for key in (
-                    "profile_id", "source_fingerprint", "requirements_revision", "posting_revision",
+                    "profile_id", "requirements_revision", "posting_revision",
                     "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint")):
-                continue
+                # The same assessment identities need no score revision for an
+                # already verified uncited withdrawal.
+                if (previous["source_binding"].get("source_fingerprint") == binding.get("source_fingerprint")
+                        or any(qualification_key(row) in withdrawals for row in assessments)):
+                    continue
             authority_keys = ("requirement_id", "requirement_revision", "determination_id", "category",
                               "demand_fingerprint", "qualification_semantics_version", "qualification_prompt_version")
             if (current_contract(previous) and previous.get("correction") is not None
