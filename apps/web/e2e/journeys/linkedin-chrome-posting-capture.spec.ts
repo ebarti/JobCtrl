@@ -4,7 +4,7 @@ import { action, completed, expect, json, modelCall, terminal, test } from "../h
 import { baseline, createBaseline } from "./core-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
-import { serveSavedAssessment } from "./search-assessment-data.js";
+import { previousSearchTest, serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
 
 const claimRoute = "/v1/extension/posting-capture/claim";
 const dispatchRoute = "/v1/extension/posting-capture/dispatch";
@@ -154,7 +154,7 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
       }
       native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
     }
-    await serveSavedAssessment(app, library);
+    await serveSearchAssessment(app, library, description);
     expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
     expect(jobs.jobs).toHaveLength(1);
@@ -206,7 +206,7 @@ for (const existing of ["captured", "unavailable"] as const) {
       expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...freshLease, outcome: "captured",
         capturedUrl: postingUrl, description } })).json()).toEqual({ ok: true });
     }
-    await serveSavedAssessment(app, library);
+    await serveSearchAssessment(app, library, description);
     expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1 });
     if (existing === "captured") expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
     expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{ full_description: description,
@@ -218,7 +218,7 @@ for (const existing of ["captured", "unavailable"] as const) {
 }
 
 for (const existingPage of [false, true]) {
-test(existingPage ? "a paired Chrome existing-page assessment receipt refreshes the same saved posting before the cutoff" :
+previousSearchTest(existingPage ? "a paired Chrome existing-page assessment receipt refreshes the same saved posting before the cutoff" :
   "a paired Chrome assessment receipt refreshes the same saved posting through source-bound parsing", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const { headers, installationId, claim } = await pairChrome(api, existingPage);
@@ -243,6 +243,7 @@ test(existingPage ? "a paired Chrome existing-page assessment receipt refreshes 
     .toContainEqual(expect.objectContaining({ phase: "assessment", jobId: saved.job_id, postingRevision: saved.revision }));
 
   const task = await claimPosting(claim);
+  await app.upgradeSource();
   const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
   const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
   if (existingPage) {
@@ -295,7 +296,7 @@ test(existingPage ? "a paired Chrome existing-page assessment receipt refreshes 
 });
 }
 
-test("a paired Chrome assessment 429 renews the same saved-posting cooldown across worker restart", async ({ api, app }) => {
+previousSearchTest("a paired Chrome assessment 429 renews the same saved-posting cooldown across worker restart", async ({ api, app }) => {
   await createBaseline(api);
   const { headers, installationId, claim } = await pairChrome(api);
   const { databaseInstanceId, task: idle } = await claim();
@@ -333,7 +334,7 @@ test("a paired Chrome assessment 429 renews the same saved-posting cooldown acro
     result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: renewed.retryAtEpochSeconds },
   })]) };
   expect(await waiting()).toMatchObject(paused);
-  await app.restartWorker();
+  await app.upgradeSource();
   expect(await waiting()).toMatchObject(paused);
   expect((await claim()).task).toBeNull();
   expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
@@ -341,7 +342,7 @@ test("a paired Chrome assessment 429 renews the same saved-posting cooldown acro
   expect((await terminal(api, started.runId)).status).toBe("cancelled");
 });
 
-test("a paired Chrome dispatch is refused when another posting renews the shared cooldown after claim", async ({ api, app }) => {
+previousSearchTest("a paired Chrome dispatch is refused when another posting renews the shared cooldown after claim", async ({ api, app }) => {
   await createBaseline(api);
   const { headers, installationId, claim } = await pairChrome(api);
   const { databaseInstanceId } = await claim();
@@ -365,6 +366,7 @@ test("a paired Chrome dispatch is refused when another posting renews the shared
   answerThrottle(second, "25");
   await expect.poll(async () => (await throttles(api, started.runId)).map(event => event.retryAfterSeconds))
     .toContain(25);
+  await app.upgradeSource();
   const denied = await api.post(dispatchRoute, { headers: boundHeaders, data: lease });
   expect(denied.status()).toBe(409);
   expect(await denied.json()).toMatchObject({ error: { code: "revision_conflict", message: expect.stringContaining("cooling down") } });
