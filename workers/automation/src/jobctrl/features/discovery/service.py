@@ -19,7 +19,10 @@ from jobctrl.features.discovery.qualification import (
     SCOPED_ROLE_WORK_LOCATION_POLICY,
     SCOPED_WORK_LOCATION_POLICIES,
     WORK_LOCATION_POLICY,
+    QualificationSourceChanged,
+    assert_intake_source_current,
     has_remote_locations,
+    intake_role_posting,
     match_role_targets,
     posting_role_evidence,
     read_role_decision,
@@ -774,7 +777,15 @@ class DiscoveryService:
                 item.title_decision = decision
                 item.needs_role_check = decision["verdict"] == "ambiguous"
 
-    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False, title_decision=None):
+    async def _admit(self, context, lease, unit, settings, posting, key, **options):
+        while True:
+            try:
+                return await self._admit_snapshot(context, lease, unit, settings, posting, key, **options)
+            except QualificationSourceChanged:
+                # The intake receipt is still pending. Read the new revision and reuse any exact paid result.
+                options["on_role_review"] = None
+
+    async def _admit_snapshot(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False, title_decision=None):
         decision = None
         unavailable = None
         qualification_source = None
@@ -825,7 +836,7 @@ class DiscoveryService:
             ):
                 qualification_source = (with_accepted_work_location(saved, self.jobs.history)
                                         if policy in SCOPED_WORK_LOCATION_POLICIES else saved)
-            evidence_posting = qualification_source or posting
+            evidence_posting = intake_role_posting(posting, qualification_source, title_decision)
             if not evidence_posting.get("full_description", "").strip() and not evidence_posting.get("deleted"):
                 missing_detail = posting["provenance"].get("detailUnavailable", "posting_description_missing")
                 excluded = True
@@ -847,8 +858,7 @@ class DiscoveryService:
                 if settled is not None:
                     raise _SettledIntake(settled)
                 if qualification_source is not None:
-                    self.jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
-                                                     qualification_source["source_hash"], connection=connection)
+                    assert_intake_source_current(self.jobs, qualification_source, connection)
 
             def wait_cancelled():
                 if context.cancelled():
@@ -870,7 +880,7 @@ class DiscoveryService:
                                                         legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
                                                         repair_evidence=bool(settings.get("_durableRoleChecks")),
                                                         evidence_policy=settings.get("_roleEvidencePolicy"),
-                                                        policy=policy, locations=settings["locations"],
+                                                        policy=policy, locations=settings["locations"], intake_cancelled=context.cancelled,
                                                         saved_locations=settings.get("savedWorkLocations", []))
             except _SettledIntake as previous:
                 return previous.outcome

@@ -37,6 +37,8 @@ def _retained(model, prior, expected, connection=None):
     if prior["input_fingerprint"] != expected:
         raise AppError("discovery_role_input_changed", "The posting or model changed after this role check started.", 409)
     receipt = model.receipt(prior["receipt_id"], connection)
+    if receipt["input_fingerprint"] != expected:
+        raise AppError("discovery_role_receipt_invalid", "The role receipt belongs to different inputs.", 409)
     if receipt["status"] in {"running", "uncertain"}:
         raise AppError("discovery_role_call_unsettled", "The earlier role check has no confirmed provider outcome.", 409)
     if receipt["status"] != "succeeded":
@@ -44,8 +46,17 @@ def _retained(model, prior, expected, connection=None):
     return receipt
 
 
-async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False):
-    prior = store.role_call(owner)
+async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False, version_inputs=False):
+    def owned(connection=None):
+        # The original key holds the first input, including receipts from older workers.
+        # A changed intake uses its precise model-input fingerprint without replacing that receipt.
+        prior = store.role_call(owner, connection)
+        if prior is None or not version_inputs or prior["input_fingerprint"] == expected:
+            return owner, prior
+        revision_owner = owner + ":" + expected
+        return revision_owner, store.role_call(revision_owner, connection)
+
+    _, prior = owned()
     if prior is not None:
         return _retained(model, prior, expected)
 
@@ -77,13 +88,13 @@ async def dispatch_role_call(model, store, owner, request, expected, validate, g
         # This callback and the model ledger's admission share one transaction.
         # Raising here rolls back the new ledger row before any provider I/O.
         guard(connection)
-        prior = store.role_call(owner, connection)
+        receipt_owner, prior = owned(connection)
         if prior is not None:
             raise _RecordedCall(_retained(model, prior, expected, connection))
         settled = reusable(connection, receipt_id)
         if settled is not None:
             raise _RecordedCall(settled)
-        store.bind_role_call(owner, expected, receipt_id, connection)
+        store.bind_role_call(receipt_owner, expected, receipt_id, connection)
 
     try:
         result = await model.determine(**request, on_admitted=admitted)

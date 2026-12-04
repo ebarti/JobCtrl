@@ -47,6 +47,7 @@ export type ApplicationStack = {
     received: { unitId: string; site: string; jobKey: string; status: string }[];
     receipts: Record<string, number>;
     receiptKeys: { unitId: string; site: string; jobKey: string; isNew: boolean;
+      roleCheck?: { title: string; verdict: string; receiptId: string };
       postingRuleDecision?: { policyFingerprint: string; excludedByRules: number[]; unmetIncludes: string[] } }[];
     request: { fingerprint: string; sourceFetchPolicy?: string; postingRulePolicyFingerprint?: string;
       settings: { resultsPerSite: number; newJobLimit: number } };
