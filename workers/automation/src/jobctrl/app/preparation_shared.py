@@ -372,7 +372,8 @@ class SharedAssessments:
             if compose and previous.get('revision') is not None:
                 prior = {'fit': {'result': previous}, 'requirements': p.checkpoints.step(search, job, 'requirements', connection=conn)}
                 binding = p._draft_fit_binding(job, p.checkpoints.request(search, connection=conn), prior)
-                if committed := p.resumes.committed_search_revision(compose, binding, conn):
+                render = p.checkpoints.step(search, job, 'render', connection=conn)
+                if committed := p.resumes.committed_search_draft(compose, render, binding, conn):
                     payload['committed_draft'] = committed
             receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
                                         idempotency_key=_key('redeliver', search, job, row['action_run_id']))

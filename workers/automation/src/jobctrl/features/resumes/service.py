@@ -401,16 +401,27 @@ class ResumesService:
             expanded = self._draft_operation(stage, operation_id, **{**frozen, "_draft_fit_binding": binding})
             return self.repository.operation_result(expanded, connection=connection)
 
-    def committed_search_revision(self, compose, binding, connection):
-        """Pin only the document this same Search actually composed before Fit redelivery."""
-        result = compose.get("result") or {}
-        if result.get("resume_id") and result.get("revision_id"):
-            return {"resume_id": result["resume_id"], "revision_id": result["revision_id"]}
-        inputs = compose.get("input") or {}
-        if inputs.get("_operation_id"):
-            receipt = self._search_draft_receipt("compose", inputs, binding, connection)
-            if receipt:
-                return {"resume_id": receipt["resume_id"], "revision_id": receipt["current_revision"]}
+    def committed_search_draft(self, compose, render, binding, connection):
+        """Recover the last committed effect from this Search before its checkpoints are replaced."""
+        for stage, step in (("render", render), ("compose", compose)):
+            result = (step or {}).get("result") or {}
+            if result.get("resume_id") and result.get("revision_id") and (stage == "compose" or result.get("artifact_id")):
+                return {key: result[key] for key in ("resume_id", "revision_id", "artifact_id") if key in result}
+            inputs = (step or {}).get("input") or {}
+            if not inputs.get("_operation_id"):
+                continue
+            receipt = self._search_draft_receipt(stage, inputs, binding, connection)
+            if receipt is None:
+                continue
+            pin = {"resume_id": receipt["resume_id"], "revision_id": receipt["current_revision"]}
+            if stage == "render":
+                attempt = next(reversed(current(receipt)["render_attempts"]), {})
+                if attempt.get("status") != "rendered":
+                    continue
+                pin["artifact_id"] = attempt["artifact_id"]
+            elif "refresh_presentation" in inputs:
+                pin["artifact_id"] = current(receipt)["renders"][-1]["artifact_id"]
+            return pin
         return None
 
     def recover_search_draft_operation(self, stage, inputs, job_id, *, _draft_fit_binding):
@@ -420,7 +431,7 @@ class ResumesService:
             if receipt is None:
                 return None
             state = self.repository.get(receipt["resume_id"], connection=conn)
-            if (state["version"], state["current_revision"]) != (receipt["version"], receipt["current_revision"]):
+            if state["current_revision"] != receipt["current_revision"] or (stage != "render" and state["version"] != receipt["version"]):
                 raise ResumeError("resume_version_conflict")
             if "refresh_presentation" in inputs:
                 stage = "refresh_presentation"
@@ -435,9 +446,9 @@ class ResumesService:
                     artifact_id = attempt["artifact_id"]
                 else:
                     artifact_id = next(reversed(recorded["renders"]), {}).get("artifact_id")
-                if not revision["renders"] or revision["renders"][-1]["artifact_id"] != artifact_id:
-                    raise ResumeError("search_resume_not_verified")
                 self._verify_search_file(state, revision, artifact_id)
+                if stage == "render":
+                    return receipt  # The checkpoint acknowledges its own attempt, even if another render finished.
             return state
 
     def _draft_source(self, binding, job_id, connection):

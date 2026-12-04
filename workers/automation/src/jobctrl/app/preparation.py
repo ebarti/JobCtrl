@@ -574,10 +574,9 @@ class PreparationService:
                 if not existing_revision or documents[-1]["resume_id"] != committed["resume_id"] or (
                         existing_revision["revision_id"] != committed["revision_id"] or existing_revision["mode"] != requested_mode):
                     raise ConflictError("The resume changed before this search resumed.")
-                artifact = existing_revision["renders"][-1] if existing_revision["renders"] else None
                 return {"reuse_resume_id": committed["resume_id"], "revision_id": committed["revision_id"],
                         "expected_version": documents[-1]["version"], "_draft_fit_binding": fit_binding,
-                        **({"_verify_committed_pdf": artifact["artifact_id"]} if artifact else {})}
+                        **({"_verify_committed_pdf": committed["artifact_id"]} if committed.get("artifact_id") else {})}
             upgrade_selection = bool(requested_mode == "tailored" and existing_revision and existing_revision["mode"] == "tailored"
                                      and not existing_revision.get("achievement_selection"))
             compatible = bool(not upgrade_selection and existing_revision and existing_revision["mode"] == requested_mode
@@ -623,11 +622,12 @@ class PreparationService:
         revision = next(item for item in state["revisions"] if item["revision_id"] == state["current_revision"])
         fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") or saved_draft else None
         if revision.get("renders"):
+            artifact_id = previous.get("artifact_id", revision["renders"][-1]["artifact_id"])
             if fit_binding:
-                self.shared.verify_render(job_id, state["resume_id"], revision["revision_id"], revision["renders"][-1]["artifact_id"], fit_binding)
+                self.shared.verify_render(job_id, state["resume_id"], revision["revision_id"], artifact_id, fit_binding)
             result = {"skip": "resume_already_rendered", "resume_id": state["resume_id"]}
             if request.get("prepare_search_drafts"):
-                result.update(revision_id=revision["revision_id"], artifact_id=revision["renders"][-1]["artifact_id"])
+                result.update(revision_id=revision["revision_id"], artifact_id=artifact_id)
             return result
         return {"resume_id": state["resume_id"], "expected_version": state["version"],
                 **({"_draft_fit_binding": fit_binding} if fit_binding else {})}
@@ -788,6 +788,7 @@ class PreparationService:
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
             return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"],
                     "mode": revision["mode"],
+                    **({"artifact_id": inputs["_verify_committed_pdf"]} if inputs.get("_verify_committed_pdf") else {}),
                     **({"fixedWording": True} if revision.get("fixed_wording_coverage") and revision["mechanical"]["status"] == "valid" else {})}
         if stage == "review":
             value = await self.resumes.review(**inputs, operation_id=op)
