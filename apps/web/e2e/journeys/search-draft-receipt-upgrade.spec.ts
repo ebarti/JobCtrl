@@ -1,5 +1,5 @@
 import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
-import { createBaseline, current, getResume, type Resume } from "./core-data.js";
+import { createBaseline, current, getResume, type Library, type Resume } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { typedExtraction } from "./requirements-data.js";
@@ -125,3 +125,36 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(2);
   });
 }
+
+
+test("Search resumes an uncommitted predecessor compose with a newer Profile wording", async ({api, app}) => {
+  const {library} = await createBaseline(api);
+  await app.armCohortBoundaryPause("compose-inputs-frozen");
+  const description = "The employer would prefer a Workflow Operations Certificate.";
+  const search = await action(api, "discovery.search", {queries: ["Systems engineer"], locations: ["Madrid"],
+    boards: ["indeed"], resultsPerSite: 1, newJobLimit: 1, hoursOld: 0, prepareResumes: true, minFitScore: 7, allowBelowThreshold: true});
+  (await app.external.next({match: call => call.path === "/jobstreaming/indeed"})).respond(indeedPage({jobs: [{
+    job_key: "old-initial-compose", title: "Synthetic systems engineer", company: "Synthetic employer", location: "Madrid", description,
+  }], cursor: null, complete: true}));
+  const extraction = await modelCall(app, "requirements.extract");
+  extraction.reply(typedExtraction(extraction, {credentials: [{text: description, credential: "Workflow Operations Certificate",
+    priority: "nice_to_have", priorityText: description}]}));
+  const fit = await modelCall(app, "fit.qualification-batch");
+  fit.reply(qualificationBatchDecision(fit, () => ({kind: "missing"})));
+  await app.waitForCohortBoundaryPause("compose-inputs-frozen");
+  expect(await json(api, "get", "/v1/resumes")).toMatchObject({resumes: []});
+  const achievement = library.roles[0]!.achievements[0]!;
+  const proposed = await json<Library>(api, "post", "/v1/profile/wording", {expectedProfileVersion: library.profileVersion,
+    achievementId: achievement.achievement_id, sourceRefs: achievement.source_refs, text: "Recorded synthetic changes before release."});
+  const variant = proposed.variants.find(row => row.text === "Recorded synthetic changes before release.")!;
+  const approved = await json<Library>(api, "post", "/v1/profile/wording/" + variant.variant_id + "/decision", {
+    expectedProfileVersion: proposed.profileVersion, exactText: variant.text, expectedVariantRevision: variant.revision, decision: "approve"});
+  await app.upgradeSource();
+  const outcome = await completed(api, search.runId);
+  expect(outcome.result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
+  const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes");
+  expect(resumes).toHaveLength(1);
+  expect(current(resumes[0]!)).toMatchObject({profile_snapshot: {profile_revision: approved.profileVersion},
+    renders: [{artifact_id: expect.any(String)}]});
+  expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(2);
+});
