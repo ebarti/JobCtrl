@@ -64,9 +64,14 @@ escape hatch.
   If a saved description appears or changes during a check, intake retries
   against the current revision. A verdict on a different listing title stays
   with that observation. Recovery resolves the receipt before any provider call.
-  An older interrupted receipt also blocks redispatch when its original evidence
-  cannot be distinguished from an execution-settings change. A recovered older saved-role run without exact paid-call custody
-  needs a new deliberate search for a candidate whose outcome cannot be recovered.
+  For older workers, an exact full request digest can prove the posting still
+  matches a paid reply after a change of model or reasoning effort. A prior
+  committed observation can separately prove that the posting evidence changed.
+  If neither can be established for a settled receipt, the search reports that
+  this posting's previous inputs could not be verified and continues with the
+  other postings. A pending legacy receipt still blocks redispatch. Recovered
+  older saved-role runs without paid-call custody need a new deliberate search
+  for a candidate whose outcome cannot be recovered.
   New runs freeze passage selection with the role policy. The provider selects
   source passage identifiers, and Discovery derives exact quotations from the
   frozen posting and search sources when it publishes or rereads the receipt.

@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import httpx
@@ -26,7 +26,7 @@ from jobctrl.app.model_shared_work import (
     SCHEMA as SHARED_WORK_SCHEMA, SHARED_REBIND_REQUIRED, RetiredFitQualification, active_shared_receipt, coordinate_work, share_receipt,
 )
 from jobctrl.app.provider_support.errors import ProviderCallError
-from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
+from jobctrl.app.settings import CODEX_REASONING_EFFORTS, PROVIDER_CONFIGURATION_KEYS, Settings
 from jobctrl.app.synthetic import synthetic_boundary
 
 
@@ -204,7 +204,7 @@ class ModelGateway:
         if provider not in {"codex", "claude", "google"} or not isinstance(selected_model, str) or not selected_model.strip():
             raise AppError("model_unavailable", "Choose a supported provider and model.")
         effort = settings.get("codexReasoningEfforts", {}).get(selected_model, "high") if provider == "codex" else None
-        if provider == "codex" and effort not in {"low", "medium", "high", "xhigh", "max"}:
+        if provider == "codex" and effort not in CODEX_REASONING_EFFORTS:
             raise AppError("model_reasoning_effort_invalid", "Choose a supported Codex reasoning effort.")
         configuration = settings.get("providerConfiguration", {})
         return ModelExecution(provider, selected_model, effort,
@@ -279,6 +279,15 @@ class ModelGateway:
                               response_schema=response_schema, context=context, prompt_version=prompt_version,
                               lane=lane, execution=self._execution(execution, model=model, selection=selection))
         return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+    def matches_recorded_inputs(self, receipt, *, execution, **request):
+        """Prove a legacy receipt belongs to these inputs after a model or effort change."""
+        efforts = CODEX_REASONING_EFFORTS if receipt["provider"] == "codex" else (None,)
+        for effort in efforts:
+            original = replace(execution, provider=receipt["provider"], model=receipt["model"], reasoning_effort=effort)
+            if self.fingerprint(**request, execution=original) == receipt["input_fingerprint"]:
+                return True
+        return False
 
     def receipt(self, receipt_id: str, connection=None) -> dict:
         if connection is None:

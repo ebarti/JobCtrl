@@ -885,11 +885,18 @@ class DiscoveryService:
                                                         repair_evidence=bool(settings.get("_durableRoleChecks")),
                                                         evidence_policy=settings.get("_roleEvidencePolicy"),
                                                         policy=policy, locations=settings["locations"], intake_cancelled=context.cancelled,
+                                                        intake_run_id=lease["run_id"],
                                                         saved_locations=settings.get("savedWorkLocations", []))
             except _SettledIntake as previous:
                 return previous.outcome
-            posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
-            excluded = decision["verdict"] != "match"
+            except AppError as error:
+                if error.code != "discovery_role_legacy_evidence_unavailable":
+                    raise
+                excluded = True
+                unavailable = {"reason": error.code, "targetPlanId": plan["planId"], "policy": policy, **error.details}
+            else:
+                posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
+                excluded = decision["verdict"] != "match"
         if title_decision:
             posting = {**posting, "provenance": {**posting["provenance"], "titleScreen": title_decision}}
         return self.repository.accept_posting(

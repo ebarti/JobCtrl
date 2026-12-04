@@ -141,6 +141,7 @@ for (const initialVerdict of ["match", "mismatch"] as const) {
       const nextPage = await listingFor(app, "Valencia");
       await changeRoleReviewEffort(api, app);
       nextPage.raw(card(second));
+      await serveTitleBatch(app, "ambiguous");
       expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, failures: [], roleTargetObservations: { mismatch: 2 } });
       const seen = (await app.discoveryCheckpoint(next.runId)).receiptKeys.map(row => row.roleCheck?.receiptId);
       expect(seen).toEqual([receipts[1]!.receiptId, receipts[1]!.receiptId]);
