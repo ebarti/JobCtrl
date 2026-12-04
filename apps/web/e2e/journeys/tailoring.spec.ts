@@ -38,6 +38,171 @@ const sources = (call: ExternalCall) => call.body["sources"] as Source[];
 const citations = (values: Source[]) =>
   values.map((source) => ({ source_id: source.source_id, quote: source.text }));
 
+test("a legacy tailored draft stays current across an unused approval and detects a changed selection", async ({
+  api, app, page,
+}, testInfo) => {
+  const { posting, profile, library, fit } = await createScoredFit(api, app, "legacy-editorial-freshness");
+  const achievement = library.roles[0]!.achievements[0]!;
+  const draft = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
+    job_id: posting.job_id, expected_profile_revision: profile.profileVersion, mode: "tailored",
+  })).resume;
+  expect(current(draft).fixed_wording_coverage).toBeUndefined();
+  const rendered = (await json<{ resume: Resume }>(api, "post", `/v1/resumes/${draft.resume_id}/render`, {
+    expected_version: draft.version,
+  })).resume;
+  const revision = current(rendered);
+  const artifact = revision.renders[0]!;
+  const pdfPath = `/v1/resumes/${draft.resume_id}/export?format=pdf&artifact_id=${artifact.artifact_id}`;
+  const originalPdf = await api.get(pdfPath);
+  expect(originalPdf.status()).toBe(200);
+  const originalBytes = await originalPdf.body();
+  expect(originalBytes.subarray(0, 5).toString()).toBe("%PDF-");
+  const listPath = `/v1/resumes?jobId=${posting.job_id}`;
+
+  const beforeApproval = app.external.calls.length;
+  const text = "Implemented a durable recovery process for an operational workflow.";
+  const proposed = await json<Library>(api, "post", "/v1/profile/wording", {
+    expectedProfileVersion: profile.profileVersion,
+    achievementId: achievement.achievement_id, sourceRefs: achievement.source_refs, text,
+  });
+  const alternative = proposed.variants.find((row) => row.text === text)!;
+  const approved = await json<Library>(api, "post", `/v1/profile/wording/${alternative.variant_id}/decision`, {
+    expectedProfileVersion: proposed.profileVersion, expectedVariantRevision: alternative.revision,
+    exactText: alternative.text, decision: "approve",
+  });
+  const startedAt = performance.now();
+  const detail = await getResume(api, draft.resume_id);
+  const detailMs = Math.round(performance.now() - startedAt);
+  const startedListing = performance.now();
+  const list = await json<{ resumes: Resume[] }>(api, "get", listPath);
+  const listMs = Math.round(performance.now() - startedListing);
+  await testInfo.attach("legacy-editorial-read-timing", {
+    body: JSON.stringify({ detailMs, listMs }), contentType: "application/json",
+  });
+  for (const saved of [detail, list.resumes[0]!]) {
+    expect(saved).toMatchObject({ version: rendered.version, current_revision: revision.revision_id,
+      composition_freshness: { current: true, stale_reasons: [] } });
+    expect(current(saved)).toEqual(revision);
+  }
+  await page.goto(`/jobs/${posting.job_id}?jobTab=resume`);
+  await expect(page.getByRole("tab", { name: "Resume", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("Recorded profile, coverage or current wording changed.", { exact: false })).toHaveCount(0);
+  expect(await json(api, "get", `/v1/jobs/${posting.job_id}/fit`)).toMatchObject({ current: true, score: fit.score });
+  const acceptPath = `/v1/resumes/${draft.resume_id}/accept`;
+  const accepted = (await json<{ resume: Resume }>(api, "post", acceptPath, {
+    expected_version: rendered.version, override_review: false,
+  })).resume;
+  expect(accepted.accepted_revision_id).toBe(revision.revision_id);
+  expect(app.external.calls.slice(beforeApproval).filter((call) => call.path === "/model")).toHaveLength(0);
+
+  const pending = await json<{ expected_input_fingerprint: string }>(api, "get", "/v1/fit/refresh/pending");
+  const refresh = await action(api, "fit.refresh", {
+    profile_id: "default", job_ids: [posting.job_id], prepare_wording: false,
+    expected_input_fingerprint: pending.expected_input_fingerprint,
+    limits: { max_model_calls: 10, max_requirements: 25, max_wording_proposals: 5, max_duration_seconds: 90 },
+  });
+  const cover = await modelCall(app, "fit.wording-coverage-grouped");
+  cover.reply(groupedCoverageDecision(cover, {
+    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`, status: "covered",
+    action: "reuse_approved", reusableVariantId: alternative.variant_id,
+  }));
+  await completed(api, refresh.runId);
+  const replacement = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
+    job_id: posting.job_id, expected_profile_revision: approved.profileVersion, mode: "tailored",
+  })).resume;
+  expect(current(replacement).selected_variants.map((row) => row.variant_id)).toContain(alternative.variant_id);
+  const historical = await getResume(api, draft.resume_id);
+  expect(historical).toMatchObject({ accepted_revision_id: revision.revision_id,
+    composition_freshness: { current: false, stale_reasons: expect.arrayContaining(["profile_changed"]) } });
+  expect(historical.acceptances).toEqual(accepted.acceptances);
+  const refused = await api.post(acceptPath, { data: { expected_version: historical.version, override_review: false } });
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: "profile_revision_conflict" } });
+  const exactAccepted = await api.get(`/v1/resumes/${draft.resume_id}/export?format=pdf&accepted=true`);
+  expect(exactAccepted.status()).toBe(200);
+  expect(await exactAccepted.body()).toEqual(originalBytes);
+});
+
+test("legacy draft editing and explicit wording approval retain the accepted PDF after other approvals", async ({ api, app }) => {
+  const { posting, profile, library } = await createScoredFit(api, app, "legacy-editorial-edit");
+  const achievement = library.roles[0]!.achievements[0]!;
+  const draft = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
+    job_id: posting.job_id, expected_profile_revision: profile.profileVersion, mode: "tailored",
+  })).resume;
+  const path = `/v1/resumes/${draft.resume_id}`;
+  const rendered = (await json<{ resume: Resume }>(api, "post", `${path}/render`, {
+    expected_version: draft.version,
+  })).resume;
+  const accepted = (await json<{ resume: Resume }>(api, "post", `${path}/accept`, {
+    expected_version: rendered.version, override_review: false,
+  })).resume;
+  const original = current(accepted);
+  expect(original.fixed_wording_coverage).toBeUndefined();
+  const pdfPath = `${path}/export?format=pdf&accepted=true`;
+  const pdf = await api.get(pdfPath);
+  expect(pdf.status()).toBe(200);
+  const bytes = await pdf.body();
+
+  const calls = app.external.calls.length;
+  const approveAlternative = async (text: string) => {
+    const saved = await json<Library>(api, "get", "/v1/profile/wording");
+    const proposed = await json<Library>(api, "post", "/v1/profile/wording", {
+      expectedProfileVersion: saved.profileVersion, achievementId: achievement.achievement_id,
+      sourceRefs: achievement.source_refs, text,
+    });
+    const variant = proposed.variants.find((row) => row.text === text)!;
+    await json(api, "post", `/v1/profile/wording/${variant.variant_id}/decision`, {
+      expectedProfileVersion: proposed.profileVersion, expectedVariantRevision: variant.revision,
+      exactText: variant.text, decision: "approve",
+    });
+  };
+  await approveAlternative("Implemented a documented recovery process for an operational workflow.");
+  const saved = (await json<{ resume: Resume }>(api, "post", `${path}/edit`, {
+    expected_version: accepted.version, document: original.document,
+  })).resume;
+  expect(current(saved)).toMatchObject({ mechanical: { status: "valid" }, selected_variants: original.selected_variants });
+
+  const changedText = "Implemented a workflow service with a documented recovery process.";
+  const editedDocument = structuredClone(original.document);
+  editedDocument.experience[0]!.bullets[0]!.text = changedText;
+  const dirty = (await json<{ resume: Resume }>(api, "post", `${path}/edit`, {
+    expected_version: saved.version, document: editedDocument,
+  })).resume;
+  expect(current(dirty).mechanical.status).toBe("invalid");
+  await approveAlternative("Implemented the workflow service and documented how to recover it.");
+  const approvePath = `${path}/approve-edits`;
+  const approved = (await json<{ resume: Resume }>(api, "post", approvePath, {
+    expected_version: dirty.version, user_confirmed: true,
+  })).resume;
+  expect(current(approved)).toMatchObject({ mechanical: { status: "valid" }, renders: [] });
+  expect(current(approved).selected_variants[0]).toMatchObject({
+    achievement_id: achievement.achievement_id, text: changedText, approval_id: expect.any(String),
+  });
+
+  const changedFact = structuredClone(current(approved).document);
+  changedFact.personal.full_name = "Different Synthetic Name";
+  const notApproved = (await json<{ resume: Resume }>(api, "post", `${path}/edit`, {
+    expected_version: approved.version, document: changedFact,
+  })).resume;
+  const approve = (version: number) => api.post(approvePath, { data: { expected_version: version, user_confirmed: true } });
+  const factRefusal = await approve(notApproved.version);
+  expect(factRefusal.status()).toBe(422);
+  expect(await factRefusal.json()).toMatchObject({ error: { code: "profile_fact_edit_requires_profile_save" } });
+
+  const latest = await json<Profile>(api, "get", "/v1/profile");
+  await json(api, "patch", "/v1/profile", { expectedProfileVersion: latest.profileVersion,
+    profile: { ...latest.profile, resume: { ...latest.profile.resume,
+      language_entries: [{ id: "changed-language", language: "English", proficiency: "Fluent" }] } } });
+  const staleRefusal = await approve(notApproved.version);
+  expect(staleRefusal.status()).toBe(409);
+  expect(await staleRefusal.json()).toMatchObject({ error: { code: "profile_revision_conflict" } });
+  const stillAccepted = await getResume(api, draft.resume_id);
+  expect(stillAccepted).toMatchObject({ version: notApproved.version, accepted_revision_id: original.revision_id,
+    acceptances: accepted.acceptances });
+  expect(await (await api.get(pdfPath)).body()).toEqual(bytes);
+  expect(app.external.calls.slice(calls).filter((call) => call.path === "/model")).toHaveLength(0);
+});
+
 test("Prepare resume retries a Profile change during grouped wording coverage", async ({ api, app }) => {
   const { posting, library, fit } = await createScoredFit(api, app, "coverage-profile-retry");
   const achievement = library.roles[0]!.achievements[0]!;

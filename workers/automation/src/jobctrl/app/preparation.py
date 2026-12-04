@@ -125,7 +125,7 @@ class PreparationService:
         # Only the supplemental leader polls, inside a preemptible worker step.
         # The pending stage itself remains durable across worker replacement.
         while (not stopping() and not self.run_reader(child_run_id)["cancellationRequested"]
-               and self.checkpoints.has_runnable_search_fit(time.time())):
+               and self.checkpoints.has_runnable_search_fit()):
             await asyncio.sleep(2)
 
     def bind_run_reader(self, reader: RunReader):
@@ -500,14 +500,14 @@ class PreparationService:
                 if requirements.get("stale") or requirements["revision"] != expected_requirements:
                     raise ConflictError("The requirement snapshot changed before fit assessment.")
             current = self.fit.get_job_fit(job_id, include_coverage=False)
-            fixed_wording = bool(request.get("approved_text_first") and not self.resumes.list(job_id)
-                                 and self.resumes.has_fixed_wording_choices())
+            fixed_wording = bool(request.get("approved_text_first") and not self.resumes.list(job_id))
             prepare_expression = (not fixed_wording and request["recipe"] not in {"search", "assess"}
                                   and request["resume_mode"] != "baseline")
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
                     "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True, "_restrict_citation_ids": True,
-                    "_use_citation_indices": True, **({"_fixed_wording_first": True} if fixed_wording else {})}
+                    "_use_citation_indices": True, "_use_requirement_indices": True,
+                    **({"_fixed_wording_first": True} if fixed_wording else {})}
         fixed_wording = bool((prior.get("fit", {}).get("input") or {}).get("_fixed_wording_first"))
         if fixed_wording:
             request = {**request, "_fixed_wording_first": True}
@@ -542,8 +542,9 @@ class PreparationService:
                         "revision_id": existing["current_revision"]}
             if documents and request.get("prepare_search_drafts"):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
-            args = {"job_id": job_id, **self.resumes.preparation_profile_pin(), "mode": request["resume_mode"]}
-            if fixed_wording and "wording" not in prior:
+            early = fixed_wording and "wording" not in prior
+            args = {"job_id": job_id, **self.resumes.preparation_profile_pin(early_wording=early), "mode": request["resume_mode"]}
+            if early:
                 args["_fixed_fit_revision"] = gate["expected_score_revision"]
             if documents:
                 args.update(resume_id=documents[-1]["resume_id"], expected_version=documents[-1]["version"])
@@ -654,6 +655,7 @@ class PreparationService:
             restrict_achievement_ids = inputs.pop("_restrict_achievement_ids", False)
             restrict_citation_ids = inputs.pop("_restrict_citation_ids", False)
             use_citation_indices = inputs.pop("_use_citation_indices", False)
+            use_requirement_indices = inputs.pop("_use_requirement_indices", False)
             inputs.pop("_fixed_wording_first", None)
             if cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
@@ -662,7 +664,7 @@ class PreparationService:
                 value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled,
                                                   restrict_achievement_ids=restrict_achievement_ids,
                                                   restrict_citation_ids=restrict_citation_ids,
-                                                  use_citation_indices=use_citation_indices)
+                                                  use_citation_indices=use_citation_indices, use_requirement_indices=use_requirement_indices)
             summary = {"revision": value["score"]["revision"], "score": value["score"]["score"],
                        "coverageFailureCode": value.get("coverage_failure_code")}
             if count := value["score"]["summary"].get("undetermined_count"):
@@ -1069,10 +1071,20 @@ class PreparationService:
             yield from following
             return
         compose = self.checkpoints.step(run_id, job_id, "compose") or {}
+        if (compose.get("result") or {}).get("wordingFirst"):
+            yield from following
+            return
         started_fixed = ((compose.get("input") or {}).get("_fixed_fit_revision") is not None
                          or (compose.get("result") or {}).get("fixedWording"))
-        if started_fixed or (not self.checkpoints.step(run_id, job_id, "wording") and self.resumes.has_fixed_wording_choices()):
-            yield from (stage for stage in following if stage != "wording")
+        fit_revision = (fit.get("result") or {}).get("revision")
+        if started_fixed or (fit_revision is not None and not self.checkpoints.step(run_id, job_id, "wording")
+                             and self.resumes.has_fixed_wording_choices(job_id, fit_revision)):
+            yield "compose"
+            compose = self.checkpoints.step(run_id, job_id, "compose") or {}
+            if (compose.get("result") or {}).get("wordingFirst"):
+                yield from following
+                return
+            yield from (stage for stage in following if stage not in {"compose", "wording"})
             yield "wording"
         else:
             yield from following
@@ -1100,7 +1112,7 @@ class PreparationService:
             # Resume on the original child, using the bounded supplemental permit.
             raise SupplementalWordingWait(clock)
         if (step["status"] == "pending" and (step["result"] or {}).get("supplementalAfterRender")
-                and self.checkpoints.has_runnable_search_fit(clock)):
+                and self.checkpoints.has_runnable_search_fit()):
             # A new handoff can arrive while the ready supplemental step is
             # acquiring its shared permits. Return them before retrying.
             raise SupplementalWordingWait(clock + 2)
@@ -1110,6 +1122,13 @@ class PreparationService:
         try:
             self.checkpoints.claim_job(context.run_id, job_id, self._owner_reclaimable)
         except Exception as error:
+            if request.get("_durable_posting_retry"):
+                wording = self.checkpoints.step(context.run_id, job_id, "wording")
+                if (wording and wording["status"] in {"pending", "running"}
+                        and (wording["result"] or {}).get("supplementalAfterRender")):
+                    # The action finalizer owns both the pinned PDF and stage.
+                    # Keep its pending authority until the terminal transaction.
+                    raise
             unfinished = [stage for stage in stages if (self.checkpoints.step(context.run_id, job_id, stage) or {}).get("status") not in TERMINAL_STEPS]
             for index, stage in enumerate(unfinished):
                 self.checkpoints.finish_step(context.run_id, job_id, stage, "failed" if index == 0 else "blocked",
@@ -1184,6 +1203,10 @@ class PreparationService:
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
                         raise asyncio.CancelledError() from None
                     code = _error_code(error)
+                    if (stage == "compose" and code == "approved_wording_choices_changed"
+                            and (inputs or {}).get("_fixed_fit_revision") is not None
+                            and self.checkpoints.defer_early_compose(context.run_id, job_id, inputs)):
+                        continue
                     if stage == "wording":
                         await self._finish_fixed_wording_failure(previous, code, draft=(inputs or {}).get("_fixed_draft"))
                     current = self.checkpoints.step(context.run_id, job_id, stage)
@@ -1404,9 +1427,6 @@ class PreparationService:
                 if chrome is not None and observed_at is not None:
                     outcome = chrome.assessment(context.run_id, payload, observed_at)
                     if outcome and "wakeAt" in outcome:
-                        if result.get("chromeWaitUntil") != outcome["wakeAt"]:
-                            self.checkpoints.finish_step(search, job, "enrich", "pending",
-                                result={**result, "chromeWaitUntil": outcome["wakeAt"]})
                         return {"done": False, "wakeAt": outcome["wakeAt"]}
                     if outcome:
                         request.update(_chrome_posting_capture=outcome, _chrome_observed_at=observed_at,

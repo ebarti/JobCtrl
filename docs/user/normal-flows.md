@@ -159,8 +159,9 @@ Discovery has no dry-run mode.
 
 Search remains active while newly saved jobs receive Fit assessment and eligible
 jobs receive a draft PDF using approved wording. Tailored drafts use job-specific
-wording coverage. When each achievement has only one approved wording, an
-approved-text draft can be ready while coverage is pending. Coverage checks
+wording coverage. When there is only one approved wording for each achievement
+that supports the job, an approved-text draft can be ready while coverage is
+pending. Coverage checks
 do not replace its PDF if the source-bound wording stays the same. New proposals
 stay in Profile for individual review and approval. The Jobs table can sort and filter
 recorded Fit. Open a job’s **Resume** tab and select **Open PDF preview** to

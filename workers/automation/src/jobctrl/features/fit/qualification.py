@@ -15,15 +15,17 @@ from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit
 from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, current_qualification, qualification_binding,
                        qualification_key, require_contract, require_demand)
 from .models import (
-    QUALIFICATION_INSTRUCTIONS, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION,
+    INDEXED_QUALIFICATION_INSTRUCTIONS, QUALIFICATION_INSTRUCTIONS, QUALIFICATION_PROMPT_VERSION,
+    QUALIFICATION_SEMANTICS_VERSION,
     QualificationBatchDecision,
 )
 from .context_transport import TRANSPORT_INSTRUCTIONS, encode_context
 from .cohort_citations import (
     ACHIEVEMENT_INDEX_INSTRUCTIONS, ACHIEVEMENT_INDEX_VERSION, INDEX_COHORT_INSTRUCTIONS, INDEX_INSTRUCTIONS,
-    INDEX_VERSION, RESPONSE_INSTRUCTIONS, RESPONSE_VERSION, CohortQualificationBatch,
+    INDEX_VERSION, REQUIREMENT_INDEX_VERSION, RESPONSE_INSTRUCTIONS, RESPONSE_VERSION, CohortQualificationBatch,
     IndexedAchievementQualificationBatch, IndexedCohortAchievementQualificationBatch, IndexedCohortQualificationBatch,
-    IndexedQualificationBatch, bind_citation_indices, bind_cohort_citations, citation_inventory,
+    IndexedQualificationBatch, SLOTTED_ACHIEVEMENT_INDEX_INSTRUCTIONS, SLOTTED_INDEX_INSTRUCTIONS,
+    bind_citation_indices, bind_cohort_citations, citation_inventory, indexed_requirement_schema,
 )
 from .sources import (
     achievement_inventory, achievements, dto, evidence_category, evidence_refs,
@@ -34,6 +36,7 @@ from .sources import (
 ASSESS_ACHIEVEMENT_WIRE = "fit-assess-achievement-selection-v1"
 ASSESS_LITERAL_CITATION_WIRE = "fit-assess-citation-selection-v1"
 ASSESS_QUALIFICATION_WIRE = "fit-assess-citation-indices-v1"
+ASSESS_REQUIREMENT_SLOT_WIRE = "fit-assess-requirement-indices-v1"
 
 
 def now() -> str:
@@ -41,12 +44,15 @@ def now() -> str:
 
 
 def qualification_response_schema(schema, achievement_ids=None, *, source_ids=None, source_refs=None,
-                                  indexed=False, indexed_achievements=False):
+                                  indexed=False, indexed_achievements=False, requirement_count=None):
     """Constrain this call's identifier selections while preserving the previous wires."""
     response_schema = schema.model_json_schema()
     row, = get_args(schema.model_fields["requirements"].annotation)
     definitions = response_schema["$defs"]
     fields = definitions[row.__name__]["properties"]
+    if requirement_count is not None:
+        fields["requirement_index"]["maximum"] = requirement_count
+        response_schema["properties"]["requirements"].update(minItems=requirement_count, maxItems=requirement_count)
     if achievement_ids is not None:
         selection = fields["achievement_ids"]
         if not achievement_ids:
@@ -138,7 +144,7 @@ class Qualification:
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
                            initial_assessment=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                           use_citation_indices=False, reassessment=False, cancelled=lambda: False):
+                           use_citation_indices=False, use_requirement_indices=False, reassessment=False, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         hashes = {}
@@ -184,7 +190,8 @@ class Qualification:
                     try:
                         candidates = await self.candidates(profile_snapshot, missing,
                             restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
-                            use_citation_indices=use_citation_indices, on_admitted=verify_admission if reassessment else None)
+                            use_citation_indices=use_citation_indices, use_requirement_indices=use_requirement_indices,
+                            on_admitted=verify_admission if reassessment else None)
                     except AppError as failure:
                         if work is not None:
                             work.reject(failure.code)
@@ -243,7 +250,7 @@ class Qualification:
 
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
                          cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                         use_citation_indices=False, on_admitted=None):
+                         use_citation_indices=False, use_requirement_indices=False, on_admitted=None):
         """Prepare one complete source-bound batch; the caller owns atomic publication."""
         if not requirements:
             return []
@@ -260,7 +267,8 @@ class Qualification:
         execution = self._verify_retired_request(retired, sources, inventory, context) if retired is not None else None
         cohort = cohort_operation_id is not None
         schema = CohortQualificationBatch if cohort else QualificationBatchDecision
-        instructions = QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS + (RESPONSE_INSTRUCTIONS if cohort else "")
+        qualification_instructions = INDEXED_QUALIFICATION_INSTRUCTIONS if use_requirement_indices else QUALIFICATION_INSTRUCTIONS
+        instructions = qualification_instructions + TRANSPORT_INSTRUCTIONS + (RESPONSE_INSTRUCTIONS if cohort else "")
         if cohort:
             context = {**context, "cohort_citation_version": RESPONSE_VERSION, "cohort_citation_sources": citation_inventory(sources)}
         bounded_citations = restrict_citation_ids and restrict_achievement_ids is not None
@@ -268,21 +276,36 @@ class Qualification:
         source_refs = context.get("cohort_citation_sources") if bounded_citations else None
         achievement_ids = inventory if restrict_achievement_ids else None
         response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs)
-        indexed = bounded_citations and (use_citation_indices or not _literal_schema_fits(response_schema))
+        indexed = bounded_citations and (use_citation_indices or use_requirement_indices or not _literal_schema_fits(response_schema))
+        if use_requirement_indices and not indexed:
+            raise AppError("fit_citation_index_invalid", "Qualification requirement slots need bounded source citations.", 422)
+        requirement_bindings = None
+        if use_requirement_indices:
+            requirement_bindings = [qualification_binding(row) for row in requirements]
+            context["qualification_requirement_version"] = REQUIREMENT_INDEX_VERSION
+            context["requirements"] = [{**row, "requirement_index": index} for index, row in enumerate(context["requirements"], 1)]
+        requirement_count = len(requirement_bindings) if requirement_bindings is not None else None
         indexed_achievements = False
         if indexed:
             schema = IndexedCohortQualificationBatch if cohort else IndexedQualificationBatch
-            instructions = QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS + INDEX_INSTRUCTIONS + (INDEX_COHORT_INSTRUCTIONS if cohort else "")
+            if use_requirement_indices:
+                schema = indexed_requirement_schema(schema)
+            citation_instructions = SLOTTED_INDEX_INSTRUCTIONS if use_requirement_indices else INDEX_INSTRUCTIONS
+            instructions = qualification_instructions + TRANSPORT_INSTRUCTIONS + citation_instructions + (INDEX_COHORT_INSTRUCTIONS if cohort else "")
             context.update(qualification_citation_version=INDEX_VERSION, qualification_citation_source_ids=source_ids)
-            response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs, indexed=True)
+            response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs,
+                                                             indexed=True, requirement_count=requirement_count)
             if achievement_ids and not _literal_schema_fits(response_schema):
                 indexed_achievements = True
                 schema = IndexedCohortAchievementQualificationBatch if cohort else IndexedAchievementQualificationBatch
-                instructions = (QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS + ACHIEVEMENT_INDEX_INSTRUCTIONS
+                if use_requirement_indices:
+                    schema = indexed_requirement_schema(schema)
+                citation_instructions = SLOTTED_ACHIEVEMENT_INDEX_INSTRUCTIONS if use_requirement_indices else ACHIEVEMENT_INDEX_INSTRUCTIONS
+                instructions = (qualification_instructions + TRANSPORT_INSTRUCTIONS + citation_instructions
                                 + (INDEX_COHORT_INSTRUCTIONS if cohort else ""))
                 context["qualification_achievement_version"] = ACHIEVEMENT_INDEX_VERSION
                 response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids,
-                    source_refs=source_refs, indexed=True, indexed_achievements=True)
+                    source_refs=source_refs, indexed=True, indexed_achievements=True, requirement_count=requirement_count)
             if not _literal_schema_fits(response_schema):
                 raise AppError("fit_citation_index_invalid", "The qualification selection exceeds the supported schema budget.", 422)
         context, transport_binding = encode_context(context, sources)
@@ -304,7 +327,7 @@ class Qualification:
             if indexed_achievements and indexed_inventory != list(achievement_ids):
                 raise AppError("fit_achievement_binding_invalid", "The qualification achievement inventory changed.", 422)
             result, bindings = bind_citation_indices(result, sources, context["qualification_citation_source_ids"],
-                cohort=cohort, achievement_ids=indexed_inventory)
+                cohort=cohort, achievement_ids=indexed_inventory, requirement_bindings=requirement_bindings)
             citation_bindings = {qualification_key(row.model_dump()): {"citation_index_binding": binding}
                                  for row, binding in zip(result.requirements, bindings, strict=True)}
         if cohort:

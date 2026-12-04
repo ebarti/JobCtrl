@@ -74,9 +74,12 @@ Baseline currentness checks Profile inputs without Fit/Requirements coverage. So
 freshness, exact approval, mechanical document validity and user acceptance
 remain separate facts; no freshness read schedules preparation.
 
-When every included achievement has exactly one approved choice, new Jobs
-searches can render an approved-text draft after complete, eligible Fit. It binds the exact Profile, Requirements, Fit revision, approvals
-and template. Grouped wording checks and any proposals continue in the durable
+New Jobs searches can render an approved-text draft after complete, eligible Fit
+when each achievement that can support this job's wording has one approved choice.
+Other achievements use their approved baseline text. If a relevant achievement
+has multiple approved choices, exact wording coverage selects among them before
+composition. The early draft binds the exact Profile, Requirements, Fit revision,
+approvals and template. Grouped wording checks and any proposals continue in the durable
 wording checkpoint. Their supplemental coverage updates leave the document
 revision, PDF bytes and any recorded acceptance unchanged. The draft reports
 coverage pending, checked or stale independently of its document freshness.
