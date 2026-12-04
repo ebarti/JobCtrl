@@ -26,7 +26,8 @@ do not independently invalidate the score. Explicit corrections to a bound
 qualification are recorded as changed support. The Requirements owner can verify
 a regrouping of the original extracted demands from accepted history. Its saved
 score stays current with the original breakdown. `qualifications_current`
-tracks current group inputs for new preparation and application work, and
+requires all accepted item identities, revisions and demand fingerprints to
+match the score's saved bindings for new preparation and application work.
 `requirements_current` checks the analyzed posting source.
 
 The reusable catalog contains only `skill` and `professional_experience`.
@@ -119,7 +120,9 @@ Each decision selects a bounded one-based `requirement_index`. Fit restores its
 exact ID, revision and demand fingerprint from the frozen input before validating
 its own requirement citation. Incomplete, duplicate, or foreign selections cannot
 publish a score. Earlier in-flight steps and direct admissions use the response
-wire they pinned.
+wire they pinned. New explicit Fit reassessments also pin the replacement wire
+at admission. Older reassessments recover their original numeric citations and
+literal demand identities.
 
 Decisions retain `kind`,
 `strength`, confidence, rationale, exact citations, supported achievement IDs and
@@ -152,6 +155,16 @@ verbatim spans, education alternatives, route/source compatibility and achieveme
 ownership. A source in Skills never proves language proficiency. Requirements and
 user scoring guidance cannot supply candidate facts. Models decide meaning and
 support within those permitted sources; structural guards never infer semantics.
+
+A recorded missing language qualification with no candidate evidence citations
+can stay current after language evidence is withdrawn. Fit verifies the original
+qualification fingerprint and requires the current permitted language sources to
+be an exact subset of the recorded inventory. Selected refresh reuses that
+qualification without another model call. Ordinary Assess and Prepare also reuse
+it when it is already bound to the saved job score. New or edited language sources can
+change the conclusion, and a withdrawn citation invalidates its qualification
+even when it earned no credit. Resume freshness still checks the exact text that
+appears in the PDF.
 
 Every Education judgment citing evidence records `evidence_route`, including
 missing/blocked judgments with contrary Education evidence. A supported verdict

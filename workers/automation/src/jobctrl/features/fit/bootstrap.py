@@ -35,7 +35,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         job_id = payload.get("job_id")
         if not isinstance(job_id, str) or not job_id:
             raise AppError("fit_invalid_request", "Select a saved job to assess.", 422)
-        store.admit_assess(run_id, job_id, ASSESS_REQUIREMENT_SLOT_WIRE, connection)
+        service.admit_assess(run_id, job_id, connection)
 
     async def assess(context, payload):
         values = dict(payload)
