@@ -46,8 +46,9 @@ PREPARATION_OPTIONS = {"recipe", "job_ids", "scope", "discovery", "limit", "forc
 
 
 class PostingCooldown(Exception):
-    def __init__(self, retry_at):
+    def __init__(self, retry_at, observed_at=None):
         self.retry_at = retry_at
+        self.observed_at = observed_at
 
 
 def _operation(run_id: str, job_id: str, stage: str) -> str:
@@ -520,7 +521,17 @@ class PreparationService:
             if inputs.pop("_defer_source_rate_limit", False) and not auto_retry:
                 raise AppError("posting_check_deferred_source_rate_limited",
                                "LinkedIn throttled this search. Check the saved posting manually later.", 409)
-            retry_at = None
+            retry_at = observed_at = None
+            if capture := request.get("_chrome_posting_capture"):
+                binding = request["_acquired_posting"]
+                def guard(connection):
+                    if not self.chrome_assessment_target(connection, request["_assessment_action_id"], binding,
+                                                         request["_chrome_observed_at"], time.time(), allow_running=True):
+                        raise ConflictError("The Chrome capture no longer owns the saved posting assessment.")
+
+                value = await self.jobs.refresh(job_id, **inputs, expected_source_hash=binding["source_hash"],
+                                                receipt_key=op, cancelled=cancelled, guard=guard, chrome_capture=capture)
+                return {"revision": value["revision"]}
             if request.get("_acquisition_run_id") or request.get("search_retry"):
                 posting = self.jobs.snapshot(job_id)
                 if posting["source_id"] == "jobstreaming:linkedin":
@@ -538,9 +549,11 @@ class PreparationService:
                     inputs["before_acquire"] = reserve
                     if search := request.get("_acquisition_run_id"):
                         def observe(response):
-                            nonlocal retry_at
+                            nonlocal retry_at, observed_at
                             retry_at = self.discovery.observe_posting_response(search, job_id, inputs["expected_revision"], response,
                                 retry_owner=request.get("_retry_posting_owner"))
+                            if retry_at is not None and response.status == 429:
+                                observed_at = response.received.timestamp()
                             return retry_at if auto_retry else None
 
                         inputs["observe_navigation"] = observe
@@ -550,7 +563,7 @@ class PreparationService:
                 capture_failure = (error.details or {}).get("captureFailure", {})
                 if (auto_retry and retry_at and error.code == "posting_fetch_blocked"
                         and capture_failure.get("reason_code") == "rate_limited"):
-                    raise PostingCooldown(retry_at) from None
+                    raise PostingCooldown(retry_at, observed_at) from None
                 raise
             return {"revision": value["revision"]}
         if stage == "role_analysis":
@@ -1001,8 +1014,12 @@ class PreparationService:
                     if self._user_cancelled(context):
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
                         raise asyncio.CancelledError() from None
-                    self.checkpoints.finish_step(context.run_id, job_id, stage, "pending",
-                        result={"reason": "linkedin_rate_limited", "retryAtEpochSeconds": wait.retry_at})
+                    result = {"reason": "linkedin_rate_limited", "retryAtEpochSeconds": wait.retry_at}
+                    prior = (step or {}).get("result") or {}
+                    observed_at = wait.observed_at if wait.observed_at is not None else prior.get("chromeRetryObservedAt")
+                    if observed_at is not None:
+                        result["chromeRetryObservedAt"] = observed_at
+                    self.checkpoints.finish_step(context.run_id, job_id, stage, "pending", result=result)
                     raise
                 except asyncio.CancelledError:
                     if self._user_cancelled(context):
@@ -1172,6 +1189,28 @@ class PreparationService:
                                       idempotency_key=_operation(search_id, posting["job_id"], f"assess:{posting['revision']}"))
         self.checkpoints.add_handoff(payload, receipt["runId"], connection)
 
+    def chrome_assessment_target(self, connection, child_action_id, payload, observed_at, clock, *, allow_running=False):
+        search, job = payload["search_id"], payload["job_id"]
+        if not self.checkpoints.owns_handoff(child_action_id, payload, connection=connection, pending_only=True):
+            return None
+        try:
+            parent = self.run_reader(search, connection=connection)
+            child = self.run_reader(child_action_id, connection=connection)
+            if any(run["status"] != "running" or run["cancellationRequested"] for run in (parent, child)):
+                return None
+            step = self.checkpoints.step(search, job, "enrich", connection=connection)
+            if step is None or step["status"] not in ({"pending", "running"} if allow_running else {"pending"}):
+                return None
+            result = step["result"] or {}
+            if (result.get("chromeRetryObservedAt") != observed_at
+                    or result.get("reason") != "linkedin_rate_limited"
+                    or result.get("retryAtEpochSeconds", float("inf")) > clock):
+                return None
+            posting = self.jobs.assert_posting_current(job, payload["posting_revision"], payload["source_hash"], connection=connection)
+            return posting["url"] if posting["source_id"] == "jobstreaming:linkedin" else None
+        except (ConflictError, NotFoundError):
+            return None
+
     async def assess_discovered(self, context, payload, *, durable=False):
         search, job = payload["search_id"], payload["job_id"]
         if not self.checkpoints.owns_handoff(context.run_id, payload):
@@ -1187,10 +1226,20 @@ class PreparationService:
                    "_durable_posting_retry": durable, "_retry_posting_owner": retry_owner}
         try:
             waiting = self.checkpoints.step(search, job, "enrich") if durable else None
-            if waiting and waiting["status"] == "pending":
-                retry_at = (waiting["result"] or {}).get("retryAtEpochSeconds", 0)
+            if waiting and waiting["status"] in {"pending", "running"}:
+                result = waiting["result"] or {}
+                retry_at = result.get("retryAtEpochSeconds", 0)
                 if retry_at > time.time():
                     return {"done": False, "wakeAt": min(retry_at, time.time() + 3600)}
+                observed_at = result.get("chromeRetryObservedAt")
+                chrome = self.discovery.chrome_capture
+                if chrome is not None and observed_at is not None:
+                    outcome = chrome.assessment(context.run_id, payload, observed_at)
+                    if outcome and "wakeAt" in outcome:
+                        return {"done": False, "wakeAt": outcome["wakeAt"]}
+                    if outcome:
+                        request.update(_chrome_posting_capture=outcome, _chrome_observed_at=observed_at,
+                                       _assessment_action_id=context.run_id)
             usage = model_usage_run(search) if retry_acquisition else nullcontext()
             with usage:
                 failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
@@ -1208,6 +1257,8 @@ class PreparationService:
 
     def finalize_discovered(self, run_id, status, error_code, connection):
         self.checkpoints.finish_handoff(run_id, status, error_code, connection)
+        if self.discovery is not None and self.discovery.chrome_capture is not None:
+            self.discovery.chrome_capture.close_run(connection, run_id)
 
     async def retry_search_turn(self, context, payload):
         run_id = context.run_id

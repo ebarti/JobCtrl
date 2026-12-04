@@ -298,10 +298,10 @@ separate primary page or pipeline stage. Its results remain inspectable:
 When a useful posting cannot be fetched safely, use manual capture rather than
 evading a site's controls. The current capture boundary accepts user-mediated
 URLs or content, including browser-extension captures, and preserves that
-origin as provenance. Integrated Discovery prefers the connected extension in
-the user's current Chrome profile, so an existing same-site session may be used.
-Without it, acquisition uses anonymous access. Neither mode consults robots.txt;
-a page that remains inaccessible stays on the manual path.
+origin as provenance. In Discovery, a connected Chrome extension can capture
+the exact LinkedIn posting on a saved detail retry. That retry uses the current
+Chrome profile and its ordinary site session. See
+[Discovery](discovery.md#crawl-politeness).
 
 While an import is being checked, its capture remains read-only. If its outcome
 cannot be confirmed, refresh the queue before editing or retrying that capture;
@@ -360,33 +360,13 @@ A missing separate application URL does not block that
 preparation. Quarantined or inactive captures do not start it, and URL import
 never starts Apply.
 
-The extension renders LinkedIn jobs in an active tab inside an unfocused
-temporary window, allowing client-rendered descriptions to hydrate without
-moving focus. The task retains its exact-origin navigation guard and closes
-only its own tab on completion, failure, timeout or cancellation.
+The Chrome fallback belongs to the search or assessment that received a
+LinkedIn posting 429. JobCtrl keeps the original posting identity and records
+the browser as the source. When the posting is already saved in Jobs, the
+existing capture parser interprets the visible job details and saves them
+against the exact posting revision.
 
-When connected, LinkedIn enrichment uses the selected extension installation in
-the user's currently running, signed-in Chrome profile. Neither connected nor
-anonymous acquisition requests or evaluates `robots.txt`. Public-destination
-validation, exact-origin browser-task rules, per-host pacing, the shared run
-request budget, and audit history remain enforced. Recovery stops before the
-application form and cannot submit an application.
-
-When that live extension connects, JobCtrl immediately continues the
-browser-conditioned Enrich → Score → Tailor path for affected LinkedIn
-jobs only; unrelated robots blocks and ordinary pending jobs are not
-retriggered, and another Discover run is not required. Job-scoped and bulk
-Enrich runs/retries remain available offline. Each site batch prefers the live
-extension after a bounded availability check, or selects anonymous Playwright
-before acquisition. Site and access failures never cause a transport switch.
-The outer durable Enrich entry retains its workflow/run identity on both
-paths, preserving leases, job ownership, and broker authorization. Integrated
-anonymous fallback never adopts a system executable, runs the legacy
-copied-profile pre-pass, or creates a browser-profile snapshot. Anonymous
-LinkedIn requests use the same no-robots policy. Historical robots-blocked
-rows remain retryable in either mode; their status and audit history are retained
-until the retry advances them. Legacy browser-conditioned rows also retain the
-connection-triggered recovery path. Legacy snapshots that coupled readable content to
+Legacy snapshots that coupled readable content to
 a missing application URL are repaired by appending a new immutable snapshot
 version and releasing only the stale `ENRICHMENT_QUARANTINED` Tailor blocker.
 This content-trust repair does not need a browser navigation and does not invent

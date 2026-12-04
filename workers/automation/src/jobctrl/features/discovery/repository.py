@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.features.discovery.chrome_capture import close_chrome_capture_tasks
 from jobctrl.features.discovery.coverage import posting_summary, run_coverage
 from jobctrl.features.discovery.domain import (
     BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
@@ -629,6 +630,7 @@ class DiscoveryRepository:
                 "UPDATE discovery_runs SET cancel_requested=1,status=CASE WHEN status='running' THEN 'cancelled' ELSE status END,updated_at=? WHERE run_id=?",
                 (now(), run_id),
             )
+            close_chrome_capture_tasks(conn, run_id)
             self.events.append(
                 conn,
                 "DiscoveryRunUpdated",
@@ -639,6 +641,7 @@ class DiscoveryRepository:
         return {"ok": True, "runId": run_id, "status": "cancelled"}
 
     def finalize_action(self, run_id, status, error_code, connection):
+        close_chrome_capture_tasks(connection, run_id)
         changed = connection.execute(
             "UPDATE discovery_runs SET status=?,cancel_requested=?,owner_token=NULL,lease_until=0,failure_code=?,updated_at=? "
             "WHERE run_id=? AND status='running'", (status, int(status == "cancelled"), error_code, now(), run_id)).rowcount
@@ -786,6 +789,7 @@ class DiscoveryRepository:
                 "UPDATE discovery_source_runs SET status=?,updated_at=? WHERE run_id=? AND status='running'",
                 ("completed" if status in {"completed", "partial"} else status, now(), lease["run_id"]),
             )
+            close_chrome_capture_tasks(conn, lease["run_id"])
             self.events.append(
                 conn,
                 "DiscoveryRunUpdated",
@@ -935,9 +939,9 @@ class DiscoveryRepository:
             )
         return seconds
 
-    def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None):
+    def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None, connection=None):
         """Enforce source pacing across page turns, other runs and worker replacement."""
-        with self.database.transaction() as conn:
+        with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
             if lease is not None:
                 self.guard_run(conn, lease)
             row = conn.execute("SELECT retry_at,next_request_at FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()

@@ -1,4 +1,4 @@
-"""Browser extension pairing and user-invoked posting capture."""
+"""Browser extension pairing and authenticated posting capture."""
 
 from __future__ import annotations
 
@@ -64,6 +64,15 @@ def _identifier(value, *, maximum=160):
     return value
 
 
+def _uuid(value):
+    try:
+        if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+            raise ValueError()
+    except ValueError:
+        raise AppError("invalid_extension_identity", "Supply the canonical UUID for the Chrome capture.") from None
+    return value
+
+
 def _url(value):
     value = _text(value, maximum=4096, label="HTTP(S) URL")
     try:
@@ -87,12 +96,16 @@ def initialize_extension_storage(runtime):
 
 def build_extension_routes(runtime, jobs, *, application):
     capability = CapabilityToken(runtime.workspace)
+    discovery = application.services.get("discovery") if application is not None else None
+    chrome_capture = discovery.chrome_capture if discovery is not None else None
 
     async def token(request):
         if request.scope.get("state", {}).get("original_method", request.method) == "HEAD":
             return _json({"ok": True})
         if request.method == "POST":
             value = capability.rotate()
+            with runtime.database.transaction() as connection:
+                connection.execute("DELETE FROM extension_installation WHERE id=1")
         else:
             value = capability.read_or_create()
         return _json({"ok": True, "token": value, "tokenPath": str(capability.path), "created": False})
@@ -168,7 +181,45 @@ def build_extension_routes(runtime, jobs, *, application):
                 connection.execute("UPDATE extension_capture_receipts SET state='failed',lease_deadline=0 WHERE capture_id=? AND owner_id=? AND state='importing'", (capture_id, owner_id))
             raise
 
+    async def claim_posting_capture(request):
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"installationId"}:
+            raise AppError("invalid_extension_request", "A Chrome installation ID is required.")
+        installation_id = _uuid(body["installationId"])
+        task = chrome_capture.claim(installation_id) if chrome_capture is not None else None
+        return _json({"ok": True, "databaseInstanceId": runtime.database.instance_id, "task": task})
+
+    async def complete_posting_capture(request):
+        if request.headers.get("expected-database-instance-id") != runtime.database.instance_id:
+            raise AppError("workspace_changed", "A matching workspace database identity is required.", 409)
+        body = await request.json()
+        fields = {"installationId", "taskId", "leaseId", "outcome"}
+        if not isinstance(body, dict) or body.get("outcome") not in ("captured", "unavailable"):
+            raise AppError("invalid_extension_request", "A Chrome capture outcome is required.")
+        captured = body["outcome"] == "captured"
+        required = fields | {"capturedUrl", "description"} if captured else fields
+        allowed = required | {"postingText"} if captured else required
+        if not required <= set(body) <= allowed:
+            raise AppError("invalid_extension_request", "The Chrome capture envelope is invalid.")
+        result = {"outcome": body["outcome"]}
+        if captured:
+            description = _text(body["description"], maximum=64000, label="posting description")
+            if "\0" in description:
+                raise AppError("invalid_extension_capture", "The posting description contains invalid characters.")
+            result.update(capturedUrl=_url(body["capturedUrl"]), description=description)
+            if "postingText" in body:
+                pane = _text(body["postingText"], maximum=32000, label="visible posting text")
+                if "\0" in pane:
+                    raise AppError("invalid_extension_capture", "The visible posting text contains invalid characters.")
+                result["postingText"] = pane
+        if chrome_capture is None:
+            raise ConflictError("Discovery posting capture is unavailable.")
+        chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]), result)
+        return _json({"ok": True})
+
     return (
+        Route("/v1/extension/posting-capture/claim", claim_posting_capture, methods=["POST"]),
+        Route("/v1/extension/posting-capture/complete", complete_posting_capture, methods=["POST"]),
         Route("/v1/extension/pairing-token", token, methods=["GET"]),
         Route("/v1/extension/pairing-token/rotate", token, methods=["POST"]),
         Route("/v1/extension/auth/status", auth, methods=["GET", "POST"]),

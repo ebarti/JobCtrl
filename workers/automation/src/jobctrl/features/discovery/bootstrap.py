@@ -10,6 +10,7 @@ from starlette.routing import Route
 from jobctrl.app.http import json_object
 from jobctrl.app.contracts import ActionContext, Feature
 from jobctrl.features.discovery.domain import now
+from jobctrl.features.discovery.chrome_capture import ChromePostingCapture
 from jobctrl.features.discovery.repository import DiscoveryRepository
 from jobctrl.features.discovery.schema import SCHEMA
 from jobctrl.features.discovery.service import DiscoveryService
@@ -22,13 +23,15 @@ def build_feature(runtime, *, jobs, profile=None):
     repository = DiscoveryRepository(runtime.database, runtime.events, runtime.settings, boards=supported_boards())
     if not runtime.database.read_only:
         repository.seed_boards()
-    execution = DiscoveryExecutionAdapter(repository, jobs=jobs, workspace=runtime.workspace)
+    chrome_capture = ChromePostingCapture(repository)
+    execution = DiscoveryExecutionAdapter(repository, jobs=jobs, workspace=runtime.workspace, chrome_capture=chrome_capture)
     service = DiscoveryService(
         repository,
         jobs=jobs,
         model=runtime.model,
         profile=profile,
         execution=execution,
+        chrome_capture=chrome_capture,
     )
     execution.bind_admission(service._admit)
 
