@@ -1,4 +1,4 @@
-import { action, completed, expect, json, test, type ApplicationStack } from "../harness/fixtures.js";
+import { action, completed, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { replyRoleTarget, roleEvidenceSuffix } from "./discovery-role-scope-data.js";
 import { linkedinLocatedCard } from "./linkedin-data.js";
@@ -105,12 +105,19 @@ test("a paid LinkedIn title batch exhausts the daily budget before a second batc
     expectedProfileVersion: profile.profileVersion, newJobLimit: 6, hoursOld: 0 });
   (await listing(app)).raw(Array.from({ length: 6 }, (_, index) => card(92520 + index)).join(""));
   const batch = await nextTitleBatch(app);
-  batch.respond({ value: titleResponse(batch, "mismatch"), usage: { input_tokens: 10, output_tokens: 5, cost_usd: 1 } });
-  const result = await completed(api, runId);
-  expect(result.result).toMatchObject({ newJobs: 0, observedJobs: 0 });
+  const paid = offeredTitles(batch);
+  const acceptedTitle = paid[0]!.title;
+  const acceptedId = Array.from({ length: 6 }, (_, index) => 92520 + index).find(id => title(id) === acceptedTitle)!;
+  const choices = new Map(paid.map(item => [item.title, item.title === acceptedTitle ? "match" as const : "mismatch" as const]));
+  batch.respond({ value: titleResponse(batch, choices), usage: { input_tokens: 10, output_tokens: 5, cost_usd: 1 } });
+  await detail(app, acceptedId, detailText(acceptedId));
+  expect(await terminal(api, runId)).toMatchObject({ status: "failed", errorCode: "discovery_sources_failed" });
+  const { runs } = await json<{ runs: { runId: string; failures: { code: string }[] }[] }>(api, "get", "/v1/discovery/runs");
+  expect(runs.find(run => run.runId === runId)).toMatchObject({ newJobs: 1, observedJobs: 1,
+    failures: [expect.objectContaining({ code: "spend_limit_reached" })] });
   expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(1);
-  expect(app.external.calls.filter(call => call.path.startsWith(board + "jobs/view/"))).toHaveLength(0);
-  expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [] });
+  expect(app.external.calls.filter(call => call.path.startsWith(board + "jobs/view/"))).toHaveLength(1);
+  expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{ title: acceptedTitle }] });
 });
 
 test("LinkedIn exact titles bypass the model and a peer citation cannot authorize another listing", async ({ api, app }) => {
