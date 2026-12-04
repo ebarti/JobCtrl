@@ -252,10 +252,15 @@ async function searchDraft(api: APIRequestContext, app: ApplicationStack, librar
   return {jobId, resume: resumes[0]!};
 }
 
-for (const change of ["unrelated", "selected", "renew approval", "stop search", "record application"] as const) {
-  test("Search rechecks the first draft after an approved wording changes during selection (" + change + ")", async ({api, app}) => {
+const pauseBeforePublication = test.extend({cohortBoundaryDebugger: true});
+
+for (const change of ["unrelated", "selected", "renew approval", "reuse another Search receipt", "stop search", "record application"] as const) {
+  const searchTest = change === "reuse another Search receipt" ? pauseBeforePublication : test;
+  searchTest("Search rechecks the first draft after an approved wording changes during selection (" + change + ")", async ({api, app}) => {
     const {library} = await createBaseline(api);
-    if (change === "renew approval") reusableModelCatalog(app);
+    const reusePeer = change === "reuse another Search receipt";
+    const renewApproval = change === "renew approval" || reusePeer;
+    if (renewApproval) reusableModelCatalog(app);
     const chosen = library.roles[0]!.achievements[0]!;
     const changed = change === "unrelated" ? library.roles[1]!.achievements[0]! : chosen;
     const original = library.variants.find(row => row.variant_id === changed.baseline_variant_id)!;
@@ -267,8 +272,9 @@ for (const change of ["unrelated", "selected", "renew approval", "stop search", 
       wordingPath + "/" + variant.variant_id + "/decision", { expectedProfileVersion: lib.profileVersion,
         expectedVariantRevision: variant.revision, exactText: variant.text, decision });
     const updated = await selectWording(written, alt);
-    const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
+    const startSearch = () => action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
       locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true });
+    let search = await startSearch();
     const posting = {job_key: "wording-change", title: "Synthetic Recovery Engineer", company: "Synthetic Company",
       description: "Maintain recoverable workflow services.", location: "Madrid"};
     (await app.external.next({ match: row => row.path === "/jobstreaming/indeed" }))
@@ -277,8 +283,24 @@ for (const change of ["unrelated", "selected", "renew approval", "stop search", 
     const held = await modelCall(app, selectionOperation);
     const requirementId = (held.body["context"] as SelectionContext).requirements[0]!.requirement_id;
     const answer = selectionReply(held, {[requirementId]: change === "unrelated" ? chosen : {...chosen, baseline_variant_id: alt.variant_id}});
+    if (reusePeer) {
+      // The first Search paid and settled its selection, then stopped before any document was published.
+      await app.armCohortBoundaryPause("compose-before-publication");
+      held.reply(answer);
+      await app.waitForCohortBoundaryPause("compose-before-publication");
+      await json(api, "post", "/v1/action-runs/" + search.runId + "/cancel", {});
+      await app.resumeCohortBoundary();
+      expect((await terminal(api, search.runId)).status).toBe("cancelled");
+      expect(await json(api, "get", "/v1/resumes")).toMatchObject({resumes: []});
+      // A different Search must keep the original receipt across a subsequent approval and settings change.
+      await app.armCohortBoundaryPause("compose-before-publication");
+      search = await startSearch();
+      (await app.external.next({match: row => row.path === "/jobstreaming/indeed"}))
+        .respond(indeedPage({jobs: [posting], complete: true, cursor: null}));
+      await app.waitForCohortBoundaryPause("compose-before-publication");
+    }
     let chosenProfile: Library;
-    if (change === "renew approval") {
+    if (renewApproval) {
       const prior = updated.variants.find(row => row.variant_id === alt.variant_id)!;
       const withdrawn = await selectWording(updated, prior, "reject");
       chosenProfile = await selectWording(withdrawn, withdrawn.variants.find(row => row.variant_id === alt.variant_id)!);
@@ -311,8 +333,9 @@ for (const change of ["unrelated", "selected", "renew approval", "stop search", 
       expect(app.external.calls.filter(row => row.body["operation"] === selectionOperation)).toHaveLength(1);
       return;
     }
-    held.reply(answer);
-    if (change === "renew approval") {
+    if (reusePeer) await app.resumeCohortBoundary();
+    else held.reply(answer);
+    if (renewApproval) {
       // The Search assesses the posting once with the newly selected model policy.
       // Its accepted résumé decision can still cross that generation if its offered inputs are identical.
       const refreshed = await modelCall(app, "requirements.extract");
@@ -324,12 +347,14 @@ for (const change of ["unrelated", "selected", "renew approval", "stop search", 
     }
     const result = await completed(api, search.runId);
     expect(result.result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
-    const [jobId] = (result.result as {newJobIds: string[]}).newJobIds;
+    const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
+    expect(jobs).toHaveLength(1);
+    const jobId = jobs[0]!.job_id;
     const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobId);
     expect(resumes).toHaveLength(1);
     expect(resumes[0]!.revisions).toHaveLength(1);
     const revision = current(resumes[0]!);
-    const finalVariant = change === "renew approval" ? alt : library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!;
+    const finalVariant = renewApproval ? alt : library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!;
     expect(revision).toMatchObject({profile_snapshot: {profile_revision: change === "unrelated" ? updated.profileVersion : chosenProfile.profileVersion}});
     expect(revision.selected_variants.map(row => row.approval_id)).toEqual([chosenProfile.variants.find(row => row.variant_id === finalVariant.variant_id)!.approval_id]);
     expect(revision.renders).toHaveLength(1);
@@ -337,7 +362,7 @@ for (const change of ["unrelated", "selected", "renew approval", "stop search", 
     expect(pdf.ok()).toBe(true);
     const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
     expect(text).toContain(finalVariant.text);
-    if (change !== "renew approval") expect(text).not.toContain(alt.text);
+    if (!renewApproval) expect(text).not.toContain(alt.text);
     expect(app.external.calls.filter(row => row.path === "/model" && row.body["operation"] === selectionOperation))
       .toHaveLength(change === "selected" ? 2 : 1);
   });

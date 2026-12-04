@@ -95,6 +95,16 @@ class PostgresResumeRepository:
             conn.execute("INSERT INTO resumes_operation_receipts(operation_id,input_hash,result_json) VALUES(?,?,?)",
                          (operation["operation_id"], operation["input_hash"], canonical(state)))
 
+    def retain_selection(self, operation, job_id, receipt, guard):
+        # A reference to a paid call is not a second payment or document publication.
+        value = {"job_id": job_id, "input_fingerprint": receipt["input_fingerprint"], "receipt_id": receipt["receipt_id"]}
+        with self.runtime.database.transaction() as conn:
+            guard(conn)
+            conn.execute("INSERT INTO resumes_operation_receipts(operation_id,input_hash,result_json) VALUES(?,?,?) "
+                         "ON CONFLICT(operation_id) DO NOTHING", (operation["operation_id"], operation["input_hash"], canonical(value)))
+            if self.operation_result(operation, connection=conn) != value:
+                raise ResumeError("resume_operation_input_conflict")
+
     def create(self, state, *, fence, event, operation=None):
         with self.runtime.database.transaction() as conn:
             previous = self.operation_result(operation, connection=conn)
