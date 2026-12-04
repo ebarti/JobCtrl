@@ -810,7 +810,7 @@ class ResumesService:
     @staticmethod
     def render_key(revision):
         from .pdf_audit import POLICY
-        return digest({"renderer": "approved-resume-html-v1", "audit": POLICY, "mode": revision["mode"],
+        return digest({"renderer": "approved-resume-html-v2", "audit": POLICY, "mode": revision["mode"],
                        "document": revision["document"], "selected_variants": revision["selected_variants"],
                        "theme": revision["theme"], "template": revision.get("template"),
                        "plate_document": (revision.get("edit_draft") or {}).get("plate_document")})

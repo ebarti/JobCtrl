@@ -195,6 +195,8 @@ accepted review evidence, and preserve all approval and submission gates.
 
 Generated resume PDFs keep the selected template's page insets on continuation
 pages, for both A4 and Letter, and keep section headings with their content.
+An experience entry can continue onto the next page between bullets or within
+a long role summary. Its heading stays with the first lines of the entry.
 Tagged PDF content records the order of role and education fields, including
 dates and locations printed alongside other fields. The renderer keeps the
 characters in a printed text run together for selection, including adjacent
