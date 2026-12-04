@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
 import { UndeterminedRequirementsList, undeterminedRequirementsSchema } from "../requirements/undetermined.js";
+import { postingPriorityFields, PrioritySources, priorityLabel, type PostingQuote } from "../requirements/index.js";
 import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
@@ -25,6 +26,7 @@ export type { RequirementLibrary, RequirementLibraryEntry, RequirementAssociatio
 
 const evidenceSchema = z.object({ source_id: z.string(), revision: z.union([z.number(), z.string()]), quote: z.string() }).passthrough();
 const assessmentSchema = z.object({
+  ...postingPriorityFields, catalog_link_status: z.enum(["linked", "unresolved"]).optional(),
   assessment_id: z.string(), requirement_id: z.string(), requirement_revision: z.number(), text: z.string(),
   definition: z.string(), contract_version: z.string().optional(), category: z.enum(["skill", "professional_experience", "education", "language", "credential"]).optional(), name: z.string().optional(),
   scope: z.string().optional(), tier: z.string().optional(), weight: z.number().optional(),
@@ -34,12 +36,17 @@ const assessmentSchema = z.object({
   strength: z.string().nullable(), confidence: z.string(), rationale: z.string(), evidence_refs: z.array(evidenceSchema),
   achievement_ids: z.array(z.string()), determination_id: z.string(), origin: z.string(),
   eligibility: z.enum(["eligible", "warning", "blocked", "unknown"]), blocker_category: z.string().nullable(), warning_category: z.string().nullable(),
-  contribution: z.object({ max_points: z.number(), awarded_points: z.number() }).passthrough(),
+  contribution: z.object({ max_points: z.number(), awarded_points: z.number().nullable() }).passthrough(),
 }).passthrough();
+const scoreRangeSchema = z.object({ low: z.number().nullable(), high: z.number().nullable() });
 const scoreSchema = z.object({
+  score_range: scoreRangeSchema.optional(),
+  core_status: z.enum(["met", "unmet", "uncertain", "unestablished"]).optional(),
+  correction: z.object({ rationale: z.string(), corrected_score: z.number() }).nullable().optional(),
   revision: z.number(), score: z.number().nullable(), computed_score: z.number().nullable(), fit_band: z.string().nullable(), confidence: z.string().nullable(),
   contract_version: z.string().optional(), formula_version: z.string().optional(), policy_version: z.string().optional(),
-  summary: z.object({ qualification_coverage: z.number().nullable().optional(), assessed_count: z.number().int().nonnegative().optional(), supported_count: z.number().int().nonnegative().optional(), blocker_count: z.number().int().nonnegative().optional(), undetermined_count: z.number().int().nonnegative().optional() }).passthrough().optional(),
+  summary: z.object({ unknown_count: z.number().int().nonnegative().optional(),
+    priority_counts: z.object({ must_have: z.number(), nice_to_have: z.number(), unspecified: z.number() }).optional(), qualification_coverage: z.number().nullable().optional(), assessed_count: z.number().int().nonnegative().optional(), supported_count: z.number().int().nonnegative().optional(), blocker_count: z.number().int().nonnegative().optional(), undetermined_count: z.number().int().nonnegative().optional() }).passthrough().optional(),
   undetermined_requirements: undeterminedRequirementsSchema.optional(),
   eligibility: z.object({ status: z.string(), blockers: z.array(z.object({ requirement_id: z.string(), rationale: z.string(), evidence_refs: z.array(evidenceSchema) }).passthrough()), warnings: z.array(z.object({ requirement_id: z.string(), rationale: z.string(), evidence_refs: z.array(evidenceSchema) }).passthrough()) }).passthrough(),
   assessments: z.array(assessmentSchema),
@@ -58,6 +65,8 @@ const fitSchema = z.object({
   job_id: z.string(), current: z.boolean(), stale_reasons: z.array(z.string()),
   requirements_current: z.boolean().optional(), qualifications_current: z.boolean().optional(),
   contract_version: z.string().optional(), synthetic: z.boolean().optional(),
+  selection: z.object({ status: z.enum(["eligible", "blocked", "uncertain", "below_threshold", "unscored", "stale"]).optional(),
+    min_fit_score: z.number(), ready_for_materials: z.boolean() }).passthrough().optional(),
   score: scoreSchema.nullable(), coverage: coverageSchema.nullable(),
 }).passthrough();
 const evidenceUsageSchema = z.object({
@@ -89,7 +98,7 @@ export const fitKeys = {
 function parseFit(value: unknown): FitSnapshot {
   const parsed = fitSchema.safeParse(value);
   if (!parsed.success) throw new Error("The fit response is invalid. Refresh to verify the saved assessment.");
-  if (parsed.data.score && (parsed.data.score.contract_version !== "requirements-v2" || parsed.data.score.formula_version !== "requirement-fit-v3-equal")) {
+  if (parsed.data.score && (parsed.data.score.contract_version !== "requirements-v2" || (parsed.data.score.formula_version !== "requirement-fit-v4-priority" && !(parsed.data.synthetic && parsed.data.score.formula_version === "requirement-fit-v3-equal")))) {
     return { ...parsed.data, current: false, stale_reasons: [...new Set([...parsed.data.stale_reasons, "contract_changed"])] };
   }
   return parsed.data;
@@ -303,8 +312,9 @@ function evidenceSection(source: EvidenceOption | undefined) {
 // The website follows the public release. This guide documents the policy in this build.
 const FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/46f134c84fa4cd73798916f4816cb0809dd59c74/docs/user/scoring-and-employer-analysis.md#how-the-score-is-calculated";
 
-export function PersonFitPanel({ jobId, sources = [], achievements = [], defaultMode = null, managedPreparation = false, requirementsStatus, preparationNotice }: {
+export function PersonFitPanel({ jobId, sources = [], achievements = [], defaultMode = null, managedPreparation = false, requirementsStatus, requirementSources, preparationNotice }: {
   jobId: string; sources?: readonly EvidenceOption[]; achievements?: readonly AchievementOption[]; defaultMode?: "baseline" | "tailored" | null;
+  requirementSources?: { revision: number; posting_revision: number; quotes?: readonly PostingQuote[] | undefined } | null;
   managedPreparation?: boolean; preparationNotice?: ReactNode; requirementsStatus?: "complete" | "partial" | "unsupported_language" | "language_undetermined" | undefined;
 }) {
   const { featureFlags } = usePorts();
@@ -321,7 +331,19 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     : qualificationsChanged ? "Use Update affected matches to review the current requirements before correcting an assessment." : null;
   const undetermined = fit?.score?.undetermined_requirements ?? [];
   const undeterminedCount = fit?.score?.summary?.undetermined_count ?? undetermined.length;
-  const provisional = undeterminedCount > 0;
+  const score = fit?.score;
+  const counts = score?.summary?.priority_counts;
+  const range = score?.score_range;
+  const varies = range?.low != null && range.high != null && range.low !== range.high;
+  const unknownCount = score?.summary?.unknown_count ?? undeterminedCount;
+  const provisional = unknownCount > 0 || varies;
+  const priorityQuotes = requirementSources && score && requirementSources.revision === score.source_binding.requirements_revision
+    && requirementSources.posting_revision === score.source_binding.posting_revision ? requirementSources.quotes ?? [] : [];
+  const selection = fit?.selection;
+  const cutoffLabel = selection?.status ? {
+    eligible: "Meets the saved cutoff", blocked: "Eligibility blocked", uncertain: "Cutoff decision uncertain",
+    below_threshold: "Below the saved cutoff", unscored: "No qualifying score", stale: "Assessment needs updating",
+  }[selection.status] : null;
   const sourcesById = new Map(sources.map((source) => [source.source_id, source]));
   const coverage = fit?.coverage;
   const sections = coverage?.section_support ?? [];
@@ -344,7 +366,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
       <ContextHelp openOnHover label="Person fit"
         description="Compares saved Profile evidence with the role. Approved achievement wording has its own coverage assessment." />
     </div>
-    {fit?.synthetic ? <p role="note">Synthetic illustration: these bundled examples show categories, source sections and equal-item arithmetic. No model assessment ran, and edits do not create new judgments.</p> : null}
+    {fit?.synthetic ? <p role="note">This synthetic example uses the earlier equal-item scoring policy. The local app scores current assessments using each job’s must-have and preferred requirements.</p> : null}
     {query.isPending ? <p>Loading person fit…</p> : null}
     {query.error ? <p role="alert">{query.error.message} {fit?.score ? "The last accepted assessment remains below." : ""}</p> : null}
     {ambiguousLanguage ? <p role="status">Fit is on hold because the posting language could not be established. Review the cited passages in posting details.</p> : unsupportedLanguage ? <p role="status">Person fit was skipped because this posting was identified as non-English. No zero score was assigned. Review the posting-language evidence in requirement details.</p> : null}
@@ -357,33 +379,40 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
       <div className="fit-score-summary" aria-label={historical || unsupportedLanguage ? "Historical person-fit result" : provisional ? "Provisional person-fit result" : "Saved person-fit result"}>
         <div className="fit-score-summary__score">{historical || unsupportedLanguage ? <span>Historical assessment</span> : null}
           <div className="fit-inline-help">{fit.score.score === null ? <strong data-typography="section-title">No score</strong> : <strong data-typography="page-title"><span>Score </span>{fit.score.score}<span>/10</span></strong>}
-            {provisional ? <StatusBadge tone="warn">Provisional</StatusBadge> : null}
+            {fit.score.correction ? <StatusBadge>Manual correction</StatusBadge> : provisional ? <StatusBadge tone="warn">Provisional</StatusBadge> : null}
             <ContextHelp openOnHover label="Fit score"
-              description={historical ? `This assessment used ${fit.score.formula_version ?? "an earlier scoring policy"}.` : provisional ? "Each assessed requirement contributes its recorded support credit. Undetermined requirements are excluded from the calculation." : "Each distinct role requirement contributes its recorded support credit to the score."}
-              documentation={{ href: FIT_SCORE_GUIDE, label: "How JobCtrl calculates Fit" }} />
+              description={historical ? `This assessment used ${fit.score.formula_version ?? "an earlier scoring policy"}.` : fit.score.core_status ? "Must-haves determine the passing band starting at 7. Preferred requirements refine the score. The range shows how unresolved evidence or unspecified priorities could change it." : provisional ? "Each assessed requirement contributes its recorded support credit. Undetermined requirements are excluded from the calculation." : "Each distinct role requirement contributes its recorded support credit to the score."}
+              {...(!fit.score.core_status ? { documentation: { href: FIT_SCORE_GUIDE, label: "How JobCtrl calculates Fit" } } : {})} />
           </div>
         </div>
         <dl className="fit-score-summary__facts">
           <div><dt>Fit</dt><dd>{fit.score.fit_band ? fitStatusLabel(fit.score.fit_band) : "Not calculated"}</dd></div>
           <div><dt>Confidence</dt><dd>{fit.score.confidence ? fitStatusLabel(fit.score.confidence) : "Not assessed"}</dd></div>
-          {historical ? <div><dt>Eligibility</dt><dd>{fitStatusLabel(fit.score.eligibility.status)}</dd></div> : null}
+          {fit.score.core_status ? <div><dt>Must-haves</dt><dd>{{ met: "Met", unmet: "Unmet", uncertain: "Uncertain", unestablished: "No confirmed core" }[fit.score.core_status]}</dd></div> : null}
+          {varies ? <div><dt>Calculated range</dt><dd>{range.low}–{range.high}/10</dd></div> : null}
+          {unknownCount > undeterminedCount ? <div><dt>Unassessed qualifications</dt><dd>{unknownCount - undeterminedCount}</dd></div> : null}
+          {historical || fit.score.core_status ? <div><dt>Eligibility</dt><dd>{fitStatusLabel(fit.score.eligibility.status)}</dd></div> : null}
           {fit.score.summary?.assessed_count !== undefined ? <div><dt>{provisional ? "Assessed demands" : "Distinct demands"}</dt><dd>{fit.score.summary.assessed_count}</dd></div> : null}
-          {provisional ? <div><dt>Posting requirements</dt><dd>{undeterminedCount} undetermined</dd></div> : null}
+          {undeterminedCount > 0 ? <div><dt>Posting requirements</dt><dd>{undeterminedCount} undetermined</dd></div> : null}
           {fit.score.summary?.qualification_coverage !== undefined && fit.score.summary.qualification_coverage !== null ? <div><dt>Qualification coverage</dt><dd>{new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 }).format(fit.score.summary.qualification_coverage)}</dd></div> : null}
         </dl>
       </div>
-      {provisional ? <p role="note">A complete Fit assessment is required for ranking and tailored resume preparation.</p> : null}
-      {fit.score.score === null ? <p>{provisional ? "No demands could be assessed from the posting." : "No eligible demands were extracted, so no person-fit score was calculated. This does not indicate zero qualification."}</p> : null}
+      {counts ? <p>{counts.must_have} must-have · {counts.nice_to_have} preferred · {counts.unspecified} priority unspecified</p> : null}
+      {fit.score.correction ? <p>Calculated score {fit.score.computed_score ?? "unavailable"}{fit.score.computed_score !== null ? "/10" : ""}. Correction reason: {fit.score.correction.rationale}</p> : null}
+      {selection && cutoffLabel ? <p>Résumé cutoff {selection.min_fit_score}/10 · {cutoffLabel}</p> : null}
+      {provisional && !fit.score.core_status ? <p role="note">A complete Fit assessment is required for ranking and tailored resume preparation.</p> : null}
+      {fit.score.score === null ? <p>{score?.core_status && unknownCount > 0 ? "No determinate qualification evidence is available for a point estimate." : provisional ? "No demands could be assessed from the posting." : "No eligible demands were extracted, so no person-fit score was calculated. This does not indicate zero qualification."}</p> : null}
       {undetermined.length ? <section className="fit-audit" aria-labelledby="fit-undetermined-title">
         <h4 id="fit-undetermined-title">Undetermined requirements</h4>
-        <UndeterminedRequirementsList items={undetermined} />
+        <UndeterminedRequirementsList items={undetermined} quotes={priorityQuotes} />
       </section> : null}
-      {historical && (fit.score.eligibility.blockers.length || fit.score.eligibility.warnings.length) ? <details className="fit-audit"><summary>Eligibility reasons</summary>
+      {(historical || fit.score.core_status) && (fit.score.eligibility.blockers.length || fit.score.eligibility.warnings.length) ? <details className="fit-audit"><summary>Eligibility reasons</summary>
         {[...fit.score.eligibility.blockers, ...fit.score.eligibility.warnings].map((item, index) => <div key={`${item.requirement_id}:${index}`}><p>{item.rationale}</p>{evidence(item.evidence_refs)}</div>)}
       </details> : null}
       <details className="fit-audit"><summary>Assessment source versions</summary><p className="muted">Profile revision {fit.score.source_binding.profile_revision} · requirements revision {fit.score.source_binding.requirements_revision} · posting revision {fit.score.source_binding.posting_revision} · scoring policy {fit.score.formula_version ?? "unrecorded"}</p></details>
       <ul className="fit-requirements" aria-label="Requirement assessments">{fit.score.assessments.map((assessment, index) => {
-        const direct = assessment.category === "education" || assessment.category === "language" || assessment.category === "credential";
+        const localOnly = assessment.catalog_link_status === "unresolved";
+        const direct = localOnly || assessment.category === "education" || assessment.category === "language" || assessment.category === "credential";
         const definition = requirementDefinitionText(assessment);
         return <li key={assessment.assessment_id}>
           <article className="fit-requirement" aria-label={`Requirement ${index + 1}`}>
@@ -392,13 +421,17 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
               <h4 className="fit-requirement__text">{assessment.name ?? assessment.text}</h4>
               {definition !== (assessment.name ?? assessment.text) ? <p>{definition}</p> : null}
               {assessment.source_note ? <p><strong>Posting context</strong> {assessment.source_note}</p> : null}
-              <p className="fit-requirement__contribution">{assessment.category ? fitStatusLabel(assessment.category) : "Historical requirement"}</p>
+              <p className="fit-requirement__contribution">{assessment.category ? fitStatusLabel(assessment.category) : "Historical requirement"}{assessment.priority ? ` · ${priorityLabel(assessment.priority)}` : ""}</p>
+              {assessment.alternatives?.length ? <p>Accepted alternatives · {assessment.alternatives.join(" / ")}</p> : null}
+              {assessment.qualification_conditions?.length ? <p>Conditions · {assessment.qualification_conditions.join(", ")}</p> : null}
+              {localOnly ? <p>Assessed for this job only. Catalog match unresolved.</p> : null}
+              <PrioritySources refs={assessment.priority_evidence_refs ?? []} quotes={priorityQuotes} />
             </div>
             <div className="fit-requirement__assessment">
               <div className="fit-requirement__heading">
                 <h5 className="fit-requirement__label">Assessment</h5>
                 <StatusBadge tone={assessment.kind === "matched" ? "ok" : assessment.kind === "transferable" ? "info" : assessment.kind === "blocked" ? "danger" : assessment.kind === "missing" ? "warn" : "muted"}>{fitStatusLabel(assessment.kind)}</StatusBadge>
-                <span className="fit-requirement__contribution">{historical ? "Stored credit" : "Support credit"} {assessment.contribution.awarded_points}/{assessment.contribution.max_points}</span>
+                <span className="fit-requirement__contribution">{historical ? "Stored credit" : "Support credit"} {assessment.contribution.awarded_points === null ? "unknown" : `${assessment.contribution.awarded_points}/${assessment.contribution.max_points}`}</span>
               </div>
               <p className="fit-requirement__rationale">{assessment.rationale}</p>
             </div>
@@ -416,7 +449,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
           </article>
         </li>;
       })}</ul>
-      {!historical && !unsupportedLanguage && !provisional && fit.current && fit.score.score !== null ? <CorrectionForm key={fit.score.revision} score={fit.score.score} revision={fit.score.revision} pending={busy} onSave={(body) => correct.mutate(body)} /> : null}
+      {!historical && !unsupportedLanguage && (fit.score.core_status || !provisional) && fit.current && fit.score.score !== null ? <CorrectionForm key={fit.score.revision} score={fit.score.score} revision={fit.score.revision} pending={busy} onSave={(body) => correct.mutate(body)} /> : null}
     </> : fit ? preparationNotice ?? (!unsupportedLanguage ? <p>No person-fit assessment has been recorded yet.</p> : null) : null}
     {fit && !fit.score && !managedPreparation && !unsupportedLanguage ? <div className="toolbar">
       <Button type="button" disabled={!assessmentAvailability.available || busy || query.isPending} onClick={runAssessment}>{assess.isPending ? "Assessing…" : "Assess person fit"}</Button>

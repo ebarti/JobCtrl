@@ -10,7 +10,7 @@ from typing import Any
 from jobctrl.app.errors import AppError
 
 from .serialization import encoded
-from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, qualification_binding, require_contract
+from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, factual_qualifiers, qualification_binding, require_contract, reusable
 from .models import QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION
 
 
@@ -101,11 +101,17 @@ def evidence_category(source: dict) -> str | None:
     return None
 
 
+def permits_equivalent_experience(requirement):
+    # Older direct demands stored the authorized education alternative in a
+    # single field. A current extraction explicitly identifies its route.
+    return requirement.get("accepts_equivalent_experience", bool(requirement.get("alternative")))
+
+
 def permitted_facts(requirement: dict, facts: list[dict], *, evidence_route=None) -> list[dict]:
     require_contract(requirement)
     category = requirement["category"]
     allowed = {"skill", "professional_experience"} if category == "skill" else {category}
-    if category == "education" and requirement.get("alternative"):
+    if category == "education" and permits_equivalent_experience(requirement):
         if evidence_route == "equivalent_experience":
             allowed = {"professional_experience"}
         elif evidence_route is None:
@@ -117,10 +123,14 @@ def qualification_fingerprint(profile: dict, requirement: dict, facts=None) -> s
     facts = fact_sources(profile) if facts is None else facts
     selected = permitted_facts(requirement, facts)
     experience = any(evidence_category(row) == "professional_experience" for row in selected)
+    binding = qualification_binding(requirement)
+    if requirement["category"] in DIRECT_CATEGORIES and requirement.get("qualification_fingerprint"):
+        binding = {"direct_standard": requirement["qualification_fingerprint"], "category": requirement["category"]}
     return fingerprint({"contract_version": CONTRACT_VERSION,
                         "qualification_semantics_version": QUALIFICATION_SEMANTICS_VERSION,
                         "qualification_prompt_version": QUALIFICATION_PROMPT_VERSION,
-                        "binding": qualification_binding(requirement),
+                        "binding": binding,
+                        **factual_qualifiers(requirement),
                         "definition": requirement["definition"],
                         "capability_definition": requirement.get("capability_definition"),
                         "normalization_version": requirement.get("normalization_version"),
@@ -155,8 +165,7 @@ def uncited_language_withdrawal(profile, requirement, assessment, facts, load_so
 
 
 def wording_eligible(assessment: dict) -> bool:
-    return (assessment.get("contract_version") == CONTRACT_VERSION
-            and assessment.get("category") not in DIRECT_CATEGORIES
+    return (reusable(assessment)
             and assessment.get("wording_support") == "achievement")
 
 
@@ -168,14 +177,17 @@ def requirement_source(requirement: dict) -> dict:
     # JSON is a literal complete definition/qualifier source, never lexical input
     # to a hand-written meaning classifier.
     require_contract(requirement)
+    direct = {key: requirement[key] for key in (
+        "qualification", "subjects", "alternative", "language", "proficiency", "credential", "conditions") if key in requirement}
+    if requirement.get("qualification_fingerprint") and "subjects" in direct:
+        direct["subjects"] = sorted(set(direct["subjects"]))
     text = encoded({"contract_version": CONTRACT_VERSION,
                     "category": requirement["category"], "name": requirement["name"],
                     "definition": requirement["definition"],
                     "capability_definition": requirement.get("capability_definition"),
                     "demand_fingerprint": requirement.get("demand_fingerprint"),
                     "normalization_version": requirement.get("normalization_version"),
-                    **{key: requirement[key] for key in ("qualification", "subjects", "alternative", "language", "proficiency", "credential", "conditions")
-                       if key in requirement}})
+                    **direct, **factual_qualifiers(requirement)})
     return {"source_id": "requirement", "revision": str(requirement["requirement_revision"]), "text": text}
 
 

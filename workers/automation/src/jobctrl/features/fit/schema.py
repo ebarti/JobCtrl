@@ -102,3 +102,10 @@ CREATE TABLE fit_assess_admissions (
     qualification_wire TEXT NOT NULL
 );
 """
+
+
+DIRECT_REUSE_INDEX = """
+CREATE INDEX fit_direct_assessment_reuse ON fit_assessments
+    (profile_id, source_fingerprint, insertion_order DESC)
+    WHERE origin='model' AND assessment_json::jsonb->>'qualification_fingerprint' IS NOT NULL;
+"""
