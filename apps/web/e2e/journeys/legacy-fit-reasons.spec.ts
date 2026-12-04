@@ -49,10 +49,14 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   await page.goto("/jobs?fit_state=unassessed");
   const row = page.getByRole("row").filter({ hasText: target.title });
   await expect(row.getByRole("link", { name: "Skipped · non-English posting", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
-  for (const sibling of siblings) {
-    const fetch = await app.external.next({ match: (call) => call.path === "/posting-page" && call.body.url === sibling.url });
-    expect(fetch.path).toBe("/posting-page");
-    expect(fetch.body.url).toBe(sibling.url);
+  // A queued sibling may be waiting for a slot held by another dispatched
+  // request. Answer the exact expected URLs in dispatch order.
+  const remaining = new Set(siblings.map(({ url }) => url));
+  while (remaining.size > 0) {
+    const fetch = await app.external.next({
+      match: (call) => call.path === "/posting-page" && typeof call.body.url === "string" && remaining.has(call.body.url),
+    });
+    expect(remaining.delete(String(fetch.body.url))).toBe(true);
     fetch.respond({}, 503);
   }
   expect((await completed(api, started.runId)).result).toMatchObject({ preparation: { assessedJobs: 0, skippedJobs: 1, failedJobs: 10 } });

@@ -16,7 +16,7 @@ from jobctrl.features.profile import composition_inputs
 from jobctrl.features.requirements import job_demand_fingerprints
 
 from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, current_qualification,
-                       qualification_key, require_contract, require_demand, reusable)
+                       initial_qualification_owner, qualification_key, require_contract, require_demand, reusable)
 from .coverage import Coverage, variant_fingerprint
 from .domain import FORMULA_VERSION, fit_band, score_with_sources
 from .models import (QualificationDecision, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION,
@@ -216,7 +216,8 @@ class FitService(InitialCohortService):
 
     async def assess_job(self, job_id: str, *, expected_revision: int, profile_id="default", force=False,
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
-                         operation_id: str | None = None, restrict_achievement_ids: bool | None = True) -> dict:
+                         operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
+                         restrict_citation_ids=True) -> dict:
         self._expected_revision(expected_revision)
         if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
@@ -249,12 +250,13 @@ class FitService(InitialCohortService):
                     raise AppError("fit_refresh_required", "Saved inputs changed. Start a manual Fit refresh to update existing assessments.", 409)
         # Direct initial Fit and saved-job Preparation share the same qualification
         # authorities as Search. Keep an existing Search stage's original receipt owner.
-        custody = (model_call_scope(f"fit.qualification:{operation_id or uuid4()}", allow_settled_replacement=True)
+        custody = (model_call_scope(initial_qualification_owner(operation_id or str(uuid4())), allow_settled_replacement=True)
                    if initial_assessment and current_owner() is None else nullcontext())
         with custody:
             records, reused = await self.qualification.resolve_many(
                 profile_snapshot, rows, requirements_snapshot, force=force,
-                initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids, cancelled=cancelled,
+                initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids,
+                restrict_citation_ids=restrict_citation_ids, cancelled=cancelled,
             )
         qualifications = []
         for requirement, record in zip(rows, records, strict=True):
@@ -732,11 +734,12 @@ class FitService(InitialCohortService):
         if postings is not None:
             for ident in result.keys() - scores.keys():
                 requirements = requirement_bindings.get(ident)
+                # The Requirements binding already checks the exact posting hash.
+                # Recovery can restore that hash under a newer posting revision.
                 result[ident]["current_requirements"] = (
                     {"status": requirements["status"], "revision": requirements["revision"]}
                     if requirements and requirements["status"] in {"complete", "partial", "unsupported_language"}
-                    and requirements["posting_available"] and not requirements["stale"]
-                    and requirements["posting_revision"] == postings[ident]["revision"] else None)
+                    and requirements["posting_available"] and not requirements["stale"] else None)
         for ident, score in scores.items():
             source = score["source_binding"]
             profile, guidance = profiles[source["profile_id"]]

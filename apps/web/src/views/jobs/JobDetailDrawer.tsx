@@ -66,7 +66,7 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
   const posting = job.data;
   const runs = usePreparationRuns({ enabled: Boolean(preparationControls && posting && fit.data?.score === null) });
   const currentRequirements = requirements.data && !requirements.data.stale && posting &&
-    requirements.data.posting_revision === posting.revision && requirements.data.posting_hash === posting.source_hash ? requirements.data : null;
+    requirements.data.posting_hash === posting.source_hash ? requirements.data : null;
   const reason = useMemo(() => {
     if (!posting || fit.data?.score !== null) return null;
     return jobFitPreparation([{ job: posting, currentRequirements: currentRequirements?.status

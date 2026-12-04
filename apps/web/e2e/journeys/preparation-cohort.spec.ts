@@ -348,7 +348,7 @@ for (const fault of ["missing row", "foreign requirement", "foreign citation"] a
     if (fault === "foreign citation") invalid.requirements[1]!.evidence = [{ source_id: "foreign-unowned-evidence", quote: "A source that was never supplied." }];
     const errors = {
       "missing row": "fit_qualification_partition_invalid", "foreign requirement": "fit_qualification_partition_invalid",
-      "foreign citation": "fit_foreign_source_id",
+      "foreign citation": "model_schema_violation",
     };
     batch.reply(invalid);
     const result = await pending;

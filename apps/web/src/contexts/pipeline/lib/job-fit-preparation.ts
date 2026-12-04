@@ -31,12 +31,14 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   const steps = selected?.steps;
   const requirements = steps?.get("requirements");
   const recorded = requirements?.status === "succeeded" ? requirements.result : null;
-  const matchesPosting = recorded?.postingRevision === job.revision && recorded?.postingHash === job.source_hash;
-  const languageFromRun = matchesPosting && recorded?.status === "unsupported_language" &&
+  const matchesSource = recorded?.postingHash === job.source_hash;
+  const matchesPosting = recorded?.postingRevision === job.revision && matchesSource;
+  const languageFromSource = matchesSource && recorded?.status === "unsupported_language" &&
     typeof recorded.revision === "number" && Number.isSafeInteger(recorded.revision) && recorded.revision > 0;
+  const languageFromRun = matchesPosting && languageFromSource;
   const fit = steps?.get("fit");
   if (currentRequirements?.status === "unsupported_language") {
-    const linked = languageFromRun && currentRequirements.revision === recorded?.revision;
+    const linked = languageFromSource && currentRequirements.revision === recorded?.revision;
     return { state: "skipped", label: "Skipped · non-English posting", detail: "The accepted posting-language check identified a non-English posting.",
       runId: linked ? selected!.run.runId : null };
   }
@@ -56,7 +58,7 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
     : enrich && ["succeeded", "skipped"].includes(enrich.status) ? enrich.result?.revision : undefined;
   const earlierRevision = (value: unknown) =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < job.revision;
-  let earlierPosting = recorded?.status === "unsupported_language" &&
+  let earlierPosting = recorded?.status === "unsupported_language" && !matchesSource &&
     typeof recorded.postingHash === "string" && earlierRevision(recorded.postingRevision);
   for (const [stage, label] of stages) {
     const step = steps.get(stage);

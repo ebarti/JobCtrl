@@ -45,11 +45,14 @@ trigger selective provider detail acquisition. An unfamiliar refresh redirect ne
 source-bound identity evidence. An unknown/different redirect preserves the last
 accepted posting.
 
-Discovery observations without accepted detail attach to the saved full posting.
-This includes provider summaries with nonempty description text. The upgrade
-recovers earlier discovery-only downgrades by appending the exact retained
-accepted detail as a new head. Historical revisions and observations keep their
-original identities, and the recovery uses the saved capture rationale.
+Discovery records a lower-authority listing or provider observation without
+replacing the saved posting detail. This includes summaries with nonempty
+text. During upgrade, Jobs can recover the exact retained LinkedIn provider
+detail when the same posting's later search receipts changed only description
+authority. Recovery appends a posting revision with the original content hash
+and provenance. The recovery event identifies the original detail observation
+and the superseded listing revision. Original revisions, observations and
+assessment bindings are retained.
 
 Typed manual fields remain an explicit user source. Captured pages use strict
 page interpretation, exact source-range description selection and a separate

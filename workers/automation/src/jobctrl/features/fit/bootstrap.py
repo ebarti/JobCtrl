@@ -7,7 +7,7 @@ from jobctrl.app.errors import AppError
 from jobctrl.app.model_capacity import retry_with_fresh_model_inputs, wait_for_model_capacity
 
 from .http import AssessInput, CorrectInput, CoverageInput, RefreshInput, routes
-from .qualification import ASSESS_QUALIFICATION_WIRE
+from .qualification import ASSESS_ACHIEVEMENT_WIRE, ASSESS_QUALIFICATION_WIRE
 from .schema import ASSESS_ADMISSION_SCHEMA, REFRESH_SCHEMA, SCHEMA
 from .service import FitService
 from .storage import FitStore
@@ -40,12 +40,13 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         job_id = values.pop("job_id")
         arguments = AssessInput.model_validate(values).model_dump()
         wire = store.assess_wire(context.run_id)
-        if wire not in {None, ASSESS_QUALIFICATION_WIRE}:
+        if wire not in {None, ASSESS_ACHIEVEMENT_WIRE, ASSESS_QUALIFICATION_WIRE}:
             raise AppError("fit_assess_wire_changed", "The saved Fit action uses another qualification response schema.", 409)
         context.heartbeat({"jobId": job_id, "phase": "qualification"})
         with wait_for_model_capacity(context.cancelled, lane="scoring"):
             result = await service.assess_job(job_id, **arguments, cancelled=context.cancelled, operation_id=context.run_id,
-                                              restrict_achievement_ids=True if wire is not None else None)
+                                              restrict_achievement_ids=True if wire is not None else None,
+                                              restrict_citation_ids=wire == ASSESS_QUALIFICATION_WIRE)
         context.heartbeat({"jobId": job_id, "revision": result["score"]["revision"], "phase": "complete"})
         return result
 

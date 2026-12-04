@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { test, expect, json, modelCall, action, terminal, completed } from "../harness/fixtures.js";
-import { createBaseline, type Profile } from "./core-data.js";
+import { baseline, createBaseline, type Profile } from "./core-data.js";
 import { qualificationBatchDecision, qualificationKey, type QualificationBinding } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
 import { catalogMatching, modelSources, type CatalogContext } from "./requirements-data.js";
@@ -14,7 +14,11 @@ const choices = { recovery: { verdict: "new" as const }, ownership: { verdict: "
 type Assessment = {
   assessment_id: string; requirement_id: string; requirement_revision: number; determination_id: string;
   kind: string; rationale: string; requirement_citations: { source_id: string; quote: string }[];
-  provenance: { receipt_id: string; prompt_version: string; accepted_result_fingerprint: string; qualification_result_fingerprint: string; provider: string; model: string; lane: string };
+  provenance: {
+    receipt_id: string; prompt_version: string; accepted_result_fingerprint: string;
+    qualification_result_fingerprint: string; provider: string; model: string; lane: string;
+    citation_index_binding?: { inventory_fingerprint: string; raw_batch_fingerprint: string; raw_row_fingerprint: string };
+  };
 };
 type Fit = { current: boolean; score: null | { revision: number; score: number; assessments: Assessment[] }; reused_qualifications?: number };
 const fitPath = (job: CapturedPosting) => `/v1/jobs/${job.job_id}/fit`;
@@ -23,8 +27,8 @@ const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(
   : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, canonical(entry)])) : value;
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 
-async function cold(api: Parameters<typeof json>[0], app: Parameters<typeof modelCall>[0], slug: string) {
-  const { library } = await createBaseline(api);
+async function cold(api: Parameters<typeof json>[0], app: Parameters<typeof modelCall>[0], slug: string, profile = baseline) {
+  const { library } = await createBaseline(api, profile);
   const posting = await captureReusePosting(api, slug, definitions.map((row) => row.text).join("\n"));
   const { snapshot } = await acceptReuseRequirements(api, app, posting, definitions, choices);
   const achievement = library.roles[0]!.achievements[0]!;
@@ -51,11 +55,18 @@ test("Fit constrains achievement selections to the saved Profile inventory and p
   const assessing = api.post(`${path}/assess`, { data: assessBody });
   const validCall = await modelCall(app, "fit.qualification-batch");
   const schema = validCall.body["response_schema"] as {
-    $defs: { QualificationDecision: { properties: { achievement_ids: { items: { enum: string[] } } } } };
+    $defs: {
+      QualificationDecision: { properties: { achievement_ids: { items: { enum: string[] } } } };
+      RequirementCitation: { properties: { source_id: { enum: string[] } } };
+      EvidenceCitation: { properties: { source_id: { enum: string[] } } };
+    };
   };
   const acceptedAchievement = seed.library.roles[0]!.achievements[0]!;
   const offered = seed.library.roles.flatMap((role) => role.achievements.map((row) => row.achievement_id)).sort();
   expect(schema.$defs.QualificationDecision.properties.achievement_ids.items.enum).toEqual(offered);
+  const sources = modelSources(validCall).map((row) => row.source_id).sort();
+  expect(schema.$defs.RequirementCitation.properties.source_id.enum).toEqual(sources.filter((id) => id.startsWith("requirement:")));
+  expect(schema.$defs.EvidenceCitation.properties.source_id.enum).toEqual(sources.filter((id) => id.startsWith("evidence:")));
   const valid = qualificationBatchDecision(validCall, seed.choose);
   validCall.reply(valid);
   const accepted = await assessing;
@@ -71,6 +82,57 @@ test("Fit constrains achievement selections to the saved Profile inventory and p
   const replay = await json<Fit>(api, "post", `${path}/assess`, { ...assessBody, expected_revision: fit.score!.revision });
   expect(replay.score).toEqual(fit.score);
   expect(app.external.calls).toHaveLength(before + 2);
+});
+
+test("Fit uses bounded citation indices for a large Profile and retains exact sources and raw provenance", async ({ api, app }) => {
+  const profile = structuredClone(baseline);
+  profile.resume.skill_categories.push(...Array.from({ length: 360 }, (_, index) => ({
+    id: `synthetic-skill-${index}`, label: `Synthetic skill ${index}`, items: [`Declared source ${index}`],
+  })));
+  const seed = await cold(api, app, "indexed-citations", profile);
+  const pending = api.post(`${fitPath(seed.posting)}/assess`, { data: assessBody });
+  const batch = await modelCall(app, "fit.qualification-batch");
+  const sourceIds = modelSources(batch).map((source) => source.source_id);
+  expect(modelSources(batch).filter((source) => source.source_id.startsWith("evidence:") && source.text.includes("Declared source"))).toHaveLength(360);
+  expect(batch.body["context"]).toMatchObject({
+    qualification_citation_version: "fit-qualification-citation-indices-v1",
+    qualification_citation_source_ids: sourceIds,
+  });
+  const schema = batch.body["response_schema"] as {
+    $defs: Record<string, { properties: { source_id: unknown } }>;
+  };
+  expect(schema.$defs["RequirementCitation"]!.properties.source_id).toMatchObject({ type: "integer", minimum: 1, maximum: 2 });
+  expect(schema.$defs["EvidenceCitation"]!.properties.source_id).toMatchObject({ type: "integer", minimum: 3, maximum: sourceIds.length });
+  const authored = qualificationBatchDecision(batch, seed.choose);
+  const encode = (citations: { source_id: string; quote: string }[]) => citations.map(({ source_id, quote }) => ({ source_id: sourceIds.indexOf(source_id) + 1, quote }));
+  const wire = { requirements: authored.requirements.map((row) => ({
+    ...row, evidence: encode(row.evidence), requirement_citations: encode(row.requirement_citations),
+  })) };
+  batch.reply(wire);
+  const accepted = await pending;
+  expect(accepted.status(), await accepted.text()).toBe(200);
+  const fit = await accepted.json() as Fit;
+  expect(fit.current).toBe(true);
+  expect(fit.score!.assessments).toHaveLength(2);
+  for (const row of fit.score!.assessments) {
+    const index = authored.requirements.findIndex((entry) => entry.requirement_id === row.requirement_id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(row).toMatchObject({
+      requirement_citations: authored.requirements[index]!.requirement_citations,
+      evidence_refs: authored.requirements[index]!.evidence.map(({ source_id, quote }) => ({
+        source_id: source_id.slice("evidence:".length),
+        revision: seed.library.roles[0]!.achievements[0]!.source_refs[0]!.revision,
+        quote,
+      })),
+      provenance: {
+        accepted_result_fingerprint: fingerprint(wire),
+        citation_index_binding: {
+          inventory_fingerprint: fingerprint(sourceIds), raw_batch_fingerprint: fingerprint(wire),
+          raw_row_fingerprint: fingerprint(wire.requirements[index]),
+        },
+      },
+    });
+  }
 });
 
 test.describe("permission transport preserves accepted authority", () => {
@@ -332,7 +394,7 @@ test("durable wording coverage waits for scoring capacity and cancels without sp
   } });
 });
 
-for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement", "foreign achievement", "uncited achievement", "cross-row citation", "non-verbatim evidence", "stale revision"] as const) {
+for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement", "foreign achievement", "uncited achievement", "foreign requirement citation", "cross-row citation", "non-verbatim evidence", "stale revision"] as const) {
   test(`Fit qualification batch ${defect} publishes no partial authority and keeps accepted scores`, async ({ api, app }) => {
     const seed = await createScoredFit(api, app, `batch-guard-${defect.replaceAll(" ", "-")}`, { twoRequirements: true });
     const original = await json<Fit>(api, "get", fitPath(seed.posting as CapturedPosting));
@@ -353,11 +415,12 @@ for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement"
     if (defect === "foreign requirement") response.requirements[1]!.requirement_id = "unrequested-canonical-requirement";
     if (defect === "foreign achievement") response.requirements[1]!.achievement_ids = ["unrequested-achievement"];
     if (defect === "uncited achievement") response.requirements[1]!.achievement_ids = [seed.library.roles[1]!.achievements[0]!.achievement_id];
+    if (defect === "foreign requirement citation") response.requirements[1]!.requirement_citations[0]!.source_id += "-unoffered";
     if (defect === "cross-row citation") response.requirements[1]!.requirement_citations = structuredClone(first.requirement_citations);
     if (defect === "non-verbatim evidence") response.requirements[1]!.evidence[0]!.quote = "This factual quote never occurred in any supplied source.";
     if (defect === "stale revision") response.requirements[1]!.requirement_revision = "999";
     batch.reply(response);
-    const expectedCode = { schema: "model_schema_violation", incomplete: "fit_qualification_partition_invalid", duplicate: "fit_qualification_partition_invalid", "foreign requirement": "fit_qualification_partition_invalid", "foreign achievement": "model_schema_violation", "uncited achievement": "fit_achievement_binding_invalid", "cross-row citation": "fit_foreign_source_id", "non-verbatim evidence": "fit_non_verbatim_quote", "stale revision": "fit_qualification_partition_invalid" }[defect];
+    const expectedCode = { schema: "model_schema_violation", incomplete: "fit_qualification_partition_invalid", duplicate: "fit_qualification_partition_invalid", "foreign requirement": "fit_qualification_partition_invalid", "foreign achievement": "model_schema_violation", "uncited achievement": "fit_achievement_binding_invalid", "foreign requirement citation": "model_schema_violation", "cross-row citation": "fit_foreign_source_id", "non-verbatim evidence": "fit_non_verbatim_quote", "stale revision": "fit_qualification_partition_invalid" }[defect];
     expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: expectedCode });
     const retained = await json<Fit>(api, "get", fitPath(seed.posting as CapturedPosting));
     expect(retained.score).toEqual(original.score);
@@ -470,6 +533,71 @@ test("manual Fit batches two selected items within two persisted calls and exact
   expect((result as RefreshOperation & { limits: unknown }).limits).toEqual(payload.limits);
   expect((await startRefresh(api, payload, "batch-manual-two-calls")).runId).toBe(run.runId);
   expect(await json(api, "get", `/v1/fit/refresh/operations/${run.runId}`)).toEqual(result);
+  expect(app.external.calls.slice(before).map((call) => call.body["operation"])).toEqual(["fit.catalog-impact", "fit.qualification-batch"]);
+});
+
+test("manual Fit indexes oversized achievement and citation inventories within its fixed call budget", async ({ api, app }) => {
+  const seed = await createScoredFit(api, app, "manual-indexed-achievements", { twoRequirements: true });
+  const profile = await json<Profile>(api, "get", "/v1/profile");
+  profile.profile.resume.experience_entries.push({
+    id: "role-extra", title: "Synthetic Project Engineer", company: "Synthetic Source Company",
+    date_range: "2015–2020", location: "Remote", summary: "Documented operational projects.",
+    bullets: Array.from({ length: 360 }, (_, index) => `Recorded authored evidence for synthetic task ${index}.`),
+    achievement_evidence: [],
+  });
+  await json(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: profile.profile });
+  const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
+  const payload = { ...refreshPayload(pending, undefined, { max_model_calls: 2, max_requirements: 2 }),
+    prepare_wording: false, prepare_coverage: false };
+  const before = app.external.calls.length;
+  const run = await startRefresh(api, payload, "manual-indexed-achievements");
+  const selector = await modelCall(app, "fit.catalog-impact");
+  selector.reply(impactPartition(selector, Object.fromEntries(seed.requirements.requirements.map((row) => [row.requirement_id, "affected" as const]))));
+  const batch = await modelCall(app, "fit.qualification-batch");
+  const sourceIds = modelSources(batch).map((source) => source.source_id);
+  expect(batch.body["context"]).toMatchObject({
+    qualification_citation_version: "fit-qualification-citation-indices-v1",
+    qualification_achievement_version: "fit-qualification-achievement-indices-v1",
+    qualification_citation_source_ids: sourceIds,
+  });
+  const { achievements } = batch.body["context"] as { achievements: { achievement_id: string }[] };
+  const achievementIds = achievements.map((row) => row.achievement_id);
+  expect(achievementIds).toHaveLength(363);
+  const schema = batch.body["response_schema"] as {
+    $defs: Record<string, { properties: Record<string, unknown> }>;
+  };
+  expect(schema.$defs["IndexedAchievementQualification"]!.properties["achievement_ids"]).toMatchObject({
+    items: { type: "integer", minimum: 1, maximum: achievementIds.length },
+  });
+  const achievement = seed.library.roles[0]!.achievements[0]!;
+  const sourceRef = achievement.source_refs[0]!;
+  const authored = qualificationBatchDecision(batch, () => ({
+    achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${sourceRef.source_id}`],
+  }));
+  const encode = (citations: { source_id: string; quote: string }[]) => citations.map(({ source_id, quote }) => ({ source_id: sourceIds.indexOf(source_id) + 1, quote }));
+  const wire = { requirements: authored.requirements.map((row) => ({
+    ...row, achievement_ids: row.achievement_ids.map((id) => achievementIds.indexOf(id) + 1),
+    evidence: encode(row.evidence), requirement_citations: encode(row.requirement_citations),
+  })) };
+  batch.reply(wire);
+  await completed(api, run.runId);
+  expect(await json<RefreshOperation>(api, "get", `/v1/fit/refresh/operations/${run.runId}`)).toMatchObject({
+    status: "completed", factual_published: true, counters: { model_calls: 2, requirements_assessed: 2 },
+  });
+  const fit = await json<Fit>(api, "get", fitPath(seed.posting));
+  expect(fit).toMatchObject({ current: true, score: { score: 10, revision: 2 } });
+  for (const row of fit.score!.assessments) {
+    expect(row).toMatchObject({
+      achievement_ids: [achievement.achievement_id],
+      evidence_refs: [{ source_id: sourceRef.source_id, revision: sourceRef.revision, quote: authored.requirements[0]!.evidence[0]!.quote }],
+      provenance: {
+        accepted_result_fingerprint: fingerprint(wire),
+        citation_index_binding: { achievement_inventory_fingerprint: fingerprint(achievementIds) },
+      },
+    });
+  }
+  expect((await json<{ versions: unknown[] }>(api, "get", `${fitPath(seed.posting)}/history`)).versions[1]).toEqual(seed.fit.score);
+  expect((await startRefresh(api, payload, "manual-indexed-achievements")).runId).toBe(run.runId);
   expect(app.external.calls.slice(before).map((call) => call.body["operation"])).toEqual(["fit.catalog-impact", "fit.qualification-batch"]);
 });
 
