@@ -10,9 +10,9 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
   test("Search recovers a committed predecessor " + scenario + " receipt before acknowledging it", async ({ api, app }) => {
     test.setTimeout(120_000);
     await createBaseline(api);
-    // The frozen predecessor renders the real PDF with its original audit.
-    const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
-      api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
+    // Use a built-in font that the historical renderer verifies on both macOS and Linux.
+    const {template} = await json<{template: {templateId: string; activeVersion: {versionId: string}}}>(
+      api, "post", "/v1/resume-templates", {displayName: "Historical serif résumé", theme: {fontFamily: "serif"}},
     );
     await json(api, "post", "/v1/resume-templates/default", {
       templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
@@ -100,6 +100,19 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     } else {
       expect(result).toMatchObject({ status: "succeeded", result: { resume_id: saved.resume_id, revision_id: saved.current_revision } });
       expect(outcome.result).toMatchObject({ preparation: { readyResumes: 1, failedJobs: 0 } });
+    }
+    if (scenario === "compose") {
+      const firstPdf = current(retained).renders[0]!.artifact_id;
+      const bytes = await (await pdf(firstPdf)).body();
+      // A new Prepare may select fresh evidence. Resuming the interrupted Search could only finish its own revision.
+      const prepare = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [jobId],
+        resume_mode: "tailored", allow_below_threshold: true});
+      await completed(api, prepare.runId);
+      const refreshed = await getResume(api, saved.resume_id);
+      expect(refreshed.current_revision).not.toBe(saved.current_revision);
+      expect(current(refreshed)).toMatchObject({achievement_selection: {selected_achievement_ids: [], provenance: null},
+        selected_variants: [], renders: [expect.objectContaining({artifact_id: expect.any(String)})]});
+      expect(await (await pdf(firstPdf)).body()).toEqual(bytes);
     }
     expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(2);
   });

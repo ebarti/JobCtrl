@@ -659,8 +659,10 @@ class ResumesService:
                 raise ResumeError("resume_source_identity_mismatch")
             fence(conn)
             prior = current(state)
-            if prior.get("edit_draft"):
-                edits, staged = preserve_editor(prior, revision["document"], revision["selected_variants"])
+            # A new baseline copy always uses the current approved Profile, including its name.
+            # Earlier applications and accepted files still point at their original revision.
+            if prior["mode"] == "tailored" and mode == "tailored" and prior.get("edit_draft"):
+                edits, staged = preserve_editor(prior, revision, self.renderer)
                 revision["edit_draft"] = edits
                 if staged is not None:
                     revision["document"] = staged
