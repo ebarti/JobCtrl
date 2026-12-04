@@ -160,6 +160,7 @@ class PreparationService:
             if request["resume_mode"] == "tailored":
                 request["prepare_search_wording"] = True
                 request["approved_text_first"] = True
+                request["fixed_job_wording"] = True
         self.checkpoints.admit_run(run_id, request, connection)
 
     def admit_search(self, run_id, payload, settings, connection):
@@ -213,6 +214,8 @@ class PreparationService:
             request = {**original, "recipe": "assess", "scope": "selected", "discovery": {}, "job_ids": selected,
                        "limit": len(selected), "search_retry": True,
                        "refresh_catalog_prompt_version": self.requirements.refresh_catalog_prompt_version}
+            if original.get("approved_text_first"):
+                request["fixed_job_wording"] = True
             request.pop("execution_policy", None)
             acquisition = self._retry_acquisition(parent, connection=connection)
             if acquisition:
@@ -519,9 +522,17 @@ class PreparationService:
             composed = prior.get("compose", {}).get("result") or {}
             draft = ({key: composed[key] for key in ("resume_id", "revision_id")} if composed.get("fixedWording")
                      else self._current_fixed_draft(job_id, gate["expected_score_revision"]) if request.get("approved_text_first") else None)
-            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True,
-                    **({"use_current_approved_inventory": True} if request.get("approved_text_first") else {}),
-                    **({"_fixed_draft": draft} if draft else {})}
+            inputs = {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True,
+                      **({"use_current_approved_inventory": True} if request.get("approved_text_first") else {}),
+                      **({"_fixed_draft": draft} if draft else {})}
+            if draft and request.get("fixed_job_wording") and self._current_fixed_draft(job_id, gate["expected_score_revision"]) == draft:
+                resume = self.resumes.get(draft["resume_id"])
+                revision = next(row for row in resume["revisions"] if row["revision_id"] == draft["revision_id"])
+                plan = self.fit.plan_fixed_job_wording(job_id, **gate, expected_requirements_revision=requirements["revision"],
+                                                      selected_variants=revision["selected_variants"])
+                if plan is not None:
+                    inputs["fixed_job_plan"] = plan
+            return inputs
         if stage == "compose":
             if not baseline_only:
                 gate = self._resume_fit_gate(job_id, request, prior)
@@ -682,9 +693,12 @@ class PreparationService:
                 defer_unadmitted=supplemental_wording is not None,
                 resume_rechecked=bool(supplemental_wording and supplemental_wording.get("resumeRechecked")))
             if draft:
-                await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft)
+                await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft,
+                                        checked_fixed_job=coverage.get("checked_fixed_job", False))
             return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
                     "pendingProposalIds": sorted(row["proposal_id"] for row in coverage["proposals"] if row["status"] == "pending"),
+                    **({"preparedProposalIds": sorted(row["proposal_id"] for row in coverage["proposals"] if row.get("variant_id"))}
+                       if inputs.get("fixed_job_plan") is not None else {}),
                     "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
                                          "code": row.get("failure_code")} for row in coverage["wording_failures"]]}
         if stage == "compose":
@@ -1570,7 +1584,8 @@ class PreparationService:
         wording = [step["result"] for step in run["steps"] if step["stage"] == "wording"
                    and step["status"] in {"succeeded", "warning"}]
         if wording:
-            preparation["wordingProposals"] = len({ident for result in wording for ident in result["pendingProposalIds"]})
+            preparation["wordingProposals"] = len({ident for result in wording
+                                                  for ident in result.get("preparedProposalIds", result["pendingProposalIds"])})
             preparation["wordingIssues"] = len({row["proposalId"] for result in wording for row in result["wordingFailures"]})
         status = "partial" if run["status"] == "partial" else discovered["status"]
         return {**discovered, "ok": status == "completed", "status": status, "acquisitionStatus": discovered["status"],

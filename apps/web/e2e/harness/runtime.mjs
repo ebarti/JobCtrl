@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { externalBoundaries } from "./external-boundaries.mjs";
-import { requirementsRetryPredecessor, standaloneFitReceiptPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
+import { groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
 
 const execFile = promisify(execFileCallback);
 export const repo = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -469,8 +469,8 @@ export async function applicationStack(
       throw new Error("The durable-gap debugger requires an exact declared Fit predecessor.");
     if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && sourceRevision !== requirementsRetryPredecessor))
       throw new Error("The cohort debugger requires the exact current candidate or declared Requirements predecessor.");
-    if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && sourceRevision !== standaloneFitReceiptPredecessor))
-      throw new Error("The model receipt debugger requires the exact current candidate or declared Fit predecessor.");
+    if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![standaloneFitReceiptPredecessor, groupedSearchWordingPredecessor].includes(sourceRevision)))
+      throw new Error("The model receipt debugger requires the exact current candidate or a declared Fit predecessor.");
     if (cohortBoundaryDebugger && modelReceiptDebugger)
       throw new Error("Only one candidate debugger can be installed.");
     if (process.env.JOBCTRL_E2E_INSTALLED === "1") {
@@ -623,7 +623,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         await rm(cohortPaused);
       },
       async armModelReceiptPause(operation = "fit.qualification-batch") {
-        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped", "fit.assessments-published"].includes(operation))
+        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped", "fit.assessments-published", "fit.wording-proposal-published"].includes(operation))
           throw new Error("Only declared model and Fit checkpoints can be observed with this debugger.");
         await writeFile(modelReceiptArm, operation, { mode: 0o600, flag: "wx" });
       },

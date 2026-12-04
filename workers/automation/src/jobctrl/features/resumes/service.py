@@ -280,7 +280,7 @@ class ResumesService:
         return {"operation_id": operation_id,
                 "input_hash": digest({"contract_version": "requirements-v2", **payload})}
 
-    def _coverage(self, job_id, snapshot, connection=None):
+    def _coverage(self, job_id, snapshot, connection=None, *, fixed_variants=None):
         from jobctrl.features.requirements import snapshot_items
         requirements = dto(self.requirements.get_job_requirements(job_id, connection=connection))
         if requirements.get("contract_version") != "requirements-v2":
@@ -296,7 +296,7 @@ class ResumesService:
                     ("requirement_revision", "demand_fingerprint", "definition")):
                 raise ResumeError("requirements_source_changed")
             items[row["requirement_id"]] = row
-        coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection))
+        coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection, fixed_variants=fixed_variants))
         return requirements, coverage
 
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
@@ -688,7 +688,7 @@ class ResumesService:
                 self.repository.abandon_file_intent(artifact["artifact_id"])
             raise
 
-    def settle_fixed_wording_coverage(self, resume_id, revision_id, *, failure_code=None, connection=None):
+    def settle_fixed_wording_coverage(self, resume_id, revision_id, *, failure_code=None, connection=None, checked_fixed_job=False):
         def update(revision, conn):
             fixed = revision.get("fixed_wording_coverage")
             if not fixed:
@@ -704,7 +704,8 @@ class ResumesService:
                 check = mechanical_check(snapshot, revision["document"], revision["selected_variants"])
                 if check["status"] != "valid":
                     raise ResumeError("resume_requires_approved_wording")
-                _, coverage = self._coverage(fixed["job_id"], snapshot, connection=conn)
+                _, coverage = self._coverage(fixed["job_id"], snapshot, connection=conn,
+                    fixed_variants=revision["selected_variants"] if checked_fixed_job else None)
                 self.fit.assert_current(coverage, connection=conn)
                 settled = {"status": "checked", "snapshot": coverage,
                            "manifest": coverage_manifest(snapshot, coverage, revision["selected_variants"])}
