@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
@@ -17,6 +19,96 @@ function externalStream(app: ApplicationStack, match: (call: ExternalCall) => bo
 const assessments = (app: ApplicationStack) => externalStream(app,
   (call) => !call.path.startsWith("/jobstreaming/") && call.body["operation"] !== "discovery.role_target_match");
 const boardPage = (app: ApplicationStack) => app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+
+test("Jobs Start search renders a reviewable résumé in the same run", async ({ api, app, page }) => {
+  const { library } = await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic systems engineer", target_locations: "Madrid",
+  } });
+  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+  await json(api, "patch", "/v1/discovery/settings", {
+    expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 1,
+  });
+  await page.goto("/jobs");
+  const admission = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/discovery.search"
+    && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Start search", exact: true }).click();
+  const admitted = await admission;
+  expect(admitted.status()).toBe(202);
+  expect(admitted.request().postDataJSON()).toMatchObject({ prepareResumes: true });
+  const { runId } = await admitted.json() as { runId: string };
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(1937));
+  const detail = await app.external.next();
+  expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1937");
+  detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
+  await serveRoleTarget(app, "match");
+  await serveSavedAssessment(app, library);
+
+  const actionResult = (await completed(api, runId)).result as { newJobIds: string[] };
+  expect(actionResult).toMatchObject({ newJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0, readyResumes: 1 } });
+  const [job] = actionResult.newJobIds;
+  const recorded = await json<{ jobIds: string[]; status: string; steps: { jobId: string | null; stage: string; status: string;
+    result?: { resume_id?: string; artifact_id?: string } }[] }>(api, "get", `/v1/preparation/runs/${runId}`);
+  expect(recorded).toMatchObject({ status: "succeeded", jobIds: [job] });
+  const steps = new Map(recorded.steps.map((step) => [step.stage, step]));
+  for (const stage of ["discover", "fit", "compose", "render"]) expect(steps.get(stage)?.status, stage).toBe("succeeded");
+  expect(steps.get("render")?.jobId).toBe(job);
+  expect(steps.get("render")?.result?.resume_id).toBe(steps.get("compose")?.result?.resume_id);
+  const resumeId = steps.get("compose")?.result?.resume_id;
+  const artifactId = steps.get("render")?.result?.artifact_id;
+  expect(resumeId).toBeTruthy();
+  expect(artifactId).toBeTruthy();
+  await expect(page.getByRole("region", { name: "Job search progress" }).getByText("1 résumé ready", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Synthetic Systems Engineer", exact: true }).click();
+  await page.getByRole("tab", { name: "Resume", exact: true }).click();
+  await expect(page.getByText("No resume has been accepted yet.", { exact: true })).toBeVisible();
+  const recordedPdf = await api.get(`/v1/resumes/${resumeId}/export?format=pdf&artifact_id=${artifactId}`);
+  expect(recordedPdf.status()).toBe(200);
+  await page.getByRole("link", { name: "Open PDF preview", exact: true }).click();
+  await expect(page).toHaveURL((url) => url.pathname === `/artifacts/${artifactId}`);
+  await expect(page.getByRole("heading", { name: "Recorded PDF preview" })).toBeVisible();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download recorded PDF", exact: true }).click();
+  const bytes = await readFile((await (await downloading).path())!);
+  const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  expect(sha(bytes)).toBe(sha(await recordedPdf.body()));
+  expect((await app.inspectPdf(bytes)).text).toContain("Synthetic Candidate");
+});
+
+test("a failed search PDF render retries the same draft without running Fit again", async ({ api, app }) => {
+  const { profile, library } = await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic systems engineer", target_locations: "Madrid",
+  } });
+  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+  await json(api, "patch", "/v1/discovery/settings", {
+    expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 1,
+  });
+  await app.failRendering();
+  const search = await action(api, "discovery.search", { prepareResumes: true, queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+  const listing = await app.external.next();
+  listing.raw(linkedinCard(1938));
+  const detail = await app.external.next();
+  expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1938");
+  detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
+  await serveRoleTarget(app, "match");
+  await serveSavedAssessment(app, library);
+  const first = (await completed(api, search.runId)).result as { newJobIds: string[] };
+  expect(first).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 0,
+    failures: [expect.objectContaining({ stage: "render" })] } });
+  const [job] = first.newJobIds;
+  const draftsBefore = await json<{ resumes: { resume_id: string; version: number }[] }>(api, "get", `/v1/resumes?jobId=${job}`);
+  expect(draftsBefore.resumes).toHaveLength(1);
+  const calls = app.external.calls.length;
+  await app.restoreRendering();
+  const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
+  await completed(api, retry.runId);
+  const run = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${retry.runId}`);
+  expect(run.steps).toContainEqual(expect.objectContaining({ stage: "render", status: "succeeded", result: expect.objectContaining({
+    resume_id: draftsBefore.resumes[0]!.resume_id, artifact_id: expect.any(String),
+  }) }));
+  expect(app.external.calls).toHaveLength(calls);
+});
 
 test("saved-role LinkedIn discovery fetches details only for new postings", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api, { ...baseline,
@@ -47,6 +139,7 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   });
   expect(result.newJobIds).toHaveLength(1);
   expect(result.newJobIds).not.toContain(saved.job_id);
+  expect(await json(api, "get", `/v1/resumes?jobId=${result.newJobIds[0]}`)).toMatchObject({ resumes: [] });
   expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({
     revision: saved.revision, title: "Saved Synthetic Engineer", description: "Previously accepted posting details.",
   });

@@ -59,12 +59,7 @@ def routes(service):
         if getattr(request.state, "original_method", request.method) == "HEAD":
             return Response(b"", media_type="application/pdf" if format == "pdf" else "text/html",
                             headers={"Cache-Control": "no-store"})
-        try:
-            result = await service.renderer(snapshot=snapshot, format=format)
-        except ValueError as error:
-            if getattr(error, "code", None) == "legacy_resume_template_requires_selection":
-                raise AppError(error.code, str(error), 422) from None
-            raise
+        result = await service.renderer(snapshot=snapshot, format=format)
         return Response(result, media_type="application/pdf" if format == "pdf" else "text/html",
                         headers={"Cache-Control": "no-store"})
 

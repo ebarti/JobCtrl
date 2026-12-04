@@ -14,6 +14,7 @@ const PDF_PAGE_SLICE_RASTER_MINIMUM_BLANK_BAND_CSS_PX = 1;
 const PDF_PAGE_SLICE_RASTER_SCAN_CHUNK_ROWS = 128;
 const PDF_PAGE_SLICE_RASTER_WHITE_CHANNEL = 255;
 const PDF_SEARCH_TEXT_FALLBACK_FONT_SIZE_PT = 6;
+const PDF_TEXT_LINE_TOLERANCE_PX = 0.75;
 const EDITOR_CHROME_SELECTOR = '[data-resume-editor-chrome="true"]';
 const EDITOR_STATE_CLASSES = [
   "has-jobctrl-comment",
@@ -814,6 +815,7 @@ function appendMeasuredTextFragment(
   node: Node,
   startOffset: number,
   endOffset: number,
+  lineTop: number,
   sourceRect: DOMRect,
 ): void {
   const text = normalizedSearchableFragmentText(
@@ -822,7 +824,9 @@ function appendMeasuredTextFragment(
   if (!text) return;
   range.setStart(node, startOffset);
   range.setEnd(node, endOffset);
-  const rects = visibleRangeRects(range);
+  const rects = visibleRangeRects(range).filter(
+    (rect) => Math.abs(rect.top - lineTop) <= PDF_TEXT_LINE_TOLERANCE_PX,
+  );
   if (rects.length === 0) return;
   const left = Math.min(...rects.map((rect) => rect.left));
   const right = Math.max(...rects.map((rect) => rect.right));
@@ -835,68 +839,6 @@ function appendMeasuredTextFragment(
     topPx: top - sourceRect.top,
     widthPx: right - left,
   });
-}
-
-function appendWrappedTokenFragments(
-  fragments: PdfMeasuredTextFragment[],
-  range: Range,
-  node: Node,
-  startOffset: number,
-  endOffset: number,
-  sourceRect: DOMRect,
-): void {
-  let fragmentStart = startOffset;
-  let fragmentEnd = startOffset;
-  let fragmentTop: number | null = null;
-  for (let offset = startOffset; offset < endOffset; ) {
-    const codePoint = node.textContent?.codePointAt(offset);
-    const codeUnitLength = codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
-    const nextOffset = Math.min(endOffset, offset + codeUnitLength);
-    range.setStart(node, offset);
-    range.setEnd(node, nextOffset);
-    const rect = visibleRangeRects(range)[0];
-    if (!rect) {
-      if (fragmentEnd > fragmentStart) {
-        appendMeasuredTextFragment(
-          fragments,
-          range,
-          node,
-          fragmentStart,
-          fragmentEnd,
-          sourceRect,
-        );
-      }
-      fragmentStart = nextOffset;
-      fragmentEnd = nextOffset;
-      fragmentTop = null;
-      offset = nextOffset;
-      continue;
-    }
-    if (fragmentTop !== null && Math.abs(rect.top - fragmentTop) > 0.75) {
-      appendMeasuredTextFragment(
-        fragments,
-        range,
-        node,
-        fragmentStart,
-        fragmentEnd,
-        sourceRect,
-      );
-      fragmentStart = offset;
-    }
-    fragmentTop = rect.top;
-    fragmentEnd = nextOffset;
-    offset = nextOffset;
-  }
-  if (fragmentEnd > fragmentStart) {
-    appendMeasuredTextFragment(
-      fragments,
-      range,
-      node,
-      fragmentStart,
-      fragmentEnd,
-      sourceRect,
-    );
-  }
 }
 
 export function collectSearchableTextFragments(
@@ -927,25 +869,29 @@ export function collectSearchableTextFragments(
       const end = start + match[0].length;
       range.setStart(node, start);
       range.setEnd(node, end);
-      const rects = visibleRangeRects(range);
-      const first = rects[0];
-      if (!first) continue;
-      const wraps = rects.some((rect) => Math.abs(rect.top - first.top) > 0.75);
-      if (lineStart !== undefined && (wraps || Math.abs(first.top - lineTop) > 0.75)) {
-        appendMeasuredTextFragment(fragments, range, node, lineStart, lineEnd, sourceRect);
+      // Keep tokens intact even when CSS wraps them at a hyphen or anywhere
+      // inside a long word. PDF readers otherwise insert an inferred separator.
+      // Anchor the complete token to its widest visible piece; the bitmap still
+      // draws every piece at the browser's original position.
+      const anchor = visibleRangeRects(range).reduce<DOMRect | undefined>(
+        (widest, rect) => (!widest || rect.width > widest.width ? rect : widest),
+        undefined,
+      );
+      if (!anchor) continue;
+      if (
+        lineStart !== undefined &&
+        Math.abs(anchor.top - lineTop) > PDF_TEXT_LINE_TOLERANCE_PX
+      ) {
+        appendMeasuredTextFragment(fragments, range, node, lineStart, lineEnd, lineTop, sourceRect);
         lineStart = undefined;
       }
-      if (wraps) {
-        appendWrappedTokenFragments(fragments, range, node, start, end, sourceRect);
-      } else {
-        lineStart ??= start === firstWord ? 0 : start;
-        lineEnd = end;
-        lineTop = first.top;
-      }
+      lineStart ??= start === firstWord ? 0 : start;
+      lineEnd = end;
+      lineTop = anchor.top;
     }
     if (lineStart !== undefined) {
       const end = nodeText.trimEnd().length === lineEnd ? nodeText.length : lineEnd;
-      appendMeasuredTextFragment(fragments, range, node, lineStart, end, sourceRect);
+      appendMeasuredTextFragment(fragments, range, node, lineStart, end, lineTop, sourceRect);
     }
   }
   return fragments;

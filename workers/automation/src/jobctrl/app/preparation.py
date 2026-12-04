@@ -17,6 +17,7 @@ from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.app.model_custody import assert_retryable_owners, model_call_scope
 from jobctrl.app.model_run_usage import model_usage_run
 from jobctrl.app.preparation_ports import PreparationCheckpoints, PreparationSettings, RunReader
+from jobctrl.features.resumes.domain import ResumeError
 
 RECIPES = {"run", "discover", "search", "assess", "enrich", "analyze", "score", "tailor", "prepare"}
 STAGES = {
@@ -119,7 +120,7 @@ class PreparationService:
     def uses_durable_retry(self, run_id, connection):
         return bool((self.checkpoints.request(run_id, connection=connection) or {}).get("retry_acquisition_run_id"))
 
-    def admit(self, run_id, raw, settings, connection):
+    def admit(self, run_id, raw, settings, connection, *, prepare_search_drafts=False):
         # Only initial acquisition owns a new-job cohort. Forced/selected
         # recipes retain their existing explicit single-job semantics.
         recipe = raw.get("recipe")
@@ -137,13 +138,26 @@ class PreparationService:
                        resume_mode=request.get("resume_mode", settings.get("resumeMode", "tailored")),
                        min_fit_score=request["min_fit_score"] or settings.get("minFitScore", 7),
                        target_route="per_job", execution_policy={"version": INDEPENDENT_POLICY})
+        if prepare_search_drafts:
+            request["prepare_search_drafts"] = True
         self.checkpoints.admit_run(run_id, request, connection)
 
     def admit_search(self, run_id, payload, settings, connection):
+        discovery = dict(payload)
+        prepare = discovery.pop("prepareResumes", False)
+        if type(prepare) is not bool:
+            raise AppError("invalid_preparation_option", "Resume preparation must be requested explicitly.")
         if self.discovery is not None:
-            self.discovery.check_search_admission(run_id, payload, connection)
-        self.admit(run_id, {"recipe": "search", "scope": "pending", "discovery": payload, "limit": SEARCH_JOB_LIMIT},
-                   settings, connection)
+            self.discovery.check_search_admission(run_id, discovery, connection)
+        if continuation := discovery.get("resumeFromRunId"):
+            original = self.checkpoints.request(continuation, connection=connection) or {}
+            prepare = original.get("prepare_search_drafts", False)
+        self.admit(run_id, {"recipe": "search", "scope": "pending", "discovery": discovery, "limit": SEARCH_JOB_LIMIT},
+                   settings, connection, prepare_search_drafts=prepare)
+
+    @staticmethod
+    def _search_job_stages(request):
+        return STAGES["search"] + ("compose", "render") if request.get("prepare_search_drafts") else STAGES["search"]
 
     def admit_retry(self, run_id, payload, connection):
         parent = payload.get("run_id")
@@ -156,6 +170,9 @@ class PreparationService:
             if original.get("search_retry") and prior["status"] not in {"partial", "cancelled", "failed"}:
                 raise ConflictError("Wait for this assessment to settle before retrying.")
             completed = {step["jobId"] for step in prior["steps"] if step["stage"] == "fit" and step["status"] in TERMINAL_STEPS}
+            if original.get("prepare_search_drafts"):
+                completed &= {step["jobId"] for step in prior["steps"]
+                              if step["stage"] == "render" and step["status"] in TERMINAL_STEPS}
             unfinished = [job for job in prior["jobIds"] if job not in completed]
             if not original.get("search_retry"):
                 eligible = self.checkpoints.failed_handoffs(parent, connection)
@@ -166,7 +183,8 @@ class PreparationService:
                 raise AppError("invalid_job_selection", "Retry only unfinished jobs from this search.", 409)
             if not selected:
                 raise AppError("nothing_to_retry", "No unfinished assessments remain in this search.", 409)
-            assert_retryable_owners((_operation(parent, job, stage) for job in selected for stage in STAGES["search"]), connection)
+            assert_retryable_owners((_operation(parent, job, stage) for job in selected
+                                     for stage in self._search_job_stages(original)), connection)
             request = {**original, "recipe": "assess", "scope": "selected", "discovery": {}, "job_ids": selected,
                        "limit": len(selected), "search_retry": True,
                        "refresh_catalog_prompt_version": self.requirements.refresh_catalog_prompt_version}
@@ -303,7 +321,10 @@ class PreparationService:
                            {"stage": "fit_qualify", "scope": "run"}, {"stage": "fit", "scope": "job"}])
             stages.insert(0, {"stage": "discover", "scope": "run"})
             return {**run, "stagePlan": stages, "jobConcurrency": 3 if policy["producer_mode"] == "cross_lane" else 1}
-        stages = [{"stage": stage, "scope": "job"} for stage in STAGES[run["recipe"]]]
+        job_stages = STAGES[run["recipe"]]
+        if run.get("prepareSearchDrafts"):
+            job_stages += ("compose", "render")
+        stages = [{"stage": stage, "scope": "job"} for stage in job_stages]
         if run["recipe"] in DISCOVERY_RECIPES:
             stages.insert(0, {"stage": "discover", "scope": "run"})
         return {**run, "stagePlan": stages, "jobConcurrency": 1}
@@ -433,6 +454,8 @@ class PreparationService:
                     return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
                 if score["score"] is None:
                     return {"skip": "no_extractable_requirements"}
+                if request.get("prepare_search_drafts") and score["eligibility"]["status"] == "blocked":
+                    return {"skip": "fit_ineligible"}
                 if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
                     return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
             documents = self.resumes.list(job_id)
@@ -451,10 +474,12 @@ class PreparationService:
                     compatible = False
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
-                if existing.get("accepted_revision_id") == existing["current_revision"]:
+                if not request.get("prepare_search_drafts") and existing.get("accepted_revision_id") == existing["current_revision"]:
                     return {"skip": "resume_already_accepted", "resume_id": existing["resume_id"]}
                 return {"reuse_resume_id": existing["resume_id"], "expected_version": existing["version"],
                         "revision_id": existing["current_revision"]}
+            if documents and request.get("prepare_search_drafts"):
+                raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             args = {"job_id": job_id, "expected_profile_revision": self.profile.snapshot().profile_revision,
                     "mode": request["resume_mode"]}
             if documents:
@@ -478,7 +503,10 @@ class PreparationService:
             raise ConflictError("The resume version changed before the next preparation step.")
         revision = next(item for item in state["revisions"] if item["revision_id"] == state["current_revision"])
         if revision.get("renders"):
-            return {"skip": "resume_already_rendered", "resume_id": state["resume_id"]}
+            result = {"skip": "resume_already_rendered", "resume_id": state["resume_id"]}
+            if request.get("prepare_search_drafts"):
+                result.update(revision_id=revision["revision_id"], artifact_id=revision["renders"][-1]["artifact_id"])
+            return result
         return {"resume_id": state["resume_id"], "expected_version": state["version"]}
 
 
@@ -586,7 +614,10 @@ class PreparationService:
         attempt = revision["render_attempts"][-1]
         if attempt["status"] != "rendered":
             raise AppError(attempt.get("failure_code", "resume_render_failed"), "Resume rendering failed.", 422)
-        return {"resume_id": value["resume_id"], "version": value["version"], "artifact_id": attempt["artifact_id"]}
+        result = {"resume_id": value["resume_id"], "version": value["version"], "artifact_id": attempt["artifact_id"]}
+        if request.get("prepare_search_drafts"):
+            result["revision_id"] = value["current_revision"]
+        return result
 
 
     def _prepare_search_fit(self, context, targets, request, *, shared=False):
@@ -641,12 +672,29 @@ class PreparationService:
                 raise ConflictError("Requirements changed after the search cohort was prepared.")
             self.requirements.assert_current(current, connection=connection)
 
-    def _verify_search_fit(self, context, targets, connection=None):
-        """Read-only final guard; never retry model work or replace accepted scores."""
+    def _verify_search_results(self, context, targets, connection=None, *, prepare_drafts=False):
+        """Check completed Fit and draft artifacts against their current owners."""
         failed = False
         for job_id in targets:
             if context.cancelled() or self._user_cancelled(context, connection=connection):
                 raise asyncio.CancelledError()
+            if prepare_drafts:
+                render = self.checkpoints.step(context.run_id, job_id, "render", connection=connection)
+                if not render or render["status"] not in {"succeeded", "skipped"}:
+                    failed = True
+                elif self._ready_search_render(render):
+                    try:
+                        result = render["result"]
+                        resume = self.resumes.get(result["resume_id"], connection=connection)
+                        revision = next(row for row in resume["revisions"] if row["revision_id"] == resume["current_revision"])
+                        if (resume["job_id"] != job_id or revision["revision_id"] != result["revision_id"]
+                                or not resume["composition_freshness"]["current"]
+                                or not any(row["artifact_id"] == result["artifact_id"] for row in revision["renders"])):
+                            raise ConflictError("The prepared resume changed before search completion.")
+                    except (AppError, ResumeError, KeyError, StopIteration):
+                        self.checkpoints.finish_step(context.run_id, job_id, "render", "failed", result=render["result"],
+                                                     error_code="search_resume_not_current", connection=connection)
+                        failed = True
             step = self.checkpoints.step(context.run_id, job_id, "fit", connection=connection)
             if not step or step["status"] not in {"succeeded", "skipped"}:
                 if connection is not None:
@@ -891,7 +939,7 @@ class PreparationService:
             failed = failed or any(step["status"] in {"failed", "blocked", "cancelled"}
                                    for step in self.checkpoints.get_run(context.run_id)["steps"])
             return self.checkpoints.settle_search(context.run_id, failed,
-                lambda connection: self._verify_search_fit(context, targets, connection=connection))
+                lambda connection: self._verify_search_results(context, targets, connection=connection))
         except asyncio.CancelledError:
             abandoned = not self._user_cancelled(context)
             raise
@@ -1096,7 +1144,7 @@ class PreparationService:
                 for job_id in targets:
                     if await self._run_job(context, job_id, request):
                         failed = True
-                if request["recipe"] == "search" and self._verify_search_fit(context, targets):
+                if request["recipe"] == "search" and self._verify_search_results(context, targets):
                     failed = True
                 self.checkpoints.set_status(context.run_id, "partial" if failed else "succeeded")
             if failed:
@@ -1147,7 +1195,7 @@ class PreparationService:
             with usage:
                 failed = await self._run_job(parent, job, request, stages=STAGES["search"][:-1])
                 self._prepare_search_fit(parent, [job], request)
-                failed = await self._run_job(parent, job, request) or failed
+                failed = await self._run_job(parent, job, request, stages=self._search_job_stages(request)) or failed
         except PostingCooldown as wait:
             return {"done": False, "wakeAt": min(wait.retry_at, time.time() + 3600)}
         except asyncio.CancelledError:
@@ -1170,7 +1218,8 @@ class PreparationService:
         if self.checkpoints.handoffs_pending(run_id):
             return {"done": False, "wakeAt": time.time() + 1.0}
         failed = self.checkpoints.settle_search(run_id, False,
-            lambda conn: self._verify_search_fit(context, request["job_ids"], connection=conn))
+            lambda conn: self._verify_search_results(context, request["job_ids"], connection=conn,
+                                                  prepare_drafts=request.get("prepare_search_drafts", False)))
         if failed:
             raise AppError("preparation_partial", "Some preparation steps need attention. Inspect the run for each outcome.", 409)
         return {"done": True, "result": self.get_run(run_id)}
@@ -1203,7 +1252,8 @@ class PreparationService:
         if self.checkpoints.handoffs_pending(context.run_id):
             return {"done": False, "wakeAt": time.time() + 1.0}
         failed = self.checkpoints.settle_search(context.run_id, bool(discovered.get("failures")),
-                     lambda conn: self._verify_search_fit(context, targets, connection=conn))
+                     lambda conn: self._verify_search_results(context, targets, connection=conn,
+                                                           prepare_drafts=request.get("prepare_search_drafts", False)))
         run = self.get_run(context.run_id)
         if preparation_recipe:
             if failed:
@@ -1219,6 +1269,11 @@ class PreparationService:
             if turn["done"]:
                 return turn["result"]
             await asyncio.sleep(max(0.0, turn["wakeAt"] - time.time()))
+
+    @staticmethod
+    def _ready_search_render(step):
+        return (step["status"] == "succeeded" or
+                step["status"] == "skipped" and (step.get("result") or {}).get("skip") == "resume_already_rendered")
 
     @staticmethod
     def _search_result(run, discovered):
@@ -1242,6 +1297,9 @@ class PreparationService:
         preparation = {"status": "partial" if failures else "succeeded", "assessedJobs": assessed,
                        "failedJobs": len({failure["jobId"] for failure in failures}), "failures": failures,
                        "skippedJobs": len(skipped), "skipped": skipped}
+        renders = [step for step in run["steps"] if step["stage"] == "render"]
+        if renders:
+            preparation["readyResumes"] = sum(PreparationService._ready_search_render(step) for step in renders)
         status = "partial" if run["status"] == "partial" else discovered["status"]
         return {**discovered, "ok": status == "completed", "status": status, "acquisitionStatus": discovered["status"],
                 "preparationAvailable": True, "preparation": preparation}
