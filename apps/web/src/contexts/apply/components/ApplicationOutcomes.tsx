@@ -56,7 +56,11 @@ function outcomeSourceLabel(outcome: OutcomeWithAuthority): string {
   return outcome.recordedBy === "user" ? "manual" : "Outcome source unavailable";
 }
 
+type SubmittedFile = NonNullable<ManualApplicationOutcomeRequest["submittedAttachment"]>;
+type AttachmentPicker = (selected: SubmittedFile | null, onSelect: (file: SubmittedFile | null) => void) => ReactNode;
+
 interface ManualOutcomeFormValues {
+  readonly submittedAttachment: SubmittedFile | null;
   readonly kind: ApplicationOutcomeKind;
   readonly occurredAt: string;
   readonly note: string;
@@ -97,7 +101,7 @@ function useOutcomeDraftRetention<T>(): OutcomeDraftRetention<T> {
 }
 
 const EMPTY_MANUAL_OUTCOME: ManualOutcomeFormValues = {
-  kind: "applied_confirmation", occurredAt: "", note: "",
+  kind: "applied_confirmation", occurredAt: "", note: "", submittedAttachment: null,
 };
 const EMPTY_REFLECTION: InterviewReflectionFormValues = { occurredAt: "", note: "" };
 
@@ -176,6 +180,7 @@ function manualOutcomePayload(
 ): Omit<ManualApplicationOutcomeRequest, "requestId"> {
   return {
     kind: values.kind,
+    ...(values.kind === "applied_confirmation" && values.submittedAttachment ? { submittedAttachment: values.submittedAttachment } : {}),
     occurredAt: isoTimestampFromLocalInput(values.occurredAt),
     note: values.note.trim() || undefined,
   };
@@ -235,10 +240,11 @@ function outcomeDotState(kind: ApplicationOutcomeKind): StatusDotState {
 }
 
 export interface JobOutcomePanelProps {
+  readonly attachmentPicker?: AttachmentPicker | undefined;
   readonly jobId: JobId;
 }
 
-export function JobOutcomePanel({ jobId }: JobOutcomePanelProps) {
+export function JobOutcomePanel({ jobId, attachmentPicker }: JobOutcomePanelProps) {
   const { data, error, isFetching } = useJobApplicationOutcomesQuery(jobId);
   const localRetention = useOutcomeDraftRetention<ManualOutcomeFormValues>();
   const sharedRetention = useContext(OutcomeDraftRetentionContext);
@@ -257,7 +263,7 @@ export function JobOutcomePanel({ jobId }: JobOutcomePanelProps) {
       {data ? (
         <>
           {data.interpretationStatus?.status === "unavailable" ? <div className="banner inline" role="status">Email outcome interpretation is unavailable. Retry feedback sync after resolving the model or budget failure.</div> : null}
-          <ManualOutcomeForm key={`manual-outcome:${jobId}`} jobId={jobId} retention={manualRetention} />
+          <ManualOutcomeForm key={`manual-outcome:${jobId}`} jobId={jobId} retention={manualRetention} attachmentPicker={attachmentPicker} />
           <OutcomeTimeline outcomes={data.outcomes} hasHistory={Boolean(data.correctionHistory?.length)} />
           <OutcomeCorrections data={data} label={outcomeLabel} retention={sharedRetention?.corrections} />
           <OutcomeSuggestionsPanel suggestions={pendingSuggestions} jobId={jobId} />
@@ -268,20 +274,22 @@ export function JobOutcomePanel({ jobId }: JobOutcomePanelProps) {
 }
 
 export interface ManualOutcomeFormProps {
+  readonly attachmentPicker?: AttachmentPicker | undefined;
   readonly jobId: JobId;
   readonly retention?: OutcomeDraftRetention<ManualOutcomeFormValues>;
 }
 
-export function ManualOutcomeForm({ jobId, retention }: ManualOutcomeFormProps) {
+export function ManualOutcomeForm({ jobId, retention, attachmentPicker }: ManualOutcomeFormProps) {
   const tenantId = useTenantId();
   const localRetention = useOutcomeDraftRetention<ManualOutcomeFormValues>();
   const retained = retention ?? localRetention;
   const key = JSON.stringify([tenantId, jobId]);
-  return <ManualOutcomeFormFields key={key} jobId={jobId} initialValues={retained.drafts.get(key)}
+  return <ManualOutcomeFormFields key={key} jobId={jobId} attachmentPicker={attachmentPicker} initialValues={retained.drafts.get(key)}
     actions={retained.actions} onValuesChange={(values) => retained.drafts.set(key, values)} />;
 }
 
-function ManualOutcomeFormFields({ jobId, initialValues, actions, onValuesChange }: {
+function ManualOutcomeFormFields({ jobId, initialValues, actions, onValuesChange, attachmentPicker }: {
+  readonly attachmentPicker?: AttachmentPicker | undefined;
   readonly jobId: JobId;
   readonly initialValues: ManualOutcomeFormValues | undefined;
   readonly actions: RetryableActionRetention<ManualApplicationOutcomeRequest>;
@@ -388,6 +396,9 @@ function ManualOutcomeFormFields({ jobId, initialValues, actions, onValuesChange
           </Field>
         )}
       </form.Field>
+      {attachmentPicker ? <form.Subscribe selector={(state) => state.values.kind}>{(kind) =>
+        kind === "applied_confirmation" ? <form.Field name="submittedAttachment">{(field) =>
+          attachmentPicker(field.state.value, field.handleChange)}</form.Field> : null}</form.Subscribe> : null}
       <form.Field name="occurredAt">
         {(field) => (
           <Field className="field">

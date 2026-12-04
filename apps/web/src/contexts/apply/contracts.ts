@@ -1,3 +1,4 @@
+import { SubmittedAttachmentSchema } from "@jobctrl/contracts";
 import { z } from "zod";
 
 import { cancellationDeliverySchema } from "../../shared/lib/actionStop.js";
@@ -151,6 +152,7 @@ const payloadSchema = z
   })
   .passthrough();
 export const applicationSchema = z.object({
+  submittedAttachment: SubmittedAttachmentSchema.nullable().optional(),
   jobId: identity,
   version: z.number().int().nonnegative(),
   status: z.string(),

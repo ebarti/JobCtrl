@@ -31,3 +31,10 @@ export function demoSeedDigest(value: unknown): string {
   }
   return `fnv1a-${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
+
+export async function hashBytes(value: ArrayBuffer): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", value);
+  return Array.from(new Uint8Array(bytes), (item) =>
+    item.toString(16).padStart(2, "0"),
+  ).join("");
+}

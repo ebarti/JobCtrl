@@ -15,7 +15,8 @@ import type {
 import { DemoApiClientAdapter } from "./DemoApiClientAdapter.js";
 import { isDemoArtifactUrl } from "./artifacts.js";
 import { DemoCapabilityError } from "./ports.js";
-import { stableDemoStringify } from "./digest.js";
+import { hashBytes, stableDemoStringify } from "./digest.js";
+import { demoSubmittedAttachment, verifyDemoSubmittedAttachment } from "./submitted-attachment.js";
 import { demoEventEnvelope, createResumeComposed, createResumeRendered, createPreparationUpdated } from "./events.js";
 import { LOCAL_TENANT } from "@jobctrl/domain-types";
 import { documentHtml, documentText, renderDemoResume } from "./DemoResumeRenderer.js";
@@ -871,6 +872,7 @@ export class DemoFeatureHttpAdapter {
         const result = await this.api.recordManualApplicationOutcome(id, parsed.data);
         return handled({ ...result, outcome: { ...result.outcome, recordedBy: "user" } });
       }
+      await verifyDemoSubmittedAttachment(this.workspace, snapshot, id, parsed.data);
       const request = stableDemoStringify(parsed.data);
       const key = JSON.stringify([id, parsed.data.requestId]);
       let outcome: ApplicationOutcome | undefined;
@@ -894,6 +896,7 @@ export class DemoFeatureHttpAdapter {
         if (!state.postings?.[id]) throw notFound();
         const now = new Date().toISOString();
         outcome = {
+          ...demoSubmittedAttachment(draft, id, parsed.data),
           outcomeId: crypto.randomUUID(),
           jobKey: id,
           kind: parsed.data.kind,
@@ -1652,6 +1655,10 @@ export class DemoFeatureHttpAdapter {
         return handled(accepted);
       }
     }
+    if (owner === "jobs" && id && action === "neighbors" && method === "GET") {
+      const posting = await this.posting(await this.workspace.snapshot(), id);
+      return handled({ job_id: id, posting_revision: posting.revision, status: "model_unavailable", neighbors: [] });
+    }
     if (owner === "jobs" && id && action === "requirements") {
       if (method === "GET")
         return handled(
@@ -2143,7 +2150,7 @@ export class DemoFeatureHttpAdapter {
     const confirmed = [
       ...snapshot.state.readModel.analytics.outcomes.outcomes,
       ...(snapshot.state.features?.manualOutcomes ?? []),
-    ].some(
+    ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).find(
       (outcome) =>
         outcome.jobKey === id && outcome.kind === "applied_confirmation",
     );
@@ -2176,7 +2183,8 @@ export class DemoFeatureHttpAdapter {
       approvalCurrent: false,
       approvalBlockReason:
         "The browser demo cannot perform provider-backed application inspection or rehearsal.",
-      confirmedApplication: confirmed,
+      submittedAttachment: confirmed ? (confirmed as ApplicationOutcome).submittedAttachment ?? { status: "unknown" } : null,
+      confirmedApplication: Boolean(confirmed),
       canExecute: false,
       synthetic: true,
       externalEffectOccurred: false,
@@ -3213,10 +3221,4 @@ function notFound(message = "The synthetic demo record does not exist.") {
 }
 async function hash(value: string): Promise<string> {
   return hashBytes(new TextEncoder().encode(value).buffer);
-}
-async function hashBytes(value: ArrayBuffer): Promise<string> {
-  const bytes = await crypto.subtle.digest("SHA-256", value);
-  return Array.from(new Uint8Array(bytes), (item) =>
-    item.toString(16).padStart(2, "0"),
-  ).join("");
 }

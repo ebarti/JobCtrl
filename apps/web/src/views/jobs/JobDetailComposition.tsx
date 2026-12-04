@@ -8,6 +8,7 @@ import { OfferPanel } from "../../contexts/offers/index.js";
 import { JobContactsPanel, OfferCommunication } from "../../contexts/outreach/index.js";
 import { InterviewPrepForJob } from "../../contexts/interviews/index.js";
 import { JobActions, type PreparationResumeMode } from "../../contexts/pipeline/index.js";
+import { SubmittedPdfPicker } from "../../contexts/resumes/index.js";
 import { useMountedFeatures } from "../../contexts/runtime/index.js";
 import { useApplicationSettings } from "../../contexts/settings/index.js";
 import { JobDetailDrawer, type JobWorkspaceTab } from "./JobDetailDrawer.js";
@@ -25,8 +26,8 @@ export function JobDetailComposition({ jobId, onClose, activeTab, onTabChange, r
       {...(features.has("compensation") ? { comparison: <OfferCompensationComparison jobId={jobId} /> } : {})}
       {...(features.has("outreach") && features.has("contacts") ? { renderCommunication: (revisionId: string) => <OfferCommunication jobId={jobId} revisionId={revisionId} /> } : {})} /> }] : []),
     ...(features.has("applications") ? [
-      { id: "outcomes", title: "Application outcomes", description: "Review recorded application outcomes.", content: <JobOutcomePanel jobId={jobId} /> },
-      { id: "application", title: "Application", description: "Prepare and review this application.", content: <ApplicationPanel jobId={jobId} /> },
+      { id: "outcomes", title: "Application outcomes", description: "Review recorded application outcomes.", content: <JobOutcomePanel jobId={jobId} attachmentPicker={features.has("resumes") ? (selected, onSelect) => <SubmittedPdfPicker jobId={jobId} selected={selected} onSelect={onSelect} /> : undefined} /> },
+      { id: "application", title: "Application", description: "Prepare and review this application.", content: <ApplicationPanel jobId={jobId} canOpenPdf={features.has("resumes")} /> },
       { id: "screening", title: "Screening answers", description: "Review reusable answers for this job.", content: <ScreeningAnswerLibrary jobId={jobId} /> },
     ] : []),
     ...(features.has("interviews") ? [{ id: "interviews", title: "Interview preparation", description: "Prepare and review interview materials.", content: <InterviewPrepForJob jobId={jobId} /> }] : []),
