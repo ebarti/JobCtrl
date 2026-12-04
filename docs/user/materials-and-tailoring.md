@@ -100,8 +100,8 @@ the available choices.
 
 The job-level **Prepare resume** action offers **Tailored resume** and **Full
 baseline**. With current requirements, Fit and approved wording, it assembles
-and renders the PDF locally. Assessment work needed to refresh those inputs
-uses your saved model and spending limits. You review and accept the rendered
+and renders the PDF locally. When selection needs a comparison of approved
+achievements, or the job needs assessment, JobCtrl uses your saved model and spending limits. You review and accept the rendered
 result. Choose **Review coherence** in the document tools to request model
 feedback. **Request stop**, unfinished-work recovery and task-local progress
 keep the same job and durable request identity. The
