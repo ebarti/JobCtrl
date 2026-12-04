@@ -266,8 +266,8 @@ class FitService(InitialCohortService):
         coverage_failure = None
         try:
             if prepare_coverage:
-                coverage_result = await self.coverage.refresh(
-                    profile_snapshot, requirements_snapshot, [row for row in rows if reusable(row)],
+                coverage_result = await self._prepare_assessed_coverage(
+                    accepted, profile_snapshot, requirements_snapshot, [row for row in rows if reusable(row)],
                     prepare_wording=prepare_wording, cancelled=cancelled,
                 )
         except asyncio.CancelledError:
@@ -288,6 +288,27 @@ class FitService(InitialCohortService):
                 result["coverage"]["failure_code"] = coverage_failure
         self.store.complete_operation(operation_id, operation_fingerprint, result)
         return result
+
+    async def _prepare_assessed_coverage(self, score, profile_snapshot, requirements_snapshot, requirements, *,
+                                         prepare_wording, cancelled):
+        try:
+            return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
+                                               prepare_wording=prepare_wording, cancelled=cancelled)
+        except ConflictError as conflict:
+            if (conflict.details or {}).get("reason") not in {"stale_profile_version", "stale_approved_wording"}:
+                raise
+            self._check_cancelled(cancelled)
+            job_id, profile_id = score["job_id"], score["source_binding"]["profile_id"]
+            current_profile = self.qualification.snapshot(profile_id)
+            with self.store.read_snapshot() as read:
+                read.validate_sources(current_profile, requirements_snapshot, facts_only=False)
+                self._assert_score_revision(read, job_id, score["revision"])
+                fit = self._get_job_fit(read, job_id, profile_id, include_coverage=False)
+                if not fit["requirements_current"] or not fit["qualifications_current"]:
+                    raise
+        # A new coverage pass recomputes its inputs and fences publication again.
+        return await self.coverage.refresh(current_profile, requirements_snapshot, requirements,
+                                           prepare_wording=prepare_wording, cancelled=cancelled)
 
     def get_job_fit(self, job_id: str, profile_id="default", connection=None, *, include_coverage=True) -> dict:
         with self.store.read_snapshot(connection) as read:

@@ -88,13 +88,6 @@ function TenantProfileEditor({
     previewSource?.profileVersion,
   );
   const template = resolveEffectiveResumeTemplateVersion(templates.data);
-  const templateTools = useRef<HTMLDetailsElement>(null);
-  const openTemplateTools = useCallback(() => {
-    const details = templateTools.current;
-    if (!details) return;
-    details.open = true;
-    details.querySelector("summary")?.focus();
-  }, []);
   const previewStyle = useMemo(
     () => (template ? resumeTemplatePreviewStyle(template.theme) : undefined),
     [template],
@@ -332,13 +325,12 @@ function TenantProfileEditor({
               pdfFilename="baseline-resume.pdf"
               previewStyle={previewStyle}
               title="Baseline resume editor"
-              onChooseTemplate={openTemplateTools}
               onSemanticTextChange={applyDocumentText}
               initialDraftValue={documentRecovery.initialDraftValue}
               onDirtyChange={handleDocumentDirty}
               onPlateValueChange={documentRecovery.retain}
             />
-            <details className="profile-resume-template-tools" ref={templateTools}>
+            <details className="profile-resume-template-tools">
               <summary>Resume template and style</summary>
               <ResumeTemplatePanel
                 profileHtmlPreviewUrl={

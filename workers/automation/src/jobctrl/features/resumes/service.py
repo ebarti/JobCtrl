@@ -812,21 +812,15 @@ class ResumesService:
         return {"feature": "resumes", "status": "pending" if summary["pending"] else "complete",
                 "deletionCommitted": deletion_committed, "retired_this_attempt": retired, **summary, "failures": failures}
 
-    async def preview_profile(self, *, snapshot, format="html", style=None, template_text=None):
+    async def preview_profile(self, *, snapshot, format="html", style=None):
         from asyncio import to_thread
         snapshot = dto(snapshot)
         document = baseline_document(snapshot)
         saved = style or snapshot.get("style", {})
-        saved_template_text = template_text if template_text is not None else snapshot.get("template_text")
         theme = {"pageSize": "letter" if saved.get("paper_size") == "letterpaper" else "a4",
                  "fontFamily": "serif" if saved.get("font_family") == "roman" else "sans",
                  "alignment": "left" if saved.get("body_alignment") == "left" else "justified"}
         template = self.templates.effective() if self.templates else None
-        if saved_template_text and saved_template_text.strip() != "{{ personal_data }}\n\n{{ resume_body }}" and (
-            template is None or template["metadata"]["assignmentSource"] == "built_in"
-        ):
-            raise ResumeError("legacy_resume_template_requires_selection",
-                              "The saved legacy template text is retained. Select a structured resume template before previewing it.")
         if template:
             theme = ({**template["theme"], **theme} if style is not None or
                      template["metadata"]["assignmentSource"] == "built_in" else {**theme, **template["theme"]})

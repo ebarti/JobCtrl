@@ -55,7 +55,7 @@ includes that section for existing templates.
 | `POST /v1/profile/import-resume` | `{filename, pdfBase64, importProfile?, importStyle?}` extracts a recorded draft with `source.attemptId`, `determinationId`, observed style and the original base Profile version. |
 | `POST /v1/profile/target-role-suggestions` | `{expectedProfileVersion, maximumSuggestions?}` requests 1–5 source-bound, unselected model suggestions; no search consent is inferred. |
 | `POST /v1/profile/required-bullet-suggestions` | `{expectedProfileVersion, maximumSuggestions?}` requests 1–24 source-bound coaching findings, joining actual achievement IDs and saved positions. |
-| `GET /v1/profile/preview.html` / `.pdf` | Render the complete saved baseline through the public Resumes renderer with zero model calls. Slash-form preview aliases are also retained. |
+| `GET /v1/profile/preview.html` / `.pdf` | Render the complete saved baseline with the effective structured template through the public Resumes renderer with zero model calls. Reading a preview preserves any stored legacy template text. Slash-form preview aliases are also retained. |
 | `GET /v1/profile/legacy-evidence` | Inspect original/current cells, conflicts, historical receipts and exact review tokens. |
 | `POST /v1/profile/legacy-evidence/recover` | `{expectedProfileVersion, bundle}` inventories a retained legacy Profile export without replacing authored facts. |
 | `POST /v1/profile/legacy-evidence/decision` | Exact source confirmation fields plus `sourceId` and `token`; only `confirm` or `reject` is accepted. |

@@ -2061,11 +2061,13 @@ The current inventory count is not a claim of a new complete 68-case run.
 
 ### Initial person fit after ordinary search
 
-The complete application's existing `discovery.search` action now invokes
-Preparation's fit-only search recipe under the same run identity. It freezes
-only newly committed job IDs, runs enrichment, role analysis, Requirements and
-Fit, and performs no wording preparation or resume generation. Source outcomes
-and assessment outcomes remain independent. Even all-source failure after
+The complete application's `discovery.search` action freezes only newly
+committed job IDs and runs enrichment, role analysis, Requirements and Fit.
+The Jobs button requests composition and rendering for eligible new jobs under
+the same run ID. The browser journey opens the draft from the Resume tab and
+checks that the download matches the run’s recorded artifact. The render-failure
+journey retries the same draft while keeping the completed Fit. Source outcomes
+and preparation outcomes remain independent. Even all-source failure after
 committed jobs retains and assesses that exact cohort. The explicit selected-ID
 `assess` recipe recovers already saved jobs without another acquisition; it
 retains Fit's manual-refresh fence for previously accepted qualification.

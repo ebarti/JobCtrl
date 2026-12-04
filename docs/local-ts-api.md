@@ -271,9 +271,11 @@ stale writes are refused. Repeating a POST for the same revision returns its
 recorded decision or failure. An in-flight or interrupted role call returns
 `discovery_role_call_unsettled` and its outcome needs review.
 
-In the complete product, the same `discovery.search` identity stays active
-through Preparation's initial fit-only `search` recipe. Source status remains
-independent: the composite result exposes `acquisitionStatus` and its own
+In the complete product, `discovery.search` stays active through initial Fit
+assessment. The Jobs launch passes `prepareResumes: true`, which also composes
+and renders drafts for eligible new jobs using the saved Fit threshold and
+résumé mode. Its `preparation.readyResumes` count reflects recorded renders.
+Scheduled searches omit this option. Source status remains independent: the composite result exposes `acquisitionStatus` and its own
 `status`, with `ok: false` for a partial outcome. If acquisition failed after
 committing new jobs, those exact retained jobs are still assessed and the
 composite is partial; the canonical source run remains failed. The separate

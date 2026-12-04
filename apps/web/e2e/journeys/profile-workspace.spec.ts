@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { errors, type Dialog, type Locator } from "@playwright/test";
 import { test, expect, json } from "../harness/fixtures.js";
 import { browserStorage } from "../harness/browser-storage.js";
@@ -813,41 +814,35 @@ test("Profile peer sections save complete role, summary, skills, education and l
   ).toEqual([]);
 });
 
-test("a saved legacy resume opens template selection and reloads the editor after an explicit choice", async ({ api, app, page, allowResponseError }, testInfo) => {
+test("a saved legacy resume previews and exports through the current default template", async ({ api, app, page }) => {
   await createBaseline(api);
   const before = await json<Profile>(api, "get", "/v1/profile");
-  const templateText = "{% raw %}Synthetic retained template{% endraw %}";
-  await json(api, "patch", "/v1/profile", { expectedProfileVersion: before.profileVersion, templateText });
-  const legacy = await api.get("/v1/profile/preview.html");
-  expect(legacy.status()).toBe(422);
-  expect(await legacy.json()).toMatchObject({ error: { code: "legacy_resume_template_requires_selection" } });
-
-  const checkedRefusals: Promise<void>[] = [];
-  page.on("response", (response) => {
-    if (new URL(response.url()).pathname === "/v1/profile/preview.html" && response.status() === 422) {
-      checkedRefusals.push(allowResponseError(response, { method: "GET", status: 422, code: "legacy_resume_template_requires_selection" }));
-    }
+  const legacyTemplate = "{% raw %}Synthetic retained template{% endraw %}";
+  const saved = await json<Profile & { templateText: string }>(api, "patch", "/v1/profile", {
+    expectedProfileVersion: before.profileVersion, templateText: legacyTemplate,
   });
+  const templates = () => json<{ defaultTemplate: unknown; preferenceRevision: number }>(api, "get", "/v1/resume-templates");
+  expect(await templates()).toMatchObject({ defaultTemplate: null, preferenceRevision: 0 });
+
   await page.goto("/profile?section=resume");
   const editor = page.getByRole("region", { name: "Baseline resume editor", exact: true });
-  const tools = page.locator(".profile-resume-template-tools");
-  await expect(editor.getByText("Choose a template to preview your resume", { exact: true })).toBeVisible();
-  await expect(editor.getByRole("button", { name: "Export PDF", exact: true })).toBeDisabled();
-  await expect(tools.locator("summary")).not.toBeFocused();
-  await testInfo.attach("legacy-resume-template-choice", { contentType: "image/png", body: await editor.screenshot() });
-  await editor.getByRole("button", { name: "Choose a template", exact: true }).click();
-  await expect(tools.locator("summary")).toBeFocused();
-  await expect(tools.getByRole("group", { name: "Template settings", exact: true })).toBeVisible();
+  const content = editor.getByRole("textbox", { name: "Baseline resume editor editor", exact: true });
+  await expect(content).toContainText("Synthetic Candidate");
+  await expect(content).toContainText(before.profile.resume.experience_entries[0]!.bullets[0]!);
+  await expect(content).not.toContainText("Synthetic retained template");
+  const download = page.waitForEvent("download");
+  await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const exported = await readFile((await (await download).path())!);
+  expect((await app.inspectPdf(exported)).text).toContain("Synthetic Candidate");
 
-  await tools.getByRole("button", { name: "set default", exact: true }).click();
-  await expect(editor.getByRole("textbox", { name: "Baseline resume editor editor", exact: true })).toBeVisible();
-  await expect(editor.getByRole("button", { name: "Export PDF", exact: true })).toBeEnabled();
-  await expect(editor.getByText("Choose a template to preview your resume", { exact: true })).toHaveCount(0);
+  const previewPdf = await api.get("/v1/profile/preview.pdf");
+  expect(previewPdf.status()).toBe(200);
+  expect((await app.inspectPdf(await previewPdf.body())).text).toContain("Synthetic Candidate");
   const after = await json<Profile & { templateText: string }>(api, "get", "/v1/profile");
-  expect(after.templateText).toBe(templateText);
+  expect(after.profileVersion).toBe(saved.profileVersion);
+  expect(after.templateText).toBe(legacyTemplate);
   expect(after.profile).toEqual(before.profile);
-  expect(checkedRefusals.length).toBeGreaterThan(0);
-  await Promise.all(checkedRefusals);
+  expect(await templates()).toMatchObject({ defaultTemplate: null, preferenceRevision: 0 });
   expect(app.external.calls).toHaveLength(0);
 });
 
