@@ -101,13 +101,13 @@ receipt together behind the application and existing-document guards. A
 restart can read that receipt. The original preparation steps stay sealed.
 
 During an ordinary Search, an uncommitted first composition can rebind to an
-advanced Profile snapshot. Its durable checkpoint keeps the original vacancy,
-posting, Fit and cutoff. A new approved wording outside the evidence offered
-to the selector leaves its decision current. When the evidence does change, a
-separate operation uses the current sources and can reuse an identical paid
-selection. Each retry requires changed composition inputs and an advanced
-Profile revision. The application and existing-document guards run before
-publication.
+advanced Profile snapshot. The same Search checks its vacancy, posting, current
+Fit and saved cutoff again before it composes. An approved wording change
+outside the selection's offered evidence leaves that decision current. The
+original compose operation retains a paid selection for each exact set of
+offered inputs, including after a model settings change. Each automatic
+retry requires changed composition inputs and an advanced Profile revision.
+The application and existing-document guards run before publication.
 
 When a Search worker restarts after committing a draft or PDF, its recovery uses
 the exact résumé revision already produced for that job and search. A recalculated

@@ -336,12 +336,14 @@ class PreparationStore:
             return saved
 
 
-    def repin_initial_compose(self, run_id, job_id, previous, updated):
+    def repin_initial_compose(self, run_id, job_id, previous, *, committed):
         with self.database.transaction() as conn:
+            if committed(conn):
+                return False
             changed = conn.execute(
-                "UPDATE preparation_steps SET status='pending',input_json=?,updated_at=? "
+                "UPDATE preparation_steps SET status='pending',input_json=NULL,result_json=?,updated_at=? "
                 "WHERE run_id=? AND job_id=? AND stage='compose' AND status='running' AND input_json=?",
-                (_json(updated), now(), run_id, job_id, _json(previous))).rowcount
+                (_json({"initialComposeOperationId": previous["_operation_id"]}), now(), run_id, job_id, _json(previous))).rowcount
             if changed:
                 self._event(conn, run_id, "pending", job_id=job_id, stage="compose")
             return bool(changed)

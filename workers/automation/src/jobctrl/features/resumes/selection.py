@@ -166,7 +166,7 @@ def _instructions(targets):
     )
 
 
-async def _supplement(model, candidates, pending, rows, job, *, cancelled, operation_id, guard):
+async def _supplement(model, candidates, pending, rows, job, *, cancelled, operation_id, guard, initial_draft):
     if model is None:
         raise ResumeError("resume_selection_model_unavailable")
     sources = [{"source_id": r["source_id"], "text": r["text"]} for r in pending]
@@ -204,9 +204,14 @@ async def _supplement(model, candidates, pending, rows, job, *, cancelled, opera
         "instructions": _instructions("Return one decision per entry of context.requirements, with its exact requirement_id "
             "and a verbatim requirement_quote. Omit context.resolved_requirements from the answer: their selected "
             "achievements are fixed and supplied only to avoid redundant examples.")}
-    # Keep the original coordination key so an upgrade cannot bypass an unsettled call.
-    work_key = "resume-selection:" + digest(legacy)
-    owner = operation_id or current_owner() or str(uuid4())
+    # Keep the original source key across wire versions and model settings.
+    source_key = digest(legacy)
+    work_key = "resume-selection:" + source_key
+    owner = (operation_id or current_owner() or str(uuid4())) + ":resume-selection"
+    # A Search may rebind the Profile between selection and publication. Keep the
+    # original charge for identical offered evidence, even across a settings change.
+    search_owner = f"{current_owner()}:resume-selection" if initial_draft and current_owner() else owner
+    source_owner = f"{search_owner}:{source_key}" if initial_draft else owner
 
     def checked_result(value, provenance):
         return _validate(value, pending, candidates, resolved_quotes), {key: provenance[key] for key in
@@ -216,6 +221,11 @@ async def _supplement(model, candidates, pending, rows, job, *, cancelled, opera
         async with model.coordinate_work([work_key], cancelled):
             guard(None)
             binding = model.owned_receipt_binding(OPERATION)
+            source_bound = initial_draft and binding is not None
+            if initial_draft and not binding:
+                # Earlier builds admitted one charge directly under the compose owner.
+                with model_call_scope(owner):
+                    binding = model.owned_receipt_binding(OPERATION)
             if binding:
                 receipt = model.receipt(binding["receipt_id"])
                 identity = {"receiptId": receipt["receipt_id"]}
@@ -224,11 +234,21 @@ async def _supplement(model, candidates, pending, rows, job, *, cancelled, opera
                 if receipt["status"] == "failed":
                     raise AppError(receipt["error_code"] or "model_operation_failed", "The earlier selection call failed.", 409, identity)
 
+            if binding and source_bound and binding["input_fingerprint"] == receipt["input_fingerprint"]:
+                return checked_result(receipt["value"], receipt)
+
+            if initial_draft and not binding:
+                # A crash can leave another source revision's provider charge unsettled.
+                model.receipts_for_child_owners(search_owner, OPERATION, require_settled=True)
             execution = model.freeze_execution()
             wires = (request, legacy)
             fingerprints = [model.fingerprint(**wire, execution=execution) for wire in wires]
             if binding:
-                if binding["input_fingerprint"] not in fingerprints:
+                original_wire = next((wire for wire in wires if wire["prompt_version"] == receipt["prompt_version"]), None)
+                if (binding["input_fingerprint"] != receipt["input_fingerprint"]
+                        or binding["input_fingerprint"] not in fingerprints
+                        and not (initial_draft and original_wire
+                                 and model.matches_recorded_inputs(receipt, execution=execution, **original_wire))):
                     raise AppError("model_operation_changed", "The inputs or selected model for this operation changed.", 409, identity)
                 return checked_result(receipt["value"], receipt)
 
@@ -253,11 +273,11 @@ async def _supplement(model, candidates, pending, rows, job, *, cancelled, opera
                     work.reject(error.code)
                     raise
 
-    with model_call_scope(f"{owner}:resume-selection", allow_settled_replacement=True):
+    with model_call_scope(source_owner, allow_settled_replacement=True):
         return await retry_with_fresh_model_inputs("resumes", attempt, cancelled, on_wait=None)
 
 
-def select(service, snapshot, requirements, coverage, *, cancelled, operation_id, guard):
+def select(service, snapshot, requirements, coverage, *, cancelled, operation_id, guard, initial_draft=False):
     job_id = requirements["job_id"]
     fit = service.fit.get_job_fit(job_id, profile_id=snapshot["profile_id"], include_coverage=False)
     score = fit["score"] if fit["qualifications_current"] and fit["requirements_current"] else None
@@ -273,7 +293,7 @@ def select(service, snapshot, requirements, coverage, *, cancelled, operation_id
             guard(connection, fit_revision, scope, offered_achievements(rows.values()))
 
         resolved, provenance = asyncio.run(_supplement(service.model, candidates, pending, rows, requirements,
-            cancelled=cancelled, operation_id=operation_id, guard=check_inputs))
+            cancelled=cancelled, operation_id=operation_id, guard=check_inputs, initial_draft=initial_draft))
         for key, evidence in resolved.items():
             rows[key].update(evidence)
     selected = {ident for row in rows.values() for ident in row["achievement_ids"]}
