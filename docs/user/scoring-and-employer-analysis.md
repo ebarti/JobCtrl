@@ -192,28 +192,38 @@ survive failures and worker upgrades, and an interrupted model call cannot silen
 start another paid attempt. A score-only update can finish without preparing
 wording or resumes.
 
-The current formula is **`requirement-fit-v4-priority`**. Each distinct
-requirement counts once. The employer’s cited priority belongs to the posting.
-A direct or strong match earns one credit, including an explicitly permitted
-alternative that the evidence satisfies. Transferable evidence with a remaining
-gap earns 0.6. Missing support and a cited factual mismatch earn zero. An
-unassessed demand remains unknown.
+The current formula is **`requirement-fit-v5-weighted`**. Each distinct
+requirement counts once. Fit keeps the employer’s priority label and the
+passages supporting it alongside the evidence for your qualification.
 
-| Recorded result | Calculation |
+| Employer priority | Weight in the score |
 | --- | --- |
-| All must-haves met | Start at 7. Add three times the fraction of preferred credit earned. With no preferences the score stays at 7. |
-| At least one must-have falls short | Use 1 plus five times the fraction of core credit earned. Even after rounding the maximum is 6. |
-| No identified must-haves | Estimate 1 plus nine times observed coverage. The report marks the core pass as unestablished. |
-| Unclear facts or unstated priorities | Show the possible range. An unknown can earn zero through full credit. An unspecified priority can belong to either tier. |
+| Must-have or unspecified | 1 per requirement. An unlabelled requirement receives full weight and keeps the label **Priority unspecified**. |
+| Explicitly preferred | 0.5 per requirement. When full-weight requirements exist, all preferences together can weigh at most half their total. Fit reduces each preference’s weight equally if needed. |
+| Only explicit preferences | The preferences share the whole score equally. |
 
-For example, meeting all three core requirements and ten of twenty preferences
-earns 8.5, rounded once to **9/10**. Meeting two of three core requirements and
-every preference earns **4/10**. The report keeps the individual citations and
-reasons for missing or unknown support. With no determinate evidence, the point
-estimate is empty. A draft can proceed when the entire effective range meets
-the requester’s cutoff. If the range straddles the cutoff, the draft waits for
-a decision. A score correction applies to its recorded computation. A blocked
-eligibility decision continues to hold the draft.
+A direct or strong match earns the requirement’s full weight. An expressly
+permitted alternative earns full credit when the evidence satisfies it.
+Transferable support earns 60% of the weight. A confirmed gap earns zero.
+Fit divides earned credit by the weight of the assessed requirements, multiplies
+by nine, adds one, and rounds once to the nearest integer, with halves rounded
+up. If no demand has a determinate assessment, Fit shows **No score**.
+
+For example, meeting two of three full-weight requirements earns **7/10**.
+At a cutoff of **7**, this qualifies for automatic résumé preparation. With one
+matched full-weight requirement and one unassessed preference, the displayed
+score is **10/10** and the calculated range is **7–10**. A cutoff of 8 still
+qualifies. The range shows what the unknown evidence could change. A hard
+eligibility blocker holds preparation regardless of score. A current manual
+correction supplies the displayed score used for this decision.
+
+### Earlier Scoring Policies
+
+With the earlier `requirement-fit-v4-priority` policy, meeting every confirmed
+must-have started the score at 7, and a confirmed gap capped it at 6. That policy
+also varied unspecified priority in its range and used the range to decide
+résumé readiness. The older `requirement-fit-v3-equal` policy gave all demands
+the same weight.
 
 Historical results retain their original formula and evidence. The
 `requirements-v2` generation starts with an empty active catalog and never
@@ -243,7 +253,7 @@ affected matches reuses the other qualifications whose evidence is still current
 A **Provisional** score retains undetermined requirements, exact posting
 excerpts and the range they could produce. Known evidence supports the point
 estimate. If every demand remains undetermined, the job has no numeric score.
-A range that crosses the requester’s cutoff holds the draft for review.
+The displayed score is compared with the requester’s cutoff, including equality.
 Explicit wording preparation still requires a complete accepted scope.
 
 - **Confidence** records the model’s assessment of its evidence. The score uses
@@ -467,7 +477,7 @@ not for an employer ranking people.
 
 Scoring work limits use recency and stable IDs. The model supplies source-bound
 verdicts for exact canonical or job-local demand IDs, using only the permitted
-Profile sections. Code validates structure and calculates tier coverage, score bounds and bands. No prose reclassification or lexical retrieval decides
+Profile sections. Code validates structure and calculates weighted coverage, score bounds and bands. No prose reclassification or lexical retrieval decides
 support, degree equivalence, language proficiency or eligibility.
 
 See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determinations) for caching, provenance and failure contracts.

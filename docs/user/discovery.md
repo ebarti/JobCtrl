@@ -260,7 +260,8 @@ establish that two openings are the same. In **Jobs → Fit & overview**, open
 
 **Start search** checks the saved Fit against this search’s résumé cutoff. A
 later search with a lower cutoff can prepare the same vacancy from the saved
-Fit. A range that crosses the cutoff waits for a decision. A recorded eligibility
+Fit. A displayed 7/10 qualifies at a cutoff of 7. A range that crosses the
+cutoff shows how further evidence could change the score. A recorded eligibility
 blocker holds preparation regardless of a threshold exception. Each qualifying
 draft uses the selected achievements’ current approved wording. Open the
 **Resume** tab to review it. To request a wording improvement, open that

@@ -68,11 +68,13 @@ The useful unit is the row:
 | Blocked | The assessed demand has no support credit; downstream eligibility remains separate |
 | Not assessed | The decision record does not contain a usable classification |
 
-The saved score uses the employer’s cited priorities and the accepted evidence.
-Meeting every must-have starts the score at 7. Preferred matches can raise it
-to 10. When a must-have falls short, the maximum score is 6. JobCtrl records a
-range when evidence or priority is unclear. A range wholly above the search
-cutoff can still qualify for a draft. The scoring guide gives the arithmetic,
+The saved score gives full weight to must-have and unlabelled requirements.
+Explicit preferences get at most half weight each. Where full-weight demands
+exist, preferences together can weigh at most half as much as that group.
+Partial evidence earns partial credit. Meeting two of three full-weight demands
+gives 7/10, which qualifies at a cutoff of 7. The range shows how unresolved
+evidence could change the score. A recorded eligibility blocker holds the draft.
+The scoring guide gives the arithmetic,
 rounding and examples. [How the score is calculated](../user/scoring-and-employer-analysis.md#how-the-score-is-calculated)
 
 ## Score, Confidence, And Eligibility Are Different
