@@ -22,10 +22,21 @@ from jobctrl.app.errors import AppError, NotFoundError
 from jobctrl.app.events import now
 from jobctrl.app.model_capacity import ModelCapacityBusy, ScoringAdmission, admit_model_call, check_model_admission_cancelled
 from jobctrl.app.model_custody import SCHEMA as CUSTODY_SCHEMA, assert_retryable_owners, current_owner
-from jobctrl.app.model_shared_work import SCHEMA as SHARED_WORK_SCHEMA, active_shared_receipt, coordinate_work, share_receipt
+from jobctrl.app.model_shared_work import (
+    SCHEMA as SHARED_WORK_SCHEMA, RetiredFitQualification, active_shared_receipt, coordinate_work, share_receipt,
+)
 from jobctrl.app.provider_support.errors import ProviderCallError
 from jobctrl.app.settings import PROVIDER_CONFIGURATION_KEYS, Settings
 from jobctrl.app.synthetic import synthetic_boundary
+
+
+TERMINAL_TURN_SCHEMA = """
+CREATE TABLE app_model_terminal_turns (
+ receipt_id TEXT PRIMARY KEY REFERENCES app_model_calls(receipt_id),
+ authority TEXT NOT NULL,
+ turn_status TEXT NOT NULL CHECK (turn_status IN ('failed','interrupted'))
+);
+"""
 
 
 def _provider_failure(error: BaseException) -> ProviderCallError | None:
@@ -89,6 +100,7 @@ class ModelGateway:
         self._scoring_admission = ScoringAdmission()
         database.initialize_feature("model_operation_receipts_v1", CUSTODY_SCHEMA)
         database.initialize_feature("shared_model_work_v1", SHARED_WORK_SCHEMA)
+        database.initialize_feature("model_terminal_turns_v1", TERMINAL_TURN_SCHEMA)
         self.synthetic = synthetic_boundary(workspace, os.environ.get("JOBCTRL_E2E_PROVIDER_URL"))
         self.codex_subscription = CodexSubscription(workspace, database, settings, self.synthetic)
         database.initialize_feature("model_run_usage_v1", model_run_usage.SCHEMA)
@@ -117,6 +129,30 @@ class ModelGateway:
                 (owner, operation),
             ).fetchone()
             return dict(row) if row is not None else None
+
+    @staticmethod
+    def retired_fit_qualification(run_id, owner, connection) -> RetiredFitQualification | None:
+        rows = connection.execute(
+            "SELECT c.receipt_id,c.input_fingerprint,s.binding_key FROM app_model_operation_receipts m "
+            "JOIN app_model_calls c ON c.receipt_id=m.receipt_id AND c.operation=m.operation "
+            "AND c.input_fingerprint=m.input_fingerprint JOIN app_model_run_usage u ON u.receipt_id=c.receipt_id "
+            "JOIN app_shared_model_work s ON s.receipt_id=c.receipt_id "
+            "WHERE u.run_id=? AND m.owner_key=? AND m.operation='fit.qualification-batch' AND c.provider='codex' "
+            "AND c.status='uncertain' AND c.error_code='model_provider_failed' AND c.completed_at IS NOT NULL "
+            "AND c.provider_started=1 AND c.result_json IS NULL AND c.cost_usd IS NULL "
+            "AND c.input_tokens IS NULL AND c.output_tokens IS NULL ORDER BY s.binding_key",
+            (run_id, owner),
+        ).fetchall()
+        if not rows or any(not row["binding_key"].startswith("fit:default:") for row in rows):
+            return None
+        return RetiredFitQualification(rows[0]["receipt_id"], rows[0]["input_fingerprint"],
+                                       tuple(row["binding_key"] for row in rows))
+
+    def has_fit_qualification_for_run(self, run_id, owner, connection):
+        return connection.execute(
+            "SELECT 1 FROM app_model_operation_receipts m JOIN app_model_run_usage u ON u.receipt_id=m.receipt_id "
+            "WHERE u.run_id=? AND m.owner_key=? AND m.operation='fit.qualification-batch'", (run_id, owner),
+        ).fetchone() is not None
 
     def has_child_owner_receipt(self, owner_key: str) -> bool:
         with self.database.connect() as connection:
@@ -246,6 +282,15 @@ class ModelGateway:
         if row is None:
             raise NotFoundError("The model receipt does not exist.")
         value = dict(row)
+        if (value["provider"] == "codex" and value["status"] == "failed" and value["provider_started"] == 1
+                and (not self.database.read_only or connection.execute(
+                    "SELECT 1 FROM app_feature_schemas WHERE name='model_terminal_turns_v1'",
+                ).fetchone())):
+            terminal = connection.execute(
+                "SELECT authority,turn_status FROM app_model_terminal_turns WHERE receipt_id=?", (receipt_id,),
+            ).fetchone()
+            if terminal:
+                value["execution_outcome"] = dict(terminal)
         value["value"] = json.loads(value.pop("result_json")) if value["result_json"] else None
         pricing = json.loads(value.pop("pricing_json")) if value["pricing_json"] else None
         envelope = isinstance(pricing, dict) and ("configured_quote" in pricing or "cost_provenance" in pricing)
@@ -371,13 +416,14 @@ class ModelGateway:
         return (self._needs_weekly_read(settings) or settings.get(JOBCTRL_LIMIT) is not None
                 or not self.synthetic and bool(settings["dailyBudgetUsd"] or require_accounting))
 
-    def _owned_model_result(self, connection, *, owner, shared, payload, digest):
+    def _owned_model_result(self, connection, *, owner, shared, payload, digest, release_retired=False):
         if owner is not None:
             prior = connection.execute(
                 "SELECT input_fingerprint,receipt_id FROM app_model_operation_receipts WHERE owner_key=? AND operation=?",
                 (owner, payload["operation"])).fetchone()
             if shared:
-                peer = shared.prior(connection, payload["operation"], digest)
+                peer = shared.prior(connection, payload["operation"], digest,
+                                    owned_receipt=prior["receipt_id"] if prior else None, release_retired=release_retired)
                 if peer is not None and prior is not None and peer["receipt_id"] != prior["receipt_id"]:
                     raise AppError("model_shared_publication_pending", "The shared requirement is awaiting an earlier publication.",
                                    409, {"receiptId": peer["receipt_id"]})
@@ -456,7 +502,9 @@ class ModelGateway:
             owner = current_owner()
             shared = active_shared_receipt()
             digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
-            recorded = self._owned_model_result(connection, owner=owner, shared=shared, payload=payload, digest=digest)
+            recorded = self._owned_model_result(
+                connection, owner=owner, shared=shared, payload=payload, digest=digest, release_retired=True,
+            )
             if recorded is not None:
                 return recorded
             settings = self.settings.snapshot(connection)
@@ -737,13 +785,18 @@ class ModelGateway:
                 code = "model_cancelled"
             else:
                 code = "model_provider_failed"
-            # Even transport failure can follow provider execution. Preserve an
-            # uncertain receipt instead of reporting unobserved spend as zero.
+            # Native execution and billing settle independently. An observed
+            # textual error or partial usage cannot settle a lost Codex stream.
             started = getattr(error, "provider_started", None)
             policy_error = isinstance(error, AppError) and code.startswith(("codex_shared_weekly_", "codex_jobctrl_weekly_", "codex_estimated_jobctrl_weekly_"))
             protected_cancellation = payload["provider"] == "codex" and isinstance(error, asyncio.CancelledError)
-            uncertain = started is not False and (policy_error or protected_cancellation or not usage)
-            self._settle(receipt_id, "uncertain" if uncertain else "failed", usage, error_code=code, provider_started=started)
+            codex_failure = payload["provider"] == "codex" and provider_failure is not None
+            terminal_status = (provider_failure.envelope.turn_status if codex_failure and started is True
+                               and provider_failure.envelope.matched_terminal_turn else None)
+            uncertain = started is not False and (policy_error or protected_cancellation
+                                                    or terminal_status is None and (codex_failure or not usage))
+            self._settle(receipt_id, "uncertain" if uncertain else "failed", usage, error_code=code,
+                         provider_started=started, terminal_status=terminal_status if not uncertain else None)
             if provider_failure is not None:
                 details = provider_failure.envelope
                 logging.getLogger(__name__).warning(
@@ -804,7 +857,8 @@ class ModelGateway:
         )}
         return ModelResult(receipt["value"], provenance)
 
-    def _settle(self, receipt_id: str, status: str, usage: dict, *, result_json=None, error_code=None, provider_started=None):
+    def _settle(self, receipt_id: str, status: str, usage: dict, *, result_json=None, error_code=None, provider_started=None,
+                terminal_status=None):
         def amount(name):
             value = usage.get(name)
             if value is None:
@@ -831,10 +885,13 @@ class ModelGateway:
                     or any(value is not None and (not isinstance(value, str) or len(value) > 200) for value in provenance.values())):
                 provenance = None
             pricing_record = {"configured_quote": quote, "cost_provenance": provenance}
-            connection.execute(
+            settled = connection.execute(
                 "UPDATE app_model_calls SET status=?,completed_at=?,result_json=?,error_code=?,input_tokens=?,output_tokens=?,cost_usd=?,cost_source=?,provider_started=?,pricing_json=? "
                 "WHERE receipt_id=? AND status='running'",
                 (status, now(), result_json, error_code, amount("input_tokens"), amount("output_tokens"), cost,
                  cost_source, int(provider_started) if type(provider_started) is bool else None,
                  _canonical(pricing_record) if quote is not None or provenance is not None else None, receipt_id),
-            )
+            ).rowcount
+            if settled and terminal_status is not None:
+                connection.execute("INSERT INTO app_model_terminal_turns VALUES (?,?,?)",
+                                   (receipt_id, "codex_matched_turn_completed_v1", terminal_status))

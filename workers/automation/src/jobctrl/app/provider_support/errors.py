@@ -204,6 +204,7 @@ class ProviderFailureEnvelope:
     upstream_error_type: str | None = None
     upstream_error_code: str | None = None
     validation_layer: str | None = None
+    matched_terminal_turn: bool = False
 
     def __post_init__(self) -> None:
         # Provider/model values are configuration-derived but still cross an
@@ -300,7 +301,7 @@ class ProviderCallError(RuntimeError):
 
 
 def codex_turn_error(*, model: str, operation: str, error: object | None, turn_status: str,
-                     reported_error: object | None = None) -> ProviderCallError:
+                     reported_error: object | None = None, matched_terminal_turn: bool = False) -> ProviderCallError:
     """Convert the exact terminal turn and its error notification to safe metadata."""
 
     codex_code, http_status = _codex_error_info(getattr(error, "codex_error_info", None))
@@ -308,8 +309,8 @@ def codex_turn_error(*, model: str, operation: str, error: object | None, turn_s
     if codex_code in {None, "other"}:
         if notice_code not in {None, "other"}:
             codex_code = notice_code
-    elif notice_code != codex_code:
-        # A specific terminal code takes precedence over a different notice.
+    elif notice_code not in {None, "other", codex_code}:
+        # Discard a conflicting specific tag. A generic notice can add detail.
         reported_error = None
         notice_http_status = None
     message_code = (_known_message_code(getattr(error, "message", None))
@@ -357,6 +358,7 @@ def codex_turn_error(*, model: str, operation: str, error: object | None, turn_s
             codex_error_code=codex_code,
             http_status=http_status,
             turn_status=turn_status,
+            matched_terminal_turn=matched_terminal_turn and turn_status in {"failed", "interrupted"},
             **upstream,
         )
     )

@@ -10,6 +10,7 @@ from typing import get_args
 from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError
+from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment
 
 from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, current_qualification, qualification_binding,
                        qualification_key, require_contract, require_demand)
@@ -108,11 +109,12 @@ def _literal_schema_fits(schema):
 
 
 async def decide(model, *, operation, schema, instructions, sources, context, prompt_version="1", response_schema=None,
-                 execution=None):
+                 execution=None, on_admitted=None):
     response = await model.determine(
         operation=operation, instructions=instructions, sources=sources,
         response_schema=schema.model_json_schema() if response_schema is None else response_schema, context=context,
         prompt_version=prompt_version, lane="scoring", **({"execution": execution} if execution is not None else {}),
+        **({"on_admitted": on_admitted} if on_admitted is not None else {}),
     )
     try:
         accepted = schema.model_validate(response.value)
@@ -136,7 +138,7 @@ class Qualification:
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
                            initial_assessment=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                           use_citation_indices=False, cancelled=lambda: False):
+                           use_citation_indices=False, reassessment=False, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         hashes = {}
@@ -147,7 +149,7 @@ class Qualification:
         def pending():
             current, missing, heads = {}, [], {}
             with self.store.read_snapshot() as read:
-                read.validate_sources(profile_snapshot, requirements_snapshot)
+                read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment)
                 for requirement in requirements:
                     ident = qualification_key(requirement)
                     accepted = read.latest_assessment(profile["profile_id"], requirement["requirement_id"], requirement["requirement_revision"],
@@ -166,10 +168,14 @@ class Qualification:
         def keys(missing):
             return [f"fit:{profile['profile_id']}:{hashes[qualification_key(row)]}" for row in missing]
 
+        def verify_admission(connection, _receipt_id):
+            self.store.assert_initial_reassessment(profile_snapshot, requirements_snapshot, connection)
+
         current, missing, prior_heads = pending()
         async with self.model.coordinate_work(keys(missing), cancelled) as locked:
             if locked:
                 current, missing, prior_heads = pending()
+            assert_reassessment_scope(keys(missing))
             reused = len(current)
             if missing:
                 if cancelled():
@@ -178,30 +184,20 @@ class Qualification:
                     try:
                         candidates = await self.candidates(profile_snapshot, missing,
                             restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
-                            use_citation_indices=use_citation_indices)
+                            use_citation_indices=use_citation_indices, on_admitted=verify_admission if reassessment else None)
                     except AppError as failure:
                         if work is not None:
                             work.reject(failure.code)
                         raise
                     published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
                         {qualification_key(row): None for row in missing}, expected_prior_assessment_ids=prior_heads,
-                        initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None, cancelled=cancelled)
+                        initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
+                        full_profile=reassessment, cancelled=cancelled)
                 current.update({qualification_key(row): row for row in published})
         return [current[qualification_key(row)] for row in requirements], reused
 
-    async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
-                         cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                         use_citation_indices=False):
-        """Prepare one complete source-bound batch; the caller owns atomic publication."""
-        if not requirements:
-            return []
-        for row in requirements:
-            require_demand(row)
-        index = {qualification_key(row): row for row in requirements}
-        if len(index) != len(requirements):
-            raise AppError("fit_qualification_partition_invalid", "The Fit qualification input contains duplicate requirements.", 422)
-        profile = dto(profile_snapshot)
-        facts = fact_sources(profile)
+    @staticmethod
+    def _batch_sources(requirements, profile, facts):
         own_sources = {}
         sources = []
         for requirement in requirements:
@@ -212,7 +208,6 @@ class Qualification:
             sources.append(local[0])
         sources.extend(own_sources[qualification_key(requirements[0])][1:])
         inventory = achievements(profile)
-        authority_model = model or self.model
         context = {
             "requirements": [{**qualification_binding(row),
                               "category": row["category"], "name": row["name"], "definition": row["definition"],
@@ -224,6 +219,45 @@ class Qualification:
             "achievements": [{"achievement_id": ident, "role_id": row["role_id"], "source_refs": row.get("source_refs", [])}
                              for ident, row in inventory.items()],
         }
+        return own_sources, sources, inventory, context
+
+    def assert_retired_request(self, receipt, profile, facts, missing):
+        _, sources, inventory, context = self._batch_sources(missing, profile, facts)
+        return self._verify_retired_request(receipt, sources, inventory, context)
+
+    def _verify_retired_request(self, receipt, sources, inventory, context):
+        source_ids = [row["source_id"] for row in sources] if receipt.restricted_citations else None
+        schema = qualification_response_schema(
+            QualificationBatchDecision, inventory if receipt.restricted_achievements else None, source_ids=source_ids,
+        )
+        if source_ids is not None and not _literal_schema_fits(schema):
+            raise AppError("fit_reassessment_changed", "The earlier request already used indexed citations.", 409)
+        packed_context, _ = encode_context(context, sources)
+        request = {"operation": "fit.qualification-batch", "instructions": QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS,
+                   "sources": sources, "context": packed_context, "response_schema": schema,
+                   "prompt_version": QUALIFICATION_PROMPT_VERSION, "lane": "scoring"}
+        execution = self.model.freeze_execution()
+        if self.model.fingerprint(**request, execution=execution) != receipt.input_fingerprint:
+            raise AppError("fit_reassessment_changed", "The retired qualification request cannot be reconstructed exactly.", 409)
+        return execution
+
+    async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
+                         cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
+                         use_citation_indices=False, on_admitted=None):
+        """Prepare one complete source-bound batch; the caller owns atomic publication."""
+        if not requirements:
+            return []
+        for row in requirements:
+            require_demand(row)
+        index = {qualification_key(row): row for row in requirements}
+        if len(index) != len(requirements):
+            raise AppError("fit_qualification_partition_invalid", "The Fit qualification input contains duplicate requirements.", 422)
+        profile = dto(profile_snapshot)
+        facts = fact_sources(profile)
+        own_sources, sources, inventory, context = self._batch_sources(requirements, profile, facts)
+        authority_model = model or self.model
+        retired = current_fit_reassessment()
+        execution = self._verify_retired_request(retired, sources, inventory, context) if retired is not None else None
         cohort = cohort_operation_id is not None
         schema = CohortQualificationBatch if cohort else QualificationBatchDecision
         instructions = QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS + (RESPONSE_INSTRUCTIONS if cohort else "")
@@ -257,11 +291,10 @@ class Qualification:
                    "prompt_version": QUALIFICATION_PROMPT_VERSION, "lane": "scoring"}
         if request_policy is not None:
             request, transport_binding = request_policy(request, transport_binding)
-        execution = None
         if restrict_achievement_ids is None:
             request, execution = self._recover_assess_request(authority_model, request, schema, inventory)
         result, provenance = await decide(
-            authority_model, schema=schema, execution=execution,
+            authority_model, schema=schema, execution=execution, on_admitted=on_admitted,
             **{key: request[key] for key in ("operation", "instructions", "sources", "context", "response_schema", "prompt_version")},
         )
         self._verify_batch_receipt(authority_model, result, provenance, schema=schema)

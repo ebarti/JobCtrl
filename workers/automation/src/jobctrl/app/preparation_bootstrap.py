@@ -3,6 +3,7 @@
 from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.preparation import PreparationService
 from jobctrl.app.preparation_http import build_routes
+from jobctrl.app.preparation_fit_reassessment import ACTION as REASSESS_FIT, FitReassessment
 from jobctrl.app.preparation_store import SCHEMA, PreparationStore
 
 
@@ -21,11 +22,14 @@ def build_feature(runtime: Runtime, *, profile, jobs, requirements, fit, resumes
     def admit(run_id, payload, connection):
         service.admit(run_id, payload, runtime.settings.snapshot(connection), connection)
 
-    return Feature("preparation", service, build_routes(service),
+    reassessment = FitReassessment(service, runtime.database, runtime.model)
+    return Feature("preparation", service, build_routes(service, reassessment),
                    {"preparation.run": service.run, "preparation.retry": service.retry,
-                    "preparation.assess_discovered": service.assess_discovered},
+                    "preparation.assess_discovered": service.assess_discovered, REASSESS_FIT: reassessment.run},
+                   action_scopes={REASSESS_FIT: reassessment.scope},
                    action_finalizers={"preparation.run": service.finalize, "preparation.retry": service.finalize,
                                       "preparation.assess_discovered": service.finalize_discovered},
                    action_versions={"preparation.run": "search-jobs-v1", "preparation.retry": "search-jobs-v1",
-                                    "preparation.assess_discovered": "search-jobs-v1"},
-                   action_admissions={"preparation.run": admit, "preparation.retry": service.admit_retry})
+                                    "preparation.assess_discovered": "search-jobs-v1", REASSESS_FIT: "retired-fit-index-v1"},
+                   action_admissions={"preparation.run": admit, "preparation.retry": service.admit_retry,
+                                      REASSESS_FIT: reassessment.admit})

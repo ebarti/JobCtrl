@@ -6,7 +6,7 @@ import { lookupSessionAction, requestWorkspace, useSessionRequestIdentity, type 
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 
-type PreparationAction = "preparation.run" | "preparation.retry";
+type PreparationAction = "preparation.run" | "preparation.retry" | "preparation.reassess_fit";
 export type PreparationRetryRequest = { run_id: string; job_ids?: readonly string[] };
 
 export function preparationRequestInput(action: PreparationAction, body: object) {
@@ -32,11 +32,13 @@ export function usePreparationRecovery() {
   const client = useQueryClient();
   const run = useSessionRequestIdentity("preparation", "preparation.run");
   const retry = useSessionRequestIdentity("preparation", "preparation.retry");
+  const reassess = useSessionRequestIdentity("preparation", "preparation.reassess_fit");
   const [message, setMessage] = useState<string | null>(null);
   const [checkingManual, setCheckingManual] = useState(false);
-  const record = run.record ?? retry.record;
-  const multiple = Boolean(run.record && retry.record);
-  const ready = run.ready && retry.ready && !multiple;
+  const records = [run.record, retry.record, reassess.record].filter((value) => value !== null);
+  const record = records[0] ?? null;
+  const multiple = records.length > 1;
+  const ready = run.ready && retry.ready && reassess.ready && !multiple;
   const statusKey = ["tenant", tenantId, "preparation", "request-status", record?.operation ?? "", record?.requestId ?? ""] as const;
   const submitting = useIsMutating({ mutationKey: preparationAdmissionKey(tenantId) }) > 0;
   const status = useQuery({
@@ -62,20 +64,23 @@ export function usePreparationRecovery() {
   }
 
   function current(): SessionRequestIdentity | null {
-    const a = run.current();
-    const b = retry.current();
-    if (a && b) throw new Error("Multiple preparation requests need reconciliation before starting more work.");
-    return a ?? b;
+    const saved = [run.current(), retry.current(), reassess.current()].filter((value) => value !== null);
+    if (saved.length > 1) throw new Error("Multiple preparation requests need reconciliation before starting more work.");
+    return saved[0] ?? null;
   }
-  function identityFor(action: string) { return action === "preparation.run" ? run : retry; }
+  function identityFor(action: string) {
+    if (action === "preparation.run") return run;
+    if (action === "preparation.reassess_fit") return reassess;
+    return retry;
+  }
 
   return {
-    ready, error: multiple ? new Error("Multiple preparation requests need reconciliation.") : run.error ?? retry.error,
+    ready, error: multiple ? new Error("Multiple preparation requests need reconciliation.") : run.error ?? retry.error ?? reassess.error,
     record, status: status.data, summary, checking: status.isFetching || checkingManual, canRetry, message,
     permits(action: PreparationAction) {
-      return ready && (!record || (action === "preparation.run" && record.operation === action && canRetry));
+      return ready && (!record || (action !== "preparation.retry" && record.operation === action && canRetry));
     },
-    async begin(action: PreparationAction, body: object) {
+    async begin(action: PreparationAction, body: object, reassessment?: SessionRequestIdentity["preparationReassessment"]) {
       if (!ready) throw new Error("Session recovery storage is unavailable. Restore it before starting preparation.");
       const fingerprint = await requestIdentity.fingerprint(preparationRequestInput(action, body));
       const workspace = await requestWorkspace(http);
@@ -101,7 +106,8 @@ export function usePreparationRecovery() {
       // cross-action check and saving the identity in tab storage.
       const latest = current();
       if (latest && (!previous || latest.requestId !== previous.requestId)) throw new Error("Another preparation request is awaiting reconciliation.");
-      const saved = previous ?? { version: 1 as const, requestId: requestIdentity.create(), operation: action, fingerprint, ...workspace };
+      const saved = previous ?? { version: 1 as const, requestId: requestIdentity.create(), operation: action, fingerprint, ...workspace,
+        ...(reassessment ? { preparationReassessment: reassessment } : {}) };
       identityFor(action).save(saved);
       setMessage(null);
       return { identity: saved, previous: Boolean(previous) };

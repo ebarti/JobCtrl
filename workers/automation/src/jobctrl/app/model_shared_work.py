@@ -28,6 +28,37 @@ def owned_validation_refusal(connection, owner_keys, operation, failure_code):
     return rows[0] if len(rows) == 1 else None
 
 
+@dataclass(frozen=True)
+class RetiredFitQualification:
+    receipt_id: str
+    input_fingerprint: str
+    keys: tuple[str, ...]
+    restricted_achievements: bool = False
+    restricted_citations: bool = False
+
+
+_retired_fit = ContextVar("retired_fit_qualification", default=None)
+
+
+@contextmanager
+def retire_fit_qualification(binding: RetiredFitQualification):
+    token = _retired_fit.set(binding)
+    try:
+        yield
+    finally:
+        _retired_fit.reset(token)
+
+
+def assert_reassessment_scope(keys):
+    binding = _retired_fit.get()
+    if binding is not None and tuple(sorted(set(keys))) != binding.keys:
+        raise AppError("fit_reassessment_changed", "The assessment no longer uses the reviewed unresolved qualification scope.", 409)
+
+
+def current_fit_reassessment():
+    return _retired_fit.get()
+
+
 @asynccontextmanager
 async def coordinate_work(database, keys, cancelled, *, require_model_owner=True):
     """Hold only the named dependencies. Writers and independent provider calls remain free."""
@@ -56,12 +87,30 @@ class SharedReceipt:
     receipt_id: str | None = None
     validation_error: str | None = None
 
-    def prior(self, connection, operation, digest):
+    def prior(self, connection, operation, digest, *, owned_receipt=None, release_retired=False):
         records = connection.execute(
             "SELECT DISTINCT c.receipt_id,c.operation,c.input_fingerprint,c.status,s.validation_error FROM app_shared_model_work s "
             "JOIN app_model_calls c ON c.receipt_id=s.receipt_id WHERE s.binding_key=ANY(?::text[]) "
             "ORDER BY c.receipt_id", (list(self.keys),),
         ).fetchall()
+        retired = _retired_fit.get()
+        if retired is not None and not (len(records) == 1 and records[0]["receipt_id"] == owned_receipt):
+            assert_reassessment_scope(self.keys)
+            if (operation != "fit.qualification-batch" or len(records) != 1
+                    or records[0]["receipt_id"] != retired.receipt_id or records[0]["status"] != "uncertain"
+                    or records[0]["input_fingerprint"] != retired.input_fingerprint
+                    or records[0]["operation"] != operation or digest == retired.input_fingerprint):
+                raise AppError("fit_reassessment_changed", "The reviewed unresolved qualification is no longer the sole owner.", 409)
+            if release_retired:
+                # This CAS shares the new reservation and every budget gate's
+                # transaction. The old receipt, owner and metering stay intact.
+                changed = connection.execute(
+                    "DELETE FROM app_shared_model_work WHERE receipt_id=? AND binding_key=ANY(?::text[])",
+                    (retired.receipt_id, list(retired.keys)),
+                ).rowcount
+                if changed != len(retired.keys):
+                    raise AppError("fit_reassessment_changed", "The reviewed unresolved qualification scope changed.", 409)
+            return None
         if not records:
             return None
         row = records[0]
