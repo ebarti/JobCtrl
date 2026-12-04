@@ -1209,6 +1209,22 @@ class PreparationService:
             # acquiring its shared permits. Return them before retrying.
             raise SupplementalWordingWait(clock + 2)
 
+    def _repin_initial_compose(self, run_id, job_id, inputs):
+        # A committed effect, a document edit or a saved-file reuse keeps its original operation.
+        if not inputs or inputs.get("expected_profile_revision") is None or inputs.get("resume_id"):
+            return False
+        binding = inputs.get("_draft_fit_binding")
+        if not binding:
+            return False
+        latest = self.resumes.preparation_profile_pin()
+        if (latest["expected_profile_revision"] <= inputs["expected_profile_revision"]
+                or latest["_expected_profile_inputs"] == inputs.get("_expected_profile_inputs")):
+            return False
+        # A genuinely different source may need a new judgment. The selection cache
+        # still joins any previously settled decision for identical evidence.
+        operation = _operation(run_id, job_id, f"compose:{binding['revision']}:{latest['_expected_profile_inputs']}")
+        return self.checkpoints.repin_initial_compose(run_id, job_id, inputs, {**inputs, **latest, "_operation_id": operation})
+
     async def _run_job(self, context, job_id, request, *, stages=None):
         stages = STAGES[request["recipe"]] if stages is None else stages
         try:
@@ -1322,6 +1338,10 @@ class PreparationService:
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
                         raise asyncio.CancelledError() from None
                     code = _error_code(error)
+                    if (stage == "compose" and code in {"profile_revision_conflict", "resume_selection_coverage_changed"}
+                            and request.get("_shared_delivery")
+                            and not request.get("_committed_draft") and self._repin_initial_compose(context.run_id, job_id, inputs)):
+                        raise AppError("search_draft_profile_advanced", "Resume preparation will use the updated Profile.", 409) from None
                     if (stage == "compose" and code == "approved_wording_choices_changed"
                             and (inputs or {}).get("_fixed_fit_revision") is not None
                             and self.checkpoints.defer_early_compose(context.run_id, job_id, inputs)):

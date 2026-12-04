@@ -454,7 +454,7 @@ class SharedAssessments:
                 request = {**request, '_shared_delivery': True, '_committed_draft': payload.get('committed_draft')}
                 failed = await p._run_job(parent, job, request, stages=('compose','render'))
             except AppError as error:
-                if error.code == 'preparation_job_busy':
+                if error.code in {'preparation_job_busy', 'search_draft_profile_advanced'}:
                     return _wait()
                 raise
             except asyncio.CancelledError:

@@ -100,6 +100,15 @@ accepted Fit. Resumes publishes the initial revision, verified PDF and delivery
 receipt together behind the application and existing-document guards. A
 restart can read that receipt. The original preparation steps stay sealed.
 
+During an ordinary Search, an uncommitted first composition can rebind to an
+advanced Profile snapshot. Its durable checkpoint keeps the original vacancy,
+posting, Fit and cutoff. A new approved wording outside the evidence offered
+to the selector leaves its decision current. When the evidence does change, a
+separate operation uses the current sources and can reuse an identical paid
+selection. Each retry requires changed composition inputs and an advanced
+Profile revision. The application and existing-document guards run before
+publication.
+
 When a Search worker restarts after committing a draft or PDF, its recovery uses
 the exact résumé revision already produced for that job and search. A recalculated
 Fit must still clear the search cutoff. If the renderer changed, Resumes checks
