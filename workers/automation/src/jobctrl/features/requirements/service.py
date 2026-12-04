@@ -95,8 +95,15 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             self.jobs.get_posting_snapshot(job_id, connection=connection)
             return self._latest_attempt(job_id, connection)
 
-    def _latest_attempt(self, job_id, connection):
-        attempt = self.store.latest_attempt(job_id, connection)
+    def refusal_receipt(self, job_id, attempt_id, code, *, connection):
+        attempt = self._latest_attempt(job_id, connection, attempt_id=attempt_id)
+        if not attempt or attempt["state"] != "blocked" or attempt["failure_code"] != code:
+            return None
+        receipt_id = (attempt.get("failure_details") or {}).get("receiptId")
+        return {"attemptId": attempt_id, **({"receiptId": receipt_id} if receipt_id else {})}
+
+    def _latest_attempt(self, job_id, connection, *, attempt_id=None):
+        attempt = self.store.latest_attempt(job_id, connection, attempt_id=attempt_id)
         if not attempt or attempt["state"] != "blocked" or "failure_details" in attempt:
             return attempt
         identity = (job_id, attempt["posting_revision"])

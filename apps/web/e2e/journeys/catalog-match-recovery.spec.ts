@@ -1,8 +1,8 @@
 import { action, expect, json, modelCall, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
 import type { APIRequestContext } from "@playwright/test";
 import { createBaseline } from "./core-data.js";
-import { qualificationBatchDecision } from "./qualification-data.js";
-import { qualifiedCatalogMatching, typedExtraction, type ReusableDemand } from "./requirements-data.js";
+import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
+import { modelSources, qualifiedCatalogMatching, typedExtraction, type ReusableDemand } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
 
 type Receipt = { receipt_id: string };
@@ -40,7 +40,7 @@ test("catalog target repair checks only rejected rows and scores a repeatedly in
   const offered = {verdict: "equivalent" as const, requirementId: known};
   started.comparison.reply(qualifiedCatalogMatching(started.comparison, {valid: offered, repaired: offered, local: offered}));
   const repair = await modelCall(app, "requirements.match_catalog");
-  expect(repair.body.prompt_version).toBe("requirements-qualified-target-repair-v1");
+  expect(repair.body.prompt_version).toBe("requirements-qualified-target-repair-v2-peers");
   const repairContext = repair.body.context as {incoming: {local_id: string}[]; target_repair: Record<string,{reason: string;receipt_id: string}>};
   expect(repairContext.incoming.map(row => row.local_id)).toEqual(["repaired", "local"]);
   expect(repairContext.target_repair).toMatchObject({repaired: {reason: "incompatible_qualification_scope"},
@@ -124,3 +124,77 @@ test("an interrupted target repair keeps its provider reservation across vacanci
   expect(await json(api, "get", `/v1/jobs/${peer.job_id}/requirements`)).toBeNull();
   expect(await json(api, "get", "/v1/requirements")).toMatchObject({total: 1});
 });
+
+for (const relation of ["same", "distinct", "unconfirmed", "local", "unclear", "contradictory"] as const) {
+  test(`repaired posting criteria compare accepted siblings before Fit counts them as ${relation}`, async ({api, app}) => {
+    await createBaseline(api);
+    const distinct = relation === "distinct";
+    const local = relation === "local";
+    const unclear = relation === "unclear";
+    const uncertain = relation === "unconfirmed" || relation === "contradictory";
+    const joins = relation === "same" || local || unclear;
+    const peerVerdict = local ? "unresolved" : unclear ? "unclear_source" : "new";
+    const definition = distinct ? "Write production programs in this language." : "Execute the recovery protocol.";
+    const rows: ReusableDemand[] = [
+      {localId: "a", name: distinct ? "Python programming" : "Protocol execution",
+        text: distinct ? "Write Python services." : "Execute the specified recovery protocol."},
+      {localId: "b", name: distinct ? "Rust programming" : "Executing the protocol",
+        text: distinct ? "Write Rust services." : "Carry out the specified recovery protocol."},
+    ].map(row => ({...row, definition, category: "skill", priority: "must_have"}));
+    const started = await start(api, app, "repair-peer-" + relation, rows);
+    const original = qualifiedCatalogMatching(started.comparison, {a: {verdict: "new"}, b: {verdict: "new"}});
+    original.decisions.find(row => row.local_id === "b")!.verdict = "equivalent";
+    original.decisions.find(row => row.local_id === "b")!.target = "unoffered";
+    started.comparison.reply({decisions: original.decisions.map(row =>
+      row.local_id === "a" ? {...row, verdict: peerVerdict} : row)});
+    const repair = await modelCall(app, "requirements.match_catalog");
+    expect(repair.body.context).toMatchObject({incoming: [{local_id: "b"}],
+      comparison_peers: [{local_id: "a", source_id: "incoming:a", verdict: peerVerdict}]});
+    const peerSource = modelSources(repair).find(row => row.source_id === "incoming:a")!;
+    expect(JSON.parse(peerSource.text)).toMatchObject({name: rows[0]!.name, definition});
+    expect(peerSource.text).toContain(rows[0]!.text);
+    const decision = qualifiedCatalogMatching(repair, {b: joins || relation === "contradictory"
+      ? {verdict: "equivalent", incomingLocalId: "a"} : {verdict: "new"}});
+    decision.decisions[0]!.reason = distinct
+      ? "The first posting passage names Python and the second independently requires Rust."
+      : "Both passages refer to the recovery protocol.";
+    if (relation === "unconfirmed") decision.decisions[0]!.distinct_from_peer_set_id = null;
+    if (relation === "contradictory") decision.decisions[0]!.distinct_from_peer_set_id =
+      (repair.body.context as {comparison_peer_set_id:string}).comparison_peer_set_id;
+    repair.reply(decision);
+    const response = await started.request;
+    expect(response.ok(), await response.text()).toBe(true);
+    const snap = await response.json() as {status:string; requirements: {requirement_id:string; mentions?: unknown[]}[];
+      local_requirements: {requirement_id:string;mentions?:unknown[]}[]; unresolved: {stage:string; priority:string; spans:{quote:string}[]}[]};
+    const count = unclear ? 0 : distinct ? 2 : 1;
+    const heads = local ? 0 : count;
+    expect(snap.requirements).toHaveLength(heads);
+    expect(snap.local_requirements).toHaveLength(local ? 1 : 0);
+    if (local) expect(snap.local_requirements[0]!.mentions).toMatchObject([
+      {spans: [{quote: rows[0]!.text}]}, {spans: [{quote: rows[1]!.text}]},
+    ]);
+    if (unclear) expect(snap.unresolved).toMatchObject([{source_group_id: "a", priority: "must_have",
+      spans: [{quote: rows[0]!.text}, {quote: rows[1]!.text}]}]);
+    if (relation === "same") expect(snap.requirements[0]!.mentions).toMatchObject([
+      {spans: [{quote: rows[0]!.text}]}, {spans: [{quote: rows[1]!.text}]},
+    ]);
+    if (uncertain) {
+      expect(snap).toMatchObject({status: "partial", unresolved: [{stage:"catalog", priority: "must_have",
+        spans: [{quote: rows[1]!.text}], provenance: {qualified_mapping: {local_reason: "peer_comparison_unconfirmed"}}}]});
+    } else {
+      expect(snap.status).toBe(unclear ? "partial" : "complete");
+    }
+    expect(await json(api, "get", "/v1/requirements")).toMatchObject({total: heads});
+    const scoring = api.post(`/v1/jobs/${started.job.job_id}/fit/assess`, {data: {expected_revision: 0, prepare_wording: false, prepare_coverage: false}});
+    if (count) {
+      const batch = await modelCall(app, "fit.qualification-batch");
+      expect(qualificationBindings(batch)).toHaveLength(count);
+      batch.reply(qualificationBatchDecision(batch, () => ({kind: "missing"})));
+    }
+    const scored = await scoring;
+    expect(scored.ok(), await scored.text()).toBe(true);
+    expect(await scored.json()).toMatchObject({score: {summary: {assessed_count: count,
+      unknown_count: uncertain || unclear ? 1 : 0, priority_counts: {must_have: joins ? 1 : 2}}}});
+    expect(app.external.calls.filter(row => row.body.operation === "requirements.match_catalog")).toHaveLength(2);
+  });
+}

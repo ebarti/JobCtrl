@@ -413,7 +413,8 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                 candidate = recalculate(read, job_id)
                 if candidate is not None:
                     self.save_score(conn, candidate, expected_revision=candidate["recalculated_from_revision"])
-                    self._event(conn, "FitScoreRecalculated", {"jobId": job_id, "revision": candidate["revision"],
+                    self._event(conn, "FitAssessed", {"jobId": job_id, "revision": candidate["revision"],
+                                "profileId": candidate["source_binding"]["profile_id"], "reason": "formula_updated",
                                 "previousRevision": candidate["recalculated_from_revision"],
                                 "formulaVersion": candidate["formula_version"]}, job_id)
 
