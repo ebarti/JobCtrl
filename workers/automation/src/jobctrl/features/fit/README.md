@@ -285,6 +285,13 @@ The chosen flags remain frozen in operation state and visible in operation reads
 Missing flags in previously frozen state preserve coverage's existing enabled
 behavior; omitted or explicit `true` does not change the existing request hash.
 
+The explicit `score_only` mode uses the read-only selected-score preview and
+limits the frozen work to current Requirements for the selected scored jobs.
+It preserves each job's original assessment IDs where the exact demand and
+evidence still match and no user correction superseded them. The scoped
+publication fence checks those jobs, their qualification heads and Profile facts.
+Catalog and wording refreshes continue to use the whole-catalog authority.
+
 The complete frozen inventory is accounted for before impact request construction.
 Each exact current qualification is retained unchanged. Items whose exact
 dependencies already require reassessment use the existing mandatory-affected

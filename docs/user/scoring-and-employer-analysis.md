@@ -118,12 +118,13 @@ separately while assessment of the selected jobs remains active.
 Saving facts, reviewing sources, editing requirements or approving wording does
 not launch a reassessment or regenerate a resume. Choose **Update affected
 matches** on Profile, Evidence Map or beside Person fit in Job Detail, or select
-scored jobs in Jobs and open **Update affected matches for selected jobs**. The
-action uses saved inputs and a fixed complete catalog. It reuses current
-assessments, reviews affected factual support, reuses exact wording relations
-and groups actual supported expression needs by achievement. It does not
-rewrite already covered content for stylistic variation. Proposals require your
-approval; accepted documents keep their recorded content. The
+scored jobs in Jobs and open **Update affected matches for selected jobs**.
+Updates from Job Detail and the Jobs selection use the current Requirements
+for those jobs. They retain each score's exact current assessments and review
+the remaining demands. The preview identifies jobs whose posting or Requirements
+need attention before their scores can update. Profile and Evidence Map use a
+fixed complete catalog and can also update wording coverage and prepare proposals
+for review. Proposals require your approval. The
 [Profile update guide](candidate-profile.md#update-affected-matches) owns
 selection, work limits, the monetary-cost caveat, partial results and explicit
 retry/cancellation behavior.

@@ -33,7 +33,7 @@ def observe_settlement(_code, line):
     if line != settled_line or not arm.exists():
         return
     frame = sys._getframe(1)
-    if frame.f_locals["operation"] != "fit.qualification-batch":
+    if frame.f_locals["operation"] != arm.read_text():
         return
     arm.unlink()
     paused.write_text(json.dumps({"pid": os.getpid(), "receiptId": frame.f_locals["receipt_id"]}))

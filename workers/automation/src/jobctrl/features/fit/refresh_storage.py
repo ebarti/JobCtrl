@@ -48,6 +48,7 @@ class RefreshStorage:
             )
             return next((record for record in (json.loads(row[0]) for row in candidates)
                          if record.get("contract_version") == CONTRACT_VERSION
+                         and not record.get("score_only")
                          and record.get("qualification_semantics_version") == QUALIFICATION_SEMANTICS_VERSION
                          and record.get("qualification_prompt_version") == QUALIFICATION_PROMPT_VERSION), None)
         return self._read(load, connection)
@@ -76,37 +77,43 @@ class RefreshStorage:
         return state
 
     def _assert_refresh_inputs(self, connection, state):
+        from .refresh import frozen_requirements
         require_contract(state)
         if (state.get("qualification_semantics_version") != QUALIFICATION_SEMANTICS_VERSION
                 or state.get("qualification_prompt_version") != QUALIFICATION_PROMPT_VERSION):
             raise AppError("fit_refresh_stale", "The qualification contract changed. Start a new manual refresh.", 409)
-        snapshot = FrozenFitProfileSnapshot(state["snapshot"]["profile"], state["snapshot"]["guidance"])
-        self._assert_profile(connection, snapshot, full_profile=True)
-        self.requirements.assert_current_catalog(state["snapshot"]["catalog"], connection=connection)
-        self.requirements.assert_current_demand_catalog(state["snapshot"]["demand_catalog"], connection=connection)
-        expected_wordings = state.get("accepted_wordings_fingerprint", state["snapshot"].get("current_wordings_fingerprint"))
-        if (expected_wordings is not None
-                and self.current_wordings_fingerprint(state["profile_id"], connection=connection) != expected_wordings):
-            raise ConflictError("The maintained wording assignments changed during the manual Fit refresh.")
+        score_only = state.get("score_only", False)
+        frozen = state["snapshot"]
+        snapshot = FrozenFitProfileSnapshot(frozen["profile"], frozen["guidance"], manual_refresh=not score_only)
+        self._assert_profile(connection, snapshot, full_profile=not score_only)
+        if not score_only:
+            self.requirements.assert_current_catalog(frozen["catalog"], connection=connection)
+            self.requirements.assert_current_demand_catalog(frozen["demand_catalog"], connection=connection)
+            expected_wordings = state.get("accepted_wordings_fingerprint", frozen.get("current_wordings_fingerprint"))
+            if (expected_wordings is not None
+                    and self.current_wordings_fingerprint(state["profile_id"], connection=connection) != expected_wordings):
+                raise ConflictError("The maintained wording assignments changed during the manual Fit refresh.")
         for job in state["snapshot"]["jobs"]:
             self.requirements.assert_current(job["requirements"], connection=connection)
             current = self.latest_score(job["job_id"], connection)
             expected = state.get("accepted_score_revisions", {}).get(job["job_id"], job["score_revision"])
             if (current["revision"] if current else 0) != expected:
                 raise ConflictError("A selected job's accepted Fit score changed during the manual refresh.")
+            if score_only and self.superseded_assessments(job["retained_assessment_ids"], connection):
+                raise ConflictError("A qualification retained by the selected job was corrected during the update.")
         for expected in state["snapshot"].get("retry_proposals", []):
             current = self.profile.get_authoring_proposal(expected["proposal_id"], state["profile_id"],
                                                           connection=connection, include_brief=True)
             if current != expected:
                 raise ConflictError("A selected failed wording proposal changed during the manual retry.")
         accepted = state.get("accepted_assessment_ids", {})
-        requirements = {qualification_key(row): row for row in
-                        state["snapshot"]["demand_catalog"]["demands"] + state["snapshot"]["direct_requirements"]}
+        requirements = {qualification_key(row): row for row in frozen_requirements(frozen)}
         for ident, before in state["snapshot"]["prior_assessments"].items():
             requirement = requirements[ident]
             current = self.latest_requirement_assessment(state["profile_id"], requirement["requirement_id"], connection,
                                                           demand_fingerprint=requirement.get("demand_fingerprint"))
-            expected = accepted.get(ident, before["assessment_id"] if before else None)
+            original = frozen["qualification_heads"][ident] if score_only else before["assessment_id"] if before else None
+            expected = accepted.get(ident, original)
             if (current["assessment_id"] if current else None) != expected:
                 raise ConflictError("A catalog qualification changed during the manual refresh.")
 
@@ -269,8 +276,13 @@ class RefreshStorage:
                 revisions[score["job_id"]] = score["revision"]
                 self._event(connection, "FitAssessed", {"jobId": score["job_id"], "revision": score["revision"],
                             "profileId": state["profile_id"]}, score["job_id"])
+            accepted = {ident: row["assessment_id"] for ident, row in candidates.items()}
+            if state.get("score_only"):
+                accepted = {ident: head["assessment_id"] if head else None for ident, record in candidates.items()
+                            for head in [self.latest_requirement_assessment(state["profile_id"], record["requirement_id"],
+                                connection, demand_fingerprint=record.get("demand_fingerprint"))]}
             state.update({"factual_published": True,
-                          "accepted_assessment_ids": {ident: row["assessment_id"] for ident, row in candidates.items()},
+                          "accepted_assessment_ids": accepted,
                           "accepted_score_revisions": revisions, "phase": "coverage"})
             self._check_cancelled(cancelled)
             return self._write_refresh(connection, state)

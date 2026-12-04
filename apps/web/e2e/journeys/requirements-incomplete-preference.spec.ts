@@ -72,6 +72,7 @@ test("catalog comparison retains the cited complete part of an unfinished option
 });
 
 test("catalog normalization keeps an excluded employment condition out of Fit while preserving the mixed source quote", async ({ api, app }) => {
+  const name = "Warehouse lift control circuit diagnosis";
   const definition = "Diagnose control circuit faults in warehouse lifts.";
   const condition = "be available to travel on quarterly site visits";
   const quote = `You must diagnose control circuit faults in warehouse lifts and ${condition}.`;
@@ -84,21 +85,21 @@ test("catalog normalization keeps an excluded employment condition out of Fit wh
   const refreshing = api.post(`${path}/requirements`, { data: { expected_posting_revision: job.revision, expected_revision: 0 } });
   const extraction = await modelCall(app, "requirements.extract");
   expect(extraction.body["instructions"]).toContain("Exclude location, travel, work authorization");
-  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "circuit", text: quote, definition }] }));
+  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "circuit", text: quote, category: "skill", name, definition }] }));
   const matching = await modelCall(app, "requirements.match_catalog");
   expect(matching.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
   expect(matching.body["instructions"]).toContain("Apply the extraction scope exclusions when interpreting evidence");
   const context = catalogContext(matching);
   expect(context.occurrences).toHaveLength(1);
   expect(catalogSource(matching, context.occurrences[0]!.source_id)).toMatchObject({
-    original: { definition, spans: [expect.objectContaining({ quote })] },
+    original: { category: "skill", name, definition, spans: [expect.objectContaining({ quote })] },
   });
   matching.reply(catalogMatching(matching, { circuit: { verdict: "new" } }));
   const published = await refreshing;
   expect(published.status(), await published.text()).toBe(200);
   const snapshot = await published.json();
   expect(snapshot.requirements).toMatchObject([{
-    definition, spans: [expect.objectContaining({ quote })], canonical: { definition },
+    definition, spans: [expect.objectContaining({ quote })], canonical: { category: "skill", name, definition },
     normalized_demand: { definition, demand_fingerprint: expect.any(String) },
   }]);
   const [requirement] = snapshot.requirements;

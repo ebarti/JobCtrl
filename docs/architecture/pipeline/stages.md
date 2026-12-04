@@ -35,7 +35,9 @@ between factual Fit and composition. It requires a complete current Fit and the
 admitted minimum score, then reuses job-scoped Fit coverage against the exact
 accepted qualification and Requirements inputs. Profile owns authoring and
 approval. Pending proposals do not delay composition from approved wording.
-A coverage refusal retains Fit and lets a retry start at the unfinished wording
+Changes to the admitted score, posting or evidence bindings during wording
+preparation fence further authoring and proposal publication. A coverage refusal retains Fit and lets a
+retry start at the unfinished wording
 checkpoint. Baseline drafts skip wording. Assessment-only search and the explicit
 `assess` recipe end at factual Fit.
 New preparation actions that refresh Requirements pin the same complete,

@@ -1,9 +1,10 @@
-import type { APIRequestContext } from "@playwright/test";
+import { createHash } from "node:crypto";
+import type { APIRequestContext, APIResponse, Request } from "@playwright/test";
 import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack } from "../harness/fixtures.js";
 import { baseline, createBaseline, type Profile } from "./core-data.js";
 import { catalogMatching, typedExtraction, modelSources } from "./requirements-data.js";
 import { qualificationBatchDecision, qualificationBindings, type QualificationBinding, type QualificationChoice } from "./qualification-data.js";
-import { captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
+import { acceptReuseRequirements, captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
 import { groupedCoverageDecision, impactPartition, refreshPayload, startRefresh, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
 
 type DirectDemand = { requirement_id: string; category: "education" | "language"; revision: number };
@@ -13,6 +14,135 @@ type Assessment = { assessment_id: string; requirement_id: string; category: str
 type Fit = { current: boolean; score: { revision: number; score: number | null; fit_band: string | null; formula_version: string; summary: { assessed_count: number; supported_count: number; qualification_coverage: number | null }; assessments: Assessment[] } | null; coverage: { wording_gaps: unknown[] } };
 const assess = { expected_revision: 0, prepare_wording: true, prepare_coverage: true };
 const operations = (app: ApplicationStack, since = 0) => app.external.calls.slice(since).filter((call) => call.path === "/model").map((call) => call.body["operation"]);
+
+test("selected Fit score refresh assesses only changed language evidence and keeps exact previous credits", async ({ api, app, page }) => {
+  const { profile } = await createBaseline(api);
+  const skill = (await json<{ sources: Evidence[] }>(api, "get", "/v1/profile/sources")).sources
+    .find((row) => row.path?.[1] === "skill_categories")!;
+  const skillText = "Demonstrate Python programming skill.";
+  const languageText = "Use English at professional working proficiency.";
+  const job = await captureReusePosting(api, "selected-language-only", `${skillText}\n${languageText}`);
+  const requirements = api.post(`/v1/jobs/${job.job_id}/requirements`, {
+    data: { expected_posting_revision: job.revision, expected_revision: 0 },
+  });
+  const extraction = await modelCall(app, "requirements.extract");
+  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "python", text: skillText, category: "skill" }],
+    languages: [{ text: languageText, language: "English", proficiency: "Professional working proficiency" }] }));
+  const matching = await modelCall(app, "requirements.match_catalog");
+  matching.reply(catalogMatching(matching, { python: { verdict: "new" } }));
+  const extracted = await requirements;
+  expect(extracted.status(), await extracted.text()).toBe(200);
+  const saved = await extracted.json() as Snapshot;
+  const languageId = saved.languages[0]!.requirement_id;
+  const scoring = api.post(`/v1/jobs/${job.job_id}/fit/assess`, {
+    data: { expected_revision: 0, prepare_wording: false, prepare_coverage: false },
+  });
+  const initial = await modelCall(app, "fit.qualification-batch");
+  expect(qualificationBindings(initial).find((row) => row.category === "skill")?.permitted_evidence_ids)
+    .toContain(`evidence:${skill.source_id}`);
+  initial.reply(qualificationBatchDecision(initial, (row) => row.requirement_id === languageId
+    ? { kind: "missing" } : { evidenceSourceIds: [`evidence:${skill.source_id}`] }));
+  const accepted = await scoring;
+  expect(accepted.status(), await accepted.text()).toBe(200);
+  const before = await accepted.json() as Fit;
+  const peer = await captureReusePosting(api, "selected-score-unrelated", "Administer managed database backups.");
+  await acceptReuseRequirements(api, app, peer, [{ localId: "backup", text: peer.description }], { backup: { verdict: "new" } });
+  const beforeEdit = app.external.calls.length;
+  await json(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: {
+    ...profile.profile, resume: { ...profile.profile.resume,
+      language_entries: [{ id: "english", language: "English", proficiency: "Professional working proficiency" }] },
+  } });
+  await page.goto(`/jobs/${job.job_id}?jobTab=fit`);
+  await expect(page.getByText(/This assessment is out of date\. Profile language evidence changed/)).toBeVisible();
+  await page.locator("summary").filter({ hasText: /^Update affected matches$/ }).click();
+  const panel = page.getByRole("region", { name: "Affected matches", exact: true });
+  await expect(panel.getByText("1 selected job is ready to update.")).toBeVisible();
+  await expect(panel.getByText("0 requirements need reassessment. 1 more needs an impact check.")).toBeVisible();
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({ current: false, score: before.score });
+  expect(operations(app, beforeEdit)).toEqual([]);
+  const admitted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/v1/actions/fit.refresh" && response.request().method() === "POST");
+  await panel.getByRole("button", { name: "Update affected matches", exact: true }).click();
+  const response = await admitted;
+  expect(response.status()).toBe(202);
+  expect(response.request().postDataJSON()).toMatchObject({ job_ids: [job.job_id], score_only: true, prepare_coverage: false, prepare_wording: false });
+  const run = await response.json() as { runId: string };
+  const impact = await modelCall(app, "fit.catalog-impact");
+  impact.reply(impactPartition(impact, { [languageId]: "affected" }));
+  const batch = await modelCall(app, "fit.qualification-batch");
+  const bindings = qualificationBindings(batch);
+  expect(bindings.map((row) => row.requirement_id)).toEqual([languageId]);
+  batch.reply(qualificationBatchDecision(batch, (row) => ({ evidenceSourceIds: row.permitted_evidence_ids })));
+  await completed(api, run.runId);
+  const after = await json<Fit>(api, "get", `/v1/jobs/${job.job_id}/fit`);
+  expect(after.current).toBe(true);
+  expect(after.score!.score).toBeGreaterThan(before.score!.score!);
+  expect(after.score!.assessments.find((row) => row.category === "skill"))
+    .toEqual(before.score!.assessments.find((row) => row.category === "skill"));
+  expect(operations(app, beforeEdit)).toEqual(["fit.catalog-impact", "fit.qualification-batch"]);
+
+  const updatedProfile = await json<Profile>(api, "get", "/v1/profile");
+  await json(api, "patch", "/v1/profile", { expectedProfileVersion: updatedProfile.profileVersion, profile: {
+    ...updatedProfile.profile, resume: { ...updatedProfile.profile.resume, language_entries: [
+      ...updatedProfile.profile.resume.language_entries, { id: "spanish", language: "Spanish", proficiency: "Fluent" },
+    ] },
+  } });
+  await json(api, "patch", `/v1/jobs/${job.job_id}`, { expectedRevision: job.revision, description: `${job.description}\nUse a new delivery process.` });
+  expect(await json(api, "post", "/v1/fit/refresh/score-preview", { job_ids: [job.job_id] }))
+    .toMatchObject({ available_job_ids: [], unavailable_jobs: { [job.job_id]: "requirements_not_current" } });
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({
+    current: false, stale_reasons: ["profile_language_evidence_changed", "posting_requirements_out_of_date"], score: after.score,
+  });
+});
+
+test("selected matches recover an unchanged pre-upgrade request under its original identity", async ({ api, app, page, allowResponseError }) => {
+  const seed = await typedJob(api, app, "legacy-selected-refresh");
+  const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
+  const { workspaceId, databaseInstanceId } = await json<{ workspaceId: string; databaseInstanceId: string }>(api, "get", "/v1/health");
+  const body = {
+    profile_id: "default", job_ids: [seed.posting.job_id], prepare_wording: true,
+    limits: { max_model_calls: 40, max_requirements: 100, max_wording_proposals: 20, max_duration_seconds: 600 },
+    expected_input_fingerprint: pending.expected_input_fingerprint, retry_wording_proposal_ids: [],
+  };
+  const operation = "fit.refresh";
+  const requestId = "pre-upgrade-selected-fit-refresh";
+  const identity = { version: 1, requestId, operation, workspaceId, databaseInstanceId,
+    fingerprint: createHash("sha256").update(JSON.stringify({ action: operation, body })).digest("hex") };
+  const key = `jobctrl:request-recovery:local:${encodeURIComponent(JSON.stringify(["local", operation, "affected-matches"]))}`;
+  const isLookup = (url: URL) => url.pathname === "/v1/action-runs/by-idempotency-key" && url.searchParams.get("action") === operation;
+  const forwardedLookups = new Map<Request, APIResponse>();
+  const lookupChecks: Promise<unknown>[] = [];
+  await page.route(isLookup, async (route) => {
+    const upstream = await route.fetch();
+    if (upstream.status() === 404) forwardedLookups.set(route.request(), upstream);
+    await route.fulfill({ response: upstream });
+    if (upstream.status() !== 404) await upstream.dispose();
+  });
+  page.on("response", (response) => {
+    if (response.status() !== 404 || !isLookup(new URL(response.url()))) return;
+    const upstream = forwardedLookups.get(response.request());
+    lookupChecks.push(allowResponseError(response, { method: "GET", status: 404, code: "not_found",
+      action: operation, idempotencyKey: requestId, databaseInstanceId }, upstream)
+      .then(() => null, (error: unknown) => error).finally(() => upstream?.dispose()));
+  });
+  await page.addInitScript(({ key, identity }) => sessionStorage.setItem(key, JSON.stringify(identity)), { key, identity });
+  const before = app.external.calls.length;
+  await page.goto(`/jobs/${seed.posting.job_id}?jobTab=fit`);
+  await page.locator("summary").filter({ hasText: /^Update affected matches$/ }).click();
+  const panel = page.getByRole("region", { name: "Affected matches", exact: true });
+  const admitted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/v1/actions/fit.refresh" && response.request().method() === "POST");
+  await panel.getByRole("button", { name: "Retry previous update", exact: true }).click();
+  const response = await admitted;
+  expect(response.status()).toBe(202);
+  expect(await response.request().headerValue("idempotency-key")).toBe(requestId);
+  expect(response.request().postDataJSON()).toEqual(body);
+  const run = await response.json() as { runId: string };
+  await completed(api, run.runId);
+  expect(lookupChecks.length).toBeGreaterThanOrEqual(2);
+  expect((await Promise.all(lookupChecks)).filter(Boolean)).toEqual([]);
+  expect(operations(app, before)).toEqual([]);
+});
 
 async function typedJob(api: APIRequestContext, app: ApplicationStack, slug: string) {
   const authored = structuredClone(baseline);
