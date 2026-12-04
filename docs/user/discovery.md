@@ -273,6 +273,9 @@ statuses appear while the search is still finding jobs. Select a job in **Jobs**
 to see its current assessment and any failure code. **Retry fit assessment for this job** retries its unfinished stages, even
 while the source is waiting. Its completed stages and other jobs keep their
 records. A LinkedIn pause during the retry shows **Posting check paused**.
+If the failed stage shows **AI off**, enable AI actions in **Settings** and
+select the job’s retry button. Searches that prepare résumés show **Retry
+preparation for this job**.
 JobCtrl resumes the selected posting check after the shared cooldown, including
 after a worker restart. Use **Request stop** to cancel the retry. Reconcile any
 unresolved paid request before attempting it again. If JobCtrl confirms that

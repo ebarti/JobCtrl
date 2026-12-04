@@ -1,22 +1,26 @@
 import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget } from "./discovery-role-scope-data.js";
+import type { APIRequestContext } from "@playwright/test";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
 
-test("Jobs explains role analysis stopped by disabled AI and waits for an explicit restart", async ({ api, app, page }) => {
-  await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
+async function setAI(api: APIRequestContext, enabled: boolean) {
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, aiExecutionPolicy: { enabled } });
+}
+
+for (const outcome of ["retry", "edit"] as const) test(outcome === "retry"
+  ? "Jobs explains disabled AI after an exact title match and resumes assessment on explicit retry"
+  : "an exact-title job with revised posting text does not inherit the previous AI failure", async ({ api, app, page }) => {
+  const { library } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
   const discovery = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
     expectedRevision: discovery.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 1,
   });
-  const setAI = async (enabled: boolean) => {
-    const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
-    await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, aiExecutionPolicy: { enabled } });
-  };
   await page.goto("/jobs");
   const admission = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/discovery.search"
     && response.request().method() === "POST");
@@ -30,37 +34,83 @@ test("Jobs explains role analysis stopped by disabled AI and waits for an explic
   const detailRequest = await app.external.next();
   expect(detailRequest.path).toBe("/jobstreaming/linkedin/jobs/view/1937");
   const description = "Maintain durable workflow recovery in Madrid.";
+  await setAI(api, false);
   detailRequest.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
-  const target = await modelCall(app, "discovery.role_target_match");
-  await setAI(false);
-  replyRoleTarget(target, "match", undefined, "local_match");
   const { newJobIds } = (await completed(api, runId)).result as { newJobIds: string[] };
   expect(newJobIds).toHaveLength(1);
   const [jobId] = newJobIds;
   const jobPath = `/v1/jobs/${jobId}`;
+  const job = await json<{ revision: number; url: string; title: string; company: string }>(api, "get", jobPath);
   const runPath = `/v1/preparation/runs/${runId}`;
   const row = page.getByRole("row").filter({ hasText: "Synthetic Systems Engineer" });
-  await expect(row.getByRole("link", { name: "Role analysis · AI off", exact: true })).toHaveAttribute("href", `/runs/${runId}`);
   const historical = await json(api, "get", runPath);
-  expect(historical).toMatchObject({ status: "partial", steps: expect.arrayContaining([
-    expect.objectContaining({ jobId, stage: "role_analysis", status: "failed", errorCode: "ai_disabled" }),
-    expect.objectContaining({ jobId, stage: "fit", status: "blocked" }),
+  expect(historical).toMatchObject({ status: "partial", sharedAssessments: [{
+    jobId, vacancyId: jobId, postingRevision: job.revision, stage: "requirements", status: "failed",
+    assessmentStatus: "failed", assessmentRunId: expect.any(String),
+  }], steps: expect.arrayContaining([
+    expect.objectContaining({ jobId, stage: "requirements", status: "failed", errorCode: "ai_disabled" }),
   ]) });
-  const attempts = async () => (await json<{ attempts: unknown[] }>(api, "get", `${jobPath}/snapshots`)).attempts;
-  expect(await attempts()).toContainEqual(expect.objectContaining({ failure_code: "ai_disabled", data: {
-    operation: "role_analysis", failures: [expect.objectContaining({ code: "ai_disabled" })],
-  } }));
+  expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({ score: null });
+  await expect(row.getByRole("link", { name: "Requirements check · AI off", exact: true })).toHaveAttribute("href", `/runs/${runId}`);
   const modelCalls = () => app.external.calls.filter((call) => call.path === "/model").map((call) => call.body["operation"]);
-  expect(modelCalls()).toEqual(["discovery.role_target_match"]);
+  expect(modelCalls()).toEqual([]);
   await row.getByRole("button", { name: /Open job.*Synthetic Systems Engineer/ }).press("Enter");
   const detail = page.getByRole("main", { name: "Job details" });
   await expect(detail.getByText(/AI actions were turned off\. Enable AI actions in Settings, then retry this job\./)).toBeVisible();
+  if (outcome === "edit") {
+    const revised = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+      url: job.url, title: job.title, company: job.company, description: "Design a distributed data service.",
+    });
+    expect(revised.job_id).toBe(jobId);
+    expect(revised.revision).toBeGreaterThan(job.revision);
+    await page.reload();
+    await expect(detail.getByRole("heading", { name: job.title, exact: true })).toBeVisible();
+    await expect(row.getByRole("link", { name: job.title, exact: true })).toBeVisible();
+    await expect(detail.getByText(/AI actions were turned off/)).toHaveCount(0);
+    await expect(row.getByRole("link", { name: "Requirements check · AI off" })).toHaveCount(0);
+    expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({ score: null });
+    expect(await json(api, "get", runPath)).toEqual(historical);
+    return;
+  }
+  await setAI(api, true);
+  expect(await json(api, "get", runPath)).toEqual(historical);
+  expect(modelCalls()).toEqual([]);
+  const retryResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/v1/actions/preparation.retry"
+    && response.request().method() === "POST");
+  await detail.getByRole("button", { name: "Retry preparation for this job", exact: true }).click();
+  const restarted = await retryResponse;
+  expect(restarted.status()).toBe(202);
+  expect(restarted.request().postDataJSON()).toEqual({ run_id: runId, job_ids: [jobId] });
+  await serveSearchAssessment(app, library, description);
+  await completed(api, (await restarted.json()).runId);
+  expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({ current: true, score: { score: 10 } });
+  await page.goto("/jobs");
+  await expect(row).toContainText("10/10");
+  await expect(row.getByRole("link", { name: "Requirements check · AI off" })).toHaveCount(0);
+  expect(await json(api, "get", runPath)).toMatchObject({ steps: expect.arrayContaining([
+    expect.objectContaining({ jobId, stage: "requirements", status: "failed", errorCode: "ai_disabled" }),
+  ]) });
+  expect(modelCalls()).toEqual(["requirements.extract", "requirements.match_catalog", "fit.qualification-batch"]);
+});
+
+test("explicit role analysis retains the accepted result through disabled AI and an invalid refresh", async ({ api, app, page }) => {
+  await createBaseline(api);
+  const description = "Maintain durable workflow recovery in Madrid.";
+  const job = await captureReusePosting(api, "explicit-analysis", description);
+  const jobId = job.job_id;
+  const jobPath = `/v1/jobs/${jobId}`;
+  const attempts = async () => (await json<{ attempts: unknown[] }>(api, "get", `${jobPath}/snapshots`)).attempts;
+  await setAI(api, false);
+  const first = await action(api, "jobs.analyze", { job_id: jobId, expectedRevision: job.revision });
+  expect(await terminal(api, first.runId)).toMatchObject({ status: "failed", errorCode: "ai_disabled" });
+  expect(await attempts()).toContainEqual(expect.objectContaining({ failure_code: "ai_disabled", data: {
+    operation: "role_analysis", failures: [expect.objectContaining({ code: "ai_disabled" })],
+  } }));
+  await setAI(api, true);
+  await page.goto(`/jobs/${jobId}`);
+  const detail = page.getByRole("main", { name: "Job details" });
   await detail.getByText("Posting, availability and requirement details", { exact: true }).click();
   await expect(detail.getByText("No role analysis has been accepted.", { exact: true })).toBeVisible();
-
-  await setAI(true);
-  expect(await json(api, "get", runPath)).toEqual(historical);
-  expect(modelCalls()).toEqual(["discovery.role_target_match"]);
   await detail.getByRole("button", { name: "Analyze role", exact: true }).click();
   respondProducer(await modelCall(app, "jobs.role_analysis"), [{ ...posting(1), description }]);
   await expect(detail.getByRole("heading", { name: "Role framing", exact: true })).toBeVisible();
@@ -68,11 +118,10 @@ test("Jobs explains role analysis stopped by disabled AI and waits for an explic
   const accepted = await json(api, "get", analysisPath);
   expect(accepted).toMatchObject({ current: true, accepted: { provenance: { receipt_id: expect.any(String) } } });
 
-  const job = await json<{ revision: number }>(api, "get", jobPath);
   const forced = { job_id: jobId, expectedRevision: job.revision, force: true, models: [null, "claude:claude-opus-4-8"] };
   const mixed = await action(api, "jobs.analyze", forced);
   const invalid = await modelCall(app, "jobs.role_analysis");
-  await setAI(false);
+  await setAI(api, false);
   invalid.reply({ invalid: true });
   expect(await terminal(api, mixed.runId)).toMatchObject({ status: "failed", errorCode: "role_analysis_failed" });
   expect(await attempts()).toContainEqual(expect.objectContaining({ failure_code: "role_analysis_failed", data: {
@@ -82,7 +131,8 @@ test("Jobs explains role analysis stopped by disabled AI and waits for an explic
   const disabled = await action(api, "jobs.analyze", forced);
   expect(await terminal(api, disabled.runId)).toMatchObject({ status: "failed", errorCode: "ai_disabled" });
   expect(await json(api, "get", analysisPath)).toEqual(accepted);
-  expect(modelCalls()).toEqual(["discovery.role_target_match", "jobs.role_analysis", "jobs.role_analysis"]);
+  expect(app.external.calls.filter(call => call.path === "/model").map(call => call.body["operation"]))
+    .toEqual(["jobs.role_analysis", "jobs.role_analysis"]);
 });
 
 for (const stage of ["observation", "synthesis"] as const) {
