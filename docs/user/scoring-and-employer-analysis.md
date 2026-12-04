@@ -154,11 +154,11 @@ ready, including while the search waits for another page. Fit reuses a saved
 qualification when the capability revision, normalized demand and permitted
 Profile facts agree. The job's own posting and Requirements are checked again
 before publishing its score. A source change or a refused decision appears on
-that job. If two jobs need the same determination at once, they can reuse
-the verified result. An inaccurate quotation in a finished call leaves that
-requirement available for another job to assess. If the provider may still
-be processing a request, JobCtrl keeps track of it before starting more paid
-work for the same requirement.
+that job. Two jobs waiting on exactly the same request share its result,
+including a refusal, until an explicit retry. A job that needs a different
+set of requirements can reuse the verified ones and assess those still
+missing. If the provider may still be processing a request, JobCtrl keeps
+track of it before starting more paid work for the same requirement.
 
 Evidence stays within the category's permitted sources:
 
