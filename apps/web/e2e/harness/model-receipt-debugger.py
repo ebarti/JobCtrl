@@ -10,6 +10,7 @@ import sys
 from jobctrl.app.model import ModelGateway
 from jobctrl.app.synthetic import synthetic_boundary
 from jobctrl.app.worker import main
+from jobctrl.features.fit.coverage import Coverage
 from jobctrl.features.fit.service import FitService
 
 arm = Path(sys.argv[1])
@@ -34,8 +35,10 @@ def observation_line(method, statement):
 
 settled = ModelGateway.determine.__code__
 assessed = FitService.assess_job.__code__
+proposed = Coverage._request_wording.__code__
 settled_line = observation_line(ModelGateway.determine, "return self._recorded_result(self.receipt(receipt_id))")
 assessed_line = observation_line(FitService.assess_job, "qualifications = []")
+proposed_line = observation_line(Coverage._request_wording, 'return {**proposal, "proposal_id": proposal_id, "achievement_id": achievement["achievement_id"],')
 
 
 def pause_at_receipt(receipt_id):
@@ -46,7 +49,7 @@ def pause_at_receipt(receipt_id):
 
 def observe(code, line):
     if ((code is settled and line != settled_line) or (code is assessed and line != assessed_line)
-            or not arm.exists()):
+            or (code is proposed and line != proposed_line) or not arm.exists()):
         return
     target = arm.read_text()
     values = sys._getframe(1).f_locals
@@ -54,6 +57,8 @@ def observe(code, line):
         pause_at_receipt(values["receipt_id"])
     if code is assessed and target == "fit.assessments-published" and values.get("reassessment") and values["records"]:
         pause_at_receipt(values["records"][0]["determination_id"])
+    if code is proposed and target == "fit.wording-proposal-published":
+        pause_at_receipt(values["proposal_id"])
 
 
 # Local LINE events observe the production method on DBOS's execution loop
@@ -62,9 +67,11 @@ monitor.use_tool_id(tool, "jobctrl-model-receipt")
 monitor.register_callback(tool, monitor.events.LINE, observe)
 monitor.set_local_events(tool, settled, monitor.events.LINE)
 monitor.set_local_events(tool, assessed, monitor.events.LINE)
+monitor.set_local_events(tool, proposed, monitor.events.LINE)
 try:
     main()
 finally:
     monitor.set_local_events(tool, settled, 0)
     monitor.set_local_events(tool, assessed, 0)
+    monitor.set_local_events(tool, proposed, 0)
     monitor.free_tool_id(tool)

@@ -62,7 +62,7 @@ export type ApplicationStack = {
   armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "compose-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "compose-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published"): Promise<void>;
+  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   wordingCoverageReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
