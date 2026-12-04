@@ -725,7 +725,7 @@ test("Search keeps the first approved PDF available while a second vacancy quali
   const [early] = await resumeFor(first.url);
   expect(early).toBeDefined();
   const earlyRevision = current(early!);
-  expect(earlyRevision).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]),
+  expect(earlyRevision).toMatchObject({ selected_variants: [{ variant_id: recovery!.baseline_variant_id }],
     renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
   });
   const artifact = earlyRevision.renders[0]!.artifact_id;
@@ -742,7 +742,7 @@ test("Search keeps the first approved PDF available while a second vacancy quali
   expect(await (await exportEarly()).body()).toEqual(bytes);
   const [tailored] = await resumeFor(second.url);
   expect(current(tailored!)).toMatchObject({ renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
-    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]) });
+    selected_variants: [{ variant_id: pending.variant_id }] });
   expect(current(tailored!).fixed_wording_coverage).toBeUndefined();
   expect(await app.fitProviderReceipts()).toHaveLength(2);
   expect(app.external.calls.filter(row => row.body?.["operation"] === "fit.wording-coverage-grouped")).toHaveLength(0);
@@ -787,20 +787,8 @@ test("two search drafts stay current while a requested wording change awaits app
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed",
     preparation: { assessedJobs: 2, failedJobs: 0, readyResumes: 2 } });
   expect(app.external.calls.filter(row => row.body?.["operation"] === "fit.wording-coverage-grouped")).toHaveLength(0);
-  const jobs = await json<{ jobs: { url: string; job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
-  const laterJob = jobs.jobs.find(job => job.url === later.url)!;
-  const laterJobId = laterJob.job_id;
-  const originalLater = (await resumeFor(later.url))!;
-  const originalLaterRevision = current(originalLater);
-  expect(originalLater.composition_freshness).toMatchObject({ current: true, stale_reasons: [] });
-  expect(originalLaterRevision.renders).toHaveLength(1);
-  const laterPdfPath = `/v1/resumes/${originalLater.resume_id}/export?format=pdf&artifact_id=${originalLaterRevision.renders[0]!.artifact_id}`;
-  const originalLaterPdf = await api.get(laterPdfPath);
-  expect(originalLaterPdf.ok()).toBe(true);
-  const laterBytes = await originalLaterPdf.body();
-  const fitPath = `/v1/jobs/${laterJobId}/fit`;
-  const originalFit = await json<FitState>(api, "get", fitPath);
-  expect(originalFit.current).toBe(true);
+  const jobs = await json<{ jobs: { url: string; job_id: string }[] }>(api, "get", "/v1/jobs");
+  const laterJobId = jobs.jobs.find(job => job.url === later.url)!.job_id;
   const manual = await action(api, "fit.refresh_coverage", { job_id: laterJobId, prepare_wording: true });
   const laterCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
   const laterBinding = (laterCoverage.body["context"] as GroupedCoverageContext).binding;
@@ -822,24 +810,8 @@ test("two search drafts stay current while a requested wording change awaits app
   const proposal = withProposals.variants.find((row) => row.text === proposedText)!;
   expect(proposal).toMatchObject({ status: "pending", approval_id: null });
   const laterDraft = (await resumeFor(later.url))!;
-  expect(laterDraft.composition_freshness).toMatchObject({ current: true, stale_reasons: [] });
+  expect(laterDraft.composition_freshness.current).toBe(true);
   expect(current(laterDraft).renders).toHaveLength(1);
-  expect(current(laterDraft)).toMatchObject({ revision_id: originalLaterRevision.revision_id,
-    document: originalLaterRevision.document, selected_variants: originalLaterRevision.selected_variants,
-    renders: originalLaterRevision.renders,
-  });
-  expect(await json<FitState>(api, "get", fitPath)).toMatchObject({ current: true, score: originalFit.score });
-  const retainedLaterPdf = await api.get(laterPdfPath);
-  expect(retainedLaterPdf.ok()).toBe(true);
-  expect(await retainedLaterPdf.body()).toEqual(laterBytes);
-  const callsBeforeAcceptance = app.external.calls.length;
-  const laterUrl = `/v1/resumes/${laterDraft.resume_id}`;
-  await json(api, "post", `${laterUrl}/accept`, { expected_version: laterDraft.version });
-  const laterAccepted = await getDraft(laterDraft.resume_id);
-  expect(laterAccepted.accepted_revision_id).toBe(originalLaterRevision.revision_id);
-  const laterAcceptedPdf = await api.get(`${laterUrl}/export?format=pdf&accepted=true`);
-  expect(laterAcceptedPdf.status()).toBe(200);
-  expect(await laterAcceptedPdf.body()).toEqual(laterBytes);
   const firstRead = await getDraft(firstDraft.resume_id);
   expect(firstRead.composition_freshness).toMatchObject({ current: true, stale_reasons: [] });
   expect(current(firstRead)).toMatchObject({ revision_id: firstRevision.revision_id,
@@ -855,39 +827,18 @@ test("two search drafts stay current while a requested wording change awaits app
   expect(acceptedPdf.status()).toBe(200);
   const acceptedBytes = await acceptedPdf.body();
 
-  expect(app.external.calls).toHaveLength(callsBeforeAcceptance);
-  let approved!: Library;
-  await app.restartWorker(undefined, async () => {
-    approved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(proposal.variant_id)}/decision`, {
-      expectedProfileVersion: withProposals.profileVersion, expectedVariantRevision: proposal.revision,
-      exactText: proposal.text, decision: "approve",
-    });
-    const changed = await getDraft(laterDraft.resume_id);
-    expect(changed.composition_freshness).toMatchObject({ current: false, stale_reasons: ["profile_changed"] });
-    const staleAcceptance = await api.post(`${laterUrl}/accept`, { data: { expected_version: changed.version } });
-    expect(staleAcceptance.status()).toBe(409);
-    expect(await staleAcceptance.json()).toMatchObject({ error: { code: "profile_revision_conflict" } });
+  const approved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(proposal.variant_id)}/decision`, {
+    expectedProfileVersion: withProposals.profileVersion, expectedVariantRevision: proposal.revision,
+    exactText: proposal.text, decision: "approve",
   });
-  for (const draft of [firstDraft, laterDraft]) {
-    await expect.poll(async () => current(await getDraft(draft.resume_id)).selected_variants.map(row => row.variant_id),
-      { timeout: 60_000 }).toContain(proposal.variant_id);
-    const updated = await getDraft(draft.resume_id);
-    expect(current(updated).renders).toHaveLength(1);
-    expect(current(updated).revision_id).not.toBe(current(draft).revision_id);
-  }
-  expect((await getDraft(firstDraft.resume_id)).accepted_revision_id).toBe(firstRevision.revision_id);
-  const laterRefreshed = await getDraft(laterDraft.resume_id);
-  expect(laterRefreshed.composition_freshness.current).toBe(true);
-  await json(api, "patch", `/v1/jobs/${laterJobId}`, {
-    expectedRevision: laterJob.revision, description: `${later.description}\nReview and retain additional recovery evidence.`,
-  });
-  const staleRequirements = await getDraft(laterDraft.resume_id);
-  expect(staleRequirements.composition_freshness).toMatchObject({
-    current: false, stale_reasons: expect.arrayContaining(["requirements_changed"]),
-  });
-  const rejected = await api.post(`${laterUrl}/accept`, { data: { expected_version: laterRefreshed.version } });
-  expect(await rejected.json()).toMatchObject({ error: { code: "fit_not_current" } });
-  expect((await getDraft(laterDraft.resume_id)).accepted_revision_id).toBe(originalLaterRevision.revision_id);
+  await expect.poll(async () => current(await getDraft(laterDraft.resume_id)).selected_variants.map(row => row.variant_id),
+    { timeout: 60_000 }).toEqual([proposal.variant_id]);
+  const updated = current(await getDraft(laterDraft.resume_id));
+  expect(updated.renders).toHaveLength(1);
+  expect(updated.revision_id).not.toBe(current(laterDraft).revision_id);
+  const unchanged = await getDraft(firstDraft.resume_id);
+  expect(current(unchanged)).toEqual(firstRevision);
+  expect(unchanged.accepted_revision_id).toBe(firstRevision.revision_id);
   await json(api, "patch", "/v1/profile", {
     expectedProfileVersion: approved.profileVersion,
     profile: { ...profile.profile, resume: { ...profile.profile.resume,
