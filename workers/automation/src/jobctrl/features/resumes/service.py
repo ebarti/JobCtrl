@@ -987,6 +987,9 @@ class ResumesService:
         self._draft_fit(binding, job_id, connection)
         if self.frozen(job_id, connection):
             raise ResumeError("application_submission_frozen")
+        return self._current_search_revision(state, job_id, revision_id, connection, verifying_file=verifying_file)
+
+    def _current_search_revision(self, state, job_id, revision_id, connection, *, verifying_file):
         revision = current(state)
         reasons = set(self._composition_freshness(revision, connection)["stale_reasons"])
         if verifying_file:
@@ -996,7 +999,7 @@ class ResumesService:
             raise ResumeError("search_resume_not_current")
         return revision
 
-    def _verify_search_file(self, state, revision, artifact_id):
+    def _recorded_search_file(self, state, revision, artifact_id):
         artifact = self._artifact(state, artifact_id, revision_id=revision["revision_id"])
         if not artifact.get("text_verified") or artifact.get("layout_conflicts"):
             raise ResumeError("search_resume_not_verified")
@@ -1005,7 +1008,19 @@ class ResumesService:
                 raise ResumeError("search_resume_not_verified")
             # Verify the original bytes with today's audit before delivering a predecessor's file.
             artifact.pop("pdf_audit", None)
+        return artifact
+
+    def _verify_search_file(self, state, revision, artifact_id):
+        artifact = self._recorded_search_file(state, revision, artifact_id)
         self.renderer.verify_for_acceptance(artifact, revision)
+
+    def assert_search_delivery_current(self, job_id, resume_id, revision_id, artifact_id, binding, connection):
+        """Inspect the already published revision even after submission locks the job."""
+        self._draft_fit(binding, job_id, connection)
+        state = self.repository.get(resume_id, connection=connection)
+        revision = self._current_search_revision(state, job_id, revision_id, connection, verifying_file=True)
+        artifact = self._recorded_search_file(state, revision, artifact_id)
+        self.renderer.verify_published_pdf(artifact)
 
     def assert_draft_reusable(self, job_id, resume_id, revision_id, artifact_id, *, _draft_fit_binding, connection):
         state = self.repository.get(resume_id, connection=connection)

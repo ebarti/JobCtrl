@@ -52,7 +52,7 @@ const runSchema = z.object({
 });
 const searchProgressSchema = runSchema.extend({ currentPreparation: z.object({
   status: z.enum(["partial", "succeeded"]), assessedJobs: z.number().int(), failedJobs: z.number().int(),
-  readyResumes: z.number().int().optional(), skippedJobs: z.number().int(),
+  readyResumes: z.number().int().optional(), skippedJobs: z.number().int(), belowCutoff: z.number().int(),
   skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })),
   failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })),
 }).optional() });
@@ -230,7 +230,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
       currentPreparation: run.currentPreparation,
       joined: run.sharedAssessments?.filter((item) => item.disposition === "joined").length ?? 0,
       reused: run.sharedAssessments?.filter((item) => item.disposition === "reused").length ?? 0,
-      belowCutoff: targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
+      belowCutoff: run.currentPreparation?.belowCutoff ?? targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
       postingRetryAt,
       assessedJobs: haveTargets ? fits.size : null,
       failedJobs: haveTargets ? new Set(failures.map((failure) => failure.jobId)).size : null,

@@ -211,6 +211,19 @@ test("search selects approved current wording and retries a failed PDF without r
   const pdf = await api.get(`/v1/resumes/${draftsBefore.resumes[0]!.resume_id}/export?format=pdf&artifact_id=${after.renders[0]!.artifact_id}`);
   expect(pdf.status()).toBe(200);
   expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ")).toContain(wording);
+  const saved = await readDraft(api, draftsBefore.resumes[0]!.resume_id);
+  await json(api, "post", "/v1/resumes/" + saved.resume_id + "/accept", { expected_version: saved.version, override_review: false });
+  const attachment = { resumeId: saved.resume_id, revisionId: saved.current_revision, artifactId: after.renders[0]!.artifact_id,
+    sha256: createHash("sha256").update(await pdf.body()).digest("hex") };
+  await json(api, "post", "/v1/jobs/" + job + "/outcomes", {
+    idempotencyKey: "submitted-retry-artifact", kind: "applied_confirmation", submittedAttachment: attachment,
+  });
+  expect(await json(api, "get", "/v1/jobs/" + job + "/application")).toMatchObject({
+    application: { submittedAttachment: { status: "known", ...attachment } },
+  });
+  expect(await json(api, "get", original + "?view=search-progress")).toMatchObject({
+    currentPreparation: { readyResumes: 1, assessedJobs: 1, failedJobs: 0, failures: [] },
+  });
 });
 
 async function acquireSearchDraft(app: ApplicationStack, library: Library, kind: "matched" | "missing" = "matched", achievementCount = 1) {
@@ -2130,6 +2143,39 @@ test("a selected-job retry owns a new Requirements attempt and reuses its accept
   await expect(progress.getByText("1 failed", { exact: true })).toBeVisible();
 
 });
+
+for (const outcome of ["below cutoff", "unsupported language", "failed PDF"] as const) {
+  test("search reports the retry's current outcome: " + outcome, async ({ api, app }) => {
+    const { library } = await createBaseline(api);
+    const search = await action(api, "discovery.search", { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
+      queries: ["Synthetic engineer"], locations: ["Madrid"], prepareResumes: true });
+    const posting = { job_key: "search-retry-outcomes", title: "Synthetic Engineer", company: "Synthetic employer",
+      description: "Maintain recoverable workflows.", location: "Madrid" };
+    (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+    const rejected = await modelCall(app, "requirements.extract");
+    rejected.reply({});
+    const first = await completed(api, search.runId);
+    const job = (first.result as { newJobIds: string[] }).newJobIds[0]!;
+    expect(first.result).toMatchObject({ preparation: { failures: [{ jobId: job, stage: "requirements" }] } });
+    if (outcome === "failed PDF") await app.failRendering();
+    const retry = await action(api, "preparation.retry", {run_id: search.runId, job_ids: [job]});
+    if (outcome === "unsupported language") {
+      const language = await modelCall(app, "requirements.extract");
+      language.reply(typedExtraction(language, { classification: "non_english", status: "unsupported_language" }));
+    } else await serveSearchAssessment(app, library, posting.description, {kind: outcome === "below cutoff" ? "missing" : "matched"});
+    const retried = await terminal(api, retry.runId);
+    expect(retried.status).toBe(outcome === "failed PDF" ? "failed" : "succeeded");
+    const original = "/v1/preparation/runs/" + search.runId;
+    expect(await json(api, "get", original)).toMatchObject({ status: "partial", steps:
+      expect.arrayContaining([expect.objectContaining({ stage: "requirements", status: "failed" })]) });
+    const summary = await json(api, "get", original + "?view=search-progress");
+    expect(summary).toMatchObject({ currentPreparation: {
+      readyResumes: 0, assessedJobs: outcome === "unsupported language" ? 0 : 1,
+      skippedJobs: outcome === "unsupported language" ? 1 : 0, belowCutoff: outcome === "below cutoff" ? 1 : 0,
+      failedJobs: outcome === "failed PDF" ? 1 : 0, failures: outcome === "failed PDF" ? [{jobId: job, stage: "render"}] : [],
+    } });
+  });
+}
 
 test("search finalization keeps a current Fit after an equivalent Requirements revision", async ({ api, app }) => {
   const { library } = await createBaseline(api);
