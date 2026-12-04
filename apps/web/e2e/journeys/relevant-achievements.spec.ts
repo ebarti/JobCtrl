@@ -182,6 +182,13 @@ test.describe("upgrading a complete tailored document", () => {
   test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2" });
   test("Prepare replaces an old all-bullet draft while retaining its accepted PDF", async ({api, app}) => {
     const {library} = await createBaseline(api);
+    // The historical Linux renderer can verify this entire profile in its serif template.
+    const {template} = await json<{template: {templateId: string; activeVersion: {versionId: string}}}>(
+      api, "post", "/v1/resume-templates", {displayName: "Archived serif résumé", theme: {fontFamily: "serif"}},
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
     const {jobId, resume} = await searchDraft(api, app, library);
     const original = current(resume);
     const all = library.roles.flatMap(role => role.achievements);
