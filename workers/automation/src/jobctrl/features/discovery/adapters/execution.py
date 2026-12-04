@@ -129,7 +129,7 @@ class DiscoveryExecutionAdapter:
         if signal is not None:
             signal.set()
 
-    async def run_board_unit(self, context, lease, unit, settings, previous, turn=None):
+    async def run_board_unit(self, context, lease, unit, settings, previous, turn=None, *, existing_page_receipt=None):
         """Receive at most one SDK page and drain its saved listings before advancing."""
         from jobstreaming.exception import JobStreamingError
         from jobctrl.features.discovery.adapters.jobstreaming import JobStreamingGateway, JobStreamingSearchSpec
@@ -155,6 +155,16 @@ class DiscoveryExecutionAdapter:
         recorded.pop("chromeCaptureWakeAt", None)
         pending = self.repository.pending_postings(lease, unit)
         try:
+            if existing_page_receipt is not None:
+                receipt = next((row for row in pending if row[0] == existing_page_receipt and row[2]), None)
+                if receipt is not None:
+                    item = self._restore_listing(lease, unit["unit_id"], settings, spec, gateway, registry, *receipt)
+                    result = await self._process_listing(context, lease, unit, settings, item, None)
+                    if result["budget_reached"]:
+                        self.repository.save_unit(lease, unit, status="budget_exhausted", result={**recorded, "termination": "budget_exhaustion"})
+                    else:
+                        self.repository.save_unit(lease, unit, status="page_received", result=recorded)
+                return
             if not pending and not recorded.get("sourceTerminations"):
                 self.repository.save_unit(lease, unit, status="running", result=recorded)
                 await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded, transports)
@@ -325,6 +335,7 @@ class DiscoveryExecutionAdapter:
 
     def _restore_listing(self, lease, unit_id, settings, spec, gateway, registry, key, listing, cached):
         from jobstreaming import JobEvent, Site
+        from jobstreaming.exception import JobStreamingError
 
         event = JobEvent(sequence=0, emitted_at=datetime.fromisoformat(listing["emittedAt"]), site=Site(listing["site"]),
                          job=gateway.restore_posting(listing["job"]), job_key=listing["key"], resume_state={})
@@ -354,7 +365,12 @@ class DiscoveryExecutionAdapter:
                     if cached and "wakeAt" in cached:
                         raise ChromeCapturePending(cached["wakeAt"])
                 if cached is None:
-                    detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
+                    try:
+                        detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
+                    except JobStreamingError as error:
+                        if event.site == Site.LINKEDIN and error.code.value == "rate_limited":
+                            self.chrome_capture.offer_open_detail(lease, unit_id, key)
+                        raise
                     if detail and detail.job_url == event.job.job_url:
                         cached = {"description": detail.description, "application_url": detail.job_url_direct}
                     else:

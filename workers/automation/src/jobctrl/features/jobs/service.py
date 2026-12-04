@@ -444,7 +444,8 @@ class JobsService:
                 html="<pre>" + escape(chrome_capture["postingText"]) + "</pre>",
                 finalUrl=chrome_capture["capturedUrl"],
                 capturedAt=chrome_capture["receivedAt"],
-                provenance={"sourceKind": "paired_chrome_posting_capture", "taskId": chrome_capture["taskId"]},
+                provenance={"sourceKind": "paired_chrome_posting_capture", "taskId": chrome_capture["taskId"],
+                            **({"captureMode": "existing_page"} if chrome_capture.get("captureMode") == "existing_page" else {})},
             )
         token = navigation_observer.set(observe_navigation)
         try:
