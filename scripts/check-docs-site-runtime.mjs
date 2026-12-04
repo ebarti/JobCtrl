@@ -211,7 +211,9 @@ const EXPLANATION_CONTRACTS = [
       "#generation-history-and-rollout",
     ],
     tokens: [
-      "All rows pass schema, evidence and immutable gateway-receipt validation",
+      "Fit verifies the immutable gateway receipt and complete requirement partition before validating each row's evidence",
+      "the only validation failures are non-verbatim quotations, verified siblings can publish in one transaction",
+      "Publishing a new job score still requires a validated assessment for every resolved requirement",
       "Invalid, stale, refused or cancelled work preserves accepted assessments and scores",
       "document gap and does not reduce factual fit",
       "requirements-v2",
