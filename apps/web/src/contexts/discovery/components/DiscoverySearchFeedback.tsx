@@ -141,7 +141,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     </p> : null}
     {sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
     {assessmentProgress?.unavailable && !controller.assessment ? <p role="alert">Fit assessment progress could not be checked. Recorded search status remains visible.</p> : null}
-    {!active && assessmentFailures.some(({ code }) => code === "fit_non_verbatim_quote") ? <p>
+    {!active && assessmentFailures.some(({ stage, code }) => stage === "fit" && code === "fit_non_verbatim_quote") ? <p>
       A Fit quote did not match its source. Retry the unfinished jobs to assess the remaining requirements.
       {action ? <> <Link to="/runs/$runId" params={{ runId: action.runId }}>View search outcomes</Link></> : null}
     </p> : null}
