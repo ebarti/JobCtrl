@@ -59,6 +59,14 @@ def current_fit_reassessment():
     return _retired_fit.get()
 
 
+def fit_quote_refusal(receipt_id, *, rejected_count=None):
+    details = {"receiptId": receipt_id} if receipt_id else {}
+    if rejected_count is not None:
+        details["rejectedCount"] = rejected_count
+    return AppError("fit_non_verbatim_quote", "A Fit quote did not match its source. Retry Fit to assess the remaining requirements.",
+                    422, details or None)
+
+
 @asynccontextmanager
 async def coordinate_work(database, keys, cancelled, *, require_model_owner=True):
     """Hold only the named dependencies. Writers and independent provider calls remain free."""
@@ -88,12 +96,23 @@ class SharedReceipt:
     validation_error: str | None = None
 
     def prior(self, connection, operation, digest, *, owned_receipt=None, release_retired=False):
+        retired = _retired_fit.get()
+        fit = operation == "fit.qualification-batch"
+        if fit and retired is None:
+            # The original owner retains its immutable refusal. Other owners
+            # can claim the exact refused keys through ordinary admission.
+            connection.execute(
+                "DELETE FROM app_shared_model_work s USING app_model_calls c "
+                "WHERE s.binding_key=ANY(?::text[]) AND c.receipt_id=s.receipt_id AND c.operation=? "
+                "AND s.receipt_id IS DISTINCT FROM ? AND (c.status='failed' "
+                "OR (c.status='succeeded' AND s.validation_error IS NOT NULL))",
+                (list(self.keys), operation, owned_receipt),
+            )
         records = connection.execute(
             "SELECT DISTINCT c.receipt_id,c.operation,c.input_fingerprint,c.status,s.validation_error FROM app_shared_model_work s "
             "JOIN app_model_calls c ON c.receipt_id=s.receipt_id WHERE s.binding_key=ANY(?::text[]) "
             "ORDER BY c.receipt_id", (list(self.keys),),
         ).fetchall()
-        retired = _retired_fit.get()
         if retired is not None and not (len(records) == 1 and records[0]["receipt_id"] == owned_receipt):
             assert_reassessment_scope(self.keys)
             if (operation != "fit.qualification-batch" or len(records) != 1
@@ -116,9 +135,12 @@ class SharedReceipt:
         row = records[0]
         compatible = len(records) == 1 and row["input_fingerprint"] == digest and row["operation"] == operation
         refused = row["status"] == "failed" or row["validation_error"] is not None
-        if compatible and (not refused or not may_replace_settled()):
+        if fit and len(records) == 1 and row["receipt_id"] == owned_receipt and row["status"] == "succeeded":
+            if row["validation_error"] == "fit_non_verbatim_quote":
+                raise fit_quote_refusal(owned_receipt)
+        if compatible and (fit or not refused or not may_replace_settled()):
             return row
-        if may_replace_settled() and all(item["status"] in {"succeeded", "failed"} for item in records):
+        if not fit and may_replace_settled() and all(item["status"] in {"succeeded", "failed"} for item in records):
             # A fresh, explicitly admitted owner may replace a known result
             # it cannot use. The original immutable receipt remains inspectable.
             connection.execute("DELETE FROM app_shared_model_work WHERE binding_key=ANY(?::text[])", (list(self.keys),))
@@ -139,6 +161,26 @@ class SharedReceipt:
 
     def reject(self, error_code):
         self.validation_error = error_code
+
+    def finish_partial_qualification(self, connection, rejected_keys, receipt_id):
+        # Use the same transaction as the validated siblings. A replacement
+        # worker must never see accepted siblings and an undisposed batch.
+        rejected = set(rejected_keys)
+        accepted = set(self.keys) - rejected
+        if self.receipt_id != receipt_id or not rejected or not rejected.issubset(self.keys):
+            raise AppError("fit_model_provenance_invalid", "The Fit qualification reservation does not match the batch.", 409)
+        changed = connection.execute(
+            "UPDATE app_shared_model_work s SET validation_error='fit_non_verbatim_quote' FROM app_model_calls c "
+            "WHERE s.binding_key=ANY(?::text[]) AND s.receipt_id=? AND c.receipt_id=s.receipt_id "
+            "AND c.operation='fit.qualification-batch' AND c.status='succeeded'",
+            (sorted(rejected), receipt_id),
+        ).rowcount
+        released = connection.execute(
+            "DELETE FROM app_shared_model_work WHERE binding_key=ANY(?::text[]) AND receipt_id=?",
+            (sorted(accepted), receipt_id),
+        ).rowcount
+        if changed != len(rejected) or released != len(accepted):
+            raise AppError("fit_model_provenance_invalid", "The Fit qualification reservation changed before publication.", 409)
 
 
 _receipt = ContextVar("model_shared_receipt", default=None)

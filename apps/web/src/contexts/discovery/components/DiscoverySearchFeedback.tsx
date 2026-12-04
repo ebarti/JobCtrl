@@ -1,5 +1,6 @@
 import { boardLabel } from "../boards.js";
 import type { ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
 
 import { Button } from "../../../shared/ui/button.js";
 import { Progress } from "../../../shared/ui/progress.js";
@@ -140,6 +141,10 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     </p> : null}
     {sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
     {assessmentProgress?.unavailable && !controller.assessment ? <p role="alert">Fit assessment progress could not be checked. Recorded search status remains visible.</p> : null}
+    {!active && assessmentFailures.some(({ code }) => code === "fit_non_verbatim_quote") ? <p>
+      A Fit quote did not match its source. Retry the unfinished jobs to assess the remaining requirements.
+      {action ? <> <Link to="/runs/$runId" params={{ runId: action.runId }}>View search outcomes</Link></> : null}
+    </p> : null}
     {controller.linkedInPaused ? <p>Saved jobs can still be assessed while LinkedIn is paused.</p> : null}
     {weeklyBlock ? <div><p>A Codex weekly limit paused model work. Check the limit in Budgets, then retry the unfinished work.</p>{spendingAction}</div>
       : accountingFailure ? <div><p>Search stopped because the selected model needs monetary cost tracking. {counts ? "" : "Job sources were not searched. "}Review the daily limit and billing mode in Budgets, then start again.</p>{spendingAction}</div> : status === "failed" ? <p>The search did not complete. Any jobs already saved remain available.</p> : null}
