@@ -26,8 +26,8 @@ const formSchema = z.object({ recipe: recipeSchema, limit: z.coerce.number().int
 
 type PreparationCommands = ReturnType<typeof usePreparationCommands>;
 
-function preparationErrorLabel(code: string) {
-  return code === "fit_non_verbatim_quote"
+function preparationErrorLabel(code: string, qualification: boolean) {
+  return qualification && code === "fit_non_verbatim_quote"
     ? "A Fit quote did not match its source. Retry to assess the remaining requirements"
     : code.replaceAll("_", " ");
 }
@@ -56,7 +56,7 @@ function PreparationRunOutcomes({ run }: { readonly run: PreparationRun }) {
           {step.result?.skip ? ` · ${String(step.result.skip).replaceAll("_", " ")}` : ""}
           {step.stage === "compose" && typeof step.result?.threshold === "number" ? ` · requested cutoff ${step.result.threshold}/10` : ""}
         </p>
-        {step.errorCode ? <p className="preparation-run-outcomes__error" data-typography="body">{preparationErrorLabel(step.errorCode)}</p> : null}
+        {step.errorCode ? <p className="preparation-run-outcomes__error" data-typography="body">{preparationErrorLabel(step.errorCode, step.stage === "fit" && !wordingFailed)}</p> : null}
       </li>;
     })}</ul> : <p>Waiting for the worker to record a stage.</p>}
     <details className="preparation-run-outcomes__identity"><summary>Technical details</summary>
@@ -390,8 +390,8 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     {!ready ? <p role="status">{runtime.isPending ? "Checking preparation readiness…" : runtime.error ? "Preparation readiness could not be checked." : "Preparation is unavailable while the worker reconnects."} <Link to="/settings">Review connections</Link></p> : null}
     {localBaseline ? <p role="status">{baselineCapability.reason}</p> : null}
     {currentFitRunId ? <p role="status">New Fit assessment {newFit.error ? "status unavailable" : newFitStatus === "succeeded" ? "completed" : newFitStatus ?? "queued"}.
-      {newFitError ? ` ${preparationErrorLabel(newFitError)}.` : ""} <Link to="/runs/$runId" params={{ runId: currentFitRunId }}>View new Fit assessment</Link>
-    </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {jobStatus === "succeeded" ? hasResume ? "ready for review" : "complete" : jobStatus}.{searchContinues ? " The search is still running." : ""}{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode ? preparationErrorLabel(incomplete.errorCode) : "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${preparationErrorLabel(execution.data.errorCode)}` : ""}.</p> : null}
+      {newFitError ? ` ${preparationErrorLabel(newFitError, true)}.` : ""} <Link to="/runs/$runId" params={{ runId: currentFitRunId }}>View new Fit assessment</Link>
+    </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {jobStatus === "succeeded" ? hasResume ? "ready for review" : "complete" : jobStatus}.{searchContinues ? " The search is still running." : ""}{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode ? preparationErrorLabel(incomplete.errorCode, incomplete.stage === "fit") : "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
     {belowThreshold ? <p role="status">This job is below the cutoff for this request{typeof cut?.threshold === "number" ? ` (${cut.threshold}/10)` : ""}. Choose the exception in preparation options to prepare it.</p> : null}
     {cut?.skip === "fit_ineligible" ? <p role="status">A recorded eligibility blocker prevents résumé preparation.</p> : null}
     {cut?.skip === "fit_uncertain" ? <p role="status">This request used an earlier Fit policy and was held because its score range crossed the cutoff.</p> : null}

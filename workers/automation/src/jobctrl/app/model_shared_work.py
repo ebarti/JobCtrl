@@ -99,14 +99,20 @@ class SharedReceipt:
         retired = _retired_fit.get()
         fit = operation == "fit.qualification-batch"
         if fit and retired is None:
-            # The original owner retains its immutable refusal. Other owners
-            # can claim the exact refused keys through ordinary admission.
+            # An identical request shares a known refusal unless explicitly
+            # readmitted. A different request can reclaim refused keys or a
+            # settled reply left by a terminal action before publication.
             connection.execute(
-                "DELETE FROM app_shared_model_work s USING app_model_calls c "
-                "WHERE s.binding_key=ANY(?::text[]) AND c.receipt_id=s.receipt_id AND c.operation=? "
-                "AND s.receipt_id IS DISTINCT FROM ? AND (c.status='failed' "
-                "OR (c.status='succeeded' AND s.validation_error IS NOT NULL))",
-                (list(self.keys), operation, owned_receipt),
+                """DELETE FROM app_shared_model_work s USING app_model_calls c
+                   WHERE s.binding_key=ANY(?::text[]) AND c.receipt_id=s.receipt_id AND c.operation=?
+                     AND s.receipt_id IS DISTINCT FROM ? AND (c.input_fingerprint<>? OR ?)
+                     AND (c.status='failed' OR (c.status='succeeded' AND (
+                       s.validation_error IS NOT NULL OR (c.input_fingerprint<>? AND EXISTS (
+                         SELECT 1 FROM app_model_run_usage u JOIN app_action_runs a ON a.run_id=u.run_id
+                         WHERE u.receipt_id=c.receipt_id AND a.status IN ('succeeded','failed','cancelled')
+                       ))
+                     )))""",
+                (list(self.keys), operation, owned_receipt, digest, may_replace_settled(), digest),
             )
         records = connection.execute(
             "SELECT DISTINCT c.receipt_id,c.operation,c.input_fingerprint,c.status,s.validation_error FROM app_shared_model_work s "
