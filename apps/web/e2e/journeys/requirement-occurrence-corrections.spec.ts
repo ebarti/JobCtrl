@@ -1,10 +1,10 @@
 import type { APIRequestContext } from "@playwright/test";
 import { test, expect, json, modelCall, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { catalogContext, catalogMatching, catalogMemberMeaning, typedExtraction, modelSources, type CatalogContext } from "./requirements-data.js";
+import { catalogMatching, typedExtraction, modelSources } from "./requirements-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
 
 const ACTION = "requirements.correct_occurrences";
-const PROMPT = "requirements-v2-occurrence-correction-v1";
+const PROMPT = "requirements-v2-occurrence-correction-priorities-v2";
 type Occurrence = Record<string, unknown> & {
   occurrence_id: string; previous_occurrence_id?: string; local_id: string; requirement_id: string; requirement_revision: number;
   extraction_determination_id: string; evidence_refs: string[]; definition: string;
@@ -94,21 +94,23 @@ function revision(call: ExternalCall, value: Seed) {
   const quotes = corrected.map((_, index) => ({ evidence_id: `corrected-quote-${index}`, source_id: sources[0]!.source_id, quote: clauses[index]! }));
   return { status: "complete" as "complete" | "needs_review", quotes,
     requirements: context.selected.map((row, index) => ({ local_id: row.occurrence_id, ...corrected[index]!,
-      basis: "explicit", rationale: null, source_note: null, evidence_refs: [quotes[index]!.evidence_id] })) };
+      basis: "explicit", rationale: null, source_note: null, evidence_refs: [quotes[index]!.evidence_id],
+      priority: "unspecified", priority_evidence_refs: [quotes[index]!.evidence_id],
+      alternatives: [], qualification_conditions: [], accepts_equivalent_experience: false })) };
 }
 
 function resolution(call: ExternalCall, value: Seed, uncertain = false) {
-  const context = call.body["context"] as CatalogContext & { guidance: { occurrence_corrections: Corrections } };
-  expect(context.incoming.map((row) => row.local_id)).toEqual(value.snapshot.requirements.slice(0, 2).map((row) => row.occurrence_id));
-  expect(new Set(context.candidates.map((row) => row.requirement_id))).toEqual(new Set(value.catalog.requirements.map((row) => row.requirement_id)));
-  expect(context.guidance.occurrence_corrections.map((row) => row.occurrence_id)).toEqual(value.snapshot.requirements.slice(0, 2).map((row) => row.occurrence_id));
-  for (const correction of context.guidance.occurrence_corrections) {
-    expect(correction.reason.trim()).not.toBe("");
-    // User correction intent is guidance; it cannot become a source citation.
-    expect(modelSources(call).some((row) => row.text.includes(correction.reason))).toBe(false);
-  }
-  for (const original of value.snapshot.requirements.slice(0, 2)) {
-    expect(catalogMemberMeaning(call, original.requirement_id)).toMatchObject(original["canonical"] as Record<string, unknown>);
+  const context = call.body["context"] as { scope: string; incoming: { local_id: string; model_source_id: string }[];
+    candidates: { requirement_id: string; source_id: string }[] };
+  expect(context.scope).toBe("full_catalog");
+  expect(context.incoming.map(row => row.local_id)).toEqual(value.snapshot.requirements.slice(0, 2).map(row => row.local_id));
+  expect(new Set(context.candidates.map(row => row.requirement_id))).toEqual(new Set(value.catalog.requirements.map(row => row.requirement_id)));
+  const supplied = modelSources(call);
+  for (const [index, item] of context.incoming.entries()) {
+    const source = supplied.find(row => row.source_id === item.model_source_id)!;
+    const meaning = JSON.parse(source.text);
+    expect(meaning).toMatchObject({ definition: corrected[index]!.definition, posting_content_id: expect.any(String) });
+    expect(Object.values(meaning.posting_evidence)).toEqual([expect.objectContaining({quote: clauses[index]})]);
   }
   return catalogMatching(call, {
     [context.incoming[0]!.local_id]: uncertain ? { verdict: "uncertain" } : { verdict: "equivalent", requirementId: value.existingId },
@@ -207,18 +209,15 @@ test("scoped occurrence corrections resolve two selected meanings and retain eve
   expect(await json<Snapshot>(api, "get", snapshotPath(value.posting))).toEqual(accepted);
   expect(app.external.calls).toHaveLength(beforeReplay);
 
-  // Superseded-only meanings leave the active library but remain canonical
-  // candidates in the next explicitly admitted full-inventory determination.
+  // The other posting reuses its exact previously accepted qualified mapping.
   const beforeRetainedMatching = app.external.calls.length;
   const later = await captureReusePosting(api, "occurrence-positive-retained-catalog",
     clauses[0]! + "\nThe role also documents the accepted program context.");
   const laterResult = await acceptReuseRequirements(api, app, later,
     [{ localId: "transformation", text: clauses[0]!, definition: corrected[0]!.definition }],
-    { transformation: { verdict: "equivalent", requirementId: value.existingId } });
-  const laterContext = catalogContext(laterResult.matching!);
-  expect(new Set(laterContext.candidates.map((row) => row.requirement_id))).toEqual(retainedIds);
+    { transformation: { verdict: "equivalent", requirementId: value.existingId } }, { match: false });
   expect(laterResult.snapshot.requirements[0]!.requirement_id).toBe(value.existingId);
-  expect(operations(app, beforeRetainedMatching)).toEqual(["requirements.extract", "requirements.match_catalog"]);
+  expect(operations(app, beforeRetainedMatching)).toEqual(["requirements.extract"]);
 });
 
 test("scoped occurrence corrections refuse invalid selected IDs evidence and uncertainty atomically", async ({ api, app }) => {
@@ -324,10 +323,10 @@ test("scoped occurrence corrections refuse a catalog race after one complete rec
   // The held correction made one correction call and one complete catalog
   // call. The other two calls belong to the independently accepted winner.
   expect(operations(app, before)).toEqual([ACTION, "requirements.match_catalog", "requirements.extract", "requirements.match_catalog"]);
-  const selectedIds = value.snapshot.requirements.slice(0, 2).map((row) => row.occurrence_id).sort();
+  const selectedIds = value.snapshot.requirements.slice(0, 2).map((row) => row.local_id).sort();
   const ownCalls = app.external.calls.slice(before).filter((row) => row.body["operation"] === ACTION ||
     row.body["operation"] === "requirements.match_catalog" &&
-    JSON.stringify(catalogContext(row).incoming.map((incoming) => incoming.local_id).sort()) === JSON.stringify(selectedIds));
+    JSON.stringify((row.body["context"] as {incoming: {local_id: string}[]}).incoming.map(incoming => incoming.local_id).sort()) === JSON.stringify(selectedIds));
   expect(ownCalls.map((row) => row.body["operation"])).toEqual([ACTION, "requirements.match_catalog"]);
   const beforeReplay = app.external.calls.length;
   expect((await start(api, payload, "occurrence-call-bound")).runId).toBe(run.runId);

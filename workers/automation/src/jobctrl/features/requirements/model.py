@@ -16,16 +16,23 @@ class RequirementModelAdapter:
         self.store = store
         self.jobs = jobs
 
+    def extraction_execution(self):
+        return self.gateway.freeze_execution()
+
     def receipt(self, receipt_id):
         return self.gateway.receipt(receipt_id)
 
     @staticmethod
-    def refused_extraction_receipt(attempt_id, source_id, code, connection):
+    def refused_extraction_receipt(attempt_id, source_ids, code, connection):
         operation = "requirements.extract"
         # Search uses the stage operation ID. A standalone extraction prefixes its own attempt ID.
         refusal = owned_validation_refusal(connection, (attempt_id, f"{operation}:{attempt_id}"), operation, code)
-        if refusal and refusal["binding_key"] == f"{operation}:{refusal['prompt_version']}:{source_id}":
-            return refusal["receipt_id"]
+        if refusal:
+            binding = f"{operation}:{refusal['prompt_version']}:"
+            legacy_id, qualified_id = source_ids
+            if (refusal["binding_key"] == binding + legacy_id
+                    or refusal["binding_key"].startswith(binding + qualified_id + ":")):
+                return refusal["receipt_id"]
         return None
 
     def coordinate_work(self, keys, cancelled):
@@ -37,7 +44,7 @@ class RequirementModelAdapter:
     async def determine(
         self, *, kind, schema, prompt_version, instruction, sources, context,
         entity_id, validate, budget=None, publication_posting=None, source_binding=None, catalog_guard=None,
-        retained_request=None, pin_request=None, refused_receipt_id=None, pin_refusal=None,
+        retained_request=None, pin_request=None, refused_receipt_id=None, pin_refusal=None, frozen_execution=None,
     ):
         arguments = dict(
             operation=kind,
@@ -60,8 +67,8 @@ class RequirementModelAdapter:
                     or retained_request["input_fingerprint"] != input_fingerprint):
                 raise RequirementError("requirements_cohort_request_invalid")
         else:
-            selection = self.gateway.selection()
-            execution = self.gateway.freeze_execution(f"{selection['provider']}:{selection['model']}")
+            execution = frozen_execution or self.gateway.freeze_execution()
+            selection = {"provider": execution.provider, "model": execution.model}
             try:
                 # The gateway validates the complete payload before lookup or
                 # admission. No source text may be truncated to pass its guard.
@@ -171,7 +178,8 @@ class RequirementModelAdapter:
         if catalog_guard is not None:
             return self.store.save_normalization_model_call(
                 input_fingerprint=input_fingerprint, operation=kind, catalog_revision=context["catalog_revision"],
-                result=parsed.model_dump(), provenance=provenance, guard=catalog_guard)
+                result=parsed.model_dump(), provenance=provenance, guard=catalog_guard,
+                historical=context.get("matching_scope") == "qualified_catalog")
         posting = publication_posting or context.get("posting")
         if not isinstance(posting, dict):
             raise RequirementError("model_source_context_missing")

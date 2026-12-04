@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.model_custody import current_owner, model_call_scope
@@ -18,12 +18,16 @@ from .domain import (
 )
 from .ports import PostingReader, RequirementModel, RequirementStore
 from .normalization import CatalogNormalizationService
+from .qualified_catalog import QUALIFIED_MATCH_PROMPT, QUALIFIERS, QualifiedCatalogService
 from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
-from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT, SOURCE_PATH_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT
-from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSIONS,
+from .normalization_partitions import SOURCE_PATH_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT
+from .posting_criteria import (PRIORITY_EXTRACTION_VERSION, BoundCriterion, CriteriaCorrectionSelection, bind_criteria_correction,
+                               bind_posting_criteria, complete_posting_text, direct_fingerprint, exact_content_source,
+                               extracted_from_complete_posting, quote_destination)
+from .extraction_wire import (EXTRACTION_VERSION, PRIORITY_INSTRUCTION, LEGACY_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSIONS,
                               V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
                               V9_EXTRACTION_VERSION, V11_EXTRACTION_VERSION, V12_EXTRACTION_VERSION, extraction_passages, extraction_wire)
 from .normalization_domain import (BACKGROUND_COHORT_PROMPT, BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT,
@@ -38,8 +42,8 @@ def _never_cancelled() -> bool:
     return False
 
 
-class RequirementsService(RequirementsCohortService, CatalogNormalizationService):
-    refresh_catalog_prompt_version = JOB_PARTIAL_REFRESH_PROMPT
+class RequirementsService(RequirementsCohortService, CatalogNormalizationService, QualifiedCatalogService):
+    refresh_catalog_prompt_version = QUALIFIED_MATCH_PROMPT
     cohort_catalog_prompt_version = BACKGROUND_COHORT_PROMPT
 
     def admit_manual_catalog_prompt(self, operation_id, connection):
@@ -95,10 +99,14 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         attempt = self.store.latest_attempt(job_id, connection)
         if not attempt or attempt["state"] != "blocked" or "failure_details" in attempt:
             return attempt
-        text = self.jobs.posting_text_at_revision(job_id, attempt["posting_revision"], connection)
-        if text:
+        identity = (job_id, attempt["posting_revision"])
+        posting = self.jobs.get_posting_revisions([identity], connection=connection).get(identity)
+        if posting and not posting.get("deleted"):
+            legacy_text = posting.get("text") or posting.get("description") or ""
+            source_ids = (self._content_source(legacy_text)["source_id"],
+                          exact_content_source(complete_posting_text(posting))["source_id"])
             receipt_id = self.model.refused_extraction_receipt(
-                attempt["attempt_id"], self._content_source(text)["source_id"], attempt["failure_code"], connection,
+                attempt["attempt_id"], source_ids, attempt["failure_code"], connection,
             )
             if receipt_id:
                 attempt["failure_details"] = {"receiptId": receipt_id}
@@ -154,6 +162,33 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 binding["stale_reasons"].append("posting_changed_or_unavailable")
         return bindings
 
+    @staticmethod
+    def _extraction_policy(execution):
+        return {"provider": execution.provider, "model": execution.model, **execution.identity()}
+
+    def assessment_execution_policy(self):
+        """Versioned, non-secret inputs used to admit or resume ordinary assessment."""
+        return {"extraction_version": PRIORITY_EXTRACTION_VERSION, "catalog_prompt_version": QUALIFIED_MATCH_PROMPT,
+                "execution_policy": self._extraction_policy(self.model.extraction_execution())}
+
+    @staticmethod
+    def _compatible_qualified_snapshot(snapshot, policy):
+        receipt = snapshot.get("extraction_provenance") or {}
+        catalog_kind = (snapshot.get("normalization_provenance") or {}).get("kind")
+        return (extracted_from_complete_posting(snapshot) and receipt.get("execution_policy") == policy
+                and catalog_kind in {QUALIFIED_MATCH_PROMPT, "empty_reusable_inventory"})
+
+    def reusable_for_assessment(self, snapshot, *, connection=None):
+        """Check accepted posting, definition heads, extraction policy and catalog wire without inference."""
+        if not snapshot or not self._compatible_qualified_snapshot(
+                snapshot, self._extraction_policy(self.model.extraction_execution())):
+            return False
+        try:
+            self.assert_current(snapshot, connection=connection)
+        except (ConflictError, NotFoundError):
+            return False
+        return True
+
     def assert_current(self, snapshot: dict, connection=None) -> None:
         if connection is None:
             with self.store.read_session() as connection:
@@ -190,8 +225,8 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         """
         epoch, meanings = self.store.catalog_snapshot(connection)
         requirements = [{key: row[key] for key in (
-            "requirement_id", "revision", *MEANING_KEYS,
-        )} for row in meanings]
+            "requirement_id", "revision", *MEANING_KEYS, *QUALIFIERS,
+        ) if key in row} for row in meanings]
         return {"contract_version": CONTRACT_VERSION, "catalog_revision": epoch, "requirements": requirements,
                 "meanings_fingerprint": fingerprint(requirements)}
 
@@ -242,7 +277,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         epoch, meanings = self._library_meanings(connection)
         demand_catalog = self.demand_catalog_snapshot(connection, active_only=True)
         return {"contract_version": CONTRACT_VERSION, "catalog_revision": epoch,
-                "requirements": [{key: meaning[key] for key in ("requirement_id", "revision", *MEANING_KEYS)} for meaning in meanings],
+                "requirements": [{key: meaning[key] for key in ("requirement_id", "revision", *MEANING_KEYS, *QUALIFIERS) if key in meaning} for meaning in meanings],
                 "normalization": self.normalization_status(connection),
                 "normalization_version": NORMALIZATION_VERSION,
                 "aliases": self.store.aliases(connection),
@@ -350,10 +385,13 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         originals = {row["occurrence_id"]: row for row in previous["requirements"]}
         if not set(identifiers).issubset(originals):
             raise NotFoundError("Select reusable occurrences from the accepted snapshot.")
-        source_text = posting.get("text") or posting.get("description") or ""
+        qualified = extracted_from_complete_posting(previous)
+        if qualified:
+            self.assert_current(previous)
+        source_text = complete_posting_text(posting) if qualified else posting.get("text") or posting.get("description") or ""
         if not source_text.strip() or len(source_text.encode()) > MAX_POSTING_BYTES:
             raise RequirementError("posting_source_too_large" if source_text.strip() else "posting_source_missing")
-        source_binding = self._content_source(source_text)
+        source_binding = exact_content_source(source_text) if qualified else self._content_source(source_text)
         source_id = source_binding["source_id"]
         attempt_id = operation_id or str(uuid.uuid4())
         self.store.start_attempt({"attempt_id": attempt_id, "job_id": job_id, "posting_revision": posting["revision"],
@@ -367,17 +405,19 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             context = {"posting": self._posting_identity(posting), "operation_id": attempt_id,
                        "expected_snapshot": {"revision": previous["revision"], "fingerprint": fingerprint(previous)},
                        "selected": [originals[ident] for ident in identifiers], "corrections": corrections}
+            def bind_correction(value):
+                binder = bind_criteria_correction if qualified else bind_occurrence_correction
+                return binder(value, source_id=source_id, text=source_text, occurrence_ids=identifiers)
+
             selection, correction_receipt = await self.model.determine(
-                kind="requirements.correct_occurrences", schema=OccurrenceCorrectionSelection,
-                prompt_version="requirements-v2-occurrence-correction-v1", instruction=OCCURRENCE_CORRECTION_INSTRUCTION,
+                kind="requirements.correct_occurrences", schema=CriteriaCorrectionSelection if qualified else OccurrenceCorrectionSelection,
+                prompt_version="requirements-v2-occurrence-correction-priorities-v2" if qualified else "requirements-v2-occurrence-correction-v1",
+                instruction=(OCCURRENCE_CORRECTION_INSTRUCTION + "\n" + PRIORITY_INSTRUCTION if qualified else OCCURRENCE_CORRECTION_INSTRUCTION),
                 sources=[{"source_id": source_id, "text": source_text}], context=context, entity_id=job_id,
-                validate=lambda value: bind_occurrence_correction(value, source_id=source_id, text=source_text,
-                                                                  occurrence_ids=identifiers),
+                validate=bind_correction,
                 budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
             )
-            corrected = bind_occurrence_correction(selection, source_id=source_id, text=source_text,
-                                                    occurrence_ids=identifiers)
-            reasons = {row["occurrence_id"]: row["reason"] for row in corrections}
+            corrected = bind_correction(selection)
             reasons = {row["occurrence_id"]: row["reason"] for row in corrections}
             quote_ids = {quote.evidence_id: "correction:" + fingerprint({"receipt": correction_receipt["receipt_id"],
                          "evidence_id": quote.evidence_id}) for quote in corrected.quotes}
@@ -393,17 +433,23 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     previous_occurrence_id=ident,
                     evidence_refs=[quote_ids[ref] for ref in row["evidence_refs"]],
                     correction_determination_id=correction_receipt["receipt_id"])
+                if qualified:
+                    row["priority_evidence_refs"] = [quote_ids[ref] for ref in row["priority_evidence_refs"]]
                 row["provenance"].update(semantic_stage="occurrence_correction", origin=original["provenance"],
                     correction={"reason": reasons[ident], "previous_occurrence_id": ident,
                         "receipt": correction_receipt, "result_fingerprint": correction_receipt["accepted_result_fingerprint"],
                         "evidence_ids": quote_ids})
                 occurrences.append(row)
+            citation_source = quote_destination(posting) if qualified else {}
             proposal = {**previous, "requirements": occurrences, "_attempt_id": attempt_id,
-                "quotes": [*previous["quotes"], *[{**quote.model_dump(), "evidence_id": quote_ids[quote.evidence_id]}
+                "quotes": [*previous["quotes"], *[{**quote.model_dump(), **citation_source, "evidence_id": quote_ids[quote.evidence_id]}
                     for quote in corrected.quotes]],
                 "correction_history": [*previous.get("correction_history", []), {"contract_version": CONTRACT_VERSION,
                     "previous_revision": previous["revision"], "corrections": corrections, "receipt": correction_receipt,
                     "result_fingerprint": correction_receipt["accepted_result_fingerprint"]}]}
+            if qualified:
+                await self._publish_criteria_correction(previous, proposal, posting, attempt_id, cancelled, heartbeat)
+                return self.get_job_requirements(job_id)
             with self.store.read_session() as connection:
                 self.store.assert_snapshot_current(previous, connection)
                 captured = self.store.normalization_capture(connection)
@@ -417,6 +463,61 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         except Exception as failure:
             self._block_attempt(attempt_id, failure, "requirements_correction_failed")
             raise
+
+    async def _publish_criteria_correction(self, previous, proposal, posting, attempt_id, cancelled, heartbeat, *, required_target=None):
+        corrected = [row for row in proposal["requirements"] if "_normalization_member_id" in row]
+        fields = {key: proposal[key] for key in ("status", "language", "quotes", "unresolved", "education", "languages",
+                  "credentials", "correction_history", "extraction_provenance") if key in proposal}
+        fields["requirements"] = [row for row in proposal["requirements"] if "_normalization_member_id" not in row]
+        fields["local_requirements"] = previous.get("local_requirements", [])
+        with model_call_scope(f"requirements.correction:{attempt_id}") if current_owner() is None else nullcontext():
+            await self._qualified_rows(corrected, fields, posting=posting, expected_revision=previous["revision"],
+                extraction_receipt=previous["extraction_provenance"], operation_id=attempt_id, cancelled=cancelled,
+                heartbeat=heartbeat, force=required_target is not None, correction_snapshot=previous, required_target=required_target)
+
+    async def _rebind_corrected_criteria(self, previous, posting, source, text, attempt_id, cancelled, heartbeat):
+        """Keep accepted corrections when their complete posting and execution inputs are unchanged."""
+        prior = previous["extraction_provenance"]
+        canonical = self.model.receipt(prior["receipt_id"])
+        if (canonical.get("status") != "succeeded" or canonical.get("operation") != "requirements.extract"
+                or any(canonical.get(key) != prior.get(key) for key in ("receipt_id", "input_fingerprint", "prompt_version", "provider", "model"))
+                or fingerprint(canonical.get("value")) != prior["accepted_result_fingerprint"]):
+            raise RequirementError("model_cache_receipt_invalid")
+        destination = self._publication_identity(posting)
+        rebound = {**prior, "source_binding": {**prior["source_binding"], "destination_posting": destination}}
+        citation_source = quote_destination(posting)
+        quotes = {}
+        for quote in previous["quotes"]:
+            if (quote["source_id"] != source["source_id"] or quote["evidence_id"] in quotes
+                    or quote["start"] < 0 or quote["end"] <= quote["start"] or quote["end"] > len(text)
+                    or text[quote["start"]:quote["end"]] != quote["quote"]):
+                raise RequirementError("source_span_invalid")
+            quotes[quote["evidence_id"]] = {**quote, **citation_source}
+        # These are accepted, source-bound interpretations, including the edited rows. Rematch their full
+        # standards against the current catalog. No create command or earlier candidate inventory is replayed.
+        fields = {key: previous[key] for key in ("status", "language", "unresolved", "correction_history")}
+        fields.update(quotes=list(quotes.values()), extraction_provenance=rebound)
+        row_source = {"job_id": posting["job_id"], "posting_revision": posting["revision"], "source_id": posting["source_id"],
+                      "source_revision": posting["source_revision"], "source_hash": posting["source_hash"]}
+        for field in ("education", "languages", "credentials"):
+            fields[field] = [{**item, **row_source, "provenance": {**item["provenance"], "extraction": rebound}}
+                             for item in previous[field]]
+        rows = []
+        for original in [*previous["requirements"], *previous.get("local_requirements", [])]:
+            ident = original["occurrence_id"]
+            if any(ref not in quotes for ref in [*original["evidence_refs"], *original["priority_evidence_refs"]]):
+                raise RequirementError("foreign_or_duplicate_evidence_id")
+            spans = [{key: quotes[ref][key] for key in ("start", "end", "quote")} for ref in original["evidence_refs"]]
+            if spans != original["spans"]:
+                raise RequirementError("source_span_invalid")
+            authority = original["provenance"]["extraction"]
+            extraction = {**authority, "source_binding": {**authority["source_binding"], "destination_posting": destination}}
+            rows.append({**original, **row_source, "previous_occurrence_id": ident,
+                         "provenance": {**original["provenance"], "extraction": extraction},
+                         "occurrence_id": str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_json([attempt_id, posting["job_id"], ident])))})
+        with model_call_scope(f"requirements.refresh:{attempt_id}") if current_owner() is None else nullcontext():
+            await self._qualified_rows(rows, fields, posting=posting, expected_revision=previous["revision"], extraction_receipt=rebound,
+                operation_id=attempt_id, cancelled=cancelled, heartbeat=heartbeat, force=False)
 
     async def correct_binding(
         self, job_id: str, occurrence_id: str, *, expected_revision: int,
@@ -444,12 +545,19 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 raise NotFoundError("This job has no accepted requirements yet.")
             if previous["revision"] != expected_revision:
                 raise ConflictError("The accepted requirement snapshot changed.")
-            self.store.assert_snapshot_current(previous, connection)
-            captured = self.store.normalization_capture(connection)
+            qualified = extracted_from_complete_posting(previous)
+            if qualified:
+                self.assert_current(previous, connection=connection)
+                _, roots = self.store.catalog_snapshot(connection)
+                captured = None
+            else:
+                self.store.assert_snapshot_current(previous, connection)
+                captured = self.store.normalization_capture(connection)
+                roots = captured["roots"]
         original = next((row for row in previous["requirements"] if row["occurrence_id"] == occurrence_id), None)
         if original is None:
             raise NotFoundError("The occurrence is not in the accepted job snapshot.")
-        target = next((row for row in captured["roots"] if row["requirement_id"] == requirement_id), None)
+        target = next((row for row in roots if row["requirement_id"] == requirement_id), None)
         if target is None or target["revision"] != requirement_revision:
             raise ConflictError("The selected requirement revision changed.")
         if target["category"] != original["category"]:
@@ -458,16 +566,28 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         self.store.start_attempt({"attempt_id": attempt_id, "job_id": job_id, "posting_revision": posting["revision"],
                                   "expected_revision": expected_revision, "input_fingerprint": action_fingerprint})
         try:
-            extracted = ExtractedRequirement.model_validate({key: original[key] for key in (
-                "local_id", "category", "name", "definition", "basis", "rationale", "source_note", "evidence_refs", "spans")})
-            source_binding = self._content_source(posting.get("text") or posting.get("description") or "")
+            row_type = BoundCriterion if qualified else ExtractedRequirement
+            extracted = row_type.model_validate({key: original[key] for key in row_type.model_fields})
+            source_binding = (exact_content_source(complete_posting_text(posting)) if qualified
+                              else self._content_source(posting.get("text") or posting.get("description") or ""))
             replacement = self._proposed_occurrence(extracted, posting, original["provenance"]["extraction"],
                 source_binding, attempt_id, member_id="incoming:" + occurrence_id)
+            if qualified and original.get("correction_determination_id"):
+                replacement["correction_determination_id"] = original["correction_determination_id"]
+                replacement["provenance"].update({key: original["provenance"][key]
+                    for key in ("semantic_stage", "origin", "correction", "original")})
             replacement["correction"] = {"reason": reason, "previous_requirement_id": original["requirement_id"],
                                          "previous_requirement_revision": original["requirement_revision"]}
             replacement["previous_occurrence_id"] = occurrence_id
             proposal = {**previous, "requirements": [replacement if row["occurrence_id"] == occurrence_id else dict(row)
                 for row in previous["requirements"]], "_attempt_id": attempt_id}
+            if qualified:
+                proposal["correction_history"] = [*previous.get("correction_history", []),
+                    {"contract_version": CONTRACT_VERSION, "previous_revision": previous["revision"], "occurrence_id": occurrence_id,
+                     "requested_requirement_id": requirement_id, "requested_requirement_revision": requirement_revision, "reason": reason}]
+                await self._publish_criteria_correction(previous, proposal, posting, attempt_id, cancelled, None,
+                    required_target=f"requirement:{requirement_id}:{requirement_revision}")
+                return self.get_job_requirements(job_id)
             await self._normalize_catalog(captured=captured, proposals={job_id: proposal}, incoming=self._incoming_members([replacement]),
                 operation_id=attempt_id, action_fingerprint=action_fingerprint, cancelled=cancelled,
                 guidance={"binding_correction": {"reason": reason, "occurrence_id": occurrence_id,
@@ -512,7 +632,9 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     accepted["stale"] = True
                 return accepted
         posting = self.jobs.assert_posting_current(job_id, expected_posting_revision)
-        source_text = posting.get("text") or posting.get("description") or ""
+        snapshot = self.store.current_snapshot(job_id) or {}
+        source_text = (complete_posting_text(posting) if extracted_from_complete_posting(snapshot)
+                       else posting.get("text") or posting.get("description") or "")
         source_id = self._model_source_id(posting)
         for span in proposed.spans:
             if span.end <= span.start or source_text[span.start:span.end] != span.quote:
@@ -595,7 +717,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         self, job_id: str, *, expected_posting_revision: int, expected_revision: int,
         force: bool = False, cancelled: Callable[[], bool] = _never_cancelled,
         heartbeat: Callable[[dict], object] | None = None,
-        operation_id: str | None = None, catalog_prompt_version: str | None = JOB_PARTIAL_REFRESH_PROMPT,
+        operation_id: str | None = None, catalog_prompt_version: str | None = QUALIFIED_MATCH_PROMPT,
     ) -> dict:
         self._validate_versions(expected_posting_revision, expected_revision)
         if type(force) is not bool:
@@ -604,7 +726,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         # Queued predecessor actions and preparation runs have no catalog transport pin.
         if catalog_prompt_version is None:
             catalog_prompt_version = NORMALIZATION_PROMPT_VERSION
-        if catalog_prompt_version not in (NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION,
+        if catalog_prompt_version not in (QUALIFIED_MATCH_PROMPT, NORMALIZATION_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, TABLE_CATALOG_PROMPT_VERSION,
                                           BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT, DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
             raise RequirementError("requirements_citation_wire_changed")
         request = {
@@ -630,6 +752,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             version, action_fingerprint = V9_EXTRACTION_VERSION, v9_fingerprint
         else:
             version = {
+                QUALIFIED_MATCH_PROMPT: PRIORITY_EXTRACTION_VERSION,
                 V18_JOB_REFRESH_PROMPT: V11_EXTRACTION_VERSION,
                 V19_JOB_REFRESH_PROMPT: V12_EXTRACTION_VERSION,
                 V20_JOB_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
@@ -645,12 +768,16 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         previous = self.store.current_snapshot(job_id)
         if (previous["revision"] if previous else 0) != expected_revision:
             raise ConflictError("The accepted requirement snapshot changed.")
+        qualified = version == PRIORITY_EXTRACTION_VERSION
+        execution = self.model.extraction_execution() if qualified else None
+        policy = self._extraction_policy(execution) if execution else None
         if previous is not None and not force:
             current = self.get_job_requirements(job_id)
-            if not current["stale"] and (version not in (EXTRACTION_VERSION, *PARTIAL_EXTRACTION_VERSIONS) or "credentials" in current):
+            compatible = (self._compatible_qualified_snapshot(current, policy) if qualified else version not in (EXTRACTION_VERSION, *PARTIAL_EXTRACTION_VERSIONS) or "credentials" in current)
+            if not current["stale"] and compatible:
                 return current
-        source_text = posting.get("text") or posting.get("description") or ""
-        source_binding = self._content_source(source_text)
+        source_text = complete_posting_text(posting) if qualified else posting.get("text") or posting.get("description") or ""
+        source_binding = exact_content_source(source_text) if qualified else self._content_source(source_text)
         source_id = source_binding["source_id"]
         attempt_id = operation_id or str(uuid.uuid4())
         # A force action deliberately asks for new authority, but retries of
@@ -666,15 +793,24 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 raise RequirementError("posting_source_missing")
             if len(source_text.encode()) > MAX_POSTING_BYTES:
                 raise RequirementError("posting_source_too_large")
+            previous_receipt = (previous or {}).get("extraction_provenance") or {}
+            if (qualified and not force and previous and previous.get("correction_history")
+                    and previous_receipt.get("execution_policy") == policy
+                    and previous_receipt.get("source_binding", {}).get("semantic_source") == source_binding):
+                self._check_cancel(cancelled)
+                await self._rebind_corrected_criteria(previous, posting, source_binding, source_text, attempt_id, cancelled, heartbeat)
+                return self.get_job_requirements(job_id)
             sources = [{"source_id": source_id, "text": source_text}]
             context = {"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}
-            passages = extraction_passages(source_id, source_text) if version == PARTIAL_EXTRACTION_VERSION else None
+            passages = extraction_passages(source_id, source_text) if qualified or version == PARTIAL_EXTRACTION_VERSION else None
             if passages is not None:
                 context["posting_evidence_passages"] = {
                     ident: {"start": span.start, "end": span.end, "preview": span.quote[:120]} for ident, span in passages.items()
                 }
 
             def bind_selection(value):
+                if qualified:
+                    return bind_posting_criteria(value, passages)
                 if passages is not None:
                     return bind_extraction_passages(value, passages)
                 return bind_extraction(value, source_id=source_id, text=source_text, allow_undetermined=allow_undetermined)
@@ -682,7 +818,10 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             self._check_cancel(cancelled)
             budget = ModelCallBudget(fingerprint({"action": action_fingerprint, "posting": self._posting_identity(posting)}),
                                      MAX_NEW_MODEL_CALLS_PER_REFRESH)
-            extraction_keys = [f"requirements.extract:{version}:{source_id}"] if not force else []
+            binding_key = f"requirements.extract:{version}:{source_id}"
+            if qualified:
+                binding_key += ":" + fingerprint(policy)
+            extraction_keys = [binding_key] if not force else []
             async with AsyncExitStack() as stack:
                 if extraction_keys and current_owner() is None:
                     stack.enter_context(model_call_scope(f"requirements.extract:{attempt_id}", allow_settled_replacement=True))
@@ -693,10 +832,19 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     instruction=instruction, sources=sources, context=context, entity_id=None,
                     validate=bind_selection,
                     budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
+                    frozen_execution=execution,
                 )
                 if work is not None:
                     work.used(extraction_receipt["receipt_id"])
+            if qualified:
+                extraction_receipt = {**extraction_receipt, "execution_policy": policy}
             extraction = bind_selection(selection)
+            if catalog_prompt_version == QUALIFIED_MATCH_PROMPT:
+                with model_call_scope(f"requirements.refresh:{attempt_id}") if current_owner() is None else nullcontext():
+                    await self._qualified_extraction(extraction, posting=posting, expected_revision=expected_revision,
+                        extraction_receipt=extraction_receipt, source_binding=source_binding, operation_id=attempt_id,
+                        cancelled=cancelled, heartbeat=heartbeat, force=force)
+                return self.get_job_requirements(job_id)
             catalog_keys = ["requirements.catalog"] if extraction.requirements else []
             async with self.model.coordinate_work(catalog_keys, cancelled):
                 await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,
@@ -714,10 +862,15 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
     @classmethod
     def _extraction_fields(cls, extraction, posting, receipt, source_binding):
         quotes = {quote.evidence_id: quote for quote in extraction.quotes}
+        destination = quote_destination(posting) if source_binding["version"] == 3 else {}
         fields = {
-            "status": "partial" if extraction.unresolved else extraction.status, "language": extraction.language.model_dump(),
-            "quotes": [quote.model_dump() for quote in extraction.quotes], "unresolved": [
+            "status": ("language_undetermined" if extraction.language.classification == "uncertain" else
+                       "partial" if extraction.unresolved else extraction.status),
+            "language": extraction.language.model_dump(),
+            "quotes": [{**quote.model_dump(), **destination} for quote in extraction.quotes], "unresolved": [
                 {"name": item.question, "reason": item.reason, "stage": "extraction",
+                 **({"priority": item.priority, "priority_evidence_refs": item.priority_evidence_refs,
+                     "evidence_refs": item.evidence_refs} if hasattr(item, "priority") else {}),
                  "spans": [{key: getattr(quotes[ident], key) for key in ("start", "end", "quote")} for ident in item.evidence_refs],
                  "provenance": {"receipt_id": receipt["receipt_id"], "evidence_refs": item.evidence_refs}}
                 for item in extraction.unresolved
@@ -731,10 +884,15 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             direct = []
             for index, item in enumerate(items):
                 value = item.model_dump()
-                identity = fingerprint({
-                    "contract_version": CONTRACT_VERSION, "posting": cls._publication_identity(posting),
-                    "field": field, "index": index, "value": value,
-                })
+                if "priority" in value:
+                    specification = direct_fingerprint(category, value)
+                    identity = fingerprint([posting["job_id"], category, specification])
+                    value["qualification_fingerprint"] = specification
+                else:
+                    identity = fingerprint({
+                        "contract_version": CONTRACT_VERSION, "posting": cls._publication_identity(posting),
+                        "field": field, "index": index, "value": value,
+                    })
                 direct.append({
                     "contract_version": CONTRACT_VERSION,
                     "requirement_id": f"{CONTRACT_VERSION}:direct:{identity}", "revision": 1,
