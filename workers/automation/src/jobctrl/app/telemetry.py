@@ -477,13 +477,14 @@ class PipelineTelemetry:
             lanes["lanes"] = [
                 {
                     **row,
-                    "availableCapacity": max(0, row["capacity"] - row["active"]) if row["unresolved"] == 0 else None,
+                    "availableCapacity": max(0, row["capacity"] - row["active"])
+                    if row["capacity"] is not None and row["unresolved"] == 0 else None,
                 }
                 for row in lanes["lanes"]
             ]
         lanes["caveats"] = [
             "Capacity is configured admission capacity; provider readiness and spend admission are separate.",
-            "Unresolved call receipts make available lane capacity unknown.",
+            "Available capacity is counted for capped lanes with no unresolved call receipts.",
             "Monetary serialization can block admission despite free configured lane capacity.",
         ]
         progress = getattr(self.discovery, "progress_summary", None)

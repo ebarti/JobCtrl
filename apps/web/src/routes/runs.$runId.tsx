@@ -10,8 +10,10 @@ export const Route = createFileRoute("/runs/$runId")({
 
 function RunRoute() {
   const { runId } = Route.useParams();
-  return <ActionRunDetail runId={runId} renderFeatureDetail={(run) =>
-    run.action.startsWith("preparation.") && run.action !== "preparation.reassess_fit"
-      && !["pending", "queued", "start_failed"].includes(run.status)
-      ? <PreparationRunDetail runId={runId} showStop={false} /> : null} />;
+  return <ActionRunDetail runId={runId} renderFeatureDetail={(run) => {
+    const search = run.action === "discovery.search";
+    if ((!search && !run.action.startsWith("preparation.")) || run.action === "preparation.reassess_fit" ||
+        ["pending", "queued", "start_failed"].includes(run.status)) return null;
+    return <PreparationRunDetail runId={runId} showStop={false} optional={search} />;
+  }} />;
 }
