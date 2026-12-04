@@ -203,8 +203,11 @@ runs. Every LinkedIn HTTP 429 pauses that board. JobCtrl honors a positive
 `Retry-After` and the minimum request interval. Without a usable header it
 uses exponential backoff with jitter and a 120-second ceiling. While the
 deadline is outstanding, the run stays active.
-Each entry in `cooldowns` includes `retryAtEpochSeconds` (absolute Unix time)
-and `retryAfterSeconds` (remaining wait). The worker counts time spent offline
+Each entry in `cooldowns` includes `retryAtEpochSeconds` (absolute Unix time),
+`retryAfterSeconds` (remaining wait), and `retryDelaySource` (`provider` or
+`estimated`). `activeCooldowns` provides the current shared deadlines, including
+when a search has finished acquiring jobs and is waiting to check its postings.
+The worker counts time spent offline
 toward that same deadline. The same run automatically
 resumes pending acquisition unless cancelled or its job limit is already met.
 The run list also explains rate limits from historical records that stored this
@@ -216,7 +219,10 @@ from. Each HTTP event includes `receivedAt` (UTC), `phase` (`listing`,
 `detail`, `other` or `assessment`), `elapsedMs` since the discovery run started,
 and cumulative `responses` for that run and board through the reported 429. `retryAfterSeconds`
 is the provider's requested delay or `null` when the header is absent or
-unusable. New events also record the effective deadline in `retryAtEpochSeconds`.
+unusable. New events also record the effective deadline, its source, and the
+attempt number for the interrupted acquisition request. A later
+`DiscoverySourceRetryResponse` records `retryDispatchWaitSeconds` when the
+preceding throttle recorded a receive time.
 New LinkedIn HTTP 429 events also include `ordinaryRequestIntervalSeconds`,
 the workspace-wide spacing for ordinary requests after this response (4–16 seconds).
 The saved retry deadline controls the interrupted request.
@@ -258,7 +264,8 @@ saved job's judgment against that run's frozen role or work-location criteria.
 A missing decision is `null`. `POST` on the same route takes
 `expectedPostingRevision` and can assess a saved job from an earlier run that
 recorded the relevant criteria. The response identifies the posting revision,
-source hash, plan, verdict, source citations and model receipt. Review preserves the job, its original
+source hash, plan, verdict, source citations and model receipt. New searches
+derive exact citations from passages selected in that receipt. Review preserves the job, its original
 admission and its Fit score. Foreign run membership, absent frozen targets and
 stale writes are refused. Repeating a POST for the same revision returns its
 recorded decision or failure. An in-flight or interrupted role call returns

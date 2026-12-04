@@ -665,22 +665,31 @@ class DiscoveryRepository:
                 ORDER BY recent.created_at DESC,recent.run_id
             """).fetchall()
             ids = [row["run_id"] for row in rows]
+            clock = time.time()
+            board_waits = {
+                row["board"]: {
+                    "board": row["board"], "retryAtEpochSeconds": row["retry_at"],
+                    "retryAfterSeconds": ceil(row["retry_at"] - clock),
+                    "retryDelaySource": "provider" if row["retry_advertised"] else "estimated",
+                }
+                for row in conn.execute(
+                    "SELECT board,retry_at,retry_advertised FROM discovery_provider_cooldowns WHERE retry_at>? ORDER BY board", (clock,)
+                )
+            }
             waits = {}
             for row in conn.execute("""
-                SELECT DISTINCT u.run_id,board.value AS board,c.retry_at FROM discovery_units u
+                SELECT DISTINCT u.run_id,board.value AS board FROM discovery_units u
                 CROSS JOIN LATERAL jsonb_array_elements_text(u.data_json::jsonb->'sites') board
-                JOIN discovery_provider_cooldowns c ON c.board=board.value
-                WHERE u.run_id=ANY(?) AND c.retry_at>? AND (
+                WHERE u.run_id=ANY(?) AND board.value=ANY(?) AND (
                   u.status='waiting_for_source' OR
                   (u.status='failed' AND u.result_json::jsonb#>>'{failure,code}' IN ('discovery_provider_rate_limited','rate_limited'))
                 ) ORDER BY u.run_id,board.value
-            """, (ids,time.time())):
-                waits.setdefault(row["run_id"], []).append({
-                    "board": row["board"], "retryAtEpochSeconds": row["retry_at"],
-                    "retryAfterSeconds": max(0, ceil(row["retry_at"] - time.time()))})
+            """, (ids, list(board_waits))):
+                waits.setdefault(row["run_id"], []).append(board_waits[row["board"]])
             coverage = run_coverage(conn, rows)
             return {
                 "ok": True,
+                "activeCooldowns": list(board_waits.values()),
                 "runs": [
                     {
                         "runId": r["run_id"],
@@ -1021,7 +1030,8 @@ class DiscoveryRepository:
                 "leaseEpoch": lease["epoch"], "progress": progress, **facts},
                 feature="discovery", aggregate_id=lease["run_id"], stage="board_search")
 
-    def _observe_board_response(self, conn, run, observations, board, phase, status, received, delay, interval, requested, owner):
+    def _observe_board_response(self, conn, run, observations, board, phase, status, received, delay, interval, requested, owner,
+                                *, previous_turn=None):
         if interval:
             conn.execute("UPDATE discovery_provider_cooldowns SET next_request_at=GREATEST(next_request_at,?) WHERE board=?",
                          (received.timestamp() + interval, board))
@@ -1046,7 +1056,7 @@ class DiscoveryRepository:
                 "board": board, "phase": phase, "httpStatus": status, **owner, **timing, "responses": counts,
                 "elapsedMs": max(0, round((received - started).total_seconds() * 1000)),
                 "receivedAt": received.isoformat(timespec="milliseconds"), "retryAfterSeconds": delay,
-            }, received.timestamp())
+            }, received.timestamp(), previous_turn=previous_turn)
 
     def assessment_response(self, run_id, job_id, revision, response, delay, *, retry_owner=None):
         with self.database.transaction() as conn:
@@ -1064,10 +1074,10 @@ class DiscoveryRepository:
             observations = self._board_responses(conn, run["run_id"], "linkedin")
             if "receiptKey" in owner and "retryTurns" not in observations:
                 observations["retryTurns"] = self._linkedin_retry_state(conn, run_id, observations)
-            deadline = self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
+            throttle = self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
                 response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested, owner)
             self._save_board_responses(conn, run, "linkedin", observations)
-            return deadline
+            return throttle["retryAtEpochSeconds"] if throttle else None
 
     def provider_response(self, lease, board, unit_id, phase, status, received, delay, interval, requested, receipt_key):
         """Commit source pacing and cumulative response counts before the SDK consumes the response."""
@@ -1075,16 +1085,21 @@ class DiscoveryRepository:
             run = self.guard_run(conn, lease)
             observations = self._board_responses(conn, lease["run_id"], board)
             state = self._linkedin_retry_state(conn, lease["run_id"], observations) if board == "linkedin" else None
+            requested_at = requested.timestamp()
+            previous = due_retry(state, unit_id, phase, receipt_key, requested_at) if state is not None else None
             owner = {"unitId": unit_id, "leaseEpoch": lease["epoch"], **({"receiptKey": receipt_key} if receipt_key else {})}
-            deadline = self._observe_board_response(conn, run, observations, board, phase, status, received, delay, interval, requested, owner)
+            throttle = self._observe_board_response(conn, run, observations, board, phase, status, received, delay, interval,
+                                                    requested, owner, previous_turn=previous)
             if state is not None:
                 # The transport has headers here. The SDK still needs to read and
                 # parse the body before it can commit the detail or page position.
-                state, previous = record_retry_turn(state, unit_id, phase, receipt_key, requested.timestamp(), deadline,
+                state, previous = record_retry_turn(state, unit_id, phase, receipt_key, requested_at, throttle,
                                                     awaiting_progress=200 <= status < 300 and phase in ("listing", "detail"))
                 if previous:
+                    limited_at = previous.get("limitedAtEpochSeconds")
+                    elapsed = {} if limited_at is None else {"retryDispatchWaitSeconds": round(requested_at - limited_at, 3)}
                     self.events.append(conn, "DiscoverySourceRetryResponse", {**previous,
-                        "board": board, "phase": phase, "httpStatus": status, "leaseEpoch": lease["epoch"],
+                        "board": board, "phase": phase, "httpStatus": status, "leaseEpoch": lease["epoch"], **elapsed,
                         "requestedAt": requested.isoformat(timespec="milliseconds"), "receivedAt": received.isoformat(timespec="milliseconds")},
                         feature="discovery", aggregate_id=lease["run_id"], stage="board_search")
                 observations["retryTurns"] = state
@@ -1092,12 +1107,32 @@ class DiscoveryRepository:
 
     def record_rate_limit_response(self, lease, observation):
         with self.database.transaction() as conn:
-            return self._record_rate_limit(conn, self.guard_run(conn, lease), observation, time.time())
+            run = self.guard_run(conn, lease)
+            received_at = time.time()
+            board = observation["board"]
+            if board != "linkedin":
+                return self._record_rate_limit(conn, run, observation, received_at)["retryAtEpochSeconds"]
+            # The SDK can report a typed refusal without raw HTTP evidence.
+            # Keep the interrupted unit without inferring an HTTP status or dispatch time.
+            observations = self._board_responses(conn, run["run_id"], board)
+            state = self._linkedin_retry_state(conn, run["run_id"], observations)
+            unit_id = observation["unitId"]
+            phase = observation["phase"]
+            previous = due_retry(state, unit_id, phase, None, received_at)
+            throttle = self._record_rate_limit(conn, run, observation, received_at, previous_turn=previous)
+            observations["retryTurns"], _ = record_retry_turn(state, unit_id, phase, None, received_at, throttle)
+            self._save_board_responses(conn, run, board, observations)
+            return throttle["retryAtEpochSeconds"]
 
-    def _record_rate_limit(self, conn, run, observation, received_at):
+    def _record_rate_limit(self, conn, run, observation, received_at, *, previous_turn=None):
         board = observation["board"]
-        row = conn.execute("SELECT consecutive_limits FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
-        count = (row[0] if row else 0) + 1
+        if board == "linkedin":
+            # The shared deadline fences every request to the board. Backoff
+            # grows only for repeated refusals of the same interrupted work.
+            count = previous_turn.get("retryAttempt", 1) + 1 if previous_turn else 1
+        else:
+            row = conn.execute("SELECT consecutive_limits FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
+            count = (row[0] if row else 0) + 1
         advertised = float(observation.get("retryAfterSeconds") or 0)
         base = 4 * 2 ** min(8, count - 1)
         if advertised > 0:
@@ -1109,32 +1144,30 @@ class DiscoveryRepository:
             wait = min(900, base)
         # An unadvertised posting-page throttle also carries the browser's
         # conservative host fallback. Persist the later deadline for both guards.
-        browser_floor = DEFAULT_RETRY_AFTER_SECONDS if (
-            observation["phase"] == "assessment" and observation.get("retryAfterSeconds") is None
-        ) else 0
+        browser_floor = DEFAULT_RETRY_AFTER_SECONDS if observation["phase"] == "assessment" and not advertised else 0
         retry_at = received_at + max(1, wait, browser_floor)
-        deadline = conn.execute(
+        chosen = conn.execute(
             "INSERT INTO discovery_provider_cooldowns AS c(board,retry_at,consecutive_limits,retry_advertised) VALUES(?,?,?,?) "
             "ON CONFLICT(board) DO UPDATE SET retry_at=GREATEST(c.retry_at,c.next_request_at,excluded.retry_at), "
-            "consecutive_limits=excluded.consecutive_limits,retry_advertised=excluded.retry_advertised RETURNING retry_at",
-            (board, retry_at, count, int(advertised > 0)),
-        ).fetchone()[0]
-        if board == "linkedin" and "httpStatus" not in observation:
-            # The SDK can report a typed refusal without a raw HTTP response.
-            # Preserve the unit without inventing an HTTP status or send time.
-            observations = self._board_responses(conn, run["run_id"], board)
-            state = self._linkedin_retry_state(conn, run["run_id"], observations)
-            observations["retryTurns"], _ = record_retry_turn(state, observation["unitId"], "acquisition", None, time.time(), deadline)
-            self._save_board_responses(conn, run, board, observations)
-        self.events.append(conn, "DiscoverySourceRateLimited", {**observation, "retryAtEpochSeconds": deadline}, feature="discovery",
+            "consecutive_limits=excluded.consecutive_limits, retry_advertised=CASE "
+            "WHEN c.retry_at >= GREATEST(c.next_request_at,excluded.retry_at) THEN c.retry_advertised "
+            "WHEN excluded.retry_at >= c.next_request_at THEN excluded.retry_advertised ELSE 0 END "
+            "RETURNING retry_at,retry_advertised",
+            (board, retry_at, count if board != "linkedin" else 0, int(advertised > 0 and "httpStatus" in observation)),
+        ).fetchone()
+        throttle = {"retryAtEpochSeconds": chosen["retry_at"], "retryAttempt": count, "limitedAtEpochSeconds": received_at,
+                    "retryDelaySource": "provider" if chosen["retry_advertised"] else "estimated"}
+        self.events.append(conn, "DiscoverySourceRateLimited", {**observation, **throttle}, feature="discovery",
                            aggregate_id=run["run_id"], level="warn", stage="enrich" if observation["phase"] == "assessment" else "board_search")
-        return deadline
+        return throttle
 
-    def defer_transient(self, lease, unit, recorded, board, delay):
+    def defer_transient(self, lease, unit, recorded, board, delay, *, advertised):
         with self.database.transaction() as conn:
             self.save_unit(lease, unit, status="waiting_for_source", result=recorded, connection=conn)
-            conn.execute("INSERT INTO discovery_provider_cooldowns(board,retry_at) VALUES(?,?) ON CONFLICT(board) "
-                         "DO UPDATE SET retry_at=GREATEST(discovery_provider_cooldowns.retry_at,excluded.retry_at)", (board,time.time() + delay))
+            conn.execute("INSERT INTO discovery_provider_cooldowns AS c(board,retry_at,retry_advertised) VALUES(?,?,?) "
+                         "ON CONFLICT(board) DO UPDATE SET retry_at=GREATEST(c.retry_at,excluded.retry_at), "
+                         "retry_advertised=CASE WHEN excluded.retry_at > c.retry_at THEN excluded.retry_advertised ELSE c.retry_advertised END",
+                         (board, time.time() + delay, int(advertised)))
 
     def source_recovered(self, lease, board):
         with self.database.transaction() as conn:

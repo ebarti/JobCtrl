@@ -30,20 +30,22 @@ const PostingCounts = z.object({
   saved: z.number().optional(), beyond_limit: z.number().optional(), operator_deleted: z.number().optional(),
 });
 const OutcomeCounts = z.record(z.string(), z.number().int().positive());
+const BoardCooldown = z.object({
+  board: z.string(), retryAfterSeconds: z.number().nonnegative(), retryAtEpochSeconds: z.number().optional(),
+  retryDelaySource: z.enum(["provider", "estimated"]).optional(),
+});
 const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   runId: z.string().min(1), status: z.string(), newJobs: z.number().int().nonnegative(),
   failures: z.array(SourceFailureSchema).optional(), observedJobs: z.number().int().nonnegative(), failureCode: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
   continuedByRunId: z.string().min(1).nullish(),
-  cooldowns: z.array(z.object({
-    board: z.string(), retryAfterSeconds: z.number().nonnegative(), retryAtEpochSeconds: z.number().optional(),
-  })).optional(),
+  cooldowns: z.array(BoardCooldown).optional(),
   postings: PostingCounts.optional(), newJobLimit: z.number().int().positive().optional(),
   boardCoverage: z.array(z.object({
     sourceId: z.string(), sourceStateAtStart: z.string().optional(), lastUnitUpdatedAt: z.string().optional(),
     outcomes: OutcomeCounts, additionalProviderStops: OutcomeCounts.optional(),
     rateLimitCount: z.number().int().nonnegative(), postings: PostingCounts.optional(),
   })).optional(),
-}).passthrough()) });
+}).passthrough()), activeCooldowns: z.array(BoardCooldown).optional() });
 const ResultSchema = z.object({ failures: z.array(SourceFailureSchema).optional(), status: z.string().optional(), acquisitionStatus: z.string().optional(),
   preparationAvailable: z.boolean().optional(), preparation: z.object({ status: z.string(), assessedJobs: z.number().int().nonnegative(), failedJobs: z.number().int().nonnegative(),
     skippedJobs: z.number().int().nonnegative().optional(), skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })).optional(),
@@ -132,7 +134,8 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
     meta: { suppressGlobalErrorToast: true } });
   const action = detail.data?.runId === selected?.runId ? detail.data : selected;
   const result = ResultSchema.safeParse(action?.result);
-  const recorded = runs.data && actions.data && sameWorkspace(runs.data.workspace, actions.data.workspace) ? runs.data.runs.find((run) => run.runId === action?.runId) : undefined;
+  const recordedRuns = runs.data && actions.data && sameWorkspace(runs.data.workspace, actions.data.workspace) ? runs.data : undefined;
+  const recorded = recordedRuns?.runs.find((run) => run.runId === action?.runId);
   const terminalOutcome = result.success && ["completed", "partial", "failed"].includes(result.data.status ?? "") ? result.data.status
     : recorded && ["completed", "partial", "failed"].includes(recorded.status) ? recorded.status : null;
   const outcomeUnavailable = action?.status === "succeeded" && !terminalOutcome;
@@ -269,7 +272,8 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
     assessmentAvailable: result.success ? result.data.preparationAvailable : undefined,
     assessment: result.success ? result.data.preparation : undefined,
     acquisitionStatus: result.success ? result.data.acquisitionStatus : undefined,
-    action, counts, status, cooldowns, recorded, postings: recorded?.postings, sourceFailures, statusUnavailable, countsStale: Boolean(runs.error || statusUnavailable),
+    action, counts, status, cooldowns, activeCooldowns: recordedRuns?.activeCooldowns ?? [], recorded, postings: recorded?.postings,
+    sourceFailures, statusUnavailable, countsStale: Boolean(runs.error || statusUnavailable),
     blockedReason, canStart: !blockedReason && !start.isPending && !recoverySourceRunId, isPending: Boolean(memory?.busy || start.isPending),
     linkedInPaused, resumeFromRunId, canContinue, recoveringContinuation: Boolean(recoverySourceRunId),
     pendingBody: pending && !("resumeFromRunId" in pending.body) ? pending.body : undefined,

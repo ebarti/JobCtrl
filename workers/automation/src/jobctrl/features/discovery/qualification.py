@@ -18,6 +18,10 @@ SCOPED_ROLE_WORK_LOCATION_POLICY = "saved-role-and-work-location-v3"
 SCOPED_WORK_LOCATION_POLICIES = frozenset({EXPLICIT_WORK_LOCATION_POLICY, SCOPED_ROLE_WORK_LOCATION_POLICY})
 ROLE_TARGET_POLICIES = frozenset({ROLE_TARGET_POLICY, WORK_LOCATION_POLICY, *SCOPED_WORK_LOCATION_POLICIES})
 SCOPE_FIELDS = ("roles", "tracks", "seniority", "functions", "specializations")
+CITATION_REPAIR = "citation-repair-v1"
+ROLE_EVIDENCE_PASSAGES = "source-passages-v1"
+PASSAGE_LIMIT = 2000
+MAX_PASSAGE_LINES = 64
 
 
 class RoleTargetDecision(DeterminationModel):
@@ -35,6 +39,29 @@ class ExplicitWorkLocationDecision(DeterminationModel):
 class WorkLocationDecision(RoleTargetDecision):
     work_location: Literal["local_match", "remote_match", "mismatch", "unknown"]
     work_location_citations: list[Citation] = Field(max_length=8)
+
+
+class PassageSelection(DeterminationModel):
+    source_id: StrictStr = Field(description="Select an ID from the offered source passages.")
+
+
+def _source_passages(sources):
+    passages = {}
+    for source in sources:
+        lines = source.text.splitlines()
+        # Dense line wrapping can create more citation choices than content.
+        # Offer contiguous bounded spans for those sources.
+        if len(lines) > MAX_PASSAGE_LINES:
+            lines = [source.text]
+        parts = [
+            part for line in lines
+            for start in range(0, len(line), PASSAGE_LIMIT)
+            if (part := line[start:start + PASSAGE_LIMIT].strip())
+        ]
+        for index, part in enumerate(parts, 1):
+            passage_id = source.source_id if len(parts) == 1 else f"{source.source_id}:passage-{index}"
+            passages[passage_id] = Citation(source_id=source.source_id, quote=part)
+    return passages
 
 
 def has_remote_locations(locations):
@@ -130,11 +157,19 @@ def _work_location_row(row):
     return {"location": row["location"], "remote_only": row.get("remote") is True}
 
 
-def _validate_target_decision(value, sources, policy, scopes):
+def _validate_target_decision(value, sources, policy, scopes, passages=None):
     try:
+        if passages is not None:
+            value = dict(value)
+            for field in ("citations", "work_location_citations"):
+                if field in value:
+                    value[field] = [
+                        passages[PassageSelection.model_validate(ref).source_id].model_dump()
+                        for ref in value[field]
+                    ]
         decision = _decision_type(policy).model_validate(value)
         validate_citations(decision, sources)
-    except (DeterminationFailure, ValidationError) as error:
+    except (DeterminationFailure, ValidationError, KeyError, TypeError) as error:
         raise AppError("discovery_role_evidence_invalid", "The search decision could not be verified against its sources.", 409) from error
     if isinstance(decision, RoleTargetDecision):
         cited = {c.source_id for c in decision.citations}
@@ -193,20 +228,26 @@ def _role_sources(posting, plan, policy, locations, saved_locations):
     return offered, sources, scopes
 
 
-def _verify_role_receipt(receipt, expected, provider, model_name, policy):
+def _verify_role_receipt(receipt, expected, provider, model_name, prompt_version):
     if (receipt.get("status") != "succeeded" or receipt.get("operation") != "discovery.role_target_match"
-            or receipt.get("input_fingerprint") != expected or receipt.get("prompt_version") != policy
+            or receipt.get("input_fingerprint") != expected or receipt.get("prompt_version") != prompt_version
             or receipt.get("lane") != "discovery" or receipt.get("provider") != provider or receipt.get("model") != model_name):
         raise AppError("discovery_role_receipt_invalid", "The role determination belongs to a different input or model.", 409)
 
 
-def read_role_decision(model, saved, posting, plan, *, policy=ROLE_TARGET_POLICY, locations=(), saved_locations=()):
+def read_role_decision(model, saved, posting, plan, *, policy=ROLE_TARGET_POLICY, evidence_policy=None,
+                       locations=(), saved_locations=()):
     """Resolve the recorded model receipt without consulting the current model selection."""
     offered, sources, scopes = _role_sources(posting, plan, policy, locations, saved_locations)
     recorded = saved["provenance"]
+    prompt_version = recorded["prompt_version"]
+    passages = _source_passages(sources) if evidence_policy == ROLE_EVIDENCE_PASSAGES else None
+    valid_versions = {f"{policy}-{ROLE_EVIDENCE_PASSAGES}"} if passages is not None else {policy, f"{policy}-{CITATION_REPAIR}"}
+    if prompt_version not in valid_versions:
+        raise AppError("discovery_role_receipt_invalid", "The role determination uses a different search policy.", 409)
     receipt = model.receipt(recorded["receipt_id"])
-    _verify_role_receipt(receipt, recorded["input_fingerprint"], recorded["provider"], recorded["model"], policy)
-    decision = _validate_target_decision(receipt["value"], sources, policy, scopes)
+    _verify_role_receipt(receipt, recorded["input_fingerprint"], recorded["provider"], recorded["model"], prompt_version)
+    decision = _validate_target_decision(receipt["value"], sources, policy, scopes, passages)
     if (saved["postingEvidenceFingerprint"] != fingerprint(offered) or saved["targetPlanId"] != plan["planId"]
             or saved["profileRevision"] != plan["profileRevision"] or saved["policy"] != policy
             or any(saved.get(k) != v for k, v in decision.items()) or any(receipt.get(k) != v for k, v in recorded.items())):
@@ -214,24 +255,64 @@ def read_role_decision(model, saved, posting, plan, *, policy=ROLE_TARGET_POLICY
     return {**saved, **decision}
 
 
-async def match_role_targets(model, posting, plan, *, store, owner, guard, legacy_recovery=False,
-                             policy=ROLE_TARGET_POLICY, locations=(), saved_locations=()):
+async def match_role_targets(model, posting, plan, *, store, owner, guard, legacy_recovery=False, repair_evidence=False,
+                             policy=ROLE_TARGET_POLICY, evidence_policy=None, locations=(), saved_locations=()):
     """Assess this posting against authored preferences. Identical model inputs can share authority."""
     offered, sources, scopes = _role_sources(posting, plan, policy, locations, saved_locations)
     schema = _decision_type(policy).model_json_schema()
-    schema["$defs"]["Citation"]["properties"]["source_id"]["enum"] = [s.source_id for s in sources]
+    passages = None
+    prompt_version = policy
+    instructions = _instructions(policy)
+    if evidence_policy == ROLE_EVIDENCE_PASSAGES:
+        passages = _source_passages(sources)
+        prompt_version = f"{policy}-{ROLE_EVIDENCE_PASSAGES}"
+        instructions += (
+            " Citations select supplied source identifiers only. Long or multiline sources are offered as a sequence "
+            "of exact passages with the same base identifier and a :passage-N suffix. Read all passages to decide, "
+            "then select the identifiers of the specific passages that establish each conclusion. "
+            "Return only source_id in each citation. The app supplies the quoted text."
+        )
+        schema["$defs"]["Citation"] = PassageSelection.model_json_schema()
+        model_sources = [Source(source_id=identifier, text=citation.quote) for identifier, citation in passages.items()]
+    else:
+        model_sources = sources
+    schema["$defs"]["Citation"]["properties"]["source_id"]["enum"] = [s.source_id for s in model_sources]
     execution = model.freeze_execution()
     request = dict(
-        operation="discovery.role_target_match", lane="discovery", prompt_version=policy,
-        instructions=_instructions(policy),
-        sources=[s.model_dump() for s in sources], response_schema=schema, execution=execution,
+        operation="discovery.role_target_match", lane="discovery", prompt_version=prompt_version,
+        instructions=instructions,
+        sources=[s.model_dump() for s in model_sources], response_schema=schema, execution=execution,
     )
-    expected = model.fingerprint(**request)
-    receipt = await dispatch_role_call(model, store, owner, request, expected,
-                                       lambda value: _validate_target_decision(value, sources, policy, scopes),
-                                       guard, legacy_recovery=legacy_recovery)
-    _verify_role_receipt(receipt, expected, execution.provider, execution.model, policy)
-    decision = _validate_target_decision(receipt["value"], sources, policy, scopes)
+
+    def validate(value):
+        return _validate_target_decision(value, sources, policy, scopes, passages)
+
+    async def determine(call_owner, call_request):
+        expected = model.fingerprint(**call_request)
+        receipt = await dispatch_role_call(model, store, call_owner, call_request, expected, validate,
+                                           guard, legacy_recovery=legacy_recovery)
+        _verify_role_receipt(receipt, expected, execution.provider, execution.model, call_request["prompt_version"])
+        return receipt, validate(receipt["value"])
+
+    try:
+        receipt, decision = await determine(owner, request)
+    except AppError as error:
+        cause = error.__cause__
+        if (passages is not None or not repair_evidence or legacy_recovery or not isinstance(cause, DeterminationFailure)
+                or cause.code != "non_verbatim_quote"):
+            raise
+        failures = (cause.repair_context or {}).get("binding_failures", [])
+        if not failures or any(failure["code"] != "non_verbatim_quote" for failure in failures):
+            raise
+        # A settled reply failed literal evidence checks. Custody for the
+        # repair is separate so a restart or overlapping query can reuse it.
+        repair = {**request, "prompt_version": f"{policy}-{CITATION_REPAIR}",
+                  "instructions": request["instructions"] + (
+                      " The prior response used a quote that did not appear verbatim. Reassess the same sources. "
+                      "Use short contiguous exact quotes copied from the stated source, preserving punctuation and spacing. "
+                      "Never join lines, normalize text, or paraphrase inside a quote."
+                  )}
+        receipt, decision = await determine(f"{owner}:{CITATION_REPAIR}", repair)
     return {
         **decision, "policy": policy, "targetPlanId": plan["planId"],
         "profileRevision": plan["profileRevision"], "postingEvidenceFingerprint": fingerprint(offered),

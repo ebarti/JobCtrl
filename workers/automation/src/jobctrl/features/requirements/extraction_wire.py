@@ -13,7 +13,9 @@ V7_EXTRACTION_VERSION = "requirements-v2-extract-v7-role-demands"
 V8_EXTRACTION_VERSION = "requirements-v2-extract-v8-independent-demands"
 V9_EXTRACTION_VERSION = "requirements-v2-extract-v9-incomplete-preferences"
 EXTRACTION_VERSION = "requirements-v2-extract-v10-credentials"
-PARTIAL_EXTRACTION_VERSION = "requirements-v2-extract-v11-undetermined"
+V11_EXTRACTION_VERSION = "requirements-v2-extract-v11-undetermined"
+PARTIAL_EXTRACTION_VERSION = "requirements-v2-extract-v12-demand-scope"
+PARTIAL_EXTRACTION_VERSIONS = (V11_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION)
 Rationale = Annotated[StrictStr, Field(min_length=1, max_length=2000, pattern=r"\S")]
 
 
@@ -70,8 +72,30 @@ source-supported requirements, education, language and credentials normally. Do 
 resolved requirement. For an English posting use needs_review exactly when any demand remains unresolved."""
 
 
+DEMAND_SCOPE_INSTRUCTION = PARTIAL_EXTRACTION_INSTRUCTION + """
+
+Determine what the employer independently asks someone to do or demonstrate before splitting a sentence into demands.
+An illustrative item in a list of examples of a qualification has that qualification's scope. Keep it as context
+for the supported capability when useful. Do not make a separate resolved or unresolved demand out of such an example.
+Keep an independently sought optional qualification when the posting actually states one.
+
+Use the surrounding duties and operating context to interpret conventional professional shorthand. Keep the employer's
+term in the evidence. Use an inferred basis and explain the contextual evidence when it supports a specific meaning
+that the posting does not spell out. If an expansion is unclear but the action and object of the work still establish
+an assessable scope, describe that scope without choosing an unsupported expansion. Do not infer the meaning from
+frequency alone or conflate an employer-specific system, tool, or designation with a broadly used acronym.
+
+Where compressed wording such as a slash connects facets of one practice, keep the stated scope together without
+inventing an AND or OR prerequisite. Split it only where the posting independently asks for distinct expertise.
+Before marking anything unresolved, identify the independently sought qualification and which evidence of it would
+change across plausible readings. Use unresolved only when the posting leaves that material difference undecidable.
+Do not flag uncertainty introduced by a split or a qualifier the posting did not demand."""
+
+
 def extraction_wire(version):
     if version == PARTIAL_EXTRACTION_VERSION:
+        return CredentialBoundSelection, DEMAND_SCOPE_INSTRUCTION
+    if version == V11_EXTRACTION_VERSION:
         return CredentialBoundSelection, PARTIAL_EXTRACTION_INSTRUCTION
     if version == EXTRACTION_VERSION:
         return CredentialBoundSelection, CREDENTIAL_INSTRUCTION

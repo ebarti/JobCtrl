@@ -15,7 +15,7 @@ from .normalization_demand_choices import (
     CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices,
 )
 from .normalization_partitions import (
-    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
+    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPTS, JOB_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
 )
 from .normalization_partitions_v4 import bind_partition_selection as bind_partition_selection_v4
 
@@ -156,7 +156,7 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
                              allow_ordinal_alias=False):
     transport = BACKGROUND_TRANSPORTS.get(prompt_version, prompt_version)
     partition_context = context
-    allow_undetermined = prompt_version == JOB_PARTIAL_REFRESH_PROMPT
+    allow_undetermined = prompt_version in JOB_PARTIAL_REFRESH_PROMPTS
     if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
         selection = value.model_dump()
         if prompt_version in JOB_REFRESH_PROMPTS:
@@ -434,3 +434,21 @@ original posting spans (member spans or occurrence original.spans). You may also
 slot in a capability or demand group, and set unused handles to null. Resolve every other slot normally. Return complete only when
 every slot is resolved. An exact accepted definition remains available for reuse when the supported scope is the same.""",
 )
+
+JOB_DEMAND_SCOPE_INSTRUCTION = JOB_PARTIAL_REFRESH_INSTRUCTION + """
+
+Check the source before deciding that a proposed boundary between demands is real. Earlier extraction labels and
+definitions are interpretations; the surrounding posting determines what is independently sought. A tool, acronym
+or example mentioned only to illustrate an assessable capability is context for that capability. Preserve the
+capability and its stated qualifiers without making the example a separate demand.
+
+When the source uses compressed wording for one practice, retain its expressed scope and any real constraints.
+Do not infer that a slash requires each discipline independently or permits either to satisfy an explicit condition.
+If extraction separated facets that the posting expresses as one practice, bind their occurrences together at the
+supported scope. Use the contextually supported scope of standard shorthand without guessing a product name,
+credential or technology the evidence does not establish. An unclear expansion does not prevent assessment when
+the posting supplies the action and object of the work and the ambiguity does not change the evidence needed.
+
+Use unresolved only for an independently sought qualification when credible readings of the actual posting would
+require materially different candidate evidence and the full supplied posting cannot distinguish them. Account for
+every original occurrence, including any combined ones, and cite the source spans that support the decision."""

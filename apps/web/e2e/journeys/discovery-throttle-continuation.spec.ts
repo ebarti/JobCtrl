@@ -70,7 +70,8 @@ function description(text: string) {
   return `<div class="show-more-less-html__markup"><p>This role is fully remote from Madrid, Spain. ${text}</p></div>`;
 }
 
-type Throttle = { receivedAt: string; retryAtEpochSeconds: number; retryAfterSeconds: number | null; phase: string };
+type Throttle = { receivedAt: string; retryAtEpochSeconds: number; retryAfterSeconds: number | null; phase: string;
+  receiptKey?: string; retryAttempt?: number; retryDelaySource?: string };
 
 async function throttleEvents(api: APIRequestContext, runId: string) {
   const { events } = await json<{ events: { payload: Throttle }[] }>(api, "get",
@@ -173,10 +174,10 @@ test("a short positive LinkedIn Retry-After resumes the same detail automaticall
   expect(app.external.calls.filter((call) => call.path.startsWith("/jobstreaming/linkedin/"))).toHaveLength(3);
 });
 
-test("repeated LinkedIn detail throttles back off across worker replacement and resume the same posting", async ({ api, app }) => {
+test("repeated LinkedIn detail throttles back off across worker replacement without penalizing a different posting", async ({ api, app }) => {
   const { profile, library } = await configureSearch(api, 2);
   const first = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
-  (await listingAt(app, 0)).raw(listingCards([7631, 7632, 7633]));
+  (await listingAt(app, 0)).raw(listingCards([7631, 7632, 7633, 7634]));
   (await detailFor(app, 7631)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSavedAssessment(assessmentModel(app), library);
@@ -192,30 +193,47 @@ test("repeated LinkedIn detail throttles back off across worker replacement and 
   const nextDetail = detailFor(app, 7633).then(call => ({ call, arrivedAt: performance.now() }));
   await assessment;
   await expect.poll(async () => {
-    const history = await json<{ runs: { runId: string; cooldowns: { retryAfterSeconds: number }[] }[] }>(api, "get", "/v1/discovery/runs");
-    return history.runs.find(run => run.runId === first.runId)?.cooldowns[0]?.retryAfterSeconds ?? 0;
-  }).toBeGreaterThan(4);
+    const history = await json<{ runs: { runId: string; cooldowns: { retryAfterSeconds: number; retryDelaySource: string }[] }[] }>(api, "get", "/v1/discovery/runs");
+    return history.runs.find(run => run.runId === first.runId)?.cooldowns[0];
+  }).toEqual(expect.objectContaining({ retryAfterSeconds: expect.any(Number), retryDelaySource: "estimated" }));
   const pids = await app.restartWorker();
   expect(pids.current).not.toBe(pids.previous);
   const { call, arrivedAt } = await nextDetail;
   expect(arrivedAt - secondLimitAt).toBeGreaterThanOrEqual(8_000);
   call.raw(description("Design systems for controlled operations."));
+  await serveRoleTarget(roleModel(app), "mismatch");
+  (await detailFor(app, 7634)).raw("Too many requests", { status: 429 });
+  const freshRetry = await detailFor(app, 7634);
+  freshRetry.raw(description("Maintain durable workflow recovery for another team."));
   await serveRoleTarget(roleModel(app), "match");
   await serveSavedAssessment(assessmentModel(app), library);
   const finished = (await completed(api, first.runId)).result as { newJobIds: string[] };
   expect(finished).toMatchObject({ status: "completed", failures: [], newJobs: 2, preparation: { status: "succeeded", assessedJobs: 2 } });
   expect(new Set(finished.newJobIds).size).toBe(2);
   const throttles = await throttleEvents(api, first.runId);
-  expect(throttles.map(event => [event.phase, event.retryAfterSeconds])).toEqual([["detail", null], ["detail", null]]);
+  expect(throttles.map(event => [event.phase, event.retryAfterSeconds, event.retryAttempt, event.retryDelaySource]))
+    .toEqual([["detail", null, 1, "estimated"], ["detail", null, 2, "estimated"], ["detail", null, 1, "estimated"]]);
+  expect(throttles[0]!.receiptKey).toBe(throttles[1]!.receiptKey);
+  expect(throttles[2]!.receiptKey).not.toBe(throttles[1]!.receiptKey);
   const waits = throttles.map(plannedWaitMs);
   expect(waits[0]).toBeGreaterThanOrEqual(4_000);
   expect(waits[0]).toBeLessThanOrEqual(8_000);
   expect(waits[1]).toBeGreaterThanOrEqual(8_000);
   expect(waits[1]).toBeLessThanOrEqual(16_000);
+  expect(waits[2]).toBeGreaterThanOrEqual(4_000);
+  expect(waits[2]).toBeLessThanOrEqual(8_000);
+  const retries = await json<{ events: { payload: { receiptKey: string; httpStatus: number; retryDispatchWaitSeconds: number } }[] }>(api, "get",
+    `/v1/events?aggregateId=${first.runId}&type=DiscoverySourceRetryResponse`);
+  expect(retries.events.map(({ payload }) => payload)).toEqual([
+    expect.objectContaining({ receiptKey: throttles[2]!.receiptKey, httpStatus: 200, retryDispatchWaitSeconds: expect.any(Number) }),
+    expect.objectContaining({ receiptKey: throttles[1]!.receiptKey, httpStatus: 200, retryDispatchWaitSeconds: expect.any(Number) }),
+    expect.objectContaining({ receiptKey: throttles[0]!.receiptKey, httpStatus: 429, retryDispatchWaitSeconds: expect.any(Number) }),
+  ]);
+  expect(retries.events[1]!.payload.retryDispatchWaitSeconds).toBeGreaterThanOrEqual(8);
   await test.info().attach("fallback-waits", { contentType: "application/json", body: JSON.stringify({ waitsMs: waits }) });
   expect(app.external.calls.filter((call) => call.path.includes("/jobstreaming/linkedin/jobs/view/")).map((call) => call.path.split("/").at(-1)))
-    .toEqual(["7631", "7632", "7633", "7633", "7633"]);
-  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(3);
+    .toEqual(["7631", "7632", "7633", "7633", "7633", "7634", "7634"]);
+  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(4);
 });
 
 test("a long source cooldown survives worker replacement while one failed Fit can be retried from Jobs", async ({ api, app, page, allowResponseError }) => {
@@ -233,6 +251,7 @@ test("a long source cooldown survives worker replacement while one failed Fit ca
   const preRestart = await app.discoveryCheckpoint(search.runId);
   const [throttle] = await throttleEvents(api, search.runId);
   expect(plannedWaitMs(throttle!)).toBe(601_000);
+  expect(throttle!.retryDelaySource).toBe("provider");
   const before = app.external.calls.map((call) => call.body?.["operation"]);
   const pids = await app.restartWorker();
   expect(pids.current).not.toBe(pids.previous);

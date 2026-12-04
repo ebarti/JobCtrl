@@ -192,9 +192,9 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             self._check_cancelled(cancelled)
             self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=True)
             self._assert_assessment(connection, assessment)
-            self.save_coverage(connection, relation)
-            self._event(connection, "FitCoverageUpdated", {"requirementId": relation["requirement_id"],
-                        "variantId": relation["variant_id"], "relationId": relation["relation_id"]}, assessment["profile_id"])
+            if self.save_coverage(connection, relation):
+                self._event(connection, "FitCoverageUpdated", {"requirementId": relation["requirement_id"],
+                            "variantId": relation["variant_id"], "relationId": relation["relation_id"]}, assessment["profile_id"])
 
     def publish_wording_request(self, binding, profile_snapshot, requirements_snapshot, assessment, *, cancelled=lambda: False):
         with self._database.transaction() as connection:
@@ -281,14 +281,17 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             return json.loads(row[0]) if row else None
         return self._read(load, connection)
 
-    def save_coverage(self, conn, relation: dict) -> None:
+    def save_coverage(self, conn, relation: dict) -> bool:
         require_contract(relation)
         row = conn.execute("SELECT relation_json FROM fit_coverage_relations WHERE relation_id=?",
                            (relation["relation_id"],)).fetchone()
         if row:
-            if encoded(json.loads(row[0])) != encoded(relation):
+            accepted = json.loads(row[0])
+            # A second reader of the same model receipt builds the same
+            # relation at a different time. Retain the first publication.
+            if encoded(accepted) != encoded({**relation, "created_at": accepted["created_at"]}):
                 raise ConflictError("The accepted wording coverage receipt has changed.")
-            return
+            return False
         conn.execute(
             """INSERT INTO fit_coverage_relations
             (relation_id,profile_id,requirement_id,requirement_revision,assessment_id,achievement_id,
@@ -299,6 +302,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
              relation["variant_id"], str(relation["variant_revision"]), relation["determination_id"],
              encoded(relation), relation["created_at"]),
         )
+        return True
 
     def prior_coverage(self, profile_id, requirement_id, requirement_revision, variant_id,
                        variant_revision, connection=None) -> list[dict]:

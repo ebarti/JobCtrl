@@ -1,13 +1,14 @@
 import { indeedPage } from "./indeed-data.js";
 import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyExplicitWorkLocation, replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyExplicitWorkLocation, replyRoleTarget, roleEvidenceSuffix, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinLocatedCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
-type Scope = { verdict: string; work_location?: string; targetPlanId: string; profileRevision: number; provenance: { receipt_id: string; lane: string } };
+type Scope = { verdict: string; work_location?: string; work_location_citations?: { source_id: string; quote: string }[];
+  targetPlanId: string; profileRevision: number; provenance: { receipt_id: string; lane: string } };
 type Job = { job_id: string; revision: number; title: string; provenance: { roleTargetMatch?: Scope } };
 type Review = { decision: Scope | null; jobId: string; postingRevision: number };
 
@@ -43,7 +44,7 @@ test("saved role targets require cited scope before a provider listing spends ca
   expect((await api.post(path, { data: { expectedPostingRevision: job.revision + 1 } })).status()).toBe(409);
   expect(app.external.calls).toHaveLength(beforeReview);
 
-  const invalidResults = ["missing_field", "unknown_verdict", "foreign_source", "extra_field", "nonverbatim", "title_only"] as const;
+  const invalidResults = ["missing_field", "unknown_verdict", "foreign_source", "extra_field", "authored_quote", "title_only"] as const;
   for (const invalid of invalidResults) {
     const refused = await action(api, "discovery.search", controls);
     const secondBoard = await app.external.next();
@@ -105,30 +106,40 @@ test("saved remote targets reject an office posting outside the allowed local lo
     expect(url.searchParams.get("f_WT")).toEqual(remote ? "2" : null);
     return call;
   };
+  const remoteEvidence = "Workplace — fully remote from anywhere in Spain.";
   const locationChoice = async (id: number, detail: string, result: "local_match" | "remote_match" | "mismatch" | "unknown") => {
     const page = await app.external.next({ match: call => call.path === "/jobstreaming/linkedin/jobs/view/" + id, timeout: 35_000 });
     page.raw('<div class="show-more-less-html__markup"><p>' + detail + '</p></div>');
     const call = await roleTargetStream(app).external.next();
-    expect(call.body["prompt_version"]).toBe("saved-role-and-work-location-v2");
+    expect(call.body["prompt_version"]).toBe("saved-role-and-work-location-v2" + roleEvidenceSuffix);
     const scope = modelSources(call).find(source => source.source_id === "target:work_locations")!;
     expect(JSON.parse(scope.text)).toEqual(expect.arrayContaining([
       { location: "Barcelona, Spain", remote_only: false }, { location: "Spain", remote_only: true },
     ]));
-    replyRoleTarget(call, "match", undefined, result);
+    if (id === 8994) {
+      expect(modelSources(call)).toContainEqual({ source_id: "posting:description:passage-2", text: remoteEvidence });
+      replyRoleTarget(call, "match", undefined, result, "posting:description:passage-2");
+    } else {
+      replyRoleTarget(call, "match", undefined, result);
+    }
   };
 
   (await listing("Barcelona, Spain", false)).raw(linkedinLocatedCard(8991, "Barcelona, Spain"));
   await locationChoice(8991, "Design reliable software. Work in the Barcelona office.", "local_match");
-  (await listing("Spain", true)).raw([8992, 8993, 8994].map(id => linkedinLocatedCard(id, "Madrid, Spain")).join(""));
+  (await listing("Spain", true)).raw([8992, 8994, 8993].map(id => linkedinLocatedCard(id, "Madrid, Spain")).join(""));
   await locationChoice(8992, "Design reliable software. Attend the Madrid office three days per week.", "mismatch");
+  await locationChoice(8994, "Design reliable software.</p><p>" + remoteEvidence, "remote_match");
   await locationChoice(8993, "Design reliable software. The office location is Madrid.", "unknown");
-  await locationChoice(8994, "Design reliable software. This role is fully remote from anywhere in Spain.", "remote_match");
 
   expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 2,
     roleTargetObservations: { match: 2, mismatch: 1, unknown: 1 } });
   const { jobs } = await json<{ jobs: (Job & { source_native_id: string })[] }>(api, "get", "/v1/jobs");
   const decisions = jobs.map(job => job.provenance.roleTargetMatch).sort((a, b) => String(a?.work_location).localeCompare(String(b?.work_location)));
   expect(decisions).toMatchObject([{ verdict: "match", work_location: "local_match" }, { verdict: "match", work_location: "remote_match" }]);
+  expect(decisions[1]?.provenance).toMatchObject({ prompt_version: "saved-role-and-work-location-v2" + roleEvidenceSuffix });
+  expect(decisions[1]?.work_location_citations).toContainEqual(expect.objectContaining({
+    source_id: "posting:description", quote: remoteEvidence,
+  }));
   for (const job of jobs) {
     const review = await json<Review>(api, "get", "/v1/discovery/runs/" + search.runId + "/jobs/" + job.job_id + "/role-target");
     expect(review.decision).toEqual(job.provenance.roleTargetMatch);
@@ -155,7 +166,7 @@ test("explicit remote queries require source-bound work location before admittin
   ], cursor: null, complete: true }));
   for (const workLocation of ["mismatch", "unknown", "remote_match"] as const) {
     const call = await roleTargetStream(app).external.next({ timeout: 10_000 });
-    expect(call.body["prompt_version"]).toBe("explicit-work-location-v1");
+    expect(call.body["prompt_version"]).toBe("explicit-work-location-v1" + roleEvidenceSuffix);
     const sources = modelSources(call);
     expect(sources.map((source) => source.source_id)).toEqual(expect.arrayContaining(["target:work_locations:1", "target:saved_work_locations:2", "posting:description"]));
     expect(sources.some((source) => source.source_id === "target:roles")).toBe(false);
