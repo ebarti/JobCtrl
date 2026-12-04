@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from http.client import HTTPException
 
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
@@ -15,6 +16,7 @@ from jobctrl.network.ports import PolitenessOutcome
 from jobctrl.semantic import Citation, DeterminationFailure, Source, validate_citations
 from jobctrl.features.jobs.domain.capture import DetailPage
 from jobctrl.features.jobs.domain.analysis import RefreshIdentity
+from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost
 from jobctrl.features.jobs.domain.page_interpretation import (
     DescriptionQuality,
     PageInterpretation,
@@ -34,6 +36,7 @@ from jobctrl.features.jobs.adapters.posting_sources import posting_page_sources,
 
 _FETCH_BLOCK_REASONS = ({value.value for value in PolitenessOutcome if value != PolitenessOutcome.ALLOWED}
                         | {value.value for value in PublicFetchFailureKind} | {"unsafe_redirect"})
+_GREENHOUSE_RECORD_LIMIT = 512_000
 
 
 class SourceBoundPostingAcquirer:
@@ -94,6 +97,32 @@ class SourceBoundPostingAcquirer:
             # cause. Do not copy exception messages, remote bodies or credentials.
             raise AppError("posting_fetch_failed", "The posting fetch failed for an unknown reason.", 502,
                            {"captureFailure": {"stage": "posting_fetch", "kind": "unknown", "reason_code": "unknown"}}) from None
+
+    async def verify_greenhouse_post(self, locator: GreenhousePost) -> VerifiedGreenhousePost:
+        try:
+            if self._fetcher_supplied:
+                page = await self._fetch_page(locator.record_url)
+                record = (json.loads(page.html) if page.status == 200 and page.final_url == locator.record_url
+                          and len(page.html.encode()) <= _GREENHOUSE_RECORD_LIMIT else None)
+            else:
+                record = await await_owned(start_blocking(self._greenhouse_record, locator.record_url))
+            verified = VerifiedGreenhousePost.from_record(locator, record, utc_now())
+        except (AppError, EOFError, HTTPException, OSError, ValueError):
+            verified = None
+        if verified is None:
+            raise AppError("employer_posting_unverified", "The official Greenhouse record could not verify this job post.", 409)
+        return verified
+
+    def _greenhouse_record(self, url):
+        from jobctrl.network import PolitenessGateway, PolitenessSession, PolitenessSourceContext, RunBudgetCounter
+        from jobctrl.network.http_client import GatewayHttpClient
+        from jobctrl.network.policy import ATS_API_POLICY
+
+        session = PolitenessSession(PolitenessGateway(), policy=ATS_API_POLICY, budget=RunBudgetCounter(1),
+                                    context=PolitenessSourceContext(stage="jobs", adapter="greenhouse_job_record"))
+        return GatewayHttpClient(session, default_timeout=8, follow_redirects=False).fetch_json(
+            url, max_bytes=_GREENHOUSE_RECORD_LIMIT,
+        )
 
     async def source_page(self, url, *, session=None, captured=None, cancelled=None):
         url = posting_url(url)

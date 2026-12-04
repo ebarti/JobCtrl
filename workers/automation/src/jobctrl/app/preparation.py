@@ -129,13 +129,6 @@ class PreparationService:
         if recipe != "search":
             if isinstance(recipe, str) and "requirements" in STAGES.get(recipe, ()):
                 self.requirements.admit_refresh_catalog_prompt(run_id, connection)
-            if recipe in {"prepare", "tailor"} and raw.get("resume_mode", settings.get("resumeMode", "tailored")) == "tailored":
-                request = _validate(raw)
-                request.update(contract_version="requirements-v2", resume_mode="tailored",
-                               min_fit_score=request["min_fit_score"] or settings.get("minFitScore", 7),
-                               refresh_catalog_prompt_version=self.requirements.refresh_catalog_prompt_version,
-                               approved_text_first=True)
-                self.checkpoints.admit_run(run_id, request, connection)
             return
         request = _validate(raw)
         if request["scope"] != "pending" or request["force"]:
@@ -509,8 +502,10 @@ class PreparationService:
                 return gate
             requirements = self.requirements.get_job_requirements(job_id)
             composed = prior.get("compose", {}).get("result") or {}
-            draft = {"_fixed_draft": {key: composed[key] for key in ("resume_id", "revision_id")}} if composed.get("fixedWording") else {}
-            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True, **draft}
+            draft = ({key: composed[key] for key in ("resume_id", "revision_id")} if composed.get("fixedWording")
+                     else self._current_fixed_draft(job_id, gate["expected_score_revision"]) if request.get("approved_text_first") else None)
+            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True,
+                    **({"_fixed_draft": draft} if draft else {})}
         if stage == "compose":
             if not baseline_only:
                 gate = self._resume_fit_gate(job_id, request, prior)
@@ -521,7 +516,8 @@ class PreparationService:
             existing_revision = next((item for item in documents[-1]["revisions"]
                                       if item["revision_id"] == documents[-1]["current_revision"]), None) if documents else None
             compatible = bool(existing_revision and existing_revision["mode"] == requested_mode
-                              and documents[-1]["composition_freshness"]["current"])
+                              and documents[-1]["composition_freshness"]["current"]
+                              and (not request.get("prepare_search_drafts") or existing_revision["mechanical"]["status"] == "valid"))
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
                 if not request.get("prepare_search_drafts") and existing.get("accepted_revision_id") == existing["current_revision"]:
@@ -531,7 +527,7 @@ class PreparationService:
             if documents and request.get("prepare_search_drafts"):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(), "mode": request["resume_mode"]}
-            if fixed_wording:
+            if fixed_wording and "wording" not in prior:
                 args["_fixed_fit_revision"] = gate["expected_score_revision"]
             if documents:
                 args.update(resume_id=documents[-1]["resume_id"], expected_version=documents[-1]["version"])
@@ -664,12 +660,7 @@ class PreparationService:
             # Earlier in-flight checkpoints keep their original receipt owner.
             owner = op if inputs.pop("_grouped_model_owners", False) else None
             draft = inputs.pop("_fixed_draft", None)
-            try:
-                coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
-            except Exception as error:
-                if draft:
-                    await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft, failure_code=_error_code(error))
-                raise
+            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
             if draft:
                 await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft)
             return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
@@ -687,7 +678,8 @@ class PreparationService:
                 value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
             return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"],
-                    "mode": revision["mode"], **({"fixedWording": True} if revision.get("fixed_wording_coverage") else {})}
+                    "mode": revision["mode"],
+                    **({"fixedWording": True} if revision.get("fixed_wording_coverage") and revision["mechanical"]["status"] == "valid" else {})}
         if stage == "review":
             value = await self.resumes.review(**inputs, operation_id=op)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
@@ -1038,6 +1030,17 @@ class PreparationService:
                     self.checkpoints.release_job(context.run_id, job_id)
 
 
+    def _current_fixed_draft(self, job_id, score_revision):
+        for resume in reversed(self.resumes.list(job_id)):
+            if not resume["composition_freshness"]["current"]:
+                continue
+            revision = next(row for row in resume["revisions"] if row["revision_id"] == resume["current_revision"])
+            fixed = revision.get("fixed_wording_coverage") or {}
+            if (fixed.get("job_id") == job_id and fixed.get("fit_revision") == score_revision
+                    and revision["mechanical"]["status"] == "valid" and revision["renders"]):
+                return {"resume_id": resume["resume_id"], "revision_id": revision["revision_id"]}
+        return None
+
     def _job_stage_order(self, run_id, job_id, stages):
         if "fit" not in stages or "compose" not in stages:
             yield from stages
@@ -1046,11 +1049,25 @@ class PreparationService:
         yield from stages[:offset]
         following = stages[offset:]
         fit = self.checkpoints.step(run_id, job_id, "fit") or {}
-        if (fit.get("input") or {}).get("_fixed_wording_first"):
+        if not (fit.get("input") or {}).get("_fixed_wording_first"):
+            yield from following
+            return
+        compose = self.checkpoints.step(run_id, job_id, "compose") or {}
+        started_fixed = ((compose.get("input") or {}).get("_fixed_fit_revision") is not None
+                         or (compose.get("result") or {}).get("fixedWording"))
+        if started_fixed or (not self.checkpoints.step(run_id, job_id, "wording") and self.resumes.has_fixed_wording_choices()):
             yield from (stage for stage in following if stage != "wording")
             yield "wording"
         else:
             yield from following
+
+    async def _finish_fixed_wording_failure(self, previous, code, *, draft=None):
+        if draft is None:
+            composed = (previous.get("compose") or {}).get("result") or {}
+            if not composed.get("fixedWording"):
+                return
+            draft = {key: composed[key] for key in ("resume_id", "revision_id")}
+        await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft, failure_code=code)
 
     async def _run_job(self, context, job_id, request, *, stages=None):
         stages = STAGES[request["recipe"]] if stages is None else stages
@@ -1080,12 +1097,17 @@ class PreparationService:
                     blocked = True
                     continue
                 if blocked:
+                    if stage == "wording":
+                        await self._finish_fixed_wording_failure(previous, "upstream_stage_failed")
                     self.checkpoints.finish_step(context.run_id, job_id, stage, "blocked", error_code="upstream_stage_failed")
                     continue
+                inputs = None
                 try:
                     inputs = step["input"] if step and step["input"] is not None else self._inputs(job_id, stage, request, previous)
                     self._assert_search_binding(job_id, inputs)
                     if inputs.get("skip"):
+                        if stage == "wording":
+                            await self._finish_fixed_wording_failure(previous, inputs["skip"])
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "skipped", result=inputs)
                     else:
                         inputs.setdefault("_operation_id", _operation(context.run_id, job_id, stage))
@@ -1121,15 +1143,21 @@ class PreparationService:
                     if self._user_cancelled(context):
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
                         raise asyncio.CancelledError() from None
+                    code = _error_code(error)
+                    if stage == "wording":
+                        await self._finish_fixed_wording_failure(previous, code, draft=(inputs or {}).get("_fixed_draft"))
                     current = self.checkpoints.step(context.run_id, job_id, stage)
                     if not current or current["status"] != "failed":
-                        self.checkpoints.finish_step(context.run_id, job_id, stage, "failed", error_code=_error_code(error))
+                        self.checkpoints.finish_step(context.run_id, job_id, stage, "failed", error_code=code)
                     blocked = True
             return blocked
         except asyncio.CancelledError:
             # Worker shutdown does not release ownership while the same durable
             # action may still be replayed. Explicit cancellation is terminal.
             abandoned = not self._user_cancelled(context)
+            if not abandoned:
+                previous["compose"] = previous.get("compose") or self.checkpoints.step(context.run_id, job_id, "compose")
+                await self._finish_fixed_wording_failure(previous, "action_cancelled")
             raise
         finally:
             if not abandoned:

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { jobFitPreparation, usePreparationRuns } from "../../contexts/pipeline/index.js";
 import { PersonFitPanel, useJobFit } from "../../contexts/fit/index.js";
-import { PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions, useJobRoleAnalysis } from "../../contexts/jobs/index.js";
+import { EmployerPostingSourcesPanel, PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions, useJobRoleAnalysis } from "../../contexts/jobs/index.js";
 import { useProfileQuery, useProfileSources, useWordingLibrary } from "../../contexts/profile/index.js";
 import { RequirementsPanel, useJobRequirements } from "../../contexts/requirements/index.js";
 import { ResumePanel, useResumeDraftStatus, useResumes } from "../../contexts/resumes/index.js";
@@ -161,6 +161,7 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
             <RoleAnalysisPanel jobId={jobId} postingRevision={posting.revision} />
             <RequirementsPanel jobId={jobId} postingRevision={posting.revision} />
             <p>Posting revision {posting.revision} · source {posting.source_id}, revision {posting.source_revision}</p>
+            <EmployerPostingSourcesPanel key={jobId} jobId={jobId} postingRevision={posting.revision} />
             <Button type="button" variant="outline" disabled={!postingRefresh.available || refresh.isPending || refreshing} onClick={() => refresh.mutate(posting.revision)}>Refresh posting</Button>
             {refreshRun && refreshing ? <p role="status">{refreshRun.waitReason === "source_cooldown"
               ? <>The source asked JobCtrl to wait. Refresh resumes {formatRetryDate

@@ -124,7 +124,7 @@ async def admit_model_call(lane: str, admit: Callable[[], Awaitable[_Admission]]
 
 
 async def retry_with_fresh_model_inputs(lane: str, operation: Callable[[], Awaitable[_Admission]],
-                                        cancelled: Callable[[], bool], *, on_wait: Callable[[str], None]) -> _Admission:
+                                        cancelled: Callable[[], bool], *, on_wait: Callable[[str], None] | None) -> _Admission:
     """Re-read the owning state after a pre-admission refusal in the selected lane."""
     turn = _ScoringTurn()
     policy = _CapacityWait(cancelled, on_wait, lane, fresh_input_turn=turn)
@@ -134,6 +134,16 @@ async def retry_with_fresh_model_inputs(lane: str, operation: Callable[[], Await
     finally:
         turn.release()
         _waiting.reset(token)
+
+
+async def retry_model_admission_outside_coordination(
+        lane: str, operation: Callable[[], Awaitable[_Admission]],
+) -> _Admission:
+    """Keep the admission turn, but unwind the caller's lock before sleeping."""
+    policy = _waiting.get()
+    if policy is None or policy.lane not in {None, lane} or policy.fresh_input_turn is not None:
+        return await operation()
+    return await retry_with_fresh_model_inputs(lane, operation, policy.cancelled, on_wait=policy.on_wait)
 
 
 async def _wait_for_capacity(policy, attempt, capacity_error):
