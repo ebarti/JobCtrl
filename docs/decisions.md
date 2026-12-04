@@ -3884,7 +3884,7 @@ credential check and allows a new extraction.
 
 ## 2026-12-03: Employer priority and evidence-bound Fit
 
-The current score supersedes the equal-item arithmetic in [Typed Requirements
+The `requirement-fit-v4-priority` policy superseded the equal-item arithmetic in [Typed Requirements
 and Equal-Item Fit](#typed-requirements-v2). Each posting owns its cited
 must-haves, preferences and unspecified priorities. Factual judgments bind the
 qualified standard, permitted evidence, scoring guidance and qualification
@@ -3892,7 +3892,21 @@ policy. The same judgment can serve different employer priorities. An
 unassessed fact remains unknown. Preserve the accepted judgment and score
 history, including applicable manual corrections, when a refresh fails.
 
-The seven-point passing band and requester-specific draft cutoff have separate
-owners. Use the full plausible range to decide whether uncertainty affects the
-draft decision. The [scoring architecture](architecture/scoring.md#deterministic-score-resolution)
-defines rounding, no-core and no-preference cases.
+The v4 policy used a seven-point passing band and evaluated the full plausible
+range against the requester’s cutoff. Its original scores retain this meaning.
+
+## 2026-12-04: Weighted evidence and inclusive résumé cutoffs
+
+`requirement-fit-v5-weighted` counts employer-stated must-haves and unlabelled
+requirements at full weight. Each explicit preference receives half weight or
+less, with their combined weight capped at half of any full-weight set. Partial
+support earns proportional credit. A single missing requirement need not erase
+strong evidence elsewhere. Priority labels and their citations stay specific
+to the posting.
+
+Use the current displayed score, including an applicable user correction,
+for automated preparation. A score of 7 qualifies at a cutoff of 7.
+Unassessed evidence widens the reported range. Explicit eligibility blockers,
+stale inputs and the absence of a numeric score still hold a draft. The
+[scoring architecture](architecture/scoring.md#deterministic-score-resolution)
+defines the calculation and its inputs.

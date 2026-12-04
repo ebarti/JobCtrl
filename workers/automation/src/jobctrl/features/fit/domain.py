@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import math
+from collections import Counter
 from copy import deepcopy
+from fractions import Fraction
 
 from jobctrl.app.errors import AppError
 
 from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, qualified_fields, qualification_key, require_contract
 from .sources import fingerprint
 
-FORMULA_VERSION = "requirement-fit-v4-priority"
+FORMULA_VERSION = "requirement-fit-v5-weighted"
 PRIORITIES = ("must_have", "nice_to_have", "unspecified")
 
 
@@ -21,43 +22,30 @@ def fit_band(score: int) -> str:
     return "poor"
 
 
-def _rounded(value):
-    return min(10, max(1, math.floor(value + 0.5)))
+_CREDIT = {"matched": 5, "transferable": 3, "missing": 0, "blocked": 0, "not_assessed": None}
 
 
-def _tier_score(core_count, core_points, preferences_count, preferences_points):
-    if not core_count:
-        return _rounded(1 + 9 * preferences_points / (5 * preferences_count)) if preferences_count else None
-    if core_points < 5 * core_count:
-        # Even a nearly complete core stays below seven after rounding.
-        return _rounded(1 + core_points / core_count)
-    return _rounded(7 + 3 * preferences_points / (5 * preferences_count)) if preferences_count else 7
-
-
-def _extreme(credits, *, upper):
-    """Bound all assignments of unspecified priorities without enumerating their power set."""
-    core, preferred = credits["must_have"], credits["nice_to_have"]
-    undecided = sorted(credits["unspecified"], reverse=upper)
-    core_count, core_points = len(core), sum(core)
-    preferred_count, preferred_points = len(preferred) + len(undecided), sum(preferred) + sum(undecided)
-    scores = []
-    # For a fixed number promoted to core, an unmet core makes the score
-    # monotone in core credit. When all promoted rows meet the core, they
-    # have identical credit, so the remaining preferred total is fixed.
-    for count in range(len(undecided) + 1):
-        score = _tier_score(core_count + count, core_points, preferred_count - count, preferred_points)
-        if score is not None:
-            scores.append(score)
-        if count < len(undecided):
-            core_points += undecided[count]
-            preferred_points -= undecided[count]
-    return (max(scores) if upper else min(scores)) if scores else None
+def _points_to_score(earned, weight):
+    # Earned credit is in fifths. Keep exact arithmetic up to a single half-up rounding.
+    return int(1 + 9 * earned / (5 * weight) + Fraction(1, 2)) if weight else None
 
 
 def calculate_score(assessments, unresolved=()):
+    priority_counts = dict.fromkeys(PRIORITIES, 0)
+    for item in [*assessments, *unresolved]:
+        priority_counts[item.get("priority", "unspecified")] += 1
+    core_count = priority_counts["must_have"] + priority_counts["unspecified"]
+    preferred_count = priority_counts["nice_to_have"]
+    preferred_weight = Fraction(1, 2)
+    if core_count and preferred_count:
+        preferred_weight = min(preferred_weight, Fraction(core_count, 2 * preferred_count))
+    weights = {"must_have": 1, "unspecified": 1, "nice_to_have": preferred_weight}
+    total_weight = core_count + preferred_count * preferred_weight
+
     rows, seen = [], set()
-    observed = {priority: [] for priority in PRIORITIES}
-    unknowns = {priority: 0 for priority in PRIORITIES}
+    known_weight = Fraction(0)
+    earned = Fraction(0)
+    counts, core_counts = Counter(), Counter()
     for assessment in assessments:
         require_contract(assessment)
         ident = assessment["requirement_id"]
@@ -68,36 +56,34 @@ def calculate_score(assessments, unresolved=()):
             raise ValueError("invalid_requirement_category")
         priority = assessment.get("priority", "unspecified")
         kind = assessment["kind"]
-        # A matched route (including expressly permitted equivalent experience)
-        # meets the whole demand. A transferable judgment has a remaining gap.
-        credit = {"matched": 5, "transferable": 3, "missing": 0, "blocked": 0, "not_assessed": None}[kind]
-        if credit is None:
-            unknowns[priority] += 1
-        else:
-            observed[priority].append(credit)
-        rows.append({**assessment, "contribution": {"max_points": 1, "awarded_points": credit / 5 if credit is not None else None}})
-    for item in unresolved:
-        unknowns[item.get("priority", "unspecified")] += 1
-    core = observed["must_have"]
-    preferred = observed["nice_to_have"] + observed["unspecified"]
-    point = _tier_score(len(core), sum(core), len(preferred), sum(preferred))
-    limits = [_extreme({p: observed[p] + [5 if upper else 0] * unknowns[p] for p in PRIORITIES}, upper=upper)
-              for upper in (False, True)]
-    priority_counts = {p: len(observed[p]) + unknowns[p] for p in PRIORITIES}
-    if not priority_counts["must_have"]:
+        credit = _CREDIT[kind]
+        weight = weights[priority]
+        counts[kind] += 1
+        if priority != "nice_to_have":
+            core_counts[kind] += 1
+        if credit is not None:
+            known_weight += weight
+            earned += credit * weight
+        rows.append({**assessment, "contribution": {
+            "max_points": float(weight), "awarded_points": float(weight * credit / 5) if credit is not None else None,
+        }})
+
+    point = _points_to_score(earned, known_weight)
+    unknown_weight = total_weight - known_weight
+    low = _points_to_score(earned, total_weight)
+    high = _points_to_score(earned + 5 * unknown_weight, total_weight)
+    if not core_count:
         core_status = "unestablished"
-    elif any(credit < 5 for credit in core):
+    elif any(core_counts[kind] for kind in ("missing", "blocked", "transferable")):
         core_status = "unmet"
-    elif unknowns["must_have"] or unknowns["unspecified"] or any(credit < 5 for credit in observed["unspecified"]):
-        core_status = "uncertain"
-    else:
+    elif core_counts["matched"] == core_count:
         core_status = "met"
+    else:
+        core_status = "uncertain"
     confidences = {row["confidence"] for row in rows}
-    coverage = round((sum(core) + sum(preferred)) / (5 * (len(core) + len(preferred))), 4) if core or preferred else None
-    # The estimate uses determinate judgments only; unresolved items retain
-    # their full plausible range. Keep an estimate within the identified bounds.
-    if point is not None:
-        point = min(limits[1], max(limits[0], point))
+    known_count = len(rows) - counts["not_assessed"]
+    coverage = round((counts["matched"] + 0.6 * counts["transferable"]) / known_count, 4) if known_count else None
+    weighted_coverage = round(float(earned / (5 * known_weight)), 4) if known_weight else None
     blockers, warnings = [], []
     for row in rows:
         # A factual gap alone never establishes an application blocker.
@@ -110,13 +96,13 @@ def calculate_score(assessments, unresolved=()):
     return {
         "contract_version": CONTRACT_VERSION, "formula_version": FORMULA_VERSION,
         "score": point, "computed_score": point, "fit_band": fit_band(point) if point is not None else None,
-        "core_status": core_status, "score_range": {"low": limits[0], "high": limits[1]},
+        "core_status": core_status, "score_range": {"low": low, "high": high},
         "confidence": next((c for c in ("low", "medium", "high") if c in confidences), None),
-        "summary": {"qualification_coverage": coverage, "weighted_fit": coverage, "assessed_count": len(rows),
-                    "priority_counts": priority_counts, "unknown_count": sum(unknowns.values()),
+        "summary": {"qualification_coverage": coverage, "weighted_fit": weighted_coverage, "assessed_count": len(rows),
+                    "priority_counts": priority_counts, "unknown_count": counts["not_assessed"] + len(unresolved),
                     "priority_unassessed_count": sum("priority" not in row for row in [*assessments, *unresolved]),
-                    "supported_count": sum(row["kind"] in {"matched", "transferable"} for row in rows),
-                    "blocker_count": sum(row["kind"] == "blocked" for row in rows)},
+                    "supported_count": counts["matched"] + counts["transferable"],
+                    "blocker_count": counts["blocked"]},
         "eligibility": {"status": "blocked" if blockers else "unknown", "blockers": blockers, "warnings": warnings},
         "assessments": rows,
     }
@@ -130,14 +116,12 @@ def draft_decision(score, minimum, *, override=False):
         bounds = {"low": point, "high": point}
     if score and score.get("eligibility", {}).get("status") == "blocked":
         status = "blocked"
-    elif point is None or bounds["low"] is None or bounds["high"] is None:
+    elif point is None:
         status = "unscored"
-    elif override or bounds["low"] >= minimum:
+    elif override or point >= minimum:
         status = "eligible"
-    elif bounds["high"] < minimum:
-        status = "below_threshold"
     else:
-        status = "uncertain"
+        status = "below_threshold"
     return {"status": status, "min_fit_score": minimum, "ready_for_materials": status == "eligible", "score_range": bounds}
 
 

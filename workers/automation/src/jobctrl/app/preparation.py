@@ -458,29 +458,20 @@ class PreparationService:
         expected_fit = (prior.get("fit", {}).get("result") or {}).get("revision")
         if expected_fit is not None and score["revision"] != expected_fit:
             raise ConflictError("Person fit changed before resume preparation.")
-        if request.get("_shared_delivery"):
-            decision = self.fit.draft_decision(score, request["min_fit_score"], override=request["allow_below_threshold"])
-            if decision["ready_for_materials"]:
-                return {"expected_score_revision": score["revision"]}
-            reason = {"below_threshold": "below_fit_threshold", "blocked": "fit_ineligible", "uncertain": "fit_uncertain",
-                      "unscored": "no_extractable_requirements"}[decision["status"]]
-            return {"skip": reason, "score": score["score"], "scoreRange": decision["score_range"],
-                    "threshold": request["min_fit_score"], "fitRevision": score["revision"]}
-        if score.get("undetermined_requirements"):
-            return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
-        if score["score"] is None:
-            return {"skip": "no_extractable_requirements"}
-        if score["eligibility"]["status"] == "blocked":
-            return {"skip": "fit_ineligible"}
-        if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
-            return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
-        return {"expected_score_revision": score["revision"]}
+        decision = self.fit.draft_decision(score, request["min_fit_score"], override=request["allow_below_threshold"])
+        if decision["ready_for_materials"]:
+            return {"expected_score_revision": score["revision"]}
+        reason = {"below_threshold": "below_fit_threshold", "blocked": "fit_ineligible",
+                  "unscored": "no_extractable_requirements"}[decision["status"]]
+        return {"skip": reason, "score": score["score"], "scoreRange": decision["score_range"],
+                "threshold": request["min_fit_score"], "fitRevision": score["revision"]}
 
 
     def _inputs(self, job_id, stage, request, prior):
         baseline_only = request["resume_mode"] == "baseline" and request["recipe"] in {"prepare", "tailor"}
         if baseline_only and stage in {"requirements", "fit"}:
             return {"skip": "full_baseline_needs_no_job_assessment"}
+        saved_draft = request["recipe"] in {"prepare", "tailor"} and not baseline_only
         extraction = prior.get("requirements", {}).get("result") or {}
         if stage in {"fit", "wording", "compose", "review", "render"} and extraction.get("status") in {"unsupported_language", "language_undetermined"}:
             requirements = self.requirements.get_job_requirements(job_id)
@@ -519,6 +510,9 @@ class PreparationService:
             try:
                 current = self.requirements.get_job_requirements(job_id)
                 revision = current["revision"]
+                if (saved_draft and not request["force"] and not current.get("stale")
+                        and self.fit.get_job_fit(job_id, include_coverage=False)["current"]):
+                    return {"reuse_revision": revision, "posting_hash": current["posting_hash"]}
             except NotFoundError:
                 revision = 0
             return {"expected_posting_revision": posting["revision"], "expected_revision": revision,
@@ -530,6 +524,8 @@ class PreparationService:
                 if requirements.get("stale") or requirements["revision"] != expected_requirements:
                     raise ConflictError("The requirement snapshot changed before fit assessment.")
             current = self.fit.get_job_fit(job_id, include_coverage=False)
+            if (saved_draft and not request["force"] and current["qualifications_current"] and current["requirements_current"]):
+                return {"reuse_score_revision": current["score"]["revision"]}
             fixed_wording = bool(request.get("approved_text_first") and not self.resumes.list(job_id))
             prepare_expression = (not fixed_wording and request["recipe"] not in {"search", "assess"}
                                   and request["resume_mode"] != "baseline")
@@ -565,7 +561,7 @@ class PreparationService:
                 gate = self._resume_fit_gate(job_id, request, prior)
                 if "skip" in gate:
                     return gate
-            fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") else None
+            fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") or saved_draft else None
             documents = self.resumes.list(job_id)
             requested_mode = "baseline_copy" if request["resume_mode"] == "baseline" else "tailored"
             existing_revision = next((item for item in documents[-1]["revisions"]
@@ -612,7 +608,7 @@ class PreparationService:
         if state["version"] != expected_version:
             raise ConflictError("The resume version changed before the next preparation step.")
         revision = next(item for item in state["revisions"] if item["revision_id"] == state["current_revision"])
-        fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") else None
+        fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") or saved_draft else None
         if revision.get("renders"):
             if fit_binding:
                 self.shared.verify_render(job_id, state["resume_id"], revision["revision_id"], revision["renders"][-1]["artifact_id"], fit_binding)
@@ -686,11 +682,17 @@ class PreparationService:
         if stage == "requirements":
             if cancelled():
                 raise asyncio.CancelledError()
-            catalog_prompt_version = (self.requirements.admitted_catalog_prompt(op)
-                                      or request.get("refresh_catalog_prompt_version"))
-            value = await self.requirements.refresh(job_id, **inputs, operation_id=op,
-                                                   catalog_prompt_version=catalog_prompt_version,
-                                                   cancelled=cancelled, heartbeat=context.heartbeat)
+            if "reuse_revision" in inputs:
+                value = self.requirements.get_job_requirements(job_id)
+                self.requirements.assert_current(value)
+                if value["revision"] != inputs["reuse_revision"] or value["posting_hash"] != inputs["posting_hash"]:
+                    raise ConflictError("The saved posting requirements changed during preparation.")
+            else:
+                catalog_prompt_version = (self.requirements.admitted_catalog_prompt(op)
+                                          or request.get("refresh_catalog_prompt_version"))
+                value = await self.requirements.refresh(job_id, **inputs, operation_id=op,
+                                                       catalog_prompt_version=catalog_prompt_version,
+                                                       cancelled=cancelled, heartbeat=context.heartbeat)
             if value.get("stale"):
                 raise ConflictError("The accepted requirement snapshot is stale.")
             return {"revision": value["revision"], "postingRevision": value["posting_revision"],
@@ -708,7 +710,12 @@ class PreparationService:
             use_citation_indices = inputs.pop("_use_citation_indices", False)
             use_requirement_indices = inputs.pop("_use_requirement_indices", False)
             inputs.pop("_fixed_wording_first", None)
-            if cohort_operation:
+            if "reuse_score_revision" in inputs:
+                value = self.fit.get_job_fit(job_id, include_coverage=False)
+                if (not value["requirements_current"] or not value["qualifications_current"]
+                        or value["score"]["revision"] != inputs["reuse_score_revision"]):
+                    raise ConflictError("The saved Fit changed during preparation.")
+            elif cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
                     expected_revision=inputs["expected_revision"], operation_id=op, cancelled=cancelled)
             else:

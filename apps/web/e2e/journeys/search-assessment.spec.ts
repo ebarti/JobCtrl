@@ -2370,12 +2370,12 @@ test("search reuses an already checked demand and reports a source edit before f
     expect(app.external.calls.filter(call => call.body?.["operation"] === operation), operation).toHaveLength(1);
   expect(peerRequirement.normalized_demand.demand_fingerprint).toBe(requirement.normalized_demand.demand_fingerprint);
   for (const fit of [original, peer])
-    expect(fit.score).toMatchObject({ score: 10, core_status: "unestablished", score_range: { low: 7, high: 10 },
+    expect(fit.score).toMatchObject({ score: 10, core_status: "met", score_range: { low: 10, high: 10 },
       assessments: [expect.objectContaining({ kind: "matched", priority: "unspecified" })] });
   await page.goto("/jobs");
   for (const posting of [first, second]) {
     const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: posting.title, exact: true }) });
-    await expect(row.getByRole("cell", { name: "10/10 · Provisional Range 7–10", exact: true })).toBeVisible();
+    await expect(row.getByRole("cell", { name: "10/10", exact: true })).toBeVisible();
   }
 
   // Both scores are accepted while the source still holds its final page.

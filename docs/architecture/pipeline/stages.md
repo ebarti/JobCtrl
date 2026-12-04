@@ -78,8 +78,9 @@ requirement not represented in approved resume wording can be reported as a
 document gap, but cannot lower the person's factual qualification. Failed or
 stale evaluation preserves the previous accepted record and reports its state.
 Fit qualifies each distinct typed demand against its permitted Profile sources.
-`requirement-fit-v4-priority` combines must-haves and preferred evidence and
-records the plausible score range. Current section-backed support creates no achievement
+`requirement-fit-v5-weighted` gives full weight to mandatory and unlabelled
+demands, reduces the weight of explicit preferences and records the range from
+unknown evidence. Search compares the effective score with its inclusive cutoff. Current section-backed support creates no achievement
 expression gap. See [scoring](../scoring.md) for evidence and arithmetic.
 
 ## Tailor

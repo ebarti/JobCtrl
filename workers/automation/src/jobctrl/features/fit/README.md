@@ -52,7 +52,7 @@ stale when the accepted analysis changes or resolves those rows. History retains
 the original provisional score and source provenance.
 
 A current provisional score can appear in the Jobs ranking. The Fit draft
-decision evaluates the range against the requesting cutoff. Per-job wording
+decision compares the current effective displayed score with the inclusive requesting cutoff. Per-job wording
 preparation still needs complete requirements. Catalog-wide
 wording work requires an exact demand from a complete accepted posting analysis,
 including when the same demand also occurs in partial snapshots.
@@ -237,12 +237,15 @@ clears affected cohort staging and prevents the operation from restarting.
 
 ## Priority-based scores and user corrections
 
-`domain.calculate_score` persists `requirement-fit-v4-priority`. It counts each
-distinct demand once, with the priority and source references retained on the
-job's score rows. Missing or blocked support earns zero. An unassessed item has
-null earned points. The report includes observed coverage, the possible score
-range, known core status and per-priority counts. A current complete score can
-be evaluated against any requester's cutoff through `draft_decision`. The
+`domain.calculate_score` persists `requirement-fit-v5-weighted`. It counts each
+distinct demand once and preserves its cited employer priority. Must-have and
+unlabelled items weigh 1. Explicit preferences weigh at most 0.5 each, with
+a combined cap of half of any full-weight group. Transferable evidence earns
+60% of the assigned weight. Missing or blocked support earns zero. An
+unassessed item has null earned credit. The report includes weighted and
+unweighted coverage, the possible range, full-weight group status and priority
+counts. `draft_decision` compares the current effective score with each
+requester’s inclusive cutoff and honors explicit eligibility blockers. The
 [scoring architecture](../../../../../../docs/architecture/scoring.md#deterministic-score-resolution)
 specifies the numeric policy and uncertainty bounds.
 

@@ -341,7 +341,7 @@ async function typedJob(api: APIRequestContext, app: ApplicationStack, slug: str
 test("typed qualifications share one batch, use permitted Profile sections and refresh only manually selected direct demands", async ({ api, app, page }, testInfo) => {
   const seed = await typedJob(api, app, "typed-sections");
   expect(seed.snapshot).toMatchObject({ contract_version: "requirements-v2", status: "complete", education: [{ category: "education" }, { category: "education" }], languages: [{ category: "language" }] });
-  expect(seed.fit.score).toMatchObject({ score: 9, formula_version: "requirement-fit-v4-priority", summary: { assessed_count: 5, supported_count: 5, qualification_coverage: 0.92 } });
+  expect(seed.fit.score).toMatchObject({ score: 9, formula_version: "requirement-fit-v5-weighted", summary: { assessed_count: 5, supported_count: 5, qualification_coverage: 0.92 } });
   expect(seed.fit.score!.assessments.map((row) => row.contribution.max_points)).toEqual([1, 1, 1, 1, 1]);
   expect(seed.fit.score!.assessments.map((row) => row.wording_support)).toEqual(["section", "section", "section", "section", "section"]);
   expect(seed.fit.coverage.wording_gaps).toEqual([]);
@@ -517,7 +517,7 @@ test("negative Education judgments retain explicit contrary-evidence routes with
       await completed(api, run.runId);
       const accepted = await json<Fit>(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`);
       expect(accepted).toMatchObject({ current: true, score: { score: 6,
-        summary: { assessed_count: 5, supported_count: 3, qualification_coverage: 0.57 } } });
+        summary: { assessed_count: 5, supported_count: 3, qualification_coverage: 0.6 } } });
       expect(accepted.score!.assessments.filter((row) => row.category === "education").map((row) => ({
         kind: row.kind, evidence_route: row.evidence_route, wording_support: row.wording_support,
         evidence_ids: row.evidence_refs.map((ref) => ref.source_id),

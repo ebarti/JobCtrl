@@ -82,8 +82,8 @@ def unique_requirements(snapshot: dict) -> list[dict]:
     return list(rows.values())
 
 
-def scored_demands(score):
-    if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION:
+def scored_demands(score, formula_version=FORMULA_VERSION):
+    if not current_contract(score) or score.get("formula_version") != formula_version:
         return None
     if any(not current_qualification(row) for row in score["assessments"]):
         return None
@@ -95,8 +95,8 @@ def scored_demands(score):
             "undetermined_fingerprint": binding.get("undetermined_fingerprint")}
 
 
-def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scored, assessment_sources):
-    if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION:
+def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scored, assessment_sources, *, formula_version=FORMULA_VERSION):
+    if not current_contract(score) or score.get("formula_version") != formula_version:
         return ["contract_changed"]
     if requirements is None or not requirements["posting_available"] or profile is None:
         return ["source_unavailable"]
@@ -462,11 +462,37 @@ class FitService(InitialCohortService):
                 raise _wording_scope_changed() from None
             raise
 
+    def upgrade_priority_score(self, read, job_id):
+        """Recalculate only the exact, still-current factual inputs of an accepted v4 head."""
+        previous_formula = "requirement-fit-v4-priority"
+        previous = read.latest_score(job_id)
+        if not current_contract(previous) or previous.get("formula_version") != previous_formula:
+            return None
+        binding = previous["source_binding"]
+        eligibility = self._get_job_fit(read, job_id, binding["profile_id"], include_coverage=False, formula_version=previous_formula)
+        if not (eligibility["qualifications_current"] and eligibility["requirements_current"]):
+            return None
+        requirements = read.job_requirements(job_id)
+        assessments = previous["assessments"]
+        if ([item["assessment_id"] for item in assessments] != binding["assessment_ids"]
+                or not qualification_bindings_match(assessments, unique_requirements(requirements))):
+            return None
+        recalculated = score_with_sources(assessments, requirements, binding)
+        if recalculated["source_binding"] != binding:
+            return None
+        upgraded = {**recalculated, "job_id": job_id, "revision": previous["revision"] + 1,
+                    "created_at": now(), "policy_version": FORMULA_VERSION, "origin": previous["origin"],
+                    "correction": previous.get("correction"), "eligibility": previous["eligibility"],
+                    "recalculated_from_revision": previous["revision"]}
+        if upgraded["correction"] is not None:
+            upgraded.update(score=previous["score"], fit_band=previous["fit_band"])
+        return upgraded
+
     def get_job_fit(self, job_id: str, profile_id="default", connection=None, *, include_coverage=True) -> dict:
         with self.store.read_snapshot(connection) as read:
             return self._get_job_fit(read, job_id, profile_id, include_coverage=include_coverage)
 
-    def _get_job_fit(self, read, job_id, profile_id="default", *, include_coverage=True):
+    def _get_job_fit(self, read, job_id, profile_id="default", *, include_coverage=True, formula_version=FORMULA_VERSION):
         score = read.latest_score(job_id)
         result = {"contract_version": CONTRACT_VERSION, "job_id": job_id, "current": False,
                   "requirements_current": False, "qualifications_current": False,
@@ -475,7 +501,7 @@ class FitService(InitialCohortService):
         result["selection"] = {**draft_decision(None, threshold), "status": "stale" if score else "unscored"}
         if score is None:
             return result
-        if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION:
+        if not current_contract(score) or score.get("formula_version") != formula_version:
             result["stale_reasons"].append("contract_changed")
             return result
         binding = score["source_binding"]
@@ -488,10 +514,10 @@ class FitService(InitialCohortService):
             result["stale_reasons"].append("source_unavailable")
             return result
         profile = dto(profile_snapshot)
-        scored = scored_demands(score)
+        scored = scored_demands(score, formula_version)
         requirements = read.requirement_bindings([job_id], scored={job_id: scored}).get(job_id)
         reasons = score_stale_reasons(score, profile, fingerprint(profile_snapshot.scoring_guidance), requirements, scored,
-                                      read.assessment_sources)
+                                      read.assessment_sources, formula_version=formula_version)
         if requirements and not reasons and read.superseded_assessments(binding["assessment_ids"]):
             reasons.append("qualification_changed")
         result["stale_reasons"] = reasons

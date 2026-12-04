@@ -403,6 +403,20 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
              str(binding["requirement_revision"]), binding["proposal_id"], encoded(binding), binding["created_at"]),
         )
 
+    def upgrade_priority_scores(self, recalculate):
+        with self._database.connect() as conn:
+            jobs = [row[0] for row in conn.execute(
+                "SELECT job_id FROM (SELECT DISTINCT ON (job_id) job_id,score_json FROM fit_score_versions "
+                "ORDER BY job_id,revision DESC) latest WHERE score_json::jsonb->>'formula_version'='requirement-fit-v4-priority'")]
+        for job_id in jobs:
+            with self._database.transaction() as conn, self.read_snapshot(conn) as read:
+                candidate = recalculate(read, job_id)
+                if candidate is not None:
+                    self.save_score(conn, candidate, expected_revision=candidate["recalculated_from_revision"])
+                    self._event(conn, "FitScoreRecalculated", {"jobId": job_id, "revision": candidate["revision"],
+                                "previousRevision": candidate["recalculated_from_revision"],
+                                "formulaVersion": candidate["formula_version"]}, job_id)
+
     def latest_score(self, job_id: str, connection=None) -> dict | None:
         def load(conn):
             row = conn.execute("SELECT score_json FROM fit_score_versions WHERE job_id=? ORDER BY revision DESC LIMIT 1",
