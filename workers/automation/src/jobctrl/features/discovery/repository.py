@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from math import ceil
 import os
 import random
@@ -939,7 +939,8 @@ class DiscoveryRepository:
             )
         return seconds
 
-    def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None, connection=None):
+    def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None,
+                              connection=None, reserve=True):
         """Enforce source pacing across page turns, other runs and worker replacement."""
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
             if lease is not None:
@@ -960,8 +961,9 @@ class DiscoveryRepository:
                                  if lease is not None and unit_id else {})
                         if not due_retry(state, unit_id, phase, receipt_key, clock):
                             return {"cooldown": 0, "pace": ordinary_at - clock}
-            conn.execute("INSERT INTO discovery_provider_cooldowns(board,next_request_at) VALUES(?,?) "
-                         "ON CONFLICT(board) DO UPDATE SET next_request_at=excluded.next_request_at", (board, clock + interval))
+            if reserve:
+                conn.execute("INSERT INTO discovery_provider_cooldowns(board,next_request_at) VALUES(?,?) "
+                             "ON CONFLICT(board) DO UPDATE SET next_request_at=excluded.next_request_at", (board, clock + interval))
         return {"cooldown": 0, "pace": 0}
 
     def _board_responses(self, conn, run_id, board):
@@ -1044,15 +1046,16 @@ class DiscoveryRepository:
         if board == "linkedin":
             if status == 429 or 200 <= status < 300:
                 timing["ordinaryRequestIntervalSeconds"] = self._observe_linkedin_interval(conn, status)
-            requested_at = requested.isoformat(timespec="milliseconds")
-            previous = observations.get("lastRequest")
-            timing["requestedAt"] = requested_at
-            # A late response to an earlier dispatch cannot replace the latest sample.
-            if not previous or previous["requestedAt"] <= requested_at:
-                if status == 429 and previous:
-                    delta = datetime.fromisoformat(requested_at) - datetime.fromisoformat(previous["requestedAt"])
-                    timing.update(previousRunBoardRequest=previous, requestStartIntervalMs=round(delta.total_seconds() * 1000))
-                observations["lastRequest"] = {"requestedAt": requested_at, "phase": phase, "httpStatus": status}
+            if requested is not None:
+                requested_at = requested.isoformat(timespec="milliseconds")
+                previous = observations.get("lastRequest")
+                timing["requestedAt"] = requested_at
+                # A late response to an earlier dispatch cannot replace the latest sample.
+                if not previous or previous["requestedAt"] <= requested_at:
+                    if status == 429 and previous:
+                        delta = datetime.fromisoformat(requested_at) - datetime.fromisoformat(previous["requestedAt"])
+                        timing.update(previousRunBoardRequest=previous, requestStartIntervalMs=round(delta.total_seconds() * 1000))
+                    observations["lastRequest"] = {"requestedAt": requested_at, "phase": phase, "httpStatus": status}
         if status == 429:
             started = datetime.fromisoformat(run["created_at"])
             counts = {key: observations[key] for key in ("listing", "detail", "other", "assessment") if key in observations}
@@ -1061,6 +1064,49 @@ class DiscoveryRepository:
                 "elapsedMs": max(0, round((received - started).total_seconds() * 1000)),
                 "receivedAt": received.isoformat(timespec="milliseconds"), "retryAfterSeconds": delay,
             }, received.timestamp(), previous_turn=previous_turn)
+
+    def chrome_posting_rate_limit(self, conn, run_id, request, task_id, clock):
+        """Renew the shared cooldown in the same transaction as the browser receipt."""
+        owner = {"captureTransport": "paired_chrome", "taskId": task_id}
+        if assessment := request.get("assessment"):
+            run_id = assessment["search_id"]
+            job_id, revision = assessment["job_id"], assessment["posting_revision"]
+            run = self._acquired_posting_receipt(conn, run_id, job_id, revision, "jobstreaming:linkedin")
+            owner.update(jobId=job_id, postingRevision=revision)
+            if run:
+                owner["receiptKey"] = run["receipt_key"]
+            else:
+                run = conn.execute("SELECT run_id,input_hash AS request_hash,created_at FROM app_action_runs WHERE run_id=?",
+                                   (run_id,)).fetchone()
+            phase = "assessment"
+        else:
+            run = conn.execute("SELECT run_id,request_hash,created_at FROM discovery_runs WHERE run_id=?", (run_id,)).fetchone()
+            unit_id, receipt_key = request["unitId"], request["receiptKey"]
+            owner.update(unitId=unit_id, receiptKey=receipt_key)
+            phase = "detail"
+        if run is None:
+            raise ConflictError("The Chrome rate limit no longer belongs to this search.")
+        observations = self._board_responses(conn, run_id, "linkedin")
+        retry_state = self._linkedin_retry_state(conn, run_id, observations)
+        if phase == "detail":
+            previous = due_retry(retry_state, unit_id, phase, receipt_key, clock)
+            if not previous or previous.get("limitedAtEpochSeconds") != request["limitedAt"]:
+                raise ConflictError("The Chrome rate limit no longer matches the pending detail retry.")
+        else:
+            previous = {"retryAttempt": 1}
+        # Chrome attests to the main document status only. The server knows
+        # when this report arrived, but has no dispatch time or Retry-After.
+        received = datetime.fromtimestamp(clock, tz=timezone.utc)
+        throttle = self._observe_board_response(conn, run, observations, "linkedin", phase, 429, received, None,
+                                                LINKEDIN_REQUEST_INTERVAL_SECONDS, None, owner, previous_turn=previous)
+        if phase == "detail":
+            observations["retryTurns"], _ = record_retry_turn(
+                retry_state, unit_id, phase, receipt_key, clock, {**throttle, "chromeCaptureRateLimited": True},
+            )
+        elif "retryTurns" not in observations:
+            observations["retryTurns"] = retry_state
+        self._save_board_responses(conn, run, "linkedin", observations)
+        return throttle["retryAtEpochSeconds"]
 
     def assessment_response(self, run_id, job_id, revision, response, delay, *, retry_owner=None):
         with self.database.transaction() as conn:

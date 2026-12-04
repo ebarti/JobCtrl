@@ -218,8 +218,17 @@ ISO 8601 UTC `expiresAt`. An idle installation receives `task:null`.
 The first authenticated claim selects the installation until the pairing token
 is rotated. Subsequent claims can include the same
 `Expected-Database-Instance-Id` header. An active search with a saved detail
-receipt or a search-owned assessment authorizes the task. The shared cooldown and
-request interval govern when it can be claimed.
+receipt or a search-owned assessment authorizes the task. Claim checks shared
+pacing and returns a lease for staging.
+
+Immediately before opening the posting, the extension calls
+`POST /v1/extension/posting-capture/dispatch` with
+`{installationId,taskId,leaseId}` and the matching database header. Dispatch
+rechecks the active action, exact posting, current lease and shared pacing.
+The one successful response is
+`{ok:true,authorized:true,dispatchExpiresAt}` with an ISO 8601 UTC expiry
+one second or less in the future. It reserves one pacing slot. Expired,
+repeated or refused dispatches do not authorize a navigation.
 
 `POST /v1/extension/posting-capture/complete` takes
 `{installationId,taskId,leaseId,outcome}` with the same capability token and
@@ -229,8 +238,14 @@ assessment additionally requires `postingText` with the exact visible
 job details, up to 32,000 characters. It must include the submitted
 description verbatim and visible context such as the job title. The Jobs parser
 interprets that evidence and verifies the exact saved revision before publishing
-the refreshed posting. The `unavailable` outcome resumes the native retry.
-A successful response is `{ok:true}`. Repeating the exact completion
+the refreshed posting. A `captured` or `rate_limited` completion requires
+successful dispatch. An undispatched lease can be released with
+`unavailable`, and the native retry still honors shared pacing.
+An exact `rate_limited` report means Chrome observed HTTP 429 on the posting
+document. It renews the shared cooldown and the same pending retry in the
+completion transaction. The report carries no headers, so JobCtrl applies
+its estimated delay before any native retry. A successful response is
+`{ok:true}`. Repeating the exact completion
 acknowledges the same receipt. A stale workspace, posting, action, installation,
 or lease cannot publish content.
 
@@ -254,8 +269,10 @@ On an observed LinkedIn 429, `requestedAt` is the UTC transport dispatch time.
 When an earlier request sample is available in that run for the same board,
 `previousRunBoardRequest` contains its dispatch time, phase and HTTP status,
 and `requestStartIntervalMs` gives the difference between the two dispatches.
-The first request and older records can lack a previous sample. The
-`listing`, `detail` and `other` counts cover JobStreaming. A search that
+The first request and older records can lack a previous sample. Chrome 429
+reports include `captureTransport: "paired_chrome"` and the task ID. Their
+`receivedAt` is when JobCtrl received the report, and dispatch timing is
+omitted. A search that
 checks a posting through its initial assessment or a selected assessment retry
 also counts observed top-level LinkedIn navigation responses under `assessment`.
 An assessment 429 identifies the `jobId` and `postingRevision`. When that

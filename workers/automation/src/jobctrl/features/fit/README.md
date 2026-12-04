@@ -353,12 +353,14 @@ separately. Ordinary gateway lane/workspace spend preflight still applies; work
 limits are not a guaranteed monetary maximum. Reads, saves, approval and the
 refresh's own writes admit no additional work or cascades.
 
-After saving or reusing a job score, ordinary assessment can retry wording
-coverage once when a concurrent Profile save changes its inputs. Before the
-retry it checks that the original posting and Requirements remain current and
-that the same score and qualifications are still current. Coverage only
-publishes against the newly checked Profile and its exact authority. Another
-conflict or a change to the posting or qualifications needs review.
+Ordinary job wording coverage fences the original job Requirements, current
+approved variants and the exact demand and qualification bindings for the
+selected achievements, including current members from other jobs. Publication
+rebuilds that same projection and checks maintained wording heads. Unrelated
+catalog updates can proceed during inference. A global manual update still
+checks the complete Requirements catalog. Ordinary assessment can retry
+coverage once after a Profile or relevant group conflict when the same job
+posting, Requirements, score and qualifications remain current.
 
 ## Public surfaces and adapter boundary
 

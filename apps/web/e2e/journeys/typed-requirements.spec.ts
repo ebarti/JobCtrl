@@ -173,7 +173,10 @@ test("typed qualifications share one batch, use permitted Profile sections and r
   profile.profile.resume.language_entries[0]!.proficiency = "Elementary proficiency";
   await json(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: profile.profile });
   const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
-  await json(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`);
+  expect(await json<Fit>(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`)).toMatchObject({
+    current: false, stale_reasons: ["profile_language_evidence_changed"], score: seed.fit.score,
+  });
+  await expect(page.getByText(/This assessment is out of date\. Profile language evidence changed/)).toBeVisible();
   await json(api, "get", "/v1/fit/requirement-library");
   expect(app.external.calls).toHaveLength(beforeSave);
   expect((await json<{ runs: unknown[] }>(api, "get", "/v1/action-runs?action=fit.refresh")).runs).toEqual([]);

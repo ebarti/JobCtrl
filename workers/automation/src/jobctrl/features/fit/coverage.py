@@ -13,13 +13,13 @@ from .coverage_groups import (
     owned_support, relation_key, validate_group_decision,
 )
 from .coverage_retries import prepare_wording_retries
-from .coverage_current import current_mapping, expand_groups, publish_selection, rebind_mapping
+from .coverage_current import (JobCoverageSources, QualificationLookupCache, collect_groups, current_mapping,
+                               group_bindings, publish_selection, rebind_mapping)
 from .qualification import decide, now
 from .models import WORDING_GROUP_VERSION, WORDING_PROMPT_VERSION
 from .serialization import encoded
 from .sources import (
-    achievements, citations_still_bound, dto, fact_fingerprint, fact_sources, fingerprint, source_id,
-    qualification_fingerprint, wording_eligible,
+    achievements, approved_fingerprint, citations_still_bound, dto, fact_fingerprint, fact_sources, fingerprint, source_id,
 )
 
 
@@ -57,30 +57,19 @@ class Coverage:
             return self._result(proposals, operation, reused_groups=len(plans))
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
-        source_hash = fact_fingerprint(profile, facts)
         variants = profile["approved_variants"]
         inventory = achievements(profile)
-        groups = {}
         original_requirements_snapshot = requirements_snapshot
         self._check_cancelled(cancelled, operation)
+        lookup_cache = QualificationLookupCache() if operation is None and "job_id" in requirements_snapshot else None
         with self.store.read_snapshot() as read:
             read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=False)
-            for requirement in requirements:
-                assessment = read.latest_assessment(
-                    profile["profile_id"], requirement["requirement_id"], requirement["requirement_revision"],
-                    source_fingerprint=qualification_fingerprint(profile, requirement, facts),
-                )
-                if assessment is None:
-                    raise ConflictError("Current person qualification is required before preparing wording coverage.")
-                if assessment["kind"] not in {"matched", "transferable"} or not wording_eligible(assessment):
-                    continue
-                # Qualification records supported achievements. Group that
-                # explicit mapping; IDs/order never select semantic ownership.
-                for ident in assessment["achievement_ids"]:
-                    if ident not in inventory or not owned_support(inventory[ident], assessment):
-                        raise AppError("fit_achievement_binding_invalid", "The accepted achievement support is unavailable.", 409)
-                    groups.setdefault(ident, []).append((requirement, assessment))
-            requirements_snapshot, maintained = expand_groups(read, profile, groups, inventory, source_hash)
+            groups, catalog, maintained = collect_groups(read, profile, requirements, lookup_cache=lookup_cache)
+            if lookup_cache is not None:
+                requirements_snapshot = JobCoverageSources(requirements_snapshot, requirements,
+                    group_bindings(groups), approved_fingerprint(profile), lookup_cache)
+            else:
+                requirements_snapshot = catalog
             group_fingerprints = {ident: read.current_wordings_fingerprint(profile["profile_id"], achievement_ids=[ident])
                                   for ident in groups}
 
@@ -183,6 +172,7 @@ class Coverage:
                                                for row in record["requested_relations"]})
             accepted_record = self.store.publish_wording_group_decision(
                 record, profile_snapshot, requirements_snapshot, [assessment for _, assessment in entries],
+                expected_wordings=group_fingerprints[achievement_id] if isinstance(requirements_snapshot, JobCoverageSources) else None,
                 cancelled=cancelled,
             )
             if accepted_record != record:

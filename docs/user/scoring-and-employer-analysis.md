@@ -258,6 +258,11 @@ is no word-overlap or opaque dimension-score fallback. Historical reports retain
 their recorded policy and evidence until an explicit refresh successfully
 publishes a current requirement-led score.
 
+When a Profile edit changes the evidence for language requirements only, Person
+fit identifies the language evidence as the reason the assessment is out of
+date. The saved number stays the same until an update succeeds. Updating
+affected matches reuses the other qualifications whose evidence is still current.
+
 ### Score, Confidence, And Eligibility Are Different
 
 A **Provisional** score uses only the requirements JobCtrl could assess. The
