@@ -13,6 +13,7 @@ import "./discovery-search-feedback.css";
 
 export interface DiscoveryAssessmentProgress {
   phase: "acquiring" | "assessing" | "preparing" | null;
+  currentPreparation?: DiscoverySearchController["assessment"];
   readyResumes: number | null;
   joined?: number; reused?: number; belowCutoff?: number;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
@@ -59,17 +60,21 @@ function groupSourceFailures(failures: DiscoverySearchController["sourceFailures
 
 /** Shared factual feedback for the Jobs header and the independent run panel. */
 export function DiscoverySearchFeedback({ controller, spendingAction, assessmentProgress }: { readonly controller: DiscoverySearchController; readonly spendingAction?: ReactNode; readonly assessmentProgress?: DiscoveryAssessmentProgress | undefined }) {
-  const { status, action, recovery, counts } = controller;
+  const { action, recovery, counts } = controller;
+  const current = assessmentProgress?.currentPreparation;
+  const assessment = current ?? controller.assessment;
+  const status = controller.status === "partial" && current?.status === "succeeded" &&
+    controller.acquisitionStatus === "completed" && !controller.sourceFailures.length ? "completed" : controller.status;
   const feedback = useDiscoverySearchFeedback(controller);
   const active = ["queueing", "pending", "queued", "running", "cancel-requested"].includes(status);
   const needsReconciliation = Boolean(recovery.record && (["unconfirmed", "status-unavailable", "start_failed"].includes(status) || controller.hasUnconfirmedRequest));
   const accountingFailure = status === "failed" && action?.errorCode === "cost_accounting_unavailable";
-  const assessedJobs = controller.assessment?.assessedJobs ?? assessmentProgress?.assessedJobs ?? null;
-  const readyResumes = controller.assessment?.readyResumes ?? assessmentProgress?.readyResumes ?? null;
+  const assessedJobs = assessment?.assessedJobs ?? assessmentProgress?.assessedJobs ?? null;
+  const readyResumes = assessment?.readyResumes ?? assessmentProgress?.readyResumes ?? null;
   const wordingProposals = controller.assessment?.wordingProposals ?? 0;
   const wordingIssues = controller.assessment?.wordingIssues ?? 0;
-  const failedJobs = controller.assessment?.failedJobs ?? assessmentProgress?.failedJobs ?? null;
-  const skippedJobs = controller.assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
+  const failedJobs = assessment?.failedJobs ?? assessmentProgress?.failedJobs ?? null;
+  const skippedJobs = assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
   const checkpoint = active && !action?.cancellationRequested && !controller.assessment && !assessmentProgress?.unavailable ? assessmentProgress?.checkpoint : null;
   const postingRetryAt = active && !action?.cancellationRequested ? assessmentProgress?.postingRetryAt : null;
   const postingCooldown = postingRetryAt != null ? controller.activeCooldowns.find((wait) => wait.board === "linkedin") : undefined;
@@ -83,10 +88,10 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const acquisitionCooling = acquisitionWaits.some((wait) => wait.board === "linkedin");
   const postingWaitEstimated = postingCooldown?.retryAtEpochSeconds === postingDeadline &&
     postingCooldown.retryDelaySource === "estimated";
-  const skipped = controller.assessment?.skipped ?? assessmentProgress?.skipped ?? [];
+  const skipped = assessment?.skipped ?? assessmentProgress?.skipped ?? [];
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
-  const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
+  const assessmentFailures = assessment?.failures ?? assessmentProgress?.failures ?? [];
   const wordingOnlyRecheck = controller.sourceFailures.length === 0 && assessmentFailures.length > 0 &&
     assessmentFailures.every(({ stage, code }) => stage === "wording" && code === "fit_wording_scope_changed");
   const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]

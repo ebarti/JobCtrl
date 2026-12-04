@@ -199,6 +199,12 @@ test("search selects approved current wording and retries a failed PDF without r
     resume_id: draftsBefore.resumes[0]!.resume_id, artifact_id: expect.any(String),
   }) }));
   expect(run.steps).not.toContainEqual(expect.objectContaining({ stage: "wording" }));
+  const original = "/v1/preparation/runs/" + search.runId;
+  expect(await json(api, "get", original)).toMatchObject({ status: "partial", steps:
+    expect.arrayContaining([expect.objectContaining({ stage: "render", status: "failed" })]) });
+  expect(await json(api, "get", original + "?view=search-progress")).toMatchObject({
+    currentPreparation: { readyResumes: 1, assessedJobs: 1, failedJobs: 0, failures: [] },
+  });
   expect(app.external.calls).toHaveLength(calls);
   const after = current(await readDraft(api, draftsBefore.resumes[0]!.resume_id));
   expect(after.revision_id).toBe(draft.revision_id);
@@ -2089,6 +2095,8 @@ test("a selected-job retry owns a new Requirements attempt and reuses its accept
   const priorRun = await json(api, "get", "/v1/preparation/runs/" + search.runId);
   const priorCalls = app.external.calls.length;
   await page.goto("/jobs/" + jobId + "?jobTab=fit");
+  const progress = page.getByRole("region", { name: "Job search progress", exact: true });
+  await expect(progress.getByText("1 failed", { exact: true })).toBeVisible();
   const admitted = page.waitForResponse(response => new URL(response.url()).pathname === "/v1/actions/preparation.retry"
     && response.request().method() === "POST");
   await page.getByRole("button", { name: "Retry fit assessment for this job", exact: true }).click();
@@ -2110,6 +2118,17 @@ test("a selected-job retry owns a new Requirements attempt and reuses its accept
   expect(await json<FitState>(api, "get", "/v1/jobs/" + jobId + "/fit")).toMatchObject({ current: true, score: { score: 10 } });
   expect(app.external.calls.slice(priorCalls).filter(call => call.path !== "/catalog").map(call => call.body?.["operation"]))
     .toEqual(["requirements.match_catalog", "fit.qualification-batch"]);
+  await expect(progress.getByRole("heading", { name: "Search completed", exact: true })).toBeVisible();
+  await expect(progress.getByText("1 of 1 jobs assessed", { exact: true })).toBeVisible();
+  await expect(progress.getByText(/^\d+ failed$/)).toHaveCount(0);
+  await page.goto("/jobs");
+  await expect(progress.getByText("1 of 1 jobs assessed", { exact: true })).toBeVisible();
+  await expect(progress.getByText(/^\d+ failed$/)).toHaveCount(0);
+  const postingRevision = await json<{revision: number}>(api, "get", "/v1/jobs/" + jobId);
+  await json(api, "patch", "/v1/jobs/" + jobId, { expectedRevision: postingRevision.revision,
+    description: "Design a different synthetic workflow and coordinate a release." });
+  await expect(progress.getByText("1 failed", { exact: true })).toBeVisible();
+
 });
 
 test("search finalization keeps a current Fit after an equivalent Requirements revision", async ({ api, app }) => {
