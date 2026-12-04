@@ -747,9 +747,11 @@ class ModelGateway:
             if provider_failure is not None:
                 details = provider_failure.envelope
                 logging.getLogger(__name__).warning(
-                    "Model provider failure receipt=%s category=%s code=%s http_status=%s provider_started=%s",
+                    "Model provider failure receipt=%s category=%s code=%s http_status=%s provider_started=%s "
+                    "error_type=%s provider_code=%s diagnostics=%s",
                     receipt_id, details.category, details.code, details.http_status,
-                    started if type(started) is bool else None,
+                    started if type(started) is bool else None, details.error_type, details.codex_error_code,
+                    _canonical(details.codex_diagnostics()),
                 )
             if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                 raise

@@ -53,6 +53,124 @@ for line in sys.stdin:
 """
 
 
+_TERMINAL_APP_SERVER = r"""
+import json
+from pathlib import Path
+import sys
+
+kind = sys.argv[1]
+cwd = str(Path.cwd())
+turn_id = "00000000-0000-7000-8000-000000000002"
+thread_id = "00000000-0000-7000-8000-000000000001"
+foreign_thread_id = "00000000-0000-7000-8000-000000000099"
+
+def emit(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+for line in sys.stdin:
+    call = json.loads(line)
+    method = call["method"]
+    if method == "initialized":
+        continue
+    if method == "initialize":
+        emit({"id": call["id"], "result": {
+            "userAgent": "codex/0.171.0", "serverInfo": {"name": "codex", "version": "0.171.0"},
+        }})
+    elif method == "thread/start":
+        thread = {
+            "cliVersion": "0.171.0", "createdAt": 0, "cwd": cwd, "ephemeral": True, "id": thread_id,
+            "modelProvider": "openai", "preview": "", "sessionId": thread_id, "source": "appServer",
+            "status": {"type": "idle"}, "turns": [], "updatedAt": 0,
+        }
+        emit({"id": call["id"], "result": {
+            "approvalPolicy": "never", "approvalsReviewer": "user", "cwd": cwd, "model": "synthetic-model",
+            "modelProvider": "openai", "sandbox": {"type": "readOnly"}, "thread": thread,
+        }})
+    elif method == "turn/start":
+        turn = {"id": turn_id, "status": "inProgress", "items": []}
+        emit({"id": call["id"], "result": {"turn": turn}})
+        emit({"method": "turn/started", "params": {"threadId": thread_id, "turn": turn}})
+        body = json.dumps({"error": {
+            "type": "invalid_request_error", "code": "invalid_json_schema",
+            "param": "text.format.schema", "message": "fixture-private-message",
+        }})
+        if kind in {"schema", "retryable_event", "foreign_event"}:
+            wrapped = "unexpected status 400 Bad Request: " + body + ", url: https://fixture-private.example/"
+            emit({"method": "error", "params": {
+                "threadId": foreign_thread_id if kind == "foreign_event" else thread_id, "turnId": turn_id,
+                "willRetry": kind == "retryable_event", "error": {"message": wrapped, "codexErrorInfo": "other"},
+            }})
+        terminal_messages = {
+            "upstream_stream": "stream disconnected before completion: idle timeout waiting for SSE",
+            "empty_request_refusal": "unexpected status 400 Bad Request: Unknown error",
+            "private_unknown": json.dumps({"error": {"code": "fixture-private-code", "type": "fixture-private-type"}}),
+            "embedded_schema": "fixture-private-prefix " + body + " fixture-private-suffix",
+            "embedded_unknown": "fixture-private-prefix " + json.dumps(
+                {"error": {"code": "fixture-private-code", "type": "invalid_request_error"}}
+            ),
+        }
+        failed = {"message": terminal_messages.get(kind, ""), "codexErrorInfo": "other"}
+        emit({"method": "turn/completed", "params": {
+            "threadId": thread_id, "turn": {**turn, "status": "failed", "error": failed},
+        }})
+    else:
+        raise AssertionError(method)
+"""
+
+
+async def check_terminal_diagnostics():
+    from openai_codex import AsyncCodex, CodexConfig
+    from jobctrl.app.provider_support.codex_turn import run_codex_turn
+    from jobctrl.app.provider_support.errors import ProviderCallError
+
+    with tempfile.TemporaryDirectory(prefix="jobctrl-codex-terminal-fixture-") as directory:
+        server = Path(directory) / "native.py"
+        server.write_text(_TERMINAL_APP_SERVER)
+        cases = (
+            "schema", "embedded_schema", "retryable_event", "foreign_event", "upstream_stream",
+            "empty_request_refusal", "private_unknown", "embedded_unknown",
+        )
+        for case in cases:
+            configuration = CodexConfig(
+                codex_bin=sys.executable, launch_args_override=(sys.executable, str(server), case),
+                cwd=directory, env={"HOME": directory, "CODEX_HOME": directory},
+            )
+            async with asyncio.timeout(10), AsyncCodex(config=configuration) as sdk:
+                thread = await sdk.thread_start(ephemeral=True)
+                try:
+                    await run_codex_turn(thread, "Controlled payload", model="synthetic-model",
+                                         operation="fit.qualification-batch", run_kwargs={})
+                except ProviderCallError as error:
+                    envelope = error.envelope.to_dict()
+                    assert "fixture-private" not in str(error) and "fixture-private" not in str(envelope)
+                    assert envelope["turn_status"] == "failed"
+                    assert envelope["codex_error_code"] == "other"
+                    if case in {"schema", "embedded_schema"}:
+                        assert envelope["code"] == "invalid_json_schema"
+                        assert envelope["upstream_error_type"] == "invalid_request_error"
+                        assert envelope["validation_layer"] == "output_schema_request"
+                        if case == "schema":
+                            assert envelope["http_status"] == 400
+                            assert envelope["upstream_outcome"] == "http_rejection"
+                        else:
+                            assert "http_status" not in envelope
+                            assert envelope["upstream_outcome"] == "error_response"
+                    elif case == "empty_request_refusal":
+                        assert envelope["http_status"] == 400
+                        assert envelope["upstream_outcome"] == "http_rejection"
+                        assert "upstream_error_code" not in envelope
+                    elif case == "upstream_stream":
+                        assert envelope["upstream_outcome"] == "transport_loss"
+                        assert envelope["upstream_error_code"] == "sse_idle_timeout"
+                        assert "http_status" not in envelope
+                    else:
+                        assert envelope["code"] == "other"
+                        assert "upstream_outcome" not in envelope
+                    print(f"PASS terminal diagnostics: {case}")
+                else:
+                    raise AssertionError(case)
+
+
 async def check_account_gate(workspace: Path, database_url: str, *, refresh_succeeds: bool) -> None:
     workspace.mkdir(mode=0o700)
     cli_home = workspace / "cli"
@@ -108,6 +226,7 @@ async def check_account_gate(workspace: Path, database_url: str, *, refresh_succ
 
 
 if __name__ == "__main__":
+    asyncio.run(check_terminal_diagnostics())
     PostgresFixture = runpy.run_path(str(Path(__file__).with_name("native-credentials-e2e.py")))["PostgresFixture"]
     postgres_bin = Path(os.environ["JOBCTRL_POSTGRES_BIN_DIR"]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="jobctrl-codex-account-gate-") as directory:

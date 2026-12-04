@@ -17,7 +17,7 @@ from jobctrl.features.jobs.review import SCHEMA as REVIEW_SCHEMA, JobReview
 from jobctrl.features.jobs.review_comparison import ACTION as COMPARE_EXAMPLE
 from jobctrl.features.jobs.review_comparison import VERSION as COMPARE_EXAMPLE_VERSION
 from jobctrl.features.jobs.review_comparison import ReviewComparison, scope as comparison_scope
-from jobctrl.features.jobs.schema import RECOVER_DISCOVERY_DETAILS, SCHEMA
+from jobctrl.features.jobs.schema import RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA
 from jobctrl.features.jobs.service import JobsService
 from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlImports
 
@@ -25,6 +25,7 @@ from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlIm
 def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs", SCHEMA)
     runtime.database.initialize_feature("jobs_recover_discovery_details_v1", RECOVER_DISCOVERY_DETAILS)
+    runtime.database.initialize_feature("jobs_recover_provider_details_v1", RECOVER_PROVIDER_DETAILS)
     runtime.database.initialize_feature("jobs_url_imports_v1", URL_IMPORT_SCHEMA)
     runtime.database.initialize_feature("jobs_review_v1", REVIEW_SCHEMA)
     imports = UrlImports(runtime.database)

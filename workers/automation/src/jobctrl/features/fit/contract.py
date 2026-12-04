@@ -12,6 +12,10 @@ REUSABLE_CATEGORIES = frozenset({"skill", "professional_experience"})
 DIRECT_CATEGORIES = frozenset({"education", "language", "credential"})
 
 
+def initial_qualification_owner(operation_id: str) -> str:
+    return f"fit.qualification:{operation_id}"
+
+
 def current_contract(value):
     return isinstance(value, dict) and value.get("contract_version") == CONTRACT_VERSION
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 
+from .cohort_citations import ACHIEVEMENT_INDEX_INSTRUCTIONS, ACHIEVEMENT_INDEX_VERSION, INDEX_INSTRUCTIONS, INDEX_VERSION
 from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, current_qualification,
                        qualification_binding, qualification_key, require_contract, reusable, wording_demands)
 from .coverage import Coverage
@@ -159,11 +160,25 @@ class BoundedModel:
     def qualification_request(self, request, binding):
         """Recover only a retained exact inline/scoped wire, never infer one."""
         state = self.operation.check()
-        if request["instructions"] != QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS:
+        context = expand_context(request["context"], request["sources"])
+        citation_version = context.get("qualification_citation_version")
+        achievement_version = context.get("qualification_achievement_version")
+        expected = QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS
+        choices = {CONTEXT_TRANSPORT_VERSION: (request, binding)}
+        if citation_version is None and achievement_version is None:
+            inline = {**request, "context": context, "instructions": QUALIFICATION_INSTRUCTIONS}
+            choices["fit-qualification-inline-v4"] = (inline, None)
+        elif state.get("restrict_citation_ids") and citation_version == INDEX_VERSION:
+            if achievement_version is None:
+                expected += INDEX_INSTRUCTIONS
+            elif state.get("restrict_achievement_ids") and achievement_version == ACHIEVEMENT_INDEX_VERSION:
+                expected += ACHIEVEMENT_INDEX_INSTRUCTIONS
+            else:
+                raise AppError("fit_refresh_transport_invalid", "The qualification request wire cannot be verified.", 409)
+        else:
             raise AppError("fit_refresh_transport_invalid", "The qualification request wire cannot be verified.", 409)
-        inline = {**request, "context": expand_context(request["context"], request["sources"]),
-                  "instructions": QUALIFICATION_INSTRUCTIONS}
-        choices = {"fit-qualification-inline-v4": (inline, None), CONTEXT_TRANSPORT_VERSION: (request, binding)}
+        if request["instructions"] != expected:
+            raise AppError("fit_refresh_transport_invalid", "The qualification request wire cannot be verified.", 409)
         retained = {key: value for key, value in state["calls"].items() if value["kind"] == "fit.qualification-batch"}
         pinned = state.get("qualification_transport_version")
         if retained:
@@ -494,6 +509,7 @@ class ManualRefresh:
             "impact_selection_scope_version": IMPACT_SCOPE_VERSION,
             "qualification_transport_version": CONTEXT_TRANSPORT_VERSION,
             "restrict_achievement_ids": True,
+            "restrict_citation_ids": True,
             "qualification_receipt_policy": refresh_qualification.RECEIPT_POLICY,
             "operation_id": operation_id, "input_fingerprint": input_hash, "profile_id": request["profile_id"],
             "status": "running", "phase": "selection", "job_ids": request["job_ids"],
@@ -546,7 +562,8 @@ class ManualRefresh:
                                and operation.checkpoint_value("qualification:" + qualification_key(row)) is None]
                     prepared = await self.service.qualification.candidates(
                         profile_snapshot, pending, model=operation.model, request_policy=operation.model.qualification_request,
-                        restrict_achievement_ids=state.get("restrict_achievement_ids", False))
+                        restrict_achievement_ids=state.get("restrict_achievement_ids", False),
+                        restrict_citation_ids=state.get("restrict_citation_ids", False))
                     batch = {qualification_key(row): {**row, "refresh_operation_id": operation_id,
                              **_selection_authority(selection, row)} for row in prepared}
                     operation.check()
