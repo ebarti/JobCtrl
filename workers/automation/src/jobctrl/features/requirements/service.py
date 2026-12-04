@@ -14,8 +14,7 @@ from .domain import (
     CONTRACT_VERSION, EXTRACTION_INSTRUCTION, MEANING_KEYS,
     OCCURRENCE_CORRECTION_INSTRUCTION, OccurrenceCorrectionSelection,
     ExtractedRequirement, ModelCallBudget, RequirementError, RevisionDecision,
-    bind_extraction, bind_occurrence_correction, canonical_json, current_contract, fingerprint, meaning_data, validate_citations,
-    validate_extraction_selection,
+    bind_extraction, bind_extraction_passages, bind_occurrence_correction, canonical_json, current_contract, fingerprint, meaning_data, validate_citations,
 )
 from .ports import PostingReader, RequirementModel, RequirementStore
 from .normalization import CatalogNormalizationService
@@ -23,10 +22,10 @@ from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
-from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT, V18_JOB_REFRESH_PROMPT
+from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, V21_JOB_REFRESH_PROMPT
 from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSIONS,
                               V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
-                              V9_EXTRACTION_VERSION, V11_EXTRACTION_VERSION, extraction_wire)
+                              V9_EXTRACTION_VERSION, V11_EXTRACTION_VERSION, V12_EXTRACTION_VERSION, extraction_passages, extraction_wire)
 from .normalization_domain import (BACKGROUND_COHORT_PROMPT, BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT,
                                    NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION)
 
@@ -632,6 +631,9 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         else:
             version = {
                 V18_JOB_REFRESH_PROMPT: V11_EXTRACTION_VERSION,
+                V19_JOB_REFRESH_PROMPT: V12_EXTRACTION_VERSION,
+                V20_JOB_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
+                V21_JOB_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
                 JOB_PARTIAL_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
             }.get(catalog_prompt_version, EXTRACTION_VERSION)
             action_fingerprint = fingerprint({**request, "extraction_version": version})
@@ -666,6 +668,18 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             if len(source_text.encode()) > MAX_POSTING_BYTES:
                 raise RequirementError("posting_source_too_large")
             sources = [{"source_id": source_id, "text": source_text}]
+            context = {"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}
+            passages = extraction_passages(source_id, source_text) if version == PARTIAL_EXTRACTION_VERSION else None
+            if passages is not None:
+                context["posting_evidence_passages"] = {
+                    ident: {"start": span.start, "end": span.end, "preview": span.quote[:120]} for ident, span in passages.items()
+                }
+
+            def bind_selection(value):
+                if passages is not None:
+                    return bind_extraction_passages(value, passages)
+                return bind_extraction(value, source_id=source_id, text=source_text, allow_undetermined=allow_undetermined)
+
             self._check_cancel(cancelled)
             budget = ModelCallBudget(fingerprint({"action": action_fingerprint, "posting": self._posting_identity(posting)}),
                                      MAX_NEW_MODEL_CALLS_PER_REFRESH)
@@ -677,15 +691,13 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 work = stack.enter_context(self.model.share_receipt(extraction_keys))
                 selection, extraction_receipt = await self.model.determine(
                     kind="requirements.extract", schema=schema, prompt_version=version,
-                    instruction=instruction, sources=sources,
-                    context={"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}, entity_id=None,
-                    validate=lambda result: validate_extraction_selection(result, source_id=source_id, text=source_text,
-                                                                          allow_undetermined=allow_undetermined),
+                    instruction=instruction, sources=sources, context=context, entity_id=None,
+                    validate=bind_selection,
                     budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
                 )
                 if work is not None:
                     work.used(extraction_receipt["receipt_id"])
-            extraction = bind_extraction(selection, source_id=source_id, text=source_text, allow_undetermined=allow_undetermined)
+            extraction = bind_selection(selection)
             catalog_keys = ["requirements.catalog"] if extraction.requirements else []
             async with self.model.coordinate_work(catalog_keys, cancelled):
                 await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,

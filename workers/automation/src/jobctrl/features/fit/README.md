@@ -179,10 +179,14 @@ for that job once the earlier charge is settled.
 
 ### Retained cohort operations
 
-Durable Fit assessment and Preparation wait for model capacity. Initial
-qualification records its attempt together with the gateway receipt in the
-admission transaction. A worker can resume a capacity wait, while recovery of
-an already admitted call requires its settled authority.
+Durable Fit assessment, standalone wording coverage and Preparation wait for
+the scoring lane when another call holds capacity. Standalone coverage refreshes
+coordinate per Profile and reread current evidence and accepted coverage before
+retrying admission. The action's recorded receipts distinguish work done before
+the wait from work reused from an earlier action. A cancelled wait starts no
+provider call. Initial qualification records its attempt and gateway receipt in
+the admission transaction. A worker can resume a capacity wait. Recovery of an
+already admitted call requires its settled authority.
 
 `qualify_cohort` receives the complete frozen job list, posting and Requirements
 revisions and hashes, and each job's original score revision. It captures the

@@ -65,7 +65,10 @@ export function respondProducer(call: ExternalCall, postings: CohortPosting[]) {
       const selection = row.unsupported
         ? typedExtraction(call, { classification: "non_english", status: "unsupported_language" })
         : typedExtraction(call, { requirements: [{ localId: "r1", text: row.demand ?? COMMON_DEMAND }] });
-      if (row.foreignExtractionSource) selection.quotes[0]!.source_id = "foreign-unowned-source";
+      if (row.foreignExtractionSource) {
+        if (selection.quotes) selection.quotes[0]!.source_id = "foreign-unowned-source";
+        else selection.language.evidence_refs = ["foreign-unowned-passage"];
+      }
       call.reply(selection);
       break;
     }

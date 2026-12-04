@@ -1,6 +1,6 @@
 import { test, expect, json, modelCall, type ExternalCall } from "../harness/fixtures.js";
 import { captureReusePosting } from "./reuse-data.js";
-import { catalogContext, catalogMatching, citationSelections, occurrenceRoots, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, modelCitationSelections, occurrenceRoots, typedExtraction } from "./requirements-data.js";
 import { authoredPartition, readCatalog, requirementsPath, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 
 test("demand evidence excludes offered prior definitions while exact reuse and cross-job bindings remain valid", async ({ api, app }) => {
@@ -33,7 +33,9 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
       { groupId: capability.groupId, jobIds: [second.job_id], definition, reuseDemandFingerprint: fingerprint },
     ]);
     const { slot } = occurrenceRoots(selection)[0]!;
-    expect(slot).toMatchObject({ kind: "select", prior_demand_source_id: prior.source_id });
+    const owner = context.members.find(row => row.member_id === requirement.requirement_id)!.source_id;
+    expect(context.retained_demand_choices?.[owner]).toEqual({ 0: prior.source_id });
+    expect(slot).toMatchObject({ kind: "select", prior_demand_index: 0 });
     return { selection, slot, prior, sourceOccurrence: context.occurrences[0]!.occurrence_id };
   };
   const callsBefore = app.external.calls.length;
@@ -51,10 +53,11 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
   expect(schema.$defs["DemandEvidenceSourceId"]!.enum).not.toContain(prior.source_id);
   expect(schema.$defs["OfferedSourceId"]!.enum!.slice().sort()).toEqual(Object.keys(context.citation_segments).sort());
   expect(schema.$defs["OfferedSourceId"]!.enum).toContain(prior.source_id);
-  expect(schema.$defs["DemandEvidenceCitation"]!.properties).toMatchObject({ segment_id: { type: "string", minLength: 1, maxLength: 120 } });
+  expect(schema.$defs["DemandEvidenceCitation"]!.properties).toMatchObject({ path_id: { type: "integer", minimum: 0 } });
+  expect(schema.$defs["DemandEvidenceCitation"]!.properties).not.toHaveProperty("segment_id");
   // The offered prior definition can be selected for reuse. Inject it into
   // the demand evidence to verify that the gateway refuses that source role.
-  demand.citations.push(...citationSelections(invalidCall, [{ sourceId: prior.source_id, valuePath: ["definition"] }]));
+  demand.citations.push(...modelCitationSelections(invalidCall, [{ sourceId: prior.source_id, valuePath: ["definition"] }]));
   invalidCall.reply(invalid);
   const refused = await refusing;
   expect(refused.status(), await refused.text()).toBe(502);

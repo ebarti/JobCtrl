@@ -66,11 +66,12 @@ the exact demands already saved. It can keep the demand associated with the
 posting evidence, select a specific saved demand shared by the relevant jobs,
 or write a new definition from the posting. Illustrative examples stay with the
 qualifications they explain. JobCtrl reads the surrounding posting to interpret
-shorthand and keeps facets of a single practice together. It flags a demand as
-undetermined when the employer's wording leaves open materially different
-qualifications. A later inconclusive check preserves complete requirements from
-the same posting. Refresh Requirements with new posting evidence to resolve the
-remaining items.
+shorthand and keeps facets of a single practice together. During extraction,
+the model selects passages and JobCtrl takes exact quotations from the saved
+posting. It flags a demand as undetermined when the employer's wording leaves
+open materially different qualifications. A later inconclusive check preserves
+complete requirements from the same posting. Refresh Requirements with new
+posting evidence to resolve the remaining items.
 
 This guide describes the Original redesign source candidate. The
 [active acceptance ledger](../plans/2026-11-11-original-app-redesign.md) separates

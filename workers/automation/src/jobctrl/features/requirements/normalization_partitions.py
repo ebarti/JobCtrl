@@ -20,8 +20,12 @@ SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
 HISTORICAL_POSTING_PROMPT = "requirements-capability-demand-partition-v16-historical-postings"
 JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v17-job-refresh"
 V18_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v18-job-refresh-undetermined"
-JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v19-job-refresh-demand-scope"
-JOB_PARTIAL_REFRESH_PROMPTS = (V18_JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+V19_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v19-job-refresh-demand-scope"
+V20_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v20-job-refresh-source-passages"
+V21_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v21-job-refresh-source-paths"
+JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse"
+SOURCE_PATH_REFRESH_PROMPTS = (V21_JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+JOB_PARTIAL_REFRESH_PROMPTS = (V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, *SOURCE_PATH_REFRESH_PROMPTS)
 JOB_REFRESH_PROMPTS = (JOB_REFRESH_PROMPT, *JOB_PARTIAL_REFRESH_PROMPTS)
 SOURCE_SLOT_PROMPTS = (SOURCE_SLOT_PROMPT, HISTORICAL_POSTING_PROMPT, *JOB_REFRESH_PROMPTS)
 BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, *SOURCE_SLOT_PROMPTS)
@@ -79,11 +83,13 @@ def _segment_field(catalog):
     return Field(pattern="^c(?:" + "|".join(patterns) + ")$", max_length=max(5, 1 + len(str(maximum))))
 
 
-def _citation_type(name, source_ids, context, *, segment_field=None):
+def _citation_type(name, source_ids, context, *, segment_field=None, source_paths=False):
     catalog = context["citation_segments"]
     if not source_ids or not set(source_ids).issubset(catalog):
         raise RequirementError("citation_segment_catalog_invalid")
     fields = {"source_id": (_id_type(name + "SourceId", source_ids), ...)}
+    if source_paths:
+        return create_model(name + "Citation", __base__=SlotValue, **fields, path_id=(StrictInt, Field(ge=0)))
     if segment_field is not None:
         fields["segment_id"] = (StrictStr, segment_field)
     return create_model(name + "Citation", __base__=(CitationSelection, SlotValue), **fields)
@@ -128,7 +134,7 @@ def cited_occurrence_partition_schema(context):
     return demand_choice_partition_schema(context, cited_occurrences=True)
 
 
-def _demand_choice_schema(context, citation):
+def _demand_choice_schema(context, citation, *, scoped_reuse=False):
     citations = (list[citation], Field(min_length=1))
     authored = create_model("AuthoredDemand", __base__=SlotValue, kind=(Literal["author"], ...),
         definition=(StrictStr, Field(min_length=1, max_length=6000)), citations=citations)
@@ -138,8 +144,9 @@ def _demand_choice_schema(context, citation):
     if len(references) != len(set(references)):
         raise RequirementError("catalog_snapshot_invalid")
     keep = create_model("OccurrenceDemand", __base__=SlotValue, kind=(Literal["keep"], ...), citations=citations)
-    select = create_model("SelectedDemand", __base__=SlotValue, kind=(Literal["select"], ...),
-        prior_demand_source_id=(_id_type("PriorDemandSource", references), ...), citations=citations)
+    reference = ({"prior_demand_index": (StrictInt, Field(ge=0))} if scoped_reuse else
+                 {"prior_demand_source_id": (_id_type("PriorDemandSource", references), ...)})
+    select = create_model("SelectedDemand", __base__=SlotValue, kind=(Literal["select"], ...), **reference, citations=citations)
     return authored | keep | select
 
 
@@ -153,9 +160,10 @@ def source_slot_partition_schema(context):
                                        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True)
 
 
-def job_refresh_partition_schema(context):
+def job_refresh_partition_schema(context, *, source_paths=False, scoped_reuse=False):
     return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
-        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True, job_refresh=True)
+        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True, job_refresh=True,
+        source_paths=source_paths, scoped_reuse=scoped_reuse)
 
 
 def _capability_choice_schema(citation, *, has_retained, retained_sources=None):
@@ -181,7 +189,7 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None, job_refresh=False):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None, job_refresh=False, source_paths=False, scoped_reuse=False):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
@@ -201,10 +209,10 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
         reuse_id = _id_type("RetainedCapabilityId", retained) | None if retained else type(None)
     capability_fields = {"reuse_requirement_id": (reuse_id, ...)}
     if offered_citations:
-        citation = _citation_type("Offered", tuple(context["citation_segments"]), context, segment_field=segment_field)
-        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context, segment_field=segment_field)
+        citation = _citation_type("Offered", tuple(context["citation_segments"]), context, segment_field=segment_field, source_paths=source_paths)
+        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context, segment_field=segment_field, source_paths=source_paths)
         capability_fields["citations"] = (list[citation], Field(min_length=1))
-        demand = (_demand_choice_schema(context, demand_citation) if demand_choices else
+        demand = (_demand_choice_schema(context, demand_citation, scoped_reuse=scoped_reuse) if demand_choices else
                   create_model("DemandGroup", __base__=(DemandGroup, SlotValue), citations=(list[demand_citation], Field(min_length=1))))
         unresolved = create_model("UnresolvedSlot", __base__=(UnresolvedSlot, SlotValue),
                                   citations=(list[citation], Field(min_length=1)))
