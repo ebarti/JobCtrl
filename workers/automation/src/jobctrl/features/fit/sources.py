@@ -197,21 +197,25 @@ def semantic_sources(requirement: dict, facts: list[dict]) -> list[dict]:
     ]]
 
 
-def validate_citations(citations, sources: list[dict], *, required_ids=()) -> None:
+def validate_citations(citations, sources: list[dict], *, required_ids=(), defer_non_verbatim=False) -> bool:
     index = {source["source_id"]: source["text"] for source in sources}
     if len(index) != len(sources):
         raise AppError("fit_source_binding_invalid", "The Fit source inventory is ambiguous.", 409)
     found = set()
+    verbatim = True
     for citation in citations:
         value = citation.model_dump() if hasattr(citation, "model_dump") else citation
         ident, quote = value["source_id"], value["quote"]
         if ident not in index:
             raise AppError("fit_foreign_source_id", "The model referenced an unavailable source.", 422)
         if not quote.strip() or quote not in index[ident]:
-            raise AppError("fit_non_verbatim_quote", "The model evidence does not match its exact source.", 422)
+            if not defer_non_verbatim:
+                raise AppError("fit_non_verbatim_quote", "The model evidence does not match its exact source.", 422)
+            verbatim = False
         found.add(ident)
     if not set(required_ids).issubset(found):
         raise AppError("fit_missing_source_citation", "The model did not cite the required canonical sources.", 422)
+    return verbatim
 
 
 def evidence_refs(citations, facts: list[dict]) -> list[dict]:

@@ -141,7 +141,7 @@ class InitialCohortService:
                 restrict_citation_ids=state.get("restrict_citation_ids", False),
                 use_citation_indices=state.get("use_citation_indices", False))
             self._check_cancelled(cancelled)
-            state = self.store.publish_initial_cohort(operation_id, candidates, fact_sources(state["profile"]), cancelled=cancelled)
+            state = self.store.publish_initial_cohort(operation_id, candidates.accepted, fact_sources(state["profile"]), cancelled=cancelled)
         return {"contract_version": CONTRACT_VERSION, "cohort_version": COHORT_VERSION, "operation_id": operation_id,
                 "jobs": [{"job_id": job["job_id"], "requirements_revision": job["requirements"]["revision"],
                           "posting_revision": job["requirements"]["posting_revision"], "posting_hash": job["requirements"]["posting_hash"]}

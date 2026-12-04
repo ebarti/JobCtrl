@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import get_args
 
 from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError, ConflictError
-from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment
+from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment, fit_quote_refusal
 
 from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, QUALIFIER_FIELDS, current_qualification, qualified_fields, qualification_binding,
                        qualification_key, require_contract, require_demand)
@@ -37,6 +39,13 @@ ASSESS_ACHIEVEMENT_WIRE = "fit-assess-achievement-selection-v1"
 ASSESS_LITERAL_CITATION_WIRE = "fit-assess-citation-selection-v1"
 ASSESS_QUALIFICATION_WIRE = "fit-assess-citation-indices-v1"
 ASSESS_REQUIREMENT_SLOT_WIRE = "fit-assess-requirement-indices-v1"
+
+
+@dataclass(frozen=True)
+class QualificationBatch:
+    accepted: list[dict]
+    rejected_quotes: set[str]
+    receipt_id: str | None = None
 
 
 def now() -> str:
@@ -209,21 +218,35 @@ class Qualification:
                         else:
                             rebound.append(self._rebind_direct(requirement, peer))
                 reused += len(rebound)
-                assert_reassessment_scope(keys(to_assess))
-                with self.model.share_receipt(keys(to_assess)) as work:
+                shared_keys = keys(to_assess)
+                assert_reassessment_scope(shared_keys)
+                with self.model.share_receipt(shared_keys) as work:
                     try:
-                        candidates = await self.candidates(profile_snapshot, to_assess,
+                        batch = await self.candidates(profile_snapshot, to_assess,
                             restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
                             use_citation_indices=use_citation_indices, use_requirement_indices=use_requirement_indices,
-                            on_admitted=verify_admission if reassessment else None)
+                            on_admitted=verify_admission if reassessment else None, isolate_invalid_quotes=True)
                     except AppError as failure:
                         if work is not None:
                             work.reject(failure.code)
                         raise
-                    published = self.store.publish_assessments([*candidates, *rebound], facts, profile_snapshot, requirements_snapshot,
-                        {qualification_key(row): None for row in missing}, expected_prior_assessment_ids=prior_heads,
-                        initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
-                        full_profile=reassessment, cancelled=cancelled)
+                    candidates = [*batch.accepted, *rebound]
+                    publish_heads = {key: head for key, head in prior_heads.items() if key not in batch.rejected_quotes}
+                    settle_refusal = None
+                    if batch.rejected_quotes and work is not None:
+                        refused = keys(row for row in to_assess if qualification_key(row) in batch.rejected_quotes)
+                        settle_refusal = partial(work.finish_partial_qualification, rejected_keys=refused, receipt_id=batch.receipt_id)
+                    try:
+                        published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
+                            dict.fromkeys(publish_heads), expected_prior_assessment_ids=publish_heads,
+                            initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
+                            full_profile=reassessment, cancelled=cancelled, on_published=settle_refusal)
+                    except ConflictError as failure:
+                        if work is not None:
+                            work.reject(failure.code)
+                        raise
+                    if batch.rejected_quotes:
+                        raise fit_quote_refusal(batch.receipt_id, rejected_count=len(batch.rejected_quotes))
                 current.update({qualification_key(row): row for row in published})
         return [current[qualification_key(row)] for row in requirements], reused
 
@@ -292,10 +315,11 @@ class Qualification:
 
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
                          cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                         use_citation_indices=False, use_requirement_indices=False, on_admitted=None):
+                         use_citation_indices=False, use_requirement_indices=False, on_admitted=None,
+                         isolate_invalid_quotes=False) -> QualificationBatch:
         """Prepare one complete source-bound batch; the caller owns atomic publication."""
         if not requirements:
-            return []
+            return QualificationBatch([], set())
         for row in requirements:
             require_demand(row)
         index = {qualification_key(row): row for row in requirements}
@@ -382,14 +406,20 @@ class Qualification:
         returned = [qualification_key(row.model_dump()) for row in result.requirements]
         if len(returned) != len(set(returned)) or set(returned) != set(index):
             raise AppError("fit_qualification_partition_invalid", "The Fit response must assess every requested requirement exactly once.", 422)
-        for row in result.requirements:
-            key = qualification_key(row.model_dump())
-            self.validate(row, index[key], facts, inventory, own_sources[key],
-                          requirement_source_id="requirement:" + key)
-        decisions = {qualification_key(row.model_dump()): row for row in result.requirements}
-        return [self._record(profile, qualification_fingerprint(profile, requirement, facts), facts, requirement,
-                             decisions[qualification_key(requirement)], {**provenance, **citation_bindings.get(qualification_key(requirement), {})})
-                for requirement in requirements]
+        decisions, rejected = {}, set()
+        for key, row in zip(returned, result.requirements, strict=True):
+            try:
+                self.validate(row, index[key], facts, inventory, own_sources[key], requirement_source_id="requirement:" + key)
+            except AppError as error:
+                if not isolate_invalid_quotes or error.code != "fit_non_verbatim_quote":
+                    raise
+                rejected.add(key)
+            else:
+                decisions[key] = row
+        accepted = [self._record(profile, qualification_fingerprint(profile, requirement, facts), facts, requirement,
+                                 decisions[key], {**provenance, **citation_bindings.get(key, {})})
+                    for key, requirement in index.items() if key in decisions]
+        return QualificationBatch(accepted, rejected, provenance["receipt_id"])
 
     @staticmethod
     def _recover_assess_request(model, legacy, schema, inventory):
@@ -462,10 +492,11 @@ class Qualification:
                 or result.requirement_revision != str(requirement["requirement_revision"])
                 or result.demand_fingerprint != requirement.get("demand_fingerprint")):
             raise AppError("fit_requirement_binding_invalid", "The Fit response referenced a different requirement.", 422)
-        validate_citations(result.requirement_citations, sources, required_ids=(requirement_source_id,))
+        requirement_quotes_valid = validate_citations(result.requirement_citations, sources, required_ids=(requirement_source_id,),
+                                                       defer_non_verbatim=True)
         if any(citation.source_id == requirement_source_id for citation in result.evidence):
             raise AppError("fit_evidence_binding_invalid", "Employer requirements cannot prove candidate facts.", 422)
-        validate_citations(result.evidence, sources)
+        evidence_quotes_valid = validate_citations(result.evidence, sources, defer_non_verbatim=True)
         supported = result.kind in {"matched", "transferable"}
         category = requirement["category"]
         if (category == "education" and supported and result.evidence_route is None
@@ -505,3 +536,5 @@ class Qualification:
                 raise AppError("fit_achievement_binding_invalid", "The Fit response referenced an unsupported achievement.", 422)
         if result.kind == "blocked" and not result.evidence:
             raise AppError("fit_blocker_evidence_missing", "A typed factual mismatch requires cited permitted evidence.", 422)
+        if not (requirement_quotes_valid and evidence_quotes_valid):
+            raise AppError("fit_non_verbatim_quote", "The model evidence does not match its exact source.", 422)
