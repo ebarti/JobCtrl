@@ -353,7 +353,9 @@ class PreparationService:
         return wait_for_model_capacity(context.cancelled, on_wait=waiting, lane=lane)
 
     def get_run(self, run_id):
-        return self._describe_run(self.checkpoints.get_run(run_id))
+        view = self._describe_run(self.checkpoints.get_run(run_id))
+        view["wordingChoiceDrafts"] = self.wording_drafts.for_run(run_id)
+        return view
 
     def list_runs(self, limit=100):
         return {"runs": [self._describe_run(run) for run in self.checkpoints.list_runs(limit)["runs"]]}
@@ -1312,6 +1314,9 @@ class PreparationService:
                     if stage == "wording":
                         await self._finish_fixed_wording_failure(previous, code, draft=(inputs or {}).get("_fixed_draft"))
                     current = self.checkpoints.step(context.run_id, job_id, stage)
+                    if stage == "compose" and code == "wording_choice_required" and self.wording_drafts.record(context.run_id, job_id, inputs, previous):
+                        blocked = True
+                        continue
                     if not current or current["status"] != "failed":
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "failed", error_code=code)
                     blocked = True

@@ -385,6 +385,13 @@ class ResumesService:
             posting_hash=binding.get("posting_hash"), connection=connection)
         return {"job_id": job_id, "vacancy_id": job_id, "posting_revision": posting["revision"], "posting_hash": posting["source_hash"]}
 
+    def initial_draft_fit(self, job_id, binding, *, connection):
+        if self.frozen(job_id, connection):
+            raise ResumeError("application_submission_frozen")
+        if self.repository.has_job_document(job_id, connection):
+            raise ResumeError("resume_already_exists")
+        return self._draft_fit(binding, job_id, connection, latest=True)
+
     def _draft_fit(self, binding, job_id, connection, *, latest=False):
         if binding is None:
             return None
@@ -420,7 +427,7 @@ class ResumesService:
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
                 resume_id=None, expected_version=None, theme=None, operation_id=None, cancelled=lambda: False,
                 template_id=None, template_version=None, _expected_profile_inputs=None, _fixed_fit_revision=None,
-                _draft_fit_binding=None):
+                _draft_fit_binding=None, _initial_draft_guard=None):
         operation = self._draft_operation("compose", operation_id, job_id=job_id, expected_profile_revision=expected_profile_revision,
             profile_id=profile_id, mode=mode, resume_id=resume_id, expected_version=expected_version, theme=theme, template_id=template_id,
             template_version=template_version, _expected_profile_inputs=_expected_profile_inputs, _fixed_fit_revision=_fixed_fit_revision,
@@ -502,6 +509,8 @@ class ResumesService:
                      "created_at": now(), "updated_at": now(), "current_revision": revision["revision_id"],
                      "accepted_revision_id": None, "acceptances": [], "revisions": [revision], "locales": [],
                      "comments": []}
+            if _initial_draft_guard is not None:
+                return self._publish_initial_pdf(state, revision, fence, _initial_draft_guard)
             return self.repository.create(state, event="ResumeComposed", fence=fence, operation=operation)
 
         def mutate(state, conn):
@@ -512,6 +521,28 @@ class ResumesService:
             state["revisions"].append(revision)
             state["current_revision"] = revision["revision_id"]
         return self.repository.change(resume_id, expected_version, mutate, event="ResumeComposed", operation=operation)
+
+    def _publish_initial_pdf(self, state, revision, fence, guard):
+        """Publish the first document and its verified PDF together after a wording choice."""
+        if revision["mechanical"]["status"] != "valid":
+            raise ResumeError("search_resume_not_current")
+        artifact = self.render_revision(state["resume_id"], revision, initial_job_id=state["job_id"])
+        try:
+            if artifact.get("layout_conflicts") or not artifact.get("text_verified"):
+                raise ResumeError("resume_layout_or_text_verification_failed")
+            self.renderer.verify_for_acceptance(artifact, revision)
+            revision["renders"].append(artifact)
+            revision["render_attempts"].append({"status": "rendered", "artifact_id": artifact["artifact_id"], "created_at": now()})
+
+            def publish(conn):
+                fence(conn)
+                if self.repository.has_job_document(state["job_id"], conn):
+                    raise ResumeError("resume_already_exists")
+                guard(state["resume_id"], revision["revision_id"], artifact["artifact_id"], conn)
+            return self.repository.create(state, event="ResumeComposed", fence=publish)
+        except BaseException:
+            self.repository.abandon_file_intent(artifact["artifact_id"])
+            raise
 
     def _revision(self, snapshot, prepared, requirements, coverage, theme, *, template=None):
         self.renderer.validate_theme(theme)
@@ -784,9 +815,10 @@ class ResumesService:
                        "theme": revision["theme"], "template": revision.get("template"),
                        "plate_document": (revision.get("edit_draft") or {}).get("plate_document")})
 
-    def render_revision(self, resume_id, revision):
+    def render_revision(self, resume_id, revision, *, initial_job_id=None):
         artifact = self.renderer.render(revision["document"], revision["theme"],
             {"resume_id": resume_id, "revision_id": revision["revision_id"],
+             **({"initial_job_id": initial_job_id} if initial_job_id is not None else {}),
              "plate_document": (revision.get("edit_draft") or {}).get("plate_document"),
              "template_layout": (revision.get("template") or {}).get("layout")})
         artifact["render_inputs_sha256"] = self.render_key(revision)
