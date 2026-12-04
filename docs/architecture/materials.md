@@ -105,7 +105,9 @@ advanced Profile snapshot. The same Search checks its vacancy, posting, current
 Fit and saved cutoff again before it composes. An approved wording change
 outside the selection's offered evidence leaves that decision current. The
 original compose operation retains a paid selection for each exact set of
-offered inputs, including after a model settings change. Each automatic
+offered inputs, including after a model settings change. When another Search
+paid for the same selection, the new Search records a reference to that
+receipt. Model usage stays attributed to the original call. Each automatic
 retry requires changed composition inputs and an advanced Profile revision.
 The application and existing-document guards run before publication.
 
