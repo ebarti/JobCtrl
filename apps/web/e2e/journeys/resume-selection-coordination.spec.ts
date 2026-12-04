@@ -24,7 +24,7 @@ async function setupJob(api: APIRequestContext, app: ApplicationStack, slug: str
   const { snapshot } = await acceptReuseRequirements(api, app, job, [{ localId: "skill", text }], {
     skill: equivalent ? { verdict: "equivalent", requirementId: equivalent } : { verdict: "new" },
   }, equivalent ? { extract: false, match: false } : {});
-  return { id: job.job_id, requirement: snapshot.requirements[0]!.requirement_id };
+  return { id: job.job_id, revision: job.revision, requirement: snapshot.requirements[0]!.requirement_id };
 }
 
 function compose(api: APIRequestContext, jobId: string, revision: number, owner: string) {
@@ -38,6 +38,7 @@ test("independent resume selections wait for a busy lane and equivalent jobs reu
   const firstText = "Document recovery procedures for production services.";
   const first = await setupJob(api, app, "selection-recovery", firstText);
   const second = await setupJob(api, app, "selection-import", "Build automated integration tooling.");
+  const changing = await setupJob(api, app, "selection-updated", "Review database migrations.");
   const twin = await setupJob(api, app, "selection-recovery-peer", firstText, first.requirement);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { resumes: 1 } });
@@ -57,6 +58,16 @@ test("independent resume selections wait for a busy lane and equivalent jobs reu
   await expect.poll(async () => (await json<{ status: string }>(api, "get", "/v1/action-runs/" + cancelled.runId)).status).toBe("running");
   await json(api, "post", "/v1/action-runs/" + cancelled.runId + "/cancel", {});
   expect(await terminal(api, cancelled.runId)).toMatchObject({ status: "cancelled" });
+  const outOfDate = await action(api, "resumes.compose", {
+    job_id: changing.id, mode: "tailored", expected_profile_revision: profile.profileVersion,
+  });
+  await expect.poll(async () => (await json<{ status: string }>(api, "get", "/v1/action-runs/" + outOfDate.runId)).status).toBe("running");
+  await json(api, "patch", "/v1/jobs/" + changing.id, {
+    expectedRevision: changing.revision, description: "Design a monthly financial forecast.",
+  });
+  const stale = await terminal(api, outOfDate.runId);
+  expect(stale.status).toBe("failed");
+  expect(["revision_conflict", "requirements_source_changed"]).toContain(stale.errorCode);
   expect(app.external.calls.filter(row => row.body.operation === operation)).toHaveLength(1);
   held.reply(answer(held));
   const firstResponse = await firstRequest;
