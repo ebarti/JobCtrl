@@ -53,14 +53,14 @@ A failed fetch or exhausted cascade records a retryable attempt without
 manufacturing a snapshot. Failure remains isolated to that job, so useful
 results from the rest of the source batch survive.
 
-For a saved job advertised on Greenhouse, open **Posting, availability and
-requirement details → Employer posting sources**. Paste the exact Greenhouse
-posting URL for that job and choose **Verify and link**. JobCtrl reads the
-public record for that one board post and saves its post ID, internal job ID,
-and requisition ID when provided. Posts with the same verified internal job
-ID are shown together. Each existing saved job keeps its posting revisions,
-Fit, and materials. The original source and the verification record remain
-available in the job details.
+For a saved job advertised on Greenhouse or Ashby, open **Posting, availability
+and requirement details → Employer posting sources**. Paste the exact employer
+posting URL for that job and choose **Verify and link**. Greenhouse verification
+uses the public record's internal job ID. Ashby verification checks the hosted
+opening's structured ID and its application link. Use the same verified Ashby
+opening URL on each saved copy to see them together, including location variants.
+Each saved job keeps its posting revisions, Fit, and materials. Job details
+show the verified employer source and the locations of related saved jobs.
 
 Importing an exact Greenhouse board-posting URL can add an observation to its
 single verified saved job while retaining the accepted posting. When several

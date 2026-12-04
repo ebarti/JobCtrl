@@ -44,14 +44,16 @@ without Profile evidence or a change to the review queue or search policy.
 
 The `jobs.employer_postings` capability adds `GET` and `POST` on
 `/v1/jobs/{job_id}/employer-postings`. The `POST` takes an exact HTTPS Greenhouse
-posting `url` and the saved `expectedRevision`. The owner independently reads
-the corresponding public Greenhouse job record and checks its post ID and
-internal job ID. A stale posting revision, incompatible verified identity or
-unverified provider response cannot attach a source. The response and the
-`GET` return `{sources, related_jobs}`. Each source retains the board, posting
-and internal job IDs as strings, optional requisition, posting revision,
-posting URL, record URL and observation time. `related_jobs` lists other
-saved Jobs with that verified internal job ID. Source attachment emits
+or Ashby posting `url` and the saved `expectedRevision`. Greenhouse verification
+reads the public record and checks the post and internal job IDs. Ashby verifies
+the exact hosted overview, the structured `JobPosting` UUID and the visible
+application link. A stale revision, incompatible verified identity or missing
+provider proof prevents attachment. The response and the `GET` return
+`{sources, related_jobs}`. Sources include `provider`, board, post ID, posting
+revision, supplied locator, verification URL and observation time. Greenhouse
+also records the internal job ID and optional requisition. Ashby records the
+application URL and evidence hash. `related_jobs` lists other saved jobs with
+that verified opening and includes their saved locations. Source attachment emits
 `JobEmployerPostingVerified` without creating a posting revision. The same read
 appears as `employer_postings` in the job's snapshots response.
 

@@ -16,6 +16,7 @@ from jobctrl.network.ports import PolitenessOutcome
 from jobctrl.semantic import Citation, DeterminationFailure, Source, validate_citations
 from jobctrl.features.jobs.domain.capture import DetailPage
 from jobctrl.features.jobs.domain.analysis import RefreshIdentity
+from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost
 from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost
 from jobctrl.features.jobs.domain.page_interpretation import (
     DescriptionQuality,
@@ -24,14 +25,20 @@ from jobctrl.features.jobs.domain.page_interpretation import (
     PostingField,
     PostingSelectionExtraction,
 )
-from jobctrl.features.jobs.domain.postings import normalize_url, posting_url, utc_now
+from jobctrl.features.jobs.domain.postings import digest, normalize_url, posting_url, utc_now
 from jobctrl.features.jobs.adapters.page_fetcher import (
     DetailPageFetchBlocked,
     DetailPageFetchUnavailable,
     DetailPageHostCooldown,
     PlaywrightDetailPageFetcher,
 )
-from jobctrl.features.jobs.adapters.posting_sources import posting_page_sources, rendered_page_text
+from jobctrl.features.jobs.adapters.posting_sources import (
+    declared_job_postings,
+    posting_page_sources,
+    rendered_page_text,
+    same_posting_url,
+    visible_posting_links,
+)
 
 
 _FETCH_BLOCK_REASONS = ({value.value for value in PolitenessOutcome if value != PolitenessOutcome.ALLOWED}
@@ -112,6 +119,22 @@ class SourceBoundPostingAcquirer:
         if verified is None:
             raise AppError("employer_posting_unverified", "The official Greenhouse record could not verify this job post.", 409)
         return verified
+
+    async def verify_ashby_post(self, locator: AshbyPost) -> VerifiedAshbyPost:
+        page = await self._fetch_page(locator.record_url)
+        records = declared_job_postings(page.json_ld)
+        identifier = records[0].get("identifier") if len(records) == 1 else None
+        declared_url = records[0].get("url") if len(records) == 1 else None
+        if (page.status != 200 or not same_posting_url(page.final_url, locator.record_url)
+                or not isinstance(identifier, dict) or identifier.get("value") != locator.post_id
+                or (declared_url not in (None, "") and (not isinstance(declared_url, str)
+                                                       or not same_posting_url(declared_url, locator.record_url)))
+                or not any(same_posting_url(link, locator.application_url) for link in visible_posting_links(page))):
+            raise AppError("employer_posting_unverified", "The official Ashby page could not verify this job post.", 409)
+        evidence = digest({"identifier": identifier["value"], "declared_url": declared_url, "record_url": locator.record_url,
+                           "application_url": locator.application_url,
+                           "raw_html_hash": page.raw_html_hash or hashlib.sha256(page.status_html.encode()).hexdigest()})
+        return VerifiedAshbyPost(locator, evidence, page.fetched_at or utc_now())
 
     def _greenhouse_record(self, url):
         from jobctrl.network import PolitenessGateway, PolitenessSession, PolitenessSourceContext, RunBudgetCounter
