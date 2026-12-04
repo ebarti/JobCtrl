@@ -143,11 +143,33 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
   const acceptance = session.acceptances.findLast((item) => item.revision_id === session.accepted_revision_id);
   const acceptedSource = latest.acceptances.findLast((item) => item.revision_id === latest.accepted_revision_id);
   const renderFailure = revision.render_attempts.at(-1);
+  const refresh = latest.wording_refresh;
+  const verifiedRevision = revision.edit_draft?.verified_revision_id
+    ? latest.revisions.find((item) => item.revision_id === revision.edit_draft?.verified_revision_id)
+    : revision;
+  const verifiedPdf = verifiedRevision?.renders.findLast((file) => file.format === "pdf" && file.text_verified && !file.layout_conflicts?.length);
+  const refreshLabel = refresh ? {
+    pending: "Approved wording update queued.", rendering: "Rendering the approved wording update.",
+    failed: "Wording update failed. The last saved PDF is retained.",
+    conflict: "Wording update paused to preserve manual edits.", frozen: "The submitted résumé is frozen.",
+    current: "Approved wording update complete.", superseded: "A newer wording update replaced this request.",
+  }[refresh.status] : null;
   return <div>
     <p>{fixedCoverage ? revision.mechanical.status === "valid" ? "Approved-text draft" : "Resume edit" : revision.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {revision.number}</p>
+    {refresh && refreshLabel ? <div role={refresh.status === "failed" || refresh.status === "conflict" ? "alert" : "status"}>
+      <p>{refreshLabel}{refresh.failure_code ? ` (${refresh.failure_code.replaceAll("_", " ")})` : ""}</p>
+      {verifiedRevision && verifiedPdf?.artifact_id && verifiedRevision.revision_id !== latest.accepted_revision_id ? <Button type="button" variant="outline"
+        disabled={exportFile.isPending} onClick={() => exportFile.mutate({ resumeId: latest.resume_id, revisionId: verifiedRevision.revision_id, artifactId: verifiedPdf.artifact_id!, format: "pdf" })}>Download verified draft PDF</Button> : null}
+      {refresh.status === "failed" || refresh.status === "conflict" ? <Button type="button" variant="outline" disabled={busy || dirty || latestChanged} onClick={() => run("wording-refresh", {})}>Retry wording update</Button> : null}
+      {refresh.status === "conflict" && refresh.achievement_ids.length > 0 ? <ul>{refresh.achievement_ids.map((id) => {
+        const role = revision.document.experience.find((item) => item.bullets.some((bullet) => (bullet.achievement_id ?? bullet.id) === id));
+        const text = role?.bullets.find((bullet) => (bullet.achievement_id ?? bullet.id) === id)?.text;
+        return <li key={id}>{role ? `${role.title} · ${text}` : `Achievement ${id}`}</li>;
+      })}</ul> : null}
+    </div> : null}
     {coverageLabel ? <p role="status">{coverageLabel}</p> : null}
     {session.accepted_revision_id ? <p role="status">Accepted copy {session.accepted_revision_id === session.current_revision ? "matches this document" : "is retained separately"}{acceptance ? `; review ${reviewStatusLabel(acceptance.review_status)}${acceptance.review_override ? " with explicit override" : ""}` : ""}.</p> : <p>No resume has been accepted yet.</p>}
-    {sourcesChanged ? <p role="status">{fixedCoverage ? "The Profile or job inputs changed." : "Recorded profile, coverage or current wording changed."} Prepare again when ready. Your saved edits and accepted resume remain available.</p> : null}
+    {sourcesChanged && !refreshLabel ? <p role="status">{fixedCoverage ? "The Profile or job inputs changed." : "Recorded profile, coverage or current wording changed."} Prepare again when ready. Your saved edits and accepted resume remain available.</p> : null}
     <ResumeTemplateAssignment disabled={busy || dirty || latestChanged} run={run} />
     {latestChanged ? <div role="alert"><p>The saved resume changed while this editor was open. Your local edits remain here; saving against the older version will be rejected.</p><Button type="button" variant="outline" onClick={() => { setSession(latest); setPlate(null); setChanges([]); setRestoredPlate(null); updateDirty(false); setEditError(""); }}>Discard local edits and load saved version</Button></div> : null}
     {retained && dirty && restoredGeneration.current === resetVersion ? <p role="status">Your unsaved resume edits were restored.</p> : null}

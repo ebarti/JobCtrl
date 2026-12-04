@@ -20,6 +20,16 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def current_wording(achievement, variants):
+    """Legacy single approvals are unambiguous. Multiple choices require a user decision."""
+    options = [row for row in variants if row["achievement_id"] == achievement["achievement_id"]]
+    if "current_wording" in achievement:
+        return deepcopy(achievement["current_wording"])
+    match = options[0] if len(options) == 1 else None
+    return {"status": "current" if match else "choice_required" if options else "approval_required",
+            "approval_id": match["approval_id"] if match else None, "variant_id": match["variant_id"] if match else None}
+
+
 def composition_inputs(snapshot: dict) -> dict:
     """Profile authority for composition, apart from counters that unapproved wording can advance."""
     return {key: value for key, value in snapshot.items()

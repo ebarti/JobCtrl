@@ -143,6 +143,9 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
             if feature.name != "requirements" and delete is not None:
                 services["requirements"].register_meaning_deletion_port(delete)
     application = Application(runtime, features)
+    if "resumes" in services:
+        services["resumes"].wording_refresh.admit = application.admit
+        services["profile"].bind_wording_changes(services["resumes"].wording_refresh.enqueue)
     if "preparation" in services:
         services["preparation"].bind_run_reader(application.action_run)
         services["preparation"].bind_action_admitter(application.admit)

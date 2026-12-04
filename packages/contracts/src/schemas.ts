@@ -1421,13 +1421,25 @@ export type ApplicationOutcomeKind = (typeof APPLICATION_OUTCOME_KINDS)[number];
 export const APPLICATION_OUTCOME_SOURCES = ["manual", "email_suggestion"] as const;
 export type ApplicationOutcomeSource = (typeof APPLICATION_OUTCOME_SOURCES)[number];
 
+const submittedPdfSchema = z.object({
+  resumeId: z.string().min(1), revisionId: z.string().min(1), artifactId: z.string().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+}).strict();
+export const SubmittedAttachmentSchema = z.discriminatedUnion("status", [
+  submittedPdfSchema.extend({ status: z.literal("known") }), z.object({ status: z.literal("unknown") }),
+]);
+
 export const ManualApplicationOutcomeRequestSchema = z
   .object({
     requestId: z.string().uuid(),
     kind: z.enum(APPLICATION_OUTCOME_KINDS),
+    submittedAttachment: submittedPdfSchema.optional(),
     occurredAt: IsoTimestampSchema.optional(),
     note: z.string().trim().max(4000).optional(),
     interviewPrepGeneration: z.number().int().positive().optional(),
+  })
+  .refine((value) => !value.submittedAttachment || value.kind === "applied_confirmation", {
+    message: "Choose an attachment only for an applied confirmation.", path: ["submittedAttachment"],
   })
   .refine((value) => value.interviewPrepGeneration === undefined || value.kind === "interview", {
     message: "interviewPrepGeneration is only valid for interview outcomes.",
@@ -1437,6 +1449,7 @@ export const ManualApplicationOutcomeRequestSchema = z
 export type ManualApplicationOutcomeRequest = z.infer<typeof ManualApplicationOutcomeRequestSchema>;
 
 export interface ApplicationOutcome {
+  submittedAttachment?: z.infer<typeof SubmittedAttachmentSchema>;
   outcomeId: string;
   jobKey: string;
   kind: ApplicationOutcomeKind;
