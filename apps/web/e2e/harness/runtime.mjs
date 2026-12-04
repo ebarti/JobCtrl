@@ -1071,6 +1071,9 @@ with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_tra
     for unit_id, data in conn.execute("SELECT unit_id,data_json FROM discovery_intake_receipts WHERE run_id=%s ORDER BY created_at,receipt_key", (run_id,)):
         data = json.loads(data)
         receipt = {"unitId": unit_id, "site": data["sourceId"].removeprefix("jobstreaming:"), "jobKey": data["sourceNativeId"], "isNew": data["isNew"]}
+        if (role := data.get("roleTargetMatch")) and (screen := data.get("titleScreen")):
+            title = next(c["quote"] for c in screen["citations"] if c["source_id"].startswith("title:"))
+            receipt["roleCheck"] = {"title": title, "verdict": role["verdict"], "receiptId": role["provenance"]["receipt_id"]}
         if decision := data.get("postingRuleDecision"):
             receipt["postingRuleDecision"] = {key: decision[key] for key in ("policyFingerprint", "excludedByRules", "unmetIncludes")}
         receipt_keys.append(receipt)

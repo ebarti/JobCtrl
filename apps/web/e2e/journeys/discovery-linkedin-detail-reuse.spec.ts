@@ -2,7 +2,7 @@ import { action, completed, expect, json, test, type ApplicationStack } from "..
 import { baseline, createBaseline } from "./core-data.js";
 import { replyRoleTarget } from "./discovery-role-scope-data.js";
 import { serveTitleBatch } from "./linkedin-title-screen-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
@@ -78,4 +78,102 @@ test("overlapping LinkedIn locations reuse an excluded posting's successful deta
   expect(jobs).toHaveLength(1);
   expect(jobs[0]!.description).toContain("Design durable workflow software.");
   expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.title_screen")).toHaveLength(1);
+});
+
+for (const initialVerdict of ["match", "mismatch"] as const) {
+  test(`an ambiguous LinkedIn title can change after an initial ${initialVerdict} and replay its exact paid review`, async ({ api, app }) => {
+    const target = "Systems engineer";
+    const { profile } = await createBaseline(api, { ...baseline, experience: {
+      target_role: target, target_locations: "Madrid\nValencia\nSeville",
+    } });
+    const controls = { queries: [], locations: [], boards: ["linkedin"], expectedProfileVersion: profile.profileVersion,
+      newJobLimit: 5, hoursOld: 0 };
+    const { runId } = await action(api, "discovery.search", controls);
+    const id = 7863, peer = 7864;
+    const body = "The engineer designs and maintains the synthetic measurement system.";
+    const first = "Measurement lead", second = "Measurement owner";
+    const card = (title: string) => linkedinLocatedCard(id, "Spain", title);
+    const flipped = initialVerdict === "match" ? "mismatch" : "match";
+    async function review(title: string, verdict: "match" | "mismatch") {
+      const call = await app.external.next({ match: row => row.body?.["operation"] === "discovery.role_target_match" });
+      expect(modelSources(call)).toEqual(expect.arrayContaining([
+        { source_id: "posting:title", text: title }, { source_id: "posting:description", text: body },
+      ]));
+      replyRoleTarget(call, verdict);
+    }
+
+    (await listingFor(app, "Madrid")).raw(card(first));
+    await serveTitleBatch(app, "ambiguous");
+    await serveDetail(app, id, body);
+    await review(first, initialVerdict);
+    (await listingFor(app, "Valencia")).raw(card(second) + linkedinLocatedCard(peer, "Spain", target));
+    await serveTitleBatch(app, "ambiguous");
+    await review(second, flipped);
+    await serveDetail(app, peer, "Maintain independent measurement systems.");
+    (await listingFor(app, "Seville")).raw("Busy", { status: 429, headers: { "Retry-After": "1" } });
+    await expect.poll(async () => (await json<{ events: unknown[] }>(api, "get",
+      `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.length).toBe(1);
+    await app.restartWorker();
+    (await listingFor(app, "Seville")).raw(card(second));
+    const matches = initialVerdict === "match" ? 1 : 2;
+    expect((await completed(api, runId)).result).toMatchObject({ newJobs: 2, failures: [],
+      postings: { received: 4, pending: 0 }, roleTargetObservations: { match: matches + 1, mismatch: 3 - matches } });
+    const { jobs } = await json<{ jobs: { job_id: string; revision: number; title: string }[] }>(api, "get", "/v1/jobs");
+    const savedTitle = initialVerdict === "match" ? first : second;
+    expect(jobs.map(row => row.title).sort()).toEqual([savedTitle, target].sort());
+    const saved = jobs.find(row => row.title === savedTitle)!;
+    const path = `/v1/discovery/runs/${runId}/jobs/${saved.job_id}/role-target`;
+    const current = await json<{ decision: { provenance: { receipt_id: string } } }>(api, "get", path);
+    expect(current).toMatchObject({ postingRevision: saved.revision, decision: { verdict: "match" } });
+    expect(await json(api, "post", path, { expectedPostingRevision: saved.revision })).toEqual(current);
+    const receipts = (await app.discoveryCheckpoint(runId)).receiptKeys.flatMap(row => row.roleCheck ? [row.roleCheck] : []);
+    expect(receipts.map(row => [row.title, row.verdict])).toEqual([[first, initialVerdict], [second, flipped], [second, flipped]]);
+    expect(receipts[0]!.receiptId).not.toBe(receipts[1]!.receiptId);
+    expect(receipts[2]!.receiptId).toBe(receipts[1]!.receiptId);
+    expect(current.decision.provenance.receipt_id).toBe(receipts.find(row => row.verdict === "match")!.receiptId);
+    expect(app.external.calls.filter(row => row.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
+  });
+}
+
+test("an edit to a saved description during LinkedIn review retries the current evidence and preserves the saved title", async ({ api, app }) => {
+  const target = "Systems engineer", cardTitle = "Measurement lead", id = 7865;
+  const { profile } = await createBaseline(api, { ...baseline, experience: {
+    target_role: target, target_locations: "Madrid\nValencia",
+  } });
+  const { runId } = await action(api, "discovery.search", { queries: [], locations: [], boards: ["linkedin"],
+    expectedProfileVersion: profile.profileVersion, newJobLimit: 4, hoursOld: 0 });
+  (await listingFor(app, "Madrid")).raw(linkedinLocatedCard(id, "Spain", target));
+  const firstDescription = "Maintain the current synthetic test equipment.";
+  await serveDetail(app, id, firstDescription);
+  (await listingFor(app, "Valencia")).raw(linkedinLocatedCard(id, "Spain", cardTitle));
+  await serveTitleBatch(app, "ambiguous");
+  const pending = await app.external.next({ match: row => row.body?.["operation"] === "discovery.role_target_match" });
+  expect(modelSources(pending)).toContainEqual({ source_id: "posting:description", text: firstDescription });
+  const { jobs: [saved] } = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
+  const revisedDescription = "Design a distributed synthetic measurement platform.";
+  const edited = await json<{ revision: number }>(api, "post", "/v1/jobs/capture", {
+    url: `https://www.linkedin.com/jobs/view/${id}`, title: target, company: "Synthetic Board Company",
+    description: revisedDescription, location: "Spain", source_id: "manual", captureId: "edited-role-during-intake",
+    expectedRevision: saved!.revision,
+  });
+  expect(edited.revision).toBeGreaterThan(saved!.revision);
+  replyRoleTarget(pending, "mismatch");
+  const current = await app.external.next({ match: row => row.body?.["operation"] === "discovery.role_target_match" });
+  expect(modelSources(current)).toEqual(expect.arrayContaining([
+    { source_id: "posting:title", text: cardTitle }, { source_id: "posting:description", text: revisedDescription },
+  ]));
+  replyRoleTarget(current, "match");
+  expect((await completed(api, runId)).result).toMatchObject({ newJobs: 1, observedJobs: 2, failures: [],
+    roleTargetObservations: { match: 2 } });
+  const after = await json<{ jobs: { job_id: string; title: string; revision: number }[] }>(api, "get", "/v1/jobs");
+  expect(after.jobs).toEqual([expect.objectContaining({ job_id: saved!.job_id, title: target, revision: edited.revision })]);
+  const path = `/v1/discovery/runs/${runId}/jobs/${saved!.job_id}/role-target`;
+  expect(await json(api, "get", path)).toMatchObject({ postingRevision: edited.revision, decision: null });
+  expect(await json(api, "post", path, { expectedPostingRevision: edited.revision })).toMatchObject({
+    decision: { verdict: "match", authority: "literal_authored_target" },
+  });
+  const observations = (await app.discoveryCheckpoint(runId)).receiptKeys.filter(row => row.roleCheck);
+  expect(observations).toHaveLength(1);
+  expect(observations[0]!.roleCheck).toMatchObject({ title: cardTitle, verdict: "match" });
+  expect(app.external.calls.filter(row => row.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
 });

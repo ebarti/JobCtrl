@@ -31,14 +31,16 @@ function reply(call: ExternalCall) {
   replyRoleTarget(call, "match");
 }
 
-test("a saved role search never dispatches a second paid decision after losing its worker during provider execution", async ({ api, app }) => {
+const previousRoleCustody = test.extend({ sourceRevision: "c74623024774976da7edde04836063340b549e1c" });
+
+previousRoleCustody("an upgraded saved role search never dispatches a second paid decision after losing its worker during provider execution", async ({ api, app }) => {
   test.setTimeout(110_000);
   const controls = await setup(api);
   const { runId } = await action(api, "discovery.search", controls);
   await board(app, "interrupted");
   const interrupted = await modelCall(app, "discovery.role_target_match");
   try {
-    const replacement = await app.restartWorker();
+    const replacement = await app.upgradeSource({ whileWorkerSuspended: async () => { expect(interrupted.closed).toBe(false); } });
     expect(replacement.current).not.toBe(replacement.previous);
     await expect.poll(() => interrupted.closed).toBe(true);
     const done = terminal(api, runId);

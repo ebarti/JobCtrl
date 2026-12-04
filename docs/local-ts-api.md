@@ -330,7 +330,9 @@ recorded the relevant criteria. The response identifies the posting revision,
 source hash, plan and verdict. New LinkedIn searches distinguish an exact
 authored title match, a judgment made in a title batch, and a role check that
 needed the description. A literal match needs no model receipt. Model judgments
-are tied to the posting and the sources offered for that judgment. Review
+are tied to the sources offered for that judgment. During intake a new title for
+the same opening can produce a separate role decision. That observation can
+supply the saved revision’s decision only if the underlying evidence matches. Review
 preserves the job, its original admission and its Fit score. Foreign run membership, absent frozen targets and
 stale writes are refused. Repeating a POST for the same revision returns its
 recorded decision or failure. An in-flight or interrupted role call returns
