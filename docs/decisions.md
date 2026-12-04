@@ -1208,13 +1208,20 @@ Cites: PR #206.
 
 ## 2026-07-02: Cross-Source Deduplication By Content Identity
 
-Status: accepted
+Status: superseded for vacancy identity by the verified-opening amendment below.
 
 Decision: discovered postings are deduplicated across all sources by content
 identity, not only within jobspy or by URL. `domain/job_content_identity.py`
 defines the content-match basis; the discovery repository resolves an incoming
 posting to an existing `Job` after native-id and URL misses
 (`infrastructure/discovery/sqlite_repository.py`).
+
+Amended 2026-12-03. Jobs uses the observed listing locator and source-scoped
+native ID for revisits. Cross-source vacancy identity requires independent
+verification of a specific employer posting within its provider and board.
+Matching prose can support exact-input computation reuse. New observations
+retain both the source copy and the accepted job revision. Historical
+applications remain attached to their original Jobs and files.
 
 Rationale:
 
@@ -2844,7 +2851,7 @@ Owner correction (2026-10-07): remove the separate metadata-only intake filter, 
 
 Owner correction (2026-10-21): arbitrary-site feed cards are locators, not structurally valid job postings. Smart Extract must capture and verify an individual posting, extract source-bound actual role/employer/description/location fields, and record a full-posting qualification against the saved location/work-model rows before creating a Job. It reuses the manual URL-import source preparation and strict extractor. Specific-role identity, description quality and location compatibility come from cited determinations; no headline parsing, company guessing, geographic phrase tables or lexical fallback is permitted. Unresolved captures remain in the existing Manual Capture queue; confirmed mismatches remain outside Jobs with persisted determination references and progress events. Accepted snapshots retain those references and seed enrichment from that same capture. This does not reintroduce the removed metadata-only filter for structured board/ATS postings, reinterpret saved search queries, or restrict explicitly requested manual URL imports. Source availability does not prove a user's selection; disabled/rejected intent remains authoritative. See [Discovery](user/discovery.md#how-target-search-controls-are-used).
 
-Candidate interpretations are pending suggestions until the owner confirms selected values in a version-fenced profile save. Inferred seniority or strength never becomes an authored evidence fact. Job interpretation owns requirement scope and posting taxonomy; scoring resolves arithmetic over model verdicts and typed blockers. Scoring limits use recency and stable IDs rather than vocabulary overlap. Exact canonical identity and exact full-content fingerprints may deduplicate; non-exact role equivalence requires a determination.
+Candidate interpretations are pending suggestions until the owner confirms selected values in a version-fenced profile save. Inferred seniority or strength never becomes an authored evidence fact. Job interpretation owns requirement scope and posting taxonomy; scoring resolves arithmetic over model verdicts and typed blockers. Scoring limits use recency and stable IDs rather than vocabulary overlap. Exact listing identity or a verified employer opening establishes vacancy identity. Non-exact role equivalence requires a determination.
 
 Exact schema 13 removed inferred seniority fields and withdrew unconfirmed old classification, provenance, pay and benchmark outputs for recomputation. Authored profile text, reviewed outcomes, comments and accepted artifact content remain; the paired backup is recoverable. No startup lexical reparse or silent admission repairs old records. Exact schema 14 follows the same stopped-runtime native backup/candidate/activation boundary. The v13-to-v14 cutover removes the redundant preference-approval foreign key, supersedes earlier intake decisions and retains their raw posting captures and historical determination envelopes. Canonical jobs, authored profile cells and accepted files are preserved.
 
@@ -3300,6 +3307,10 @@ workstream interfaces and acceptance gates. No real-user reset, release or
 deployment follows from this decision.
 
 ## 2026-11-10: Full Catalog Matching and Manual Affected-Match Refresh
+
+The [shared posting assessment plan](plans/2026-12-03-shared-posting-assessments.md)
+revises candidate selection for new posting assessments. The original full-catalog
+contract below continues to describe requests pinned to that generation.
 
 **Decision.** At the current product scale, Requirements sends every incoming
 qualified requirement and the entire canonical catalog in one source-bound
@@ -3869,3 +3880,19 @@ demands use section evidence and do not enter the reusable catalog or
 achievement wording generation. Retained earlier extraction wires keep their
 recorded scope. The requirements view identifies snapshots that lack the
 credential check and allows a new extraction.
+
+
+## 2026-12-03: Employer priority and evidence-bound Fit
+
+The current score supersedes the equal-item arithmetic in [Typed Requirements
+and Equal-Item Fit](#typed-requirements-v2). Each posting owns its cited
+must-haves, preferences and unspecified priorities. Factual judgments bind the
+qualified standard, permitted evidence, scoring guidance and qualification
+policy. The same judgment can serve different employer priorities. An
+unassessed fact remains unknown. Preserve the accepted judgment and score
+history, including applicable manual corrections, when a refresh fails.
+
+The seven-point passing band and requester-specific draft cutoff have separate
+owners. Use the full plausible range to decide whether uncertainty affects the
+draft decision. The [scoring architecture](architecture/scoring.md#deterministic-score-resolution)
+defines rounding, no-core and no-preference cases.

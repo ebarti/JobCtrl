@@ -1,4 +1,6 @@
 import {
+  action,
+  test,
   expect,
   modelCall,
   type ApplicationStack,
@@ -7,6 +9,18 @@ import {
 import type { Library } from "./core-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { catalogMatching, citeSources, modelSources, typedExtraction } from "./requirements-data.js";
+
+// A predecessor-admitted Search can still own supplemental wording and posting checks.
+export const previousSearchTest = test.extend({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
+
+export async function admitPreviousSearch(api: Parameters<typeof action>[0], app: ApplicationStack, payload: unknown) {
+  let admitted!: Awaited<ReturnType<typeof action>>;
+  const upgraded = await app.upgradeSource({ whileWorkerSuspended: async () => {
+    admitted = await action(api, "discovery.search", payload);
+  } });
+  expect(upgraded.current).not.toBe(upgraded.previous);
+  return admitted;
+}
 
 type Achievement = Library["roles"][number]["achievements"][number];
 

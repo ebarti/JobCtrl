@@ -13,31 +13,33 @@ returns 202 after the action and DBOS enqueue commit together. The receipt ident
 work; it does not imply completion, external submission or approval. Features
 own validation, idempotency, source fences and external-effect authority.
 
-The complete application's `discovery.search` action composes acquisition and
-initial person-fit assessment under one run identity. Its source run may finish
-while the outer action remains `running`. A terminal result retains source
-`failures` and counts, with `preparationAvailable: true` and a separate
-`preparation` object: `status` (`succeeded` or `partial`), `assessedJobs`,
-`failedJobs` and `failures` containing exact `{jobId, stage, code}` entries.
-With `prepareResumes: true`, the result also reports `readyResumes` after
-rendering. Fresh tailored draft admissions have a `wording` stage between Fit
-and composition for jobs that pass the saved Fit threshold with a complete,
-eligible assessment. The result reports `wordingProposals` and `wordingIssues`
-when wording preparation records an outcome. These counts describe the run.
-Profile retains current approval and proposal status.
-Either source or preparation failure makes the overall result `partial`.
-`acquisitionStatus` retains the source outcome independently, including all-source
-failure after accepted jobs. Those retained new jobs are still assessed; a source
-failure with no new jobs keeps the action failed. Composite `ok` is true only
-when acquisition and assessment both completed successfully.
-Reduced Discovery-only compositions report `preparationAvailable: false`.
+The complete application's `discovery.search` action records an execution of
+Discovery and its interest in each eligible complete vacancy. Its source run
+may finish while the enclosing action is still `running`. Source counts,
+`failures` and `acquisitionStatus` describe Discovery. The separate `preparation`
+result reports `status`, `assessedJobs`, `failedJobs`, and `{jobId, stage, code}`
+for each preparation failure. A source or preparation failure makes the result
+`partial` when the search retained work. An all-source failure without retained
+jobs fails the action. Discovery-only installations return `preparationAvailable: false`.
 
-In the complete app, newly admitted searches freeze a preparation policy in the
-action transaction. The preparation read exposes `executionPolicy` and the
-recorded `stagePlan`. For up to ten new jobs the plan records per-job extraction,
-shared normalization and qualification, then per-job score outcomes. Larger
-cohorts retain the prior per-job plan. The selected plan and cohort stay fixed
-on replay. Retries of shared work retain its original scope and call identities.
+`prepareResumes: true` requests a verified draft PDF and adds `readyResumes` to
+the result. Search admission freezes `minFitScore` (defaulting to the setting)
+and `allowBelowThreshold` (default `false`). The override applies only to the
+numeric cutoff. Each requester uses the current effective Fit, including its
+applicable manual correction, and records its own eligibility or hold. Automatic
+composition uses approved wording from Profile. Wording review and role analysis
+are available as separate actions.
+
+`GET /v1/preparation/runs/{run_id}` includes `executionPolicy`, `stagePlan` and
+`sharedAssessments` for new searches. Each link records the observed job and
+posting revision, the vacancy, Profile, generation and `assessmentRunId`.
+`disposition` is `started`, `joined` or `reused`. `assessmentStatus` and `stage`
+describe the assessment worker. The link's `status` describes delivery to this
+search. Accepted Requirements and Fit appear as search steps with the shared
+owner and generation. A search can finish below its cutoff while another search
+receives a PDF from the same score. Stopping one search leaves an owner needed
+by another search active. Worker replacement resumes the admitted missing stage
+and keeps its provider accounting. Predecessor runs retain their recorded plan.
 
 New `discovery.search` requests freeze automatic source pagination. Legacy
 `resultsPerSite` settings/action fields and CLI `--results-per-site` are accepted
@@ -46,8 +48,17 @@ The CLI option is hidden from help. Settings retain its saved numeric value,
 while both metadata views mark it `activation: inactive`, `editable: false`
 and `locked: true`; it is not an effective control for a new search.
 `newJobLimit` bounds committed canonical new jobs across source families. Known
-and filtered provider emissions do not consume that quota. Previously admitted
-finite requests resume unchanged. The recorded unit termination distinguishes
+and filtered provider emissions do not consume that quota. Pending cards
+received before the limit may still record an exact known sighting. Distinct
+search controls can run concurrently. Duplicate active launch payloads
+return `action_scope_busy` with the admitted run ID.
+
+An incomplete posting stays in Discovery. The result’s `detailUnavailable`
+maps source-detail reasons to listing counts. Per-board coverage exposes those
+counts and `assessmentHeld.vacancy_source_conflict` for conflicting complete
+sources. An accepted complete sighting can subscribe to the vacancy’s assessment.
+
+Previously admitted finite requests resume unchanged. The recorded unit termination distinguishes
 `budget_exhaustion`, confirmed `source_exhausted` and provider safety stops;
 page/provider limits or unknown termination cannot report source exhaustion.
 

@@ -36,15 +36,17 @@ provider/model/effort, lane/spend preflight and persisted receipt. Exercise
 opposing valid choices for identical sources and failures for invalid schema,
 unknown enums, forbidden fields, foreign IDs, non-verbatim quotes and stale
 versions. An external test response is an explicit choice, never a lexical
-matcher or a recorded replay corpus. Requirement matching must include the
-complete incoming batch and canonical catalog in one determination, independent
-of search-index freshness. Validate a complete decision partition and exact
-catalog revisions before publication. Oversize, language uncertainty and
-provider refusal preserve accepted state without chunking or a separate novelty
-judge. A selected-job partial decision must account for each supplied slot and
+matcher or a recorded replay corpus. Verify each retrieved catalog candidate
+belongs to the current workspace and version. Check a missed existing definition,
+an unavailable index and an entry added during comparison. A new definition
+requires a full-current-catalog decision. For an exact reuse across two jobs,
+check both sets of posting citations and count the model calls. Validate the
+complete decision partition and exact catalog revisions before publication.
+Oversize input, language uncertainty and provider refusal preserve accepted
+state. A selected-job partial decision must account for each supplied slot and
 bind every undetermined item to its own evidence. Verify that only resolved
-demands enter Fit, all-undetermined Fit has a null score, and the provisional
-result cannot authorize materials or application readiness.
+demands enter qualification and all-undetermined Fit has a null score. Test
+range bounds against the requesting cutoff and verify blocked eligibility survives an override.
 
 The `requirements-v2` language gate is a source-bound model decision before
 extraction. Non-English postings skip extraction/Fit without translation or a
@@ -55,9 +57,9 @@ Education may use professional experience only for the posting's explicit
 alternative and must record the route without claiming a degree. Language
 proficiency uses structured Language / Proficiency sources only. Reject
 cross-section evidence. Inspect original occurrence meaning/evidence alongside
-its canonical binding. Equal-item arithmetic uses distinct canonical meanings
-and direct demands, with no source weights, must-have multiplier or blocker cap;
-duplicates and alternatives cannot multiply points and an empty set has no score.
+its canonical binding. Check the employer’s recorded priorities and both scoring tiers. A confirmed
+core gap stays below seven even after rounding and full preferred coverage.
+Duplicates and alternatives cannot multiply points and an empty set has no score.
 
 Mandatory capability consolidation covers the complete retained catalog, including
 hidden and existing-existing members. Require exhaustive source-bound capability
