@@ -542,6 +542,19 @@ class DiscoveryService:
                      {"completed", "budget_exhausted", "failed", "deferred"} and not failed_boards.intersection(unit["sites"])]
             remaining = self.repository.budget_remaining(lease, request["settings"]["newJobLimit"])
             if ready and remaining:
+                early, chrome_wake = self.chrome_capture.open_detail_state(run_id) if self.chrome_capture else (None, None)
+                if early:
+                    unit_id, receipt_key = early
+                    unit = next((u for u in ready if u["unit_id"] == unit_id), None)
+                    if unit:
+                        try:
+                            await self.execution.run_board_unit(context, lease, unit, execution_settings, states.get(unit_id),
+                                                                existing_page_receipt=receipt_key)
+                        except AppError as error:
+                            if error.code == "action_cancelled":
+                                raise
+                            self.repository.record_board_failure(lease, unit, error)
+                        return {"done": False, "wakeAt": 0.0}
                 cooldowns = {site: self.repository.cooldown_deadline(site) for site in {s for u in ready for s in u["sites"]}}
                 deadlines = {
                     u["unit_id"]: max(
@@ -556,7 +569,7 @@ class DiscoveryService:
                         state = states.get(unit["unit_id"], {})
                         if state.get("status") != "waiting_for_source":
                             self.repository.save_unit(lease, unit, status="waiting_for_source", result=state.get("result", {}))
-                    return {"done": False, "wakeAt": min(clock + 3600, min(deadlines.values()))}
+                    return {"done": False, "wakeAt": min(clock + 3600, min(deadlines.values()), chrome_wake or float("inf"))}
                 counts = self.repository.board_new_jobs_by_query(lease)
                 linkedin_ready = any("linkedin" in unit["sites"] for unit in available)
                 linkedin_postings = self.repository.linkedin_postings_by_query(lease) if linkedin_ready else {}

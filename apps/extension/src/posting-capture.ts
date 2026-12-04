@@ -1,6 +1,7 @@
 import type { BrowserApi, BrowserStorageArea } from "./browser";
 import {
-  authenticateExtension, authorizePostingDispatch, claimPostingCapture, completePostingCapture, LocalApiError,
+  API_ORIGIN_STORAGE_KEY, authenticateExtension, authorizePostingDispatch, claimPostingCapture, completePostingCapture,
+  LocalApiError, normalizeLoopbackBaseUrl,
   type PostingCaptureTask,
 } from "./local-api";
 import { linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type PostingCaptureResult } from "./posting-capture-protocol";
@@ -23,7 +24,7 @@ type CaptureWork = {
   | { phase: "reporting"; tabId: number | null; result: PostingCaptureResult }
 );
 
-export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (token: string) => Promise<void> {
+export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (token: string, baseUrl?: string) => Promise<void> {
   let tickQueued = false;
   let queue = Promise.resolve();
   const local = browser.storage.local;
@@ -52,8 +53,9 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     void enqueue(tick).catch(() => undefined).finally(() => { tickQueued = false; });
   });
   startPolling();
-  return (token) => enqueue(async () => {
-    await authenticateExtension(token);
+  return (token, baseUrl) => enqueue(async () => {
+    const origin = normalizeLoopbackBaseUrl(baseUrl);
+    await authenticateExtension(token, { baseUrl: origin });
     const work = await readWork();
     if (work) {
       const tabId = work.phase === "opening" ? await findStagingTab(stagingUrl(work)) : work.tabId;
@@ -62,12 +64,14 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     }
     // Both values change together after cleanup. An alarm cannot carry an old
     // lease across pairing, even when the new token text matches the old token.
-    await local.set({ [tokenKey]: token, [DATABASE_PIN_KEY]: null });
+    await local.set({ [tokenKey]: token, [API_ORIGIN_STORAGE_KEY]: origin, [DATABASE_PIN_KEY]: null });
     startPolling();
+    void enqueue(tick).catch(() => undefined);
   });
 
   async function tick(): Promise<void> {
-    const saved = await local.get([tokenKey, DATABASE_PIN_KEY]);
+    const saved = await local.get([tokenKey, API_ORIGIN_STORAGE_KEY, DATABASE_PIN_KEY]);
+    const baseUrl = normalizeLoopbackBaseUrl(saved[API_ORIGIN_STORAGE_KEY]);
     const token = typeof saved[tokenKey] === "string" ? saved[tokenKey].trim() : "";
     let databasePin = typeof saved[DATABASE_PIN_KEY] === "string" ? saved[DATABASE_PIN_KEY] : undefined;
     let work = await readWork();
@@ -75,7 +79,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     if (!work) {
       if (!token) return;
       const installationId = await getInstallationId(local);
-      const { databaseInstanceId, task } = await claimPostingCapture(token, installationId, databasePin);
+      const { databaseInstanceId, task } = await claimPostingCapture(token, installationId, databasePin, baseUrl);
       if (databasePin !== undefined && databaseInstanceId !== databasePin) return;
       if (databasePin === undefined) {
         await local.set({ [DATABASE_PIN_KEY]: databaseInstanceId });
@@ -94,6 +98,11 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     const leaseDeadline = Date.parse(expiresAt);
     const posting = linkedinPosting(taskUrl);
     const authorized = Boolean(token) && databasePin === work.databaseInstanceId && Date.now() < leaseDeadline;
+    if (work.phase === "opening" && work.task.mode === "existing_page") {
+      const result = authorized && posting ? await readExistingPosting(browser, posting.jobId) : UNAVAILABLE;
+      work = { ...work, phase: "reporting", tabId: null, result };
+      await store(work);
+    }
     if (work.phase === "opening") {
       const url = stagingUrl(work);
       // The staging URL identifies a tab created just before worker eviction.
@@ -112,7 +121,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
         await store(work);
         let started = false;
         try {
-          const dispatchDeadline = await authorizePostingDispatch(token, databaseInstanceId, lease);
+          const dispatchDeadline = await authorizePostingDispatch(token, databaseInstanceId, lease, baseUrl);
           if (Date.now() < Math.min(dispatchDeadline, leaseDeadline)) {
             await browser.tabs.update(tabId, { url: posting.url });
             started = true;
@@ -139,7 +148,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
       for (let attempt = 0; attempt < 2; attempt++) {
         if (Date.now() >= leaseDeadline) break;
         try {
-          await completePostingCapture(token, databaseInstanceId, completion);
+          await completePostingCapture(token, databaseInstanceId, completion, baseUrl);
           break;
         } catch (error) {
           if (error instanceof LocalApiError && [400, 401, 403, 404, 409, 410, 422].includes(error.status ?? 0)) break;
@@ -208,6 +217,18 @@ async function readOwnedPosting(
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
+  return UNAVAILABLE;
+}
+
+async function readExistingPosting(browser: BrowserApi, jobId: string): Promise<PostingCaptureResult> {
+  const tabs = (await browser.tabs.query({})).filter(tab => tab.status === "complete" && !tab.pendingUrl &&
+    typeof tab.id === "number" && (tab.url === undefined || linkedinPosting(tab.url)?.jobId === jobId));
+  for (const tab of tabs) {
+    // Existing pages are read once through the installed content script. No
+    // dispatch, page focus, reload, tab close, or source request belongs here.
+    const result = await readOwnedPosting(browser, tab.id!, jobId, Date.now());
+    if (result.outcome === "captured") return result;
+  }
   return UNAVAILABLE;
 }
 
