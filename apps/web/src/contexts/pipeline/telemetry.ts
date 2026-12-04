@@ -30,8 +30,9 @@ const cohort = z.object({
   caveats,
 });
 const availableLanes = z.object({ available: z.literal(true), observedAt: z.string(), defaultCapacity: count,
-  lanes: z.array(z.object({ lane: z.string(), capacity: count, active: count, unresolved: count,
-    availableCapacity: count.nullable() })), monetarySerialization: z.boolean(), budgetBusy: z.boolean(), caveats });
+  lanes: z.array(z.object({ lane: z.string(), capacity: count.nullable(), active: count, unresolved: count,
+    availableCapacity: count.nullable(), tokenSerialization: z.boolean().optional() })),
+  monetarySerialization: z.boolean(), budgetBusy: z.boolean(), caveats });
 const unavailableLanes = z.object({ available: z.literal(false), errorCode: z.string(), caveats });
 const family = z.object({ sourceFamily: z.string(), knownUnitCount: count,
   statusCounts: z.record(z.string(), count), totalCompleteness: z.string() });

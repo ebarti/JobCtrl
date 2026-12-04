@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.events import now
+from jobctrl.app.preparation_shared import SharedAssessments
 
 SCHEMA = """
 CREATE TABLE preparation_runs (
@@ -83,7 +84,7 @@ class PreparationStore:
                                  payload["posting_revision"], payload["source_hash"])).fetchone() is not None
 
     def finish_handoff(self, run_id, status, error_code, connection):
-        row = connection.execute("UPDATE preparation_search_jobs SET status=? WHERE action_run_id=? RETURNING search_id,job_id",
+        row = connection.execute("UPDATE preparation_search_jobs SET status=? WHERE action_run_id=? AND status<>'redirected' RETURNING search_id,job_id",
                                  (status,run_id)).fetchone()
         if row and status != "succeeded":
             waiting = self.step(row["search_id"], row["job_id"], "enrich", connection=connection)
@@ -105,10 +106,33 @@ class PreparationStore:
                         self.finish_step(search, job, stage, "cancelled" if status == "cancelled" or error_code == "search_cancelled" else "failed",
                                          error_code=error_code, connection=connection)
                         break
+                else:
+                    # A final publication guard can reject a fully computed draft
+                    # or Fit. Keep the candidate receipt, and expose that refusal.
+                    if request.get("shared_assessment"):
+                        stage = stages[-1]
+                        result = self.step(search, job, stage, connection=connection)["result"]
+                        self.finish_step(search, job, stage, status, result=result, error_code=error_code, connection=connection)
 
     def failed_handoffs(self, run_id, connection):
         return {row[0] for row in connection.execute(
             "SELECT job_id FROM preparation_search_jobs WHERE search_id=? AND status IN ('failed','cancelled')", (run_id,))}
+
+    def handoff_jobs(self, run_id):
+        with self.database.connect() as conn:
+            return [row[0] for row in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected' ORDER BY admitted_order", (run_id,))]
+
+    def project_shared_step(self, run_id, job_id, stage, status, inputs, result, connection):
+        changed = connection.execute(
+            'INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) '
+            'VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(run_id,job_id,stage) DO UPDATE SET status=EXCLUDED.status, '
+            'input_json=EXCLUDED.input_json,result_json=EXCLUDED.result_json,error_code=NULL,updated_at=EXCLUDED.updated_at '
+            'WHERE (preparation_steps.status,preparation_steps.input_json,preparation_steps.result_json) '
+            'IS DISTINCT FROM (EXCLUDED.status,EXCLUDED.input_json,EXCLUDED.result_json)',
+            (run_id, job_id, stage, status, _json(inputs), _json(result), now()),
+        ).rowcount
+        if changed:
+            self._event(connection, run_id, status, job_id=job_id, stage=stage)
 
     def handoffs_pending(self, run_id):
         with self.database.connect() as conn:
@@ -209,8 +233,10 @@ class PreparationStore:
             conn.execute("UPDATE preparation_runs SET status=?,updated_at=? WHERE run_id=?", (status, now(), run_id))
             self._event(conn, run_id, status)
 
-    def settle_search(self, run_id, failed, verify):
+    def settle_search(self, run_id, failed, verify, *, redeliver=None):
         with self.database.transaction() as conn:
+            if redeliver and redeliver(run_id, conn):
+                return None
             failed = verify(conn) or failed
             self.set_status(run_id, "partial" if failed else "succeeded", connection=conn)
             return failed
@@ -342,6 +368,7 @@ class PreparationStore:
                 "FROM preparation_steps WHERE run_id=? ORDER BY storage_order", (run_id,),
             ).fetchall()
             request = json.loads(row["request_json"])
+            shared_links = SharedAssessments.links(run_id, conn) if request.get('shared_assessment') else None
             independent_search = (request.get("execution_policy", {}).get("version") == "search-jobs-v1"
                                   or request.get("retry_acquisition_run_id"))
             pending_search = conn.execute(
@@ -352,8 +379,10 @@ class PreparationStore:
             ).fetchall() if independent_search and row["status"] in ("pending", "queued", "running") else []
             failed_handoffs = sorted(self.failed_handoffs(run_id, conn))
             job_ids = (json.loads(row["targets_json"]) if row["targets_json"] is not None else
-                       [job[0] for job in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? ORDER BY admitted_order", (run_id,))])
+                       [job[0] for job in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected' ORDER BY admitted_order", (run_id,))])
         return {"runId": run_id, "status": row["status"], "recipe": request["recipe"],
+                **({"sharedAssessments": shared_links, "minFitScore": request["min_fit_score"],
+                    "allowBelowThreshold": request["allow_below_threshold"]} if shared_links is not None else {}),
                 **({"executionPolicy": request["execution_policy"]} if "execution_policy" in request else {}),
                 **({"targetRoute": request["target_route"]} if "target_route" in request else {}),
                 **({"prepareSearchDrafts": True} if request.get("prepare_search_drafts") else {}),
@@ -389,6 +418,7 @@ class PreparationStore:
                 "(request_json::jsonb->'execution_policy')::text execution_policy,"
                 "request_json::jsonb->>'target_route' target_route,"
                 "request_json::jsonb->'prepare_search_drafts' = 'true'::jsonb prepare_search_drafts,"
+                "request_json::jsonb->'shared_assessment' = 'true'::jsonb shared_assessment,"
                 "request_json::jsonb->'prepare_search_wording' = 'true'::jsonb prepare_search_wording "
                 "FROM preparation_runs WHERE (?::text IS NULL OR run_id=?) ORDER BY created_at DESC,run_id DESC LIMIT ?",
                 (run_id, run_id, limit),
@@ -408,6 +438,7 @@ class PreparationStore:
                  **({"targetRoute": row["target_route"]} if row["target_route"] else {}),
                  **({"prepareSearchDrafts": True} if row["prepare_search_drafts"] else {}),
                  **({"prepareSearchWording": True} if row["prepare_search_wording"] else {}),
+                 **({"sharedAssessment": True} if row["shared_assessment"] else {}),
                  "cohortFrozen": row["targets_json"] is not None, "parentRunId": row["parent_run_id"],
                  "jobIds": json.loads(row["targets_json"]) if row["targets_json"] else [],
                  "createdAt": row["created_at"], "updatedAt": row["updated_at"], "steps": grouped[row["run_id"]]}
@@ -471,6 +502,9 @@ class PreparationStore:
             request = json.loads(row["request_json"])
             if row["targets_json"] is not None:
                 return json.loads(row["targets_json"]), request.get("target_route")
+            if request.get("shared_assessment") and route == "per_job":
+                ids = [row[0] for row in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? "
+                        "AND status<>'redirected' ORDER BY admitted_order", (run_id,))]
             if route is not None:
                 request["target_route"] = route
             conn.execute("UPDATE preparation_runs SET targets_json=?,request_json=?,updated_at=? WHERE run_id=?",
