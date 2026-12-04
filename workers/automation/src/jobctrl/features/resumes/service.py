@@ -438,7 +438,7 @@ class ResumesService:
             if receipt is None:
                 return None
             state = self.repository.get(receipt["resume_id"], connection=conn)
-            if (state["version"], state["current_revision"]) != (receipt["version"], receipt["current_revision"]):
+            if state["current_revision"] != receipt["current_revision"] or (stage != "render" and state["version"] != receipt["version"]):
                 raise ResumeError("resume_version_conflict")
             if "refresh_presentation" in inputs:
                 stage = "refresh_presentation"
@@ -453,9 +453,9 @@ class ResumesService:
                     artifact_id = attempt["artifact_id"]
                 else:
                     artifact_id = next(reversed(recorded["renders"]), {}).get("artifact_id")
-                if not revision["renders"] or revision["renders"][-1]["artifact_id"] != artifact_id:
-                    raise ResumeError("search_resume_not_verified")
                 self._verify_search_file(state, revision, artifact_id)
+                if stage == "render":
+                    return receipt  # The checkpoint acknowledges its own attempt, even if another render finished.
             return state
 
     def _draft_source(self, binding, job_id, connection):
