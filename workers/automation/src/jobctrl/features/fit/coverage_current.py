@@ -19,7 +19,7 @@ class QualificationLookupCache:
     inputs: tuple[list, list] | None = None
 
 
-def collect_groups(read, profile, requirements, *, lookup_cache=None):
+def collect_groups(read, profile, requirements, *, lookup_cache=None, include_peers=True, achievement_ids=None):
     """Join exact qualifications to the original and other relevant active demands."""
     inventory = achievements(profile)
     facts = fact_sources(profile)
@@ -32,13 +32,13 @@ def collect_groups(read, profile, requirements, *, lookup_cache=None):
     def eligible(assessment):
         return assessment["kind"] in {"matched", "transferable"} and wording_eligible(assessment)
 
-    catalog = read.demand_catalog_snapshot(active_only=True)
+    catalog = read.demand_catalog_snapshot(active_only=True) if include_peers else None
     source_key = (catalog["fingerprint"], fact_fingerprint(profile, facts)) if lookup_cache is not None else None
     if lookup_cache is not None and lookup_cache.source_key == source_key and lookup_cache.inputs is not None:
         initial, active = lookup_cache.inputs
     else:
         initial = [(requirement, assessment_key(requirement)) for requirement in requirements]
-        active = [(requirement, assessment_key(requirement)) for requirement in wording_demands(catalog)]
+        active = [(requirement, assessment_key(requirement)) for requirement in wording_demands(catalog)] if catalog else []
         if lookup_cache is not None:
             lookup_cache.source_key = source_key
             lookup_cache.inputs = initial, active
@@ -53,10 +53,14 @@ def collect_groups(read, profile, requirements, *, lookup_cache=None):
             continue
         key = qualification_key(requirement)
         for ident in assessment["achievement_ids"]:
+            if achievement_ids is not None and ident not in achievement_ids:
+                continue
             if ident not in inventory or not owned_support(inventory[ident], assessment):
                 raise AppError("fit_achievement_binding_invalid", "The accepted achievement support is unavailable.", 409)
             groups.setdefault(ident, {})[key] = (requirement, assessment)
 
+    if not include_peers:
+        return {ident: list(entries.values()) for ident, entries in groups.items()}, None, []
     heads = [row for row in read.current_wordings(profile["profile_id"], achievement_ids=list(groups)) if current_contract(row)]
     # Old alias heads remain inspectable history. Only exact active root/demand
     # tuples can join the new group; an alias never supplies positive coverage.
@@ -91,6 +95,8 @@ class JobCoverageSources:
     approved_variants: str
     lookup_cache: QualificationLookupCache
     expected_score_revision: int | None = None
+    include_peers: bool = True
+    achievement_ids: frozenset[str] | None = None
 
     def assert_score_current(self, read):
         if self.expected_score_revision is None:
@@ -101,9 +107,10 @@ class JobCoverageSources:
 
     def assert_current(self, read, profile):
         self.assert_score_current(read)
-        if approved_fingerprint(profile) != self.approved_variants:
+        if approved_fingerprint(profile, None if self.include_peers else self.bindings) != self.approved_variants:
             raise ConflictError("The approved wording inventory changed during coverage.", reason="stale_approved_wording")
-        groups, _, _ = collect_groups(read, profile, self.requirements, lookup_cache=self.lookup_cache)
+        groups, _, _ = collect_groups(read, profile, self.requirements, lookup_cache=self.lookup_cache if self.include_peers else None,
+                                     include_peers=self.include_peers, achievement_ids=self.achievement_ids)
         if group_bindings(groups) != self.bindings:
             raise ConflictError("The demands or qualifications for this wording group changed.",
                                 reason="stale_coverage_requirements")

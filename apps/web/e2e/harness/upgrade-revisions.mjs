@@ -3,6 +3,8 @@
 export const requirementsRetryPredecessor = "e9e02e6e2fc4c402c43adf93478b1153ebd1e0f0";
 export const standaloneFitReceiptPredecessor = "bc1b7f432cf869c9ed81e6aa86a6189d1d58761e";
 
+export const groupedSearchWordingPredecessor = "06d51a734e127f9be448fffd57c71812347ac9b8";
+
 export const upgradeRevisions = Object.freeze([
   "db8043d5f86389e1427d5335e3da336dc35437f6",
   "8ab86e9232d66fff9795906e061d208e7a057d8b",
@@ -25,5 +27,6 @@ export const upgradeRevisions = Object.freeze([
   "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae",
   requirementsRetryPredecessor,
   standaloneFitReceiptPredecessor,
+  groupedSearchWordingPredecessor,
   "e23c0c3ca2d1c6d473a44b54c367ddc16343cbee",
 ]);

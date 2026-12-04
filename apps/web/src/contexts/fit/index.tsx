@@ -45,10 +45,13 @@ const scoreSchema = z.object({
   assessments: z.array(assessmentSchema),
   source_binding: z.object({ profile_revision: z.number(), fact_semantics_version: z.number(), requirements_revision: z.number(), posting_revision: z.number() }).passthrough(),
 }).passthrough();
+const wordingRelationSchema = z.object({ requirement_id: z.string(), achievement_id: z.string(), variant_id: z.string(),
+  status: z.string(), determination_id: z.string().nullable() }).passthrough();
+const fixedJobRelationSchema = wordingRelationSchema.extend({ relation_id: z.string(), assessment_id: z.string() });
 const coverageSchema = z.object({
   status: z.string(),
   contract_version: z.string().optional(), section_support: z.array(z.object({ requirement_id: z.string(), assessment_id: z.string(), category: z.string(), evidence_refs: z.array(evidenceSchema) }).passthrough()).optional(),
-  relations: z.array(z.object({ requirement_id: z.string(), achievement_id: z.string(), variant_id: z.string(), status: z.string(), determination_id: z.string().nullable() }).passthrough()),
+  relations: z.array(wordingRelationSchema), fixed_job_relations: z.array(fixedJobRelationSchema).optional(),
   wording_gaps: z.array(z.object({ requirement_id: z.string(), status: z.string(), proposal_id: z.string().nullable().optional(), proposal_status: z.string().nullable().optional() }).passthrough()),
 }).passthrough();
 const fitSchema = z.object({
@@ -323,8 +326,12 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
   const sections = coverage?.section_support ?? [];
   const relationCount = coverage?.relations.length ?? 0;
   const gapCount = coverage?.wording_gaps.length ?? 0;
+  const fixedRelations = coverage?.fixed_job_relations ?? [];
+  const fixedCovered = new Set(fixedRelations.filter((row) => row.status === "covered").map((row) => row.assessment_id)).size;
   const coverageStatus = coverage?.status === "not_recorded" && gapCount > 0
-    ? `${relationCount} recorded wording ${relationCount === 1 ? "relation" : "relations"} · ${gapCount} wording ${gapCount === 1 ? "gap" : "gaps"}`
+    ? fixedRelations.length
+      ? `${relationCount} maintained wording ${relationCount === 1 ? "relation" : "relations"} · ${gapCount} ${gapCount === 1 ? "requirement has" : "requirements have"} no maintained wording`
+      : `${relationCount} recorded wording ${relationCount === 1 ? "relation" : "relations"} · ${gapCount} wording ${gapCount === 1 ? "gap" : "gaps"}`
     : coverage && fitStatusLabel(coverage.status);
   const runAssessment = () => { if (assessmentAvailability.available && !unsupportedLanguage) assess.mutate({ profile_id: "default", expected_revision: fit?.score?.revision ?? 0,
     prepare_wording: false, prepare_coverage: defaultMode === "tailored" }); };
@@ -419,13 +426,16 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     <section className="fit-wording-coverage" aria-labelledby="fit-wording-title">
       <div className="fit-inline-help"><h4 id="fit-wording-title">Approved wording coverage</h4>
         <ContextHelp openOnHover label="Approved wording coverage"
-          description="Shows where approved achievement wording covers a requirement. Support from Profile sections, education and languages is recorded separately." />
+          description="An approved-text check records how wording covers this job. Maintained wording selections guide reuse across jobs. Profile section support is recorded separately." />
       </div>
       {fit && coverage && !unsupportedLanguage ? <>
-        <p className="fit-wording-coverage__status">{historical ? "Historical coverage" : "Status"}: {coverageStatus}</p>
+        {fixedRelations.length ? <details className="fit-audit"><summary>Approved-text check for this job · {fixedCovered} {fixedCovered === 1 ? "requirement" : "requirements"} covered</summary><ul>
+          {fixedRelations.map((relation) => <li key={relation.relation_id}><strong>{fit.score?.assessments.find((assessment) => assessment.assessment_id === relation.assessment_id)?.text ?? "Requirement details unavailable"}</strong><p>{fitStatusLabel(relation.status)}</p></li>)}
+        </ul></details> : null}
+        <p className="fit-wording-coverage__status">{historical ? "Historical coverage" : fixedRelations.length ? "Maintained wording" : "Status"}: {coverageStatus}</p>
         {sections.length ? <details className="fit-audit"><summary>Profile section support ({sections.length})</summary><ul>{sections.map((item) => <li key={item.requirement_id}><strong>{fit.score?.assessments.find((assessment) => assessment.requirement_id === item.requirement_id)?.name ?? fit.score?.assessments.find((assessment) => assessment.requirement_id === item.requirement_id)?.text ?? item.requirement_id}</strong><p>Supported without achievement wording.</p>{evidence(item.evidence_refs)}</li>)}</ul></details> : null}
-        {!relationCount && !sections.length && !gapCount ? <p className="fit-wording-coverage__empty">No approved achievement-wording coverage has been recorded for this result. This does not establish a wording gap.</p> : null}
-        {gapCount ? <details className="fit-audit"><summary>Wording gap details ({gapCount})</summary><ul>{coverage.wording_gaps.map((gap) => <li key={gap.requirement_id}><strong>{fit.score?.assessments.find((assessment) => assessment.requirement_id === gap.requirement_id)?.text ?? "Requirement details unavailable"}</strong><p>{fitStatusLabel(gap.status)}{gap.proposal_status ? ` · Proposal ${fitStatusLabel(gap.proposal_status)}` : ""}</p></li>)}</ul></details> : relationCount || sections.length ? <p>No wording gaps recorded.</p> : null}
+        {!relationCount && !sections.length && !gapCount && !fixedRelations.length ? <p className="fit-wording-coverage__empty">No approved achievement-wording coverage has been recorded for this result. This does not establish a wording gap.</p> : null}
+        {gapCount ? <details className="fit-audit"><summary>{fixedRelations.length ? "Requirements without maintained wording" : "Wording gap details"} ({gapCount})</summary><ul>{coverage.wording_gaps.map((gap) => <li key={gap.requirement_id}><strong>{fit.score?.assessments.find((assessment) => assessment.requirement_id === gap.requirement_id)?.text ?? "Requirement details unavailable"}</strong><p>{fitStatusLabel(gap.status)}{gap.proposal_status ? ` · Proposal ${fitStatusLabel(gap.proposal_status)}` : ""}</p></li>)}</ul></details> : relationCount || sections.length ? <p>{fixedRelations.length ? "No maintained wording gaps recorded." : "No wording gaps recorded."}</p> : null}
         {relationCount ? <details className="fit-audit"><summary>Recorded wording relations</summary><ul>{coverage.relations.map((relation) => <li key={`${relation.requirement_id}:${relation.variant_id}`}>Requirement {relation.requirement_id}: {fitStatusLabel(relation.status)}, achievement {relation.achievement_id}, wording {relation.variant_id}{relation.determination_id ? `, determination ${relation.determination_id}` : "; no determination recorded"}</li>)}</ul></details> : null}
       </> : <p>{unsupportedLanguage ? "Wording was not assessed for this skipped posting." : "Wording coverage has not been assessed for this result."}</p>}
     </section>

@@ -19,6 +19,7 @@ from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, cu
                        initial_qualification_owner, qualification_bindings_match, qualification_key, require_contract,
                        require_demand, reusable)
 from .coverage import Coverage, variant_fingerprint
+from .coverage_current import collect_groups, group_bindings
 from .domain import FORMULA_VERSION, fit_band, score_with_sources
 from .models import (QualificationDecision, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION,
                      WORDING_GROUP_VERSION, WORDING_PROMPT_VERSION)
@@ -28,7 +29,7 @@ from .refresh import ManualRefresh
 from .library import requirement_library
 from .current_wording import assignment_view
 from .sources import (
-    achievements, approved_fingerprint, dto, fact_fingerprint, fact_sources, fingerprint, requirement_source,
+    achievements, approved_fingerprint, citations_still_bound, dto, fact_fingerprint, fact_sources, fingerprint, requirement_source,
     job_fingerprint, qualification_fingerprint, semantic_sources, uncited_language_withdrawal, wording_eligible,
 )
 from .cohort import InitialCohortService
@@ -383,7 +384,7 @@ class FitService(InitialCohortService):
 
     async def _prepare_assessed_coverage(self, score, profile_snapshot, requirements_snapshot, requirements, *,
                                          prepare_wording, cancelled, model_owner=None, expected_score_revision=None,
-                                         defer_unadmitted=False, resume_rechecked=False):
+                                         defer_unadmitted=False, resume_rechecked=False, authoring_scope=None, recovery_owner=None):
         rechecked_owner = model_owner + ":rechecked" if model_owner is not None else None
         def defer_changed_group(conflict, owner, *, rechecked):
             if (not defer_unadmitted or owner is None
@@ -401,7 +402,8 @@ class FitService(InitialCohortService):
             try:
                 return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
                                                    prepare_wording=prepare_wording, cancelled=cancelled, model_owner=model_owner,
-                                                   expected_score_revision=expected_score_revision)
+                                                   expected_score_revision=expected_score_revision, authoring_scope=authoring_scope,
+                                                   recovery_owner=recovery_owner)
             except ConflictError as conflict:
                 defer_changed_group(conflict, model_owner, rechecked=False)
                 if (conflict.details or {}).get("reason") not in {
@@ -429,7 +431,8 @@ class FitService(InitialCohortService):
         try:
             return await self.coverage.refresh(profile_snapshot, requirements_snapshot, requirements,
                                                prepare_wording=prepare_wording, cancelled=cancelled, model_owner=rechecked_owner,
-                                               assessed_receipts=assessed_receipts,
+                                               assessed_receipts=assessed_receipts, authoring_scope=authoring_scope,
+                                               recovery_owner=recovery_owner,
                                                expected_score_revision=expected_score_revision)
         except ConflictError as conflict:
             defer_changed_group(conflict, rechecked_owner, rechecked=True)
@@ -492,6 +495,10 @@ class FitService(InitialCohortService):
             rows = unique_requirements(read.job_requirements(job_id))
             result["coverage"] = self._coverage_for(read, profile["profile_revision"], [row for row in rows if reusable(row)],
                                                    profile["approved_variants"], profile=profile)
+            if result["qualifications_current"] and result["requirements_current"]:
+                relations = self._fixed_job_relations(read, profile, score)
+                if relations:
+                    result["coverage"]["fixed_job_relations"] = relations
             if requirements["stale"]:
                 coverage = result["coverage"]
                 coverage["status"] = "stale"
@@ -500,6 +507,26 @@ class FitService(InitialCohortService):
                 coverage.pop("snapshot_id")
                 coverage["snapshot_id"] = "fit-coverage-snapshot-" + fingerprint(coverage)
         return result
+
+    @staticmethod
+    def _fixed_job_relations(read, profile, score):
+        variants = {(row["variant_id"], str(row["revision"])): row for row in profile["approved_variants"]}
+        facts = fact_sources(profile)
+        seen = set()
+        relations = []
+        assessment_ids = score["source_binding"]["assessment_ids"]
+        for row in read.coverage_rows(assessment_ids):
+            variant_key = (row["variant_id"], str(row["variant_revision"]))
+            key = (row["assessment_id"], *variant_key)
+            if key in seen:
+                continue
+            seen.add(key)
+            variant = variants.get(variant_key)
+            if (row.get("provenance", {}).get("fixed_job_group_key") and variant is not None
+                    and row["variant_fingerprint"] == variant_fingerprint(variant)
+                    and citations_still_bound(row["source_refs"], facts)):
+                relations.append(row)
+        return relations
 
     def history(self, job_id: str, connection=None) -> dict:
         return {"job_id": job_id, "versions": self.store.history(job_id, connection)}
@@ -625,37 +652,91 @@ class FitService(InitialCohortService):
                                                    requirement_revision, expected_assessment_id)
         return deepcopy(record)
 
+    def _job_wording_sources(self, read, job_id, expected_score_revision, expected_requirements_revision, *,
+                             use_current_approved_inventory):
+        fit = self._get_job_fit(read, job_id, include_coverage=False)
+        score = fit["score"]
+        if (not fit["qualifications_current"] or not fit["requirements_current"] or not score
+                or score["revision"] != expected_score_revision or score["score"] is None
+                or score.get("undetermined_requirements") or score["eligibility"]["status"] == "blocked"):
+            raise ConflictError("The exact eligible Fit result is required before preparing wording.")
+        profile_id = score["source_binding"]["profile_id"]
+        # New Search admissions explicitly prepare the current approved
+        # wording for this exact factual Fit. A same-run wording approval
+        # must not invalidate or rerun that already accepted qualification.
+        if not use_current_approved_inventory:
+            self._require_manual_refresh(read, job_id, profile_id)
+        profile = read.profile_snapshot(profile_id)
+        requirements = read.job_requirements(job_id)
+        binding = score["source_binding"]
+        if use_current_approved_inventory and any(requirements[key] != binding[key] for key in ("posting_revision", "posting_hash")):
+            raise ConflictError("The posting changed after the Search Fit was recorded.", reason="search_fit_posting_changed")
+        if requirements["revision"] != expected_requirements_revision:
+            raise ConflictError("The requirement snapshot changed before preparing wording.")
+        return score, profile, requirements
+
+    def plan_fixed_job_wording(self, job_id, *, expected_score_revision, expected_requirements_revision, selected_variants):
+        with self.store.read_snapshot() as read:
+            _, profile, requirements = self._job_wording_sources(
+                read, job_id, expected_score_revision, expected_requirements_revision, use_current_approved_inventory=True)
+            return self.coverage.plan_fixed_job(read, profile, requirements,
+                [row for row in unique_requirements(requirements) if reusable(row)], selected_variants)
+
     async def prepare_job_wording(self, job_id: str, *, expected_score_revision: int,
                                   expected_requirements_revision: int, cancelled=lambda: False,
                                   model_owner: str | None = None, use_current_approved_inventory=False,
-                                  defer_unadmitted=False, resume_rechecked=False) -> dict:
+                                  defer_unadmitted=False, resume_rechecked=False, fixed_job_plan=None) -> dict:
         """Prepare expression coverage for an already admitted, factual Fit result."""
         with self.store.read_snapshot() as read:
-            fit = self._get_job_fit(read, job_id, include_coverage=False)
-            score = fit["score"]
-            if (not fit["qualifications_current"] or not fit["requirements_current"] or not score
-                    or score["revision"] != expected_score_revision or score["score"] is None
-                    or score.get("undetermined_requirements") or score["eligibility"]["status"] == "blocked"):
-                raise ConflictError("The exact eligible Fit result is required before preparing wording.")
-            profile_id = score["source_binding"]["profile_id"]
-            # New Search admissions explicitly prepare the current approved
-            # wording for this exact factual Fit. A same-run wording approval
-            # must not invalidate or rerun that already accepted qualification.
-            if not use_current_approved_inventory:
-                self._require_manual_refresh(read, job_id, profile_id)
-            profile = read.profile_snapshot(profile_id)
-            requirements = read.job_requirements(job_id)
-            binding = score["source_binding"]
-            if use_current_approved_inventory and any(requirements[key] != binding[key] for key in ("posting_revision", "posting_hash")):
-                raise ConflictError("The posting changed after the Search Fit was recorded.", reason="search_fit_posting_changed")
-            if requirements["revision"] != expected_requirements_revision:
-                raise ConflictError("The requirement snapshot changed before preparing wording.")
-        return await self._prepare_assessed_coverage(
-            score, profile, requirements, [row for row in unique_requirements(requirements) if reusable(row)],
-            prepare_wording=True, cancelled=cancelled, model_owner=model_owner,
+            score, profile, requirements = self._job_wording_sources(
+                read, job_id, expected_score_revision, expected_requirements_revision,
+                use_current_approved_inventory=use_current_approved_inventory)
+        demands = [row for row in unique_requirements(requirements) if reusable(row)]
+        authoring_scope = None
+        fixed_result = None
+        recovered = []
+        if fixed_job_plan is not None:
+            job_owner = model_owner + ":job"
+            model_owner += ":global"
+            try:
+                fixed_result = await self.coverage.refresh(profile, requirements, demands, prepare_wording=False,
+                    cancelled=cancelled, model_owner=job_owner, expected_score_revision=expected_score_revision,
+                    fixed_job_plan=fixed_job_plan, recovery_owner=model_owner)
+            except ConflictError as conflict:
+                if (conflict.details or {}).get("reason") not in {"stale_profile_version", "stale_approved_wording"}:
+                    raise
+                self._check_cancelled(cancelled)
+                self.model.receipts_for_child_owners(job_owner, "fit.wording-coverage-grouped", require_settled=True)
+                with self.store.read_snapshot() as read:
+                    score, profile, requirements = self._job_wording_sources(read, job_id, expected_score_revision,
+                        expected_requirements_revision, use_current_approved_inventory=True)
+                    groups, _, _ = collect_groups(read, dto(profile), demands, include_peers=False)
+                    if group_bindings(groups) != fixed_job_plan["bindings"]:
+                        raise
+                recovered = self.coverage.recover_fixed_authoring(profile, groups, model_owner)
+                # An approval can change the protected wire after a paid pass.
+                # Keep the existing receipt and use its bounded, settled recheck.
+                resume_rechecked = resume_rechecked or self.model.has_child_owner_receipt(model_owner)
+            if fixed_result is not None:
+                authoring_scope = fixed_result.pop("authoring_scope")
+                fixed_result["checked_fixed_job"] = True
+                if not authoring_scope:
+                    return fixed_result
+        result = await self._prepare_assessed_coverage(
+            score, profile, requirements, demands, prepare_wording=True, cancelled=cancelled, model_owner=model_owner,
             expected_score_revision=expected_score_revision, defer_unadmitted=defer_unadmitted,
-            resume_rechecked=resume_rechecked,
+            resume_rechecked=resume_rechecked, authoring_scope=authoring_scope,
+            recovery_owner=model_owner if fixed_job_plan is not None else None,
         )
+        if fixed_result is not None:
+            result["assessed_relations"] += fixed_result["assessed_relations"]
+            result["reused_relations"] = fixed_result["reused_relations"]
+            result["checked_fixed_job"] = True
+            recovered.extend(fixed_result["proposals"])
+        if recovered:
+            result.update({key: value for key, value in self.coverage._result([*recovered, *result["proposals"]], None).items()
+                           if key in {"proposals", "wording_failures"}})
+        return result
 
     async def refresh_coverage(self, job_id: str, *, profile_id="default", prepare_wording=True,
                                cancelled=lambda: False, assessed_receipts: frozenset[str] = frozenset()) -> dict:
@@ -669,15 +750,16 @@ class FitService(InitialCohortService):
                                               assessed_receipts=assessed_receipts)
         return {**self.get_job_fit(job_id, profile_id), "coverage_preparation": result}
 
-    def coverage_for(self, profile_snapshot, requirements, *, connection=None) -> dict:
+    def coverage_for(self, profile_snapshot, requirements, *, connection=None, fixed_variants=None) -> dict:
         with self.store.read_snapshot(connection) as read:
             profile = read.profile_snapshot(profile_snapshot["profile_id"])
             if composition_inputs(dto(profile.profile_snapshot)) != composition_inputs(profile_snapshot):
                 raise ConflictError("The Profile used for wording coverage has changed.")
             return self._coverage_for(read, profile_snapshot["profile_revision"], requirements,
-                                      profile_snapshot["approved_variants"], profile=dto(profile))
+                                      profile_snapshot["approved_variants"] if fixed_variants is None else fixed_variants,
+                                      profile=dto(profile), fixed_selection=fixed_variants is not None)
 
-    def _coverage_for(self, read, profile_revision, requirements, approved_variants, *, profile):
+    def _coverage_for(self, read, profile_revision, requirements, approved_variants, *, profile, fixed_selection=False):
         if any(not current_contract(row) for row in requirements):
             raise AppError("contract_changed", "Wording coverage requires the current requirements contract.", 409)
         requirements = [row for row in requirements if reusable(row)]
@@ -686,8 +768,8 @@ class FitService(InitialCohortService):
         variants = {row["variant_id"]: row for row in profile["approved_variants"]}
         requirement_ids = sorted({row["requirement_id"] for row in requirements})
         achievement_ids = sorted({row["achievement_id"] for row in approved_variants})
-        maintained = [row for row in read.current_wordings(profile_id, achievement_ids=achievement_ids)
-                      if row["requirement_id"] in requirement_ids]
+        maintained = [] if fixed_selection else [row for row in read.current_wordings(profile_id, achievement_ids=achievement_ids)
+                                                 if row["requirement_id"] in requirement_ids]
         maintained_scope = {"profile_id": profile_id, "requirement_ids": requirement_ids,
                             "achievement_ids": achievement_ids, "assignments": maintained}
         result = {"contract_version": CONTRACT_VERSION, "profile_id": profile_id, "profile_revision": profile_revision,
@@ -698,18 +780,27 @@ class FitService(InitialCohortService):
                                      "source_fingerprint": source_hash, "relation_ids": [], "assessment_ids": {},
                                      "current_wordings_scope": {"requirement_ids": requirement_ids, "achievement_ids": achievement_ids},
                                      "current_wordings_fingerprint": fingerprint(maintained_scope)}}
+        if fixed_selection:
+            # This coverage describes the document's frozen wording, independent
+            # of the reusable assignments used to select future wording.
+            result.pop("current_wordings")
+            result["source_binding"].pop("current_wordings_scope")
+            result["source_binding"].pop("current_wordings_fingerprint")
+            result["source_binding"]["fixed_selection"] = True
         selected_variants = []
         for supplied in approved_variants:
             variant = variants.get(supplied["variant_id"])
             revision = supplied.get("variant_revision", supplied.get("revision"))
             if (variant is None or str(variant["revision"]) != str(revision)
-                    or variant["achievement_id"] != supplied["achievement_id"]):
+                    or variant["achievement_id"] != supplied["achievement_id"]
+                    or (fixed_selection and variant["approval_id"] != supplied["approval_id"])):
                 result["status"] = "stale"
                 continue
             selected_variants.append(variant)
             result["approved_variants"].append({"variant_id": variant["variant_id"],
                                                  "revision": variant["revision"],
-                                                 "achievement_id": variant["achievement_id"]})
+                                                 "achievement_id": variant["achievement_id"],
+                                                 **({"approval_id": variant["approval_id"]} if fixed_selection else {})})
         for supplied in requirements:
             ident = supplied["requirement_id"]
             revision = supplied.get("requirement_revision", supplied.get("revision"))
@@ -751,7 +842,8 @@ class FitService(InitialCohortService):
                 current_wordings.append({**view, **{name: pin[name] for name in
                     ("demand_fingerprint", "assessment_id", "relation_id")}, "current": not reasons,
                     "stale_reasons": reasons})
-            result["current_wordings"].extend(current_wordings)
+            if not fixed_selection:
+                result["current_wordings"].extend(current_wordings)
             supplied_variant_ids = {row["variant_id"] for row in selected_variants}
             covered = False
             for assignment in current_wordings:
@@ -766,11 +858,22 @@ class FitService(InitialCohortService):
                                                 "assignment_revision": assignment["revision"]})
                     result["source_binding"]["relation_ids"].append(relation["relation_id"])
                     covered = covered or relation["covered"]
+            if fixed_selection:
+                for variant in selected_variants:
+                    if variant["achievement_id"] not in assessment["achievement_ids"]:
+                        continue
+                    relation = read.coverage(profile_id, ident, revision, assessment["assessment_id"],
+                                             variant["variant_id"], variant["revision"])
+                    if relation and relation["variant_fingerprint"] == variant_fingerprint(variant):
+                        result["relations"].append(relation)
+                        result["source_binding"]["relation_ids"].append(relation["relation_id"])
+                        covered = covered or relation["covered"]
             if assessment["kind"] in {"matched", "transferable"} and not covered:
                 if result["status"] != "stale":
                     result["status"] = "not_recorded"
                 gap = {"requirement_id": ident, "demand_fingerprint": current["demand_fingerprint"],
-                       "status": "current_wording_not_selected" if not current_wordings else "current_wording_stale",
+                       "status": ("fixed_wording_not_covered" if fixed_selection else
+                                  "current_wording_not_selected" if not current_wordings else "current_wording_stale"),
                        "person_qualification": assessment["kind"]}
                 requests = read.wording_requests(profile_id, ident, revision)
                 for binding in requests:
@@ -804,7 +907,8 @@ class FitService(InitialCohortService):
             raise ConflictError("The wording coverage Profile binding is invalid.")
         profile = dto(read.profile_snapshot(profile_id))
         current = self._coverage_for(read, profile["profile_revision"], snapshot["requirements"],
-                                     snapshot["approved_variants"], profile=profile)
+                                     snapshot["approved_variants"], profile=profile,
+                                     fixed_selection=binding.get("fixed_selection") is True)
         # Re-read exact factual, qualification and wording authority. Only the
         # Profile write counter can drift without changing those input bindings.
         expected_binding = {**binding, "profile_revision": profile["profile_revision"]}
