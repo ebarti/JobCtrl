@@ -5,6 +5,7 @@ import { qualificationBatchDecision } from "./qualification-data.js";
 import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { serveSearchAssessment } from "./search-assessment-data.js";
+import { impactPartition, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
 
 type Achievement = Library["roles"][number]["achievements"][number];
 const selectionOperation = "resumes.select_achievements";
@@ -17,9 +18,9 @@ async function jobWithRequirements(api: APIRequestContext, app: ApplicationStack
   return { jobId: posting.job_id, requirements: snapshot.requirements };
 }
 
-async function scoreFor(api: APIRequestContext, app: ApplicationStack, jobId: string, achievement: Achievement, expectedRevision = 0) {
+async function scoreFor(api: APIRequestContext, app: ApplicationStack, jobId: string, achievement: Achievement) {
   const assessing = api.post("/v1/jobs/" + jobId + "/fit/assess", { data: {
-    expected_revision: expectedRevision, prepare_wording: false, prepare_coverage: false,
+    expected_revision: 0, prepare_wording: false, prepare_coverage: false,
   } });
   const call = await modelCall(app, "fit.qualification-batch");
   call.reply(qualificationBatchDecision(call, () => ({
@@ -45,7 +46,7 @@ async function renderText(api: APIRequestContext, app: ApplicationStack, resume:
   return (await app.inspectPdf(await pdf.body())).text.replace(/\s+/gu, " ");
 }
 
-test("two jobs print their own approved Fit evidence and the baseline retains every achievement", async ({ api, app }) => {
+test("two jobs print their own approved Fit evidence and the baseline retains every achievement", async ({ api, app, page }) => {
   const { library, profile } = await createBaseline(api);
   const roles = library.roles;
   const all = roles.flatMap(role => role.achievements);
@@ -70,6 +71,16 @@ test("two jobs print their own approved Fit evidence and the baseline retains ev
     expect(printed).toContain(approved.text);
     for (const row of omitted) {
       expect(printed).not.toContain(library.variants.find(v => v.variant_id === row.baseline_variant_id)!.text);
+    }
+    await page.goto("/jobs/" + job.jobId + "?jobTab=resume");
+    const summary = page.locator("summary", {hasText: "Achievement selection"});
+    await summary.click();
+    const selection = summary.locator("..");
+    await expect(selection.getByRole("heading", {name: "Included in this résumé"})).toBeVisible();
+    await expect(selection.getByRole("listitem").filter({hasText: approved.text})).toContainText("Selected for ");
+    const excluded = selection.getByRole("list").nth(1);
+    for (const row of omitted) {
+      await expect(excluded).toContainText(library.variants.find(v => v.variant_id === row.baseline_variant_id)!.text);
     }
     const full = await composeBaseline(api, job.jobId, profile.profileVersion);
     const allBullets = baseline.resume.experience_entries.flatMap(role => role.bullets);
@@ -168,7 +179,7 @@ async function searchDraft(api: APIRequestContext, app: ApplicationStack, librar
 }
 
 test.describe("upgrading a complete tailored document", () => {
-  test.use({ sourceRevision: "bc1b7f432cf869c9ed81e6aa86a6189d1d58761e" });
+  test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2" });
   test("Prepare replaces an old all-bullet draft while retaining its accepted PDF", async ({api, app}) => {
     const {library} = await createBaseline(api);
     const {jobId, resume} = await searchDraft(api, app, library);
@@ -199,7 +210,7 @@ test("a new authored achievement waits for current Fit and refreshes the same Se
   await json(api, "patch", "/v1/profile", {
     expectedProfileVersion: profile.profileVersion, profile: { ...profile.profile, resume: { ...profile.profile.resume,
       experience_entries: profile.profile.resume.experience_entries.map((role, index) => index ? role : {...role,
-        achievement_ids: [...library.roles[0]!.achievements.map(a => a.achievement_id), null], bullets: [...role.bullets, printed]})}},
+        achievement_ids: [...library.roles[0]!.achievements.map(a => a.achievement_id), "achievement:added-recovery"], bullets: [...role.bullets, printed]})}},
   });
   const read = async () => await getResume(api, resume.resume_id) as Resume & {wording_refresh?: {status: string}};
   await expect.poll(async () => (await read()).wording_refresh?.status).toBe("waiting_fit");
@@ -207,9 +218,16 @@ test("a new authored achievement waits for current Fit and refreshes the same Se
   const updatedLibrary = await json<Library>(api, "get", "/v1/profile/wording");
   const added = updatedLibrary.roles[0]!.achievements.at(-1)!;
   expect(updatedLibrary.variants.find(row => row.variant_id === added.baseline_variant_id)?.text).toBe(printed);
-  const before = await json<{score: {revision: number}; qualifications_current: boolean}>(api, "get", "/v1/jobs/" + jobId + "/fit");
+  const before = await json<{score: {assessments: {requirement_id: string}[]}; qualifications_current: boolean}>(api, "get", "/v1/jobs/" + jobId + "/fit");
   expect(before.qualifications_current).toBe(false);
-  await scoreFor(api, app, jobId, added, before.score.revision);
+  const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
+  const refresh = await startRefresh(api, {...refreshPayload(pending, [jobId]), prepare_wording: false, prepare_coverage: false}, "new-recovery-evidence");
+  const impact = await modelCall(app, "fit.catalog-impact");
+  impact.reply(impactPartition(impact, {[before.score.assessments[0]!.requirement_id]: "affected"}));
+  const qualifier = await modelCall(app, "fit.qualification-batch");
+  qualifier.reply(qualificationBatchDecision(qualifier, () => ({achievementIds: [added.achievement_id],
+    evidenceSourceIds: ["evidence:" + added.source_refs[0]!.source_id]})));
+  await completed(api, refresh.runId);
   await expect.poll(async () => current(await read()).selected_variants.map(row => row.achievement_id), {timeout: 60_000}).toEqual([added.achievement_id]);
   const regenerated = current(await read());
   expect(regenerated.renders).toHaveLength(1);
