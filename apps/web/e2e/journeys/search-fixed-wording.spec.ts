@@ -1,10 +1,11 @@
-import { test, expect, action, completed, json, modelCall, type ApplicationStack } from "../harness/fixtures.js";
+import { test, expect, action, completed, json, modelCall } from "../harness/fixtures.js";
 import { createBaseline, current, type Library, type Resume } from "./core-data.js";
 import { groupedCoverageDecision, type FitState, type GroupedCoverageContext } from "./fit-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { catalogMatching, citeSources } from "./requirements-data.js";
+import { catalogMatching, citeSources, typedExtraction } from "./requirements-data.js";
+import { qualificationBatchDecision } from "./qualification-data.js";
 import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
-import { servePostingAssessment, serveQualification } from "./search-assessment-data.js";
+import { admitPreviousSearch, previousSearchTest, servePostingAssessment, serveQualification } from "./search-assessment-data.js";
 
 const ownDemand = "Maintain durable workflow recovery.";
 const peerDemand = "Document rollback procedures for a workflow service.";
@@ -17,7 +18,7 @@ function context(call: Awaited<ReturnType<typeof modelCall>>) {
 
 for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "promoted pending restart",
   "promoted approval restart", "promoted failed restart", "promoted refused restart", "borrowed authoring"] as const) {
-  test(`fixed Search wording checks only the current job before ${mode}`, async ({ api, app, page }) => {
+  previousSearchTest(`previously admitted fixed Search wording checks only the current job before ${mode}`, async ({ api, app, page }) => {
     test.setTimeout(60_000);
     const { library } = await createBaseline(api);
     const wantsProposal = mode.startsWith("promoted");
@@ -45,19 +46,14 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
     const acceptedPeer = await peerFit;
     expect(acceptedPeer.status(), await acceptedPeer.text()).toBe(200);
     const peerRequirement = peerRequirements.requirements[0]!.requirement_id;
-    const launch = async (label: string, profileLibrary: Library, requirementId?: string) => {
-      const search = await action(api, "discovery.search", { prepareResumes: true,
-        boards: ["indeed"], queries: ["Synthetic systems engineer"], locations: ["Madrid"], newJobLimit: 1, hoursOld: 0 });
-      const posting = { job_key: `fixed-wording-${label}`, url: `https://www.indeed.com/viewjob?jk=fixed-wording-${label}`,
-        title: `Synthetic Systems Engineer ${label}`, company: `Synthetic Workflow ${label}`, description: ownDemand, location: "Madrid" };
-      (await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" })).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-      await servePostingAssessment(app, profileLibrary, posting, requirementId ? {
-        analysisExpected: false, extractionExpected: false, qualificationExpected: false,
-        catalogDecision: (call) => catalogMatching(call, { capability: { verdict: "equivalent", requirementId } }),
-      } : {});
-      return search;
-    };
-    const search = await launch("primary", library);
+    const options = { prepareResumes: true, boards: ["indeed"], queries: ["Synthetic systems engineer"],
+      locations: ["Madrid"], newJobLimit: 1, hoursOld: 0 };
+    const search = await admitPreviousSearch(api, app, options);
+    const posting = { job_key: "fixed-wording-primary", url: "https://www.indeed.com/viewjob?jk=fixed-wording-primary",
+      title: "Synthetic Systems Engineer", company: "Synthetic Workflow", description: ownDemand, location: "Madrid" };
+    (await app.external.next({ match: call => call.path === "/jobstreaming/indeed" }))
+      .respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+    await servePostingAssessment(app, library, posting);
     const first = await modelCall(app, "fit.wording-coverage-grouped");
     const local = context(first);
     expect(local.scope).toBe("fixed_job");
@@ -174,14 +170,30 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
       await expect(wording.getByText("Approved-text check for this job · 1 requirement covered", { exact: true })).toBeVisible();
       await expect(wording.getByText(/1 requirement has no maintained wording/)).toBeVisible();
     }
-    if (refusedBeforeAdmission) expect(app.external.calls.filter(row => row.body["operation"] === "profile.wording_authoring")).toHaveLength(0);
+    if (refusedBeforeAdmission) expect(app.external.calls.filter(row => row.body?.["operation"] === "profile.wording_authoring")).toHaveLength(0);
     const recorded = await api.get(pdf);
     expect(recorded.ok()).toBe(true);
     expect(await recorded.body()).toEqual(bytes);
 
     if (mode === "no gap") {
-      const later = await launch("equivalent", library, ownRequirement);
-      expect((await completed(api, later.runId)).result).toMatchObject({ status: "completed", preparation: { readyResumes: 1, wordingProposals: 0 } });
+      // The next admission has no automatic wording stage, even in this upgraded workspace.
+      const later = await action(api, "discovery.search", options);
+      const listing = await app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
+      const equivalent = { ...posting, job_key: "fixed-wording-equivalent", url: "https://www.indeed.com/viewjob?jk=fixed-wording-equivalent" };
+      listing.respond(indeedPage({ jobs: [equivalent], cursor: null, complete: true }));
+      const extract = await modelCall(app, "requirements.extract");
+      extract.reply(typedExtraction(extract, { requirements: [{ localId: "capability", text: ownDemand }] }));
+      const match = await modelCall(app, "requirements.match_catalog");
+      match.reply(catalogMatching(match, { capability: { verdict: "equivalent", requirementId: ownRequirement } }));
+      // Upgrading contracts may require requalification. The receipt belongs to this new Fit.
+      const settled = completed(api, later.runId);
+      const call = await Promise.race([settled.then(() => null),
+        app.external.next({ match: row => row.path === "/model" })]);
+      if (call) {
+        expect(call.body?.["operation"]).toBe("fit.qualification-batch");
+        call.reply(qualificationBatchDecision(call, () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [evidence] })));
+      }
+      expect((await settled).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { readyResumes: 1 } });
       expect(await app.wordingCoverageReceipts()).toHaveLength(1);
     }
   });

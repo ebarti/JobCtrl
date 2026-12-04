@@ -4,6 +4,9 @@ import { indeedPage } from "./indeed-data.js";
 
 test("Jobs shows active and queued Fit work while the search is still acquiring postings", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api);
+  const capacity = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: capacity.revision, workerActivitySlots: 2 });
+  await app.restartWorker();
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings",
     { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 5 });
@@ -19,9 +22,10 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
     title: `Synthetic Engineer ${index + 1}`,
     company: "Synthetic Board Company",
     location: "Madrid",
+    description: `Operate synthetic service ${index + 1}.`,
   }));
   source.respond(indeedPage({ jobs: postings, cursor: "next-live-fit-page", complete: false }));
-  const postingCheck = await app.external.next({ match: (call) => call.path === "/posting-page" });
+  const postingCheck = await app.external.next({ match: (call) => call.body?.["operation"] === "requirements.extract" });
   const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
 
   const run = () => json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
