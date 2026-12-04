@@ -97,11 +97,11 @@ test("Fit binds a posting credential only to its saved Profile record", async ({
   const allowed = qualificationBindings(denied);
   expect(allowed).toHaveLength(1);
   expect(allowed[0]).toMatchObject({ category: "credential", permitted_evidence_ids: [`evidence:${source.source_id}`] });
-  const forbidden = qualificationBatchDecision(denied, () => ({ evidenceSourceIds: [`evidence:${source.source_id}`] }));
-  const evidence = forbidden.requirements[0]!.evidence[0]!;
-  evidence.source_id = `evidence:${skill.source_id}`;
-  denied.reply(forbidden);
-  expect((await attempt).status()).toBe(422);
+  denied.reply(qualificationBatchDecision(denied, () => ({ evidenceSourceIds: [`evidence:${skill.source_id}`] })));
+  const refusal = await attempt;
+  expect(refusal.status(), await refusal.text()).toBe(422);
+  expect(await refusal.json()).toMatchObject({ error: { code: "fit_evidence_category_invalid" } });
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({ score: null });
 
   const retry = assess();
   const verified = await modelCall(app, "fit.qualification-batch");

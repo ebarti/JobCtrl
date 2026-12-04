@@ -166,8 +166,8 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     expect(importModelCalls).toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
     const search = await completed(api, runId);
     const searchElapsedMs = Date.now() - searchStartedAt;
-    const result = search["result"] as { newJobIds: string[] };
-    expect(result).toMatchObject({ newJobs: 100, preparation: { assessedJobs: 100, failedJobs: 0, skippedJobs: 0 } });
+    const result = search["result"] as { newJobIds: string[]; preparation: { readyResumes: number } };
+    expect(result).toMatchObject({ newJobs: 100, preparation: { assessedJobs: 100, readyResumes: 100, failedJobs: 0, skippedJobs: 0 } });
     expect(new Set(result.newJobIds)).toEqual(new Set(frozen.jobIds));
     const imported = (await completed(api, importId))["result"] as { job_id: string };
     expect(imported).toMatchObject({ url: importedPosition.url, title: importedPosition.title });
@@ -184,7 +184,8 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     expect(llmSpend).toMatchObject({ activeCalls: 0, unresolvedCalls: 0 });
     await info.attach("scale-result", { contentType: "application/json", body: JSON.stringify({
       searchElapsedMs, importElapsedMs, workerActivitySlots: userSettings.workerActivitySlots, laneConcurrency: userSettings.laneConcurrency,
-      scoredJobs: ranked.rows.length, manualImports: 1, controlledModelCalls: app.external.calls.filter(call => call.path === "/model").length,
+      scoredJobs: ranked.rows.length, readyResumes: result.preparation.readyResumes, manualImports: 1,
+      controlledModelCalls: app.external.calls.filter(call => call.path === "/model").length,
       controlledCostUsd: llmSpend.costUsd, unresolvedCalls: llmSpend.unresolvedCalls,
     }) });
     expect(browserWrites.filter((path) => path === "/v1/actions/discovery.search")).toHaveLength(1);

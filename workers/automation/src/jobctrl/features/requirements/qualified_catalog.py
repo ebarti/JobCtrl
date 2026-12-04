@@ -69,6 +69,16 @@ def _source_id(local_id):
     return "incoming:" + local_id
 
 
+def _compatible_target(row, target):
+    return (row["category"] == target["category"]
+            and all(key not in target or bool(row[key]) == bool(target[key]) for key in QUALIFIERS))
+
+
+def _unverified_legacy_target(row, target):
+    return any(key not in target for key in QUALIFIERS) and (
+        target["definition"] != row["definition"] or any(row[key] for key in QUALIFIERS))
+
+
 def validate_batch(value, rows, offers, candidates):
     incoming = {row["local_id"]: row for row in rows}
     by_id = {item.local_id: item for item in value.decisions}
@@ -79,23 +89,18 @@ def validate_batch(value, rows, offers, candidates):
         row = incoming[ident]
         if decision.evidence_ref not in row["evidence_refs"] or not decision.reason.strip():
             raise RequirementError("missing_source_citation")
-        if decision.verdict == "equivalent":
-            if decision.target not in offers[ident] or candidates[decision.target]["category"] != row["category"]:
-                raise RequirementError("invalid_matching_target")
-            head = candidates[decision.target]
-            if all(key in head for key in QUALIFIERS) and any(bool(head[key]) != bool(row[key]) for key in QUALIFIERS):
-                raise RequirementError("invalid_matching_target")
-        elif decision.verdict == "same_input":
-            if decision.target not in peers or incoming[peers[decision.target]]["category"] != row["category"]:
-                raise RequirementError("invalid_matching_target")
+        if decision.verdict in {"equivalent", "same_input"}:
             visited = {ident}
             link = decision
             while link.verdict == "same_input":
                 peer = peers.get(link.target)
-                if peer is None or peer in visited:
+                if peer is None or peer in visited or not _compatible_target(row, incoming[peer]):
                     raise RequirementError("invalid_matching_target")
                 visited.add(peer)
                 link = by_id[peer]
+            if link.verdict == "equivalent" and (link.target not in offers[link.local_id]
+                    or not _compatible_target(row, candidates[link.target])):
+                raise RequirementError("invalid_matching_target")
         elif decision.verdict == "new" and any(standard(candidates[ref]) == standard(row) for ref in offers[ident]):
             raise RequirementError("invalid_matching_target")
         elif decision.target is not None:
@@ -262,6 +267,11 @@ class QualifiedCatalogService:
                         self.assert_current(correction_snapshot, connection=connection)
                     epoch, heads = self.store.catalog_snapshot(connection)
                     known = self.store.qualified_mappings(keys, heads, connection)
+                    if known:
+                        targets = {candidate_ref(head): head for head in heads}
+                        known = {key: known[key] for key, row in zip(keys, rows, strict=True)
+                                 if key in known and _compatible_target(row, targets[known[key]["target"]])
+                                 and not _unverified_legacy_target(row, targets[known[key]["target"]])}
                     cached = {} if force else known
                 if heartbeat:
                     heartbeat({"phase": "requirements_matching", "catalog_revision": epoch, "cache_hits": len(cached)})
@@ -324,13 +334,6 @@ class QualifiedCatalogService:
             choice, authority = item["choice"], item["authority"]
             if choice.verdict == "equivalent":
                 head = candidates[choice.target]
-                # A legacy broad capability has no separate qualification inventory. Its old
-                # ID can carry a new occurrence only when both the exact standard and absence
-                # of qualifiers are verifiable. Preserve the sourced job criterion otherwise.
-                if (any(key not in head for key in QUALIFIERS)
-                        and (head["definition"] != row["definition"] or any(row[key] for key in QUALIFIERS))):
-                    authority = {**authority, "local_reason": "legacy_qualification_inventory_incomplete"}
-                    head = None
             elif choice.verdict == "same_input":
                 head, target_authority = resolve(choice.target.removeprefix("incoming:"))
                 authority = {**authority, "peer_authority": target_authority}
@@ -347,6 +350,15 @@ class QualifiedCatalogService:
                 meanings[head["requirement_id"]] = head
             else:
                 head = None
+            if head:
+                if not _compatible_target(row, head):
+                    raise RequirementError("invalid_matching_target")
+                # A legacy broad capability has no separate qualification inventory. Its old
+                # ID can carry a new occurrence only when both the exact standard and absence
+                # of qualifiers are verifiable. Preserve the sourced job criterion otherwise.
+                if _unverified_legacy_target(row, head):
+                    authority = {**authority, "local_reason": "legacy_qualification_inventory_incomplete"}
+                    head = None
             if head:
                 if mapping_key(row) in mapping_records and mapping_records[mapping_key(row)]["target"] != candidate_ref(head):
                     raise RequirementError("invalid_matching_target")

@@ -215,10 +215,59 @@ test("manual catalog consolidation preserves different qualified alternatives an
   const safe = attempt();
   const comparison = await modelCall(app, "requirements.match_catalog");
   const groups = saved.map((row, i) => ({ groupId: "g" + i, memberIds: [row.id], category: "skill" as const,
-    name: "Incident response qualification", definition: row.definition, reuseRequirementId: row.id }));
+    name: i === 0 ? "Incident response qualification" : "Response certification or equivalent practice",
+    definition: row.definition, reuseRequirementId: i === 0 ? row.id : null }));
   comparison.reply(authoredPartition(comparison, groups, saved.map((row, i) => ({ groupId: "g" + i,
     definition: row.definition, jobIds: [row.jobId] }))));
   const verified = await safe;
   expect(verified.ok(), await verified.text()).toBe(true);
   expect(await catalog()).toMatchObject({ total: 2, aliases: {}, normalization: { ready: true } });
+  const alternate = saved[1]!;
+  expect(await json(api, "get", `/v1/jobs/${alternate.jobId}/requirements`)).toMatchObject({
+    normalization_provenance: { kind: "requirements-qualified-catalog-v1" },
+    requirements: [{ requirement_id: alternate.id, requirement_revision: 2,
+      canonical: { alternatives: criteria[1]!.qualifiers, definition: alternate.definition },
+      spans: [{ quote: alternate.definition }] }],
+  });
+});
+
+test("incoming peer chains refuse incompatible qualification routes before publishing a new root", async ({ api, app }) => {
+  const criteria = [
+    { localId: "root", text: "Operate the approved recovery console." },
+    { localId: "middle", text: "Use the approved console for recovery." },
+    { localId: "alternative", text: "Operate the approved recovery console or demonstrate equivalent operating experience.",
+      alternatives: ["Equivalent operating experience"], acceptsEquivalentExperience: true },
+  ];
+  const capture = (id: string, description: string) => json<Job>(api, "post", "/v1/jobs/capture", {
+    url: `https://example.com/vacancies/peer-${id}`, title: "Console operator", company: "Synthetic employer", description,
+  });
+  const start = (job: Job) => api.post(`/v1/jobs/${job.job_id}/requirements`, { data: { expected_posting_revision: job.revision, expected_revision: 0 } });
+  const first = await capture("chain", criteria.map(row => row.text).join("\n"));
+  const pending = start(first);
+  const extraction = await modelCall(app, "requirements.extract");
+  extraction.reply(typedExtraction(extraction, { requirements: criteria }));
+  const linked = await modelCall(app, "requirements.match_catalog");
+  linked.reply(qualifiedCatalogMatching(linked, {
+    root: { verdict: "new" }, middle: { verdict: "equivalent", incomingLocalId: "root" },
+    alternative: { verdict: "equivalent", incomingLocalId: "middle" },
+  }));
+  const rejected = await pending;
+  expect(rejected.status(), await rejected.text()).toBe(422);
+  expect(await rejected.json()).toMatchObject({ error: { code: "invalid_matching_target" } });
+  expect(await json(api, "get", `/v1/jobs/${first.job_id}/requirements`)).toBeNull();
+  expect(await json(api, "get", "/v1/requirements")).toMatchObject({ total: 0 });
+
+  const last = criteria[2]!;
+  const second = await capture("alternate", last.text);
+  const separate = start(second);
+  const otherExtraction = await modelCall(app, "requirements.extract");
+  otherExtraction.reply(typedExtraction(otherExtraction, { requirements: [last] }));
+  const own = await modelCall(app, "requirements.match_catalog");
+  expect(own.body.context).toMatchObject({ candidates: [] });
+  own.reply(qualifiedCatalogMatching(own, { alternative: { verdict: "new" } }));
+  const published = await separate;
+  expect(published.ok(), await published.text()).toBe(true);
+  expect(await published.json()).toMatchObject({ requirements: [{
+    canonical: { alternatives: last.alternatives, accepts_equivalent_experience: true }, spans: [{ quote: last.text }],
+  }] });
 });

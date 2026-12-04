@@ -59,14 +59,15 @@ export type ApplicationStack = {
   upgradeSource(options?: { whileWorkerSuspended?: () => Promise<void> }): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
   armFitRecoveryPause(operation: "fit.catalog-impact" | "fit.qualification-batch"): Promise<void>;
   waitForFitRecoveryPause(): Promise<void>;
-  armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "compose-before-publication" | "wording-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
-  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "compose-before-publication" | "wording-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
+  armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
+  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
   armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   wordingCoverageReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   requirementsExtractionReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
+  requirementsMatchingReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   roleAnalysisReceipts(synthesis?: boolean): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   interviewPracticeCounts(jobId: string): Promise<{ rounds: number; sessions: number; turns: number; debriefs: number; reviews: number }>;
   renderLinkedInGuestFixture(url: string, document: string): Promise<{

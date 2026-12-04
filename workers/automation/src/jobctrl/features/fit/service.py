@@ -106,7 +106,7 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
         return ["requirements_consolidation_required"]
 
     binding, assessments = score["source_binding"], score["assessments"]
-    reasons = (["posting_requirements_out_of_date"] if "posting_changed_or_unavailable" in requirements["stale_reasons"] else [])
+    reasons = []
     semantics_changed = scored is None
     if semantics_changed:
         reasons.append("qualification_semantics_changed")
@@ -121,6 +121,8 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
         if changed_categories or not changed:
             reasons.append("profile_language_evidence_changed" if changed_categories == {"language"}
                            else "profile_facts_changed")
+    if "posting_changed_or_unavailable" in requirements["stale_reasons"]:
+        reasons.append("posting_requirements_out_of_date")
     if (binding["posting_hash"] != requirements["posting_hash"]
             or binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
             or scored is not None and scored["job_demands"] != requirements["job_demands"]):

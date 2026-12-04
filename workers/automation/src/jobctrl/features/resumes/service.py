@@ -154,7 +154,7 @@ class ResumesService:
         reasons = []
         if binding := revision.get("draft_fit_binding"):
             try:
-                self.jobs.assert_assessment_admissible(binding["job_id"], connection=connection)
+                self._draft_source(binding, binding["job_id"], connection)
             except AppError:
                 reasons.append("vacancy_inadmissible")
         if self._template_key(revision.get("template")) != self._template_key(self._effective_presentation(revision, connection)):
@@ -281,15 +281,15 @@ class ResumesService:
             return {**inputs, "roles": roles, "approved_variants": []}
         return authored(before) == authored(after)
 
-    def _fence_revision(self, revision, connection, *, publish_fixed=False):
+    def _fence_revision(self, revision, connection, *, publish_fixed=False, draft_fit=None):
         snapshot = self._snapshot(revision["profile_snapshot"]["profile_id"], connection)
         if not publish_fixed and not self._document_profile_current(revision, snapshot, connection):
             raise ResumeError("profile_revision_conflict")
         requirements = revision["requirements_snapshot"]
-        if binding := revision.get("draft_fit_binding"):
+        if binding := draft_fit or revision.get("draft_fit_binding"):
             if self._template_key(revision.get("template")) != self._template_key(self._effective_presentation(revision, connection)):
                 raise ResumeError("resume_template_version_conflict")
-            self._draft_fit(binding, binding["job_id"], connection)
+            binding = self._draft_fit(binding, binding["job_id"], connection)
         fixed = revision.get("fixed_wording_coverage")
         if requirements is not None or fixed:
             self.requirements.assert_current(requirements, connection=connection)
@@ -305,6 +305,7 @@ class ResumesService:
                     raise ResumeError("profile_revision_conflict")
         elif revision["fit_snapshot"] is not None:
             self.fit.assert_current(revision["fit_snapshot"], connection=connection)
+        return binding
 
     @staticmethod
     def _operation(operation_id, payload):
@@ -315,10 +316,79 @@ class ResumesService:
         return {"operation_id": operation_id,
                 "input_hash": digest({"contract_version": "requirements-v2", **payload})}
 
+    def _draft_operation(self, action, operation_id, *, resume_id=None, expected_version=None, _draft_fit_binding=None, **inputs):
+        # This is the persisted operation format, including its original defaults.
+        payload = {"action": action, "resume_id": resume_id, "expected_version": expected_version}
+        if action == "compose":
+            payload.update(job_id=inputs["job_id"], expected_profile_revision=inputs["expected_profile_revision"],
+                           profile_id=inputs.get("profile_id", "default"), mode=inputs.get("mode"), theme=inputs.get("theme"),
+                           template_id=inputs.get("template_id"), template_version=inputs.get("template_version"))
+            for name, field in (("_expected_profile_inputs", "profile_inputs"), ("_fixed_fit_revision", "fixed_fit_revision")):
+                if inputs.get(name) is not None:
+                    payload[field] = inputs[name]
+            if inputs.keys() - {"job_id", "expected_profile_revision", "profile_id", "mode", "theme", "template_id",
+                                "template_version", "_expected_profile_inputs", "_fixed_fit_revision"}:
+                raise ResumeError("invalid_resume_request")
+        elif inputs or action not in {"render", "refresh_presentation"}:
+            raise ResumeError("invalid_resume_request")
+        if action == "refresh_presentation":
+            payload["fit"] = _draft_fit_binding
+        elif _draft_fit_binding:
+            payload["draft_fit_binding"] = _draft_fit_binding
+        return self._operation(operation_id, payload)
+
+    def recover_search_draft_operation(self, stage, inputs, job_id, *, _draft_fit_binding):
+        """Recover exactly the operation committed before the durable stage acknowledged its result."""
+        if "reuse_resume_id" in inputs or "skip" in inputs:
+            return None
+        if stage not in {"compose", "render"} or not inputs.get("_operation_id"):
+            raise ResumeError("invalid_resume_operation_id")
+        frozen = dict(inputs)
+        operation_id = frozen.pop("_operation_id")
+        if "refresh_presentation" in frozen:
+            stage = "refresh_presentation"
+            frozen["resume_id"] = frozen.pop("refresh_presentation")
+        original = self._draft_operation(stage, operation_id, **frozen)
+        expanded = self._draft_operation(stage, operation_id, **{**frozen, "_draft_fit_binding": _draft_fit_binding})
+        with self.repository.transaction() as conn:
+            try:
+                receipt = self.repository.operation_result(original, connection=conn)
+            except ResumeError as error:
+                if error.code != "resume_operation_input_conflict" or original == expanded:
+                    raise
+                # A second interruption can leave an expanded receipt with the same old checkpoint.
+                receipt = self.repository.operation_result(expanded, connection=conn)
+            if receipt is None:
+                return None
+            state = self.repository.get(receipt["resume_id"], connection=conn)
+            if (state["version"], state["current_revision"]) != (receipt["version"], receipt["current_revision"]):
+                raise ResumeError("resume_version_conflict")
+            revision = self._assert_search_revision(state, job_id, receipt["current_revision"], _draft_fit_binding, conn)
+            if stage in {"render", "refresh_presentation"}:
+                recorded = current(receipt)
+                if stage == "render":
+                    attempt = next(reversed(recorded["render_attempts"]), {})
+                    if attempt.get("status") != "rendered":
+                        raise ResumeError(attempt.get("failure_code") or "resume_render_failed")
+                    artifact_id = attempt["artifact_id"]
+                else:
+                    artifact_id = next(reversed(recorded["renders"]), {}).get("artifact_id")
+                if not revision["renders"] or revision["renders"][-1]["artifact_id"] != artifact_id:
+                    raise ResumeError("search_resume_not_verified")
+                self._verify_search_file(state, revision, artifact_id)
+            return state
+
+    def _draft_source(self, binding, job_id, connection):
+        if binding.get("job_id", job_id) != job_id or binding.get("vacancy_id", job_id) != job_id:
+            raise ResumeError("vacancy_identity_changed")
+        posting = self.jobs.assert_assessment_source(job_id, vacancy_id=job_id, posting_revision=binding.get("posting_revision"),
+            posting_hash=binding.get("posting_hash"), connection=connection)
+        return {"job_id": job_id, "vacancy_id": job_id, "posting_revision": posting["revision"], "posting_hash": posting["source_hash"]}
+
     def _draft_fit(self, binding, job_id, connection, *, latest=False):
         if binding is None:
             return None
-        self.jobs.assert_assessment_admissible(job_id, connection=connection)
+        source = self._draft_source(binding, job_id, connection)
         fit = self.fit.get_job_fit(job_id, connection=connection, include_coverage=False)
         score = fit.get("score")
         if not (fit.get("qualifications_current") and fit.get("requirements_current") and score):
@@ -326,7 +396,7 @@ class ResumesService:
         decision = self.fit.draft_decision(score, binding["minimum"], override=binding["override"])
         if not decision["ready_for_materials"] or (not latest and binding["revision"] != score["revision"]):
             raise ResumeError("fit_not_current")
-        return {**binding, "job_id": job_id, "revision": score["revision"]}
+        return {**binding, **source, "revision": score["revision"]}
 
     def _coverage(self, job_id, snapshot, connection=None, *, fixed_variants=None, draft_fit=None):
         from jobctrl.features.requirements import snapshot_items
@@ -351,13 +421,10 @@ class ResumesService:
                 resume_id=None, expected_version=None, theme=None, operation_id=None, cancelled=lambda: False,
                 template_id=None, template_version=None, _expected_profile_inputs=None, _fixed_fit_revision=None,
                 _draft_fit_binding=None):
-        operation = self._operation(operation_id, {"action": "compose", "job_id": job_id,
-                                    "expected_profile_revision": expected_profile_revision, "profile_id": profile_id,
-                                    "mode": mode, "resume_id": resume_id, "expected_version": expected_version,
-                                    "theme": theme, "template_id": template_id, "template_version": template_version,
-                                    **({"profile_inputs": _expected_profile_inputs} if _expected_profile_inputs is not None else {}),
-                                    **({"fixed_fit_revision": _fixed_fit_revision} if _fixed_fit_revision is not None else {}),
-                                    **({"draft_fit_binding": _draft_fit_binding} if _draft_fit_binding else {})})
+        operation = self._draft_operation("compose", operation_id, job_id=job_id, expected_profile_revision=expected_profile_revision,
+            profile_id=profile_id, mode=mode, resume_id=resume_id, expected_version=expected_version, theme=theme, template_id=template_id,
+            template_version=template_version, _expected_profile_inputs=_expected_profile_inputs, _fixed_fit_revision=_fixed_fit_revision,
+            _draft_fit_binding=_draft_fit_binding)
         previous = self.repository.operation_result(operation)
         if previous is not None:
             return previous
@@ -725,25 +792,34 @@ class ResumesService:
         artifact["render_inputs_sha256"] = self.render_key(revision)
         return artifact
 
-    def assert_draft_reusable(self, job_id, resume_id, revision_id, artifact_id, *, connection):
-        self.jobs.assert_assessment_admissible(job_id, connection=connection)
+    def _assert_search_revision(self, state, job_id, revision_id, binding, connection):
+        if not binding:
+            raise ResumeError("search_resume_binding_missing")
+        self._draft_fit(binding, job_id, connection)
         if self.frozen(job_id, connection):
             raise ResumeError("application_submission_frozen")
-        state = self.repository.get(resume_id, connection=connection)
         revision = current(state)
         if (state["job_id"] != job_id or revision["revision_id"] != revision_id
                 or revision["mechanical"]["status"] != "valid" or not self._composition_freshness(revision, connection)["current"]):
             raise ResumeError("search_resume_not_current")
-        artifact = self._artifact(state, artifact_id, revision_id=revision_id)
+        return revision
+
+    def _verify_search_file(self, state, revision, artifact_id):
+        artifact = self._artifact(state, artifact_id, revision_id=revision["revision_id"])
         if (not artifact.get("text_verified") or artifact.get("layout_conflicts")
                 or artifact.get("render_inputs_sha256") != self.render_key(revision)):
             raise ResumeError("search_resume_not_verified")
         self.renderer.verify_for_acceptance(artifact, revision)
 
+    def assert_draft_reusable(self, job_id, resume_id, revision_id, artifact_id, *, _draft_fit_binding, connection):
+        state = self.repository.get(resume_id, connection=connection)
+        revision = self._assert_search_revision(state, job_id, revision_id, _draft_fit_binding, connection)
+        self._verify_search_file(state, revision, artifact_id)
+
     def refresh_presentation_for_search(self, resume_id, *, expected_version, _draft_fit_binding, cancelled=lambda: False,
                                         operation_id=None):
-        operation = self._operation(operation_id, {"action": "refresh_presentation", "resume_id": resume_id,
-                                    "expected_version": expected_version, "fit": _draft_fit_binding})
+        operation = self._draft_operation("refresh_presentation", operation_id, resume_id=resume_id, expected_version=expected_version,
+                                          _draft_fit_binding=_draft_fit_binding)
         previous_result = self.repository.operation_result(operation)
         if previous_result is not None:
             return previous_result
@@ -785,9 +861,9 @@ class ResumesService:
             self.repository.abandon_file_intent(artifact["artifact_id"])
             raise
 
-    def render(self, resume_id, *, expected_version, operation_id=None, cancelled=lambda: False):
-        operation = self._operation(operation_id, {"action": "render", "resume_id": resume_id,
-                                                  "expected_version": expected_version})
+    def render(self, resume_id, *, expected_version, operation_id=None, cancelled=lambda: False, _draft_fit_binding=None):
+        operation = self._draft_operation("render", operation_id, resume_id=resume_id, expected_version=expected_version,
+                                          _draft_fit_binding=_draft_fit_binding)
         previous = self.repository.operation_result(operation)
         if previous is not None:
             return previous
@@ -797,7 +873,12 @@ class ResumesService:
         if state["version"] != expected_version:
             raise ResumeError("resume_version_conflict")
         revision = current(state)
-        self._fence_revision(revision, None)
+        # Search can reuse an existing, manually composed revision with no original Fit binding.
+        # Pin its current Search authority before rendering and verify it again in the publication transaction.
+        binding = _draft_fit_binding or revision.get("draft_fit_binding")
+        if binding and binding.get("job_id", state["job_id"]) != state["job_id"]:
+            raise ResumeError("vacancy_identity_changed")
+        binding = self._fence_revision(revision, None, draft_fit=binding)
         try:
             artifact = self.render_revision(resume_id, revision)
             attempt = {"status": "rendered", "artifact_id": artifact["artifact_id"], "created_at": now()}
@@ -810,14 +891,20 @@ class ResumesService:
         def mutate(latest, conn):
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
-            self._fence_revision(revision, conn)
+            self._fence_revision(revision, conn, draft_fit=binding)
             if self.frozen(latest["job_id"], conn):
                 raise ResumeError("application_submission_frozen")
             target = current(latest)
             target["render_attempts"].append(attempt)
             if artifact:
+                if binding:
+                    target["draft_fit_binding"] = binding
                 target["renders"].append(artifact)
         try:
+            if artifact and _draft_fit_binding:
+                if artifact.get("layout_conflicts") or not artifact.get("text_verified"):
+                    raise ResumeError("resume_layout_or_text_verification_failed")
+                self.renderer.verify_for_acceptance(artifact, revision)
             return self.repository.change(resume_id, expected_version, mutate, event="ResumeRendered", operation=operation,
                                           revision_id=revision["revision_id"])
         except Exception:

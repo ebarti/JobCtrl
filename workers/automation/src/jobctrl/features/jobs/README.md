@@ -33,7 +33,9 @@ its host slot before the action settles. Other concurrent captures can finish.
 - `assessment_admissible(posting)` and `assert_assessment_admissible(job_id, connection=None)`
   require complete current source text, eligible availability and a resolved
   vacancy without pending content quarantine. Automatic assessment and draft
-  publication share this Jobs-owned guard.
+  publication share this Jobs-owned guard. An automatic writer can call
+  `assert_assessment_source` in its transaction with the representative vacancy ID,
+  posting revision and source hash that authorized its work.
 - `possibly_known_listings(postings)` checks the listing index in one query when
   a search exhausts its new-job allowance. Positive candidates still go through
   the ordinary identity and complete-source checks.
