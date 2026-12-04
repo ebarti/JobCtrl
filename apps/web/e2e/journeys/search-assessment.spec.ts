@@ -493,7 +493,7 @@ test("a selected LinkedIn retry resumes the exact posting after cooldown and wor
   expect(throttle).toMatchObject({ phase: "assessment", jobId, postingRevision: 1, retryAfterSeconds: 18 });
   const deadline = throttle!.retryAtEpochSeconds;
   await expect.poll(waiting).toMatchObject({ status: "running", jobIds: [jobId], steps: expect.arrayContaining([expect.objectContaining({
-    jobId, stage: "enrich", status: "pending", result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: deadline },
+    jobId, stage: "enrich", status: "pending", result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: deadline, chromeRetryObservedAt: expect.any(Number) },
   })]) });
   const child = (await assessmentActions(api)).find(item => item.status === "running");
   expect(child).toBeDefined();

@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
+from jobctrl.features.discovery.chrome_capture import ChromeCapturePending
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds, with_provider_detail
 from jobctrl.features.discovery.posting_rules import has_description_rules
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
@@ -108,9 +109,10 @@ class _BoardRequests:
 
 
 class DiscoveryExecutionAdapter:
-    def __init__(self, repository, *, jobs, workspace):
+    def __init__(self, repository, *, jobs, workspace, chrome_capture):
         self.repository, self.jobs = repository, jobs
         self.workspace = Path(workspace)
+        self.chrome_capture = chrome_capture
         self._signals = {}
         self._admit = None
 
@@ -150,6 +152,7 @@ class DiscoveryExecutionAdapter:
             transports[site] = observer
             registry = gateway.configure_transport(registry, site, observer)
         recorded = dict((previous or {}).get("result") or {})
+        recorded.pop("chromeCaptureWakeAt", None)
         pending = self.repository.pending_postings(lease, unit)
         try:
             if not pending and not recorded.get("sourceTerminations"):
@@ -157,7 +160,7 @@ class DiscoveryExecutionAdapter:
                 await asyncio.to_thread(self._receive_page, context, lease, unit, spec, registry, gateway, stop, recorded, transports)
                 pending = self.repository.pending_postings(lease, unit)
             def restore(receipt):
-                return self._restore_listing(lease, settings, spec, gateway, registry, *receipt)
+                return self._restore_listing(lease, unit["unit_id"], settings, spec, gateway, registry, *receipt)
 
             disposition = await self._drain_page(context, lease, unit, settings, pending, restore, turn, stop)
             if disposition == "budget_exhausted":
@@ -166,6 +169,10 @@ class DiscoveryExecutionAdapter:
             if disposition == "waiting_for_query_turn":
                 self.repository.save_unit(lease, unit, status=disposition, result=recorded)
                 return True
+        except ChromeCapturePending as capture:
+            self.repository.save_unit(lease, unit, status="waiting_for_source",
+                                      result={**recorded, "chromeCaptureWakeAt": capture.wake_at})
+            return True
         except JobStreamingError as error:
             if context.cancelled() or stop.is_set():
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409) from None
@@ -316,7 +323,7 @@ class DiscoveryExecutionAdapter:
                 return "waiting_for_query_turn"
         return None
 
-    def _restore_listing(self, lease, settings, spec, gateway, registry, key, listing, cached):
+    def _restore_listing(self, lease, unit_id, settings, spec, gateway, registry, key, listing, cached):
         from jobstreaming import JobEvent, Site
 
         event = JobEvent(sequence=0, emitted_at=datetime.fromisoformat(listing["emittedAt"]), site=Site(listing["site"]),
@@ -342,6 +349,10 @@ class DiscoveryExecutionAdapter:
             if cached is None:
                 if event.site == Site.LINKEDIN and event.job.id:
                     cached = self.repository.reusable_linkedin_detail(lease, event.job_key)
+                if cached is None and event.site == Site.LINKEDIN:
+                    cached = self.chrome_capture.detail(lease, unit_id, key)
+                    if cached and "wakeAt" in cached:
+                        raise ChromeCapturePending(cached["wakeAt"])
                 if cached is None:
                     detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
                     if detail and detail.job_url == event.job.job_url:
@@ -349,6 +360,8 @@ class DiscoveryExecutionAdapter:
                     else:
                         cached = {"description": None}
                 self.repository.save_posting_detail(lease, key, cached)
+            if capture := cached.get("chromePostingCapture"):
+                posting["provenance"]["chromePostingCapture"] = capture
             if cached.get("application_url"):
                 posting["application_url"] = cached["application_url"]
             return cached.get("description")

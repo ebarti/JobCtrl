@@ -9,7 +9,7 @@ from contextlib import nullcontext, suppress
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
-from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
+from jobctrl.features.discovery.domain import LINKEDIN_CHROME_DETAIL_METHOD, LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, has_description_rules, posting_description
 from jobctrl.features.discovery.qualification import (
     EXPLICIT_WORK_LOCATION_POLICY,
@@ -48,10 +48,12 @@ class DiscoveryService:
         jobs: JobsPort,
         model: ModelPort,
         execution: ExecutionPort,
+        chrome_capture=None,
         profile=None,
     ):
         self.repository, self.jobs, self.model = repository, jobs, model
         self.profile, self.execution = profile, execution
+        self.chrome_capture = chrome_capture
         self.targets = TargetPlanner(repository, profile)
 
     def get_settings(self):
@@ -341,7 +343,7 @@ class DiscoveryService:
             and provenance.get("authority") == "provider"
             and provenance.get("provider") == "jobstreaming"
             and provenance.get("sourceKind") == "provider_detail"
-            and provenance.get("detailMethod") == "jobstreaming.fetch_job_detail"
+            and provenance.get("detailMethod") in {"jobstreaming.fetch_job_detail", LINKEDIN_CHROME_DETAIL_METHOD}
             and provenance.get("sourceUrl") == posting["url"]
             and self.repository.acquired_posting_revision(run_id, posting["job_id"], posting["revision"], posting["source_id"])
         )
@@ -528,7 +530,12 @@ class DiscoveryService:
             remaining = self.repository.budget_remaining(lease, request["settings"]["newJobLimit"])
             if ready and remaining:
                 cooldowns = {site: self.repository.cooldown_deadline(site) for site in {s for u in ready for s in u["sites"]}}
-                deadlines = {u["unit_id"]: max(cooldowns[site] for site in u["sites"]) for u in ready}
+                deadlines = {
+                    u["unit_id"]: max(
+                        *(cooldowns[site] for site in u["sites"]),
+                        states.get(u["unit_id"], {}).get("result", {}).get("chromeCaptureWakeAt", 0),
+                    ) for u in ready
+                }
                 clock = time.time()
                 available = [u for u in ready if deadlines[u["unit_id"]] <= clock]
                 if not available:

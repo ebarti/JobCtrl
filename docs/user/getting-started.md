@@ -255,14 +255,13 @@ retains its exact approval and ownership gates.
 
 ## Discovery Extension And Optional Managed-Browser Capabilities
 
-Discovery and Enrich work with or without the JobCtrl extension. When the
-selected paired installation is connected, acquisition prefers its bounded
-page/API transport in your current Chrome profile. Otherwise it uses guarded
-public HTTP or anonymous managed Playwright. Availability is checked before
-acquisition; a failed fetch does not switch transports. Anonymous access obeys
-site restrictions and may be unable to read signed-in content. Neither mode
-copies a profile or adopts a system-browser executable. PDF rendering and Apply
-retain their separate browser capabilities and consent requirements.
+Discovery and Enrich work with or without the JobCtrl extension. A connected,
+paired Chrome installation can read one known LinkedIn posting when a detail
+request or search-owned posting check returns HTTP 429. JobCtrl waits for the
+saved cooldown and uses the captured details to continue the same search or
+assessment. When Chrome reports the posting unavailable, the normal retry continues. For more on search timing, see
+[Discovery](discovery.md#crawl-politeness). PDF rendering and Apply retain
+their separate browser capabilities and consent requirements.
 
 Open **Settings → Browser & extension** to enable an optional system-browser
 capability, or to pair the extension. JobCtrl passively detects supported

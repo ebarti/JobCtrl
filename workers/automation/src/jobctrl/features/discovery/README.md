@@ -216,6 +216,16 @@ policy refusal keeps its ordinary Jobs refresh outcome.
 If the posting response lacks a usable `Retry-After`, the shared deadline also
 honors the browser's 60-second host cooldown fallback.
 SDK listing and detail retry turns continue to belong to their interrupted unit.
+A raw LinkedIn detail 429 on an active search may offer that exact pending
+listing receipt to the authenticated paired Chrome installation after the
+persisted source deadline. The claim reserves the ordinary shared request
+slot. Discovery consumes an accepted description through the same detail
+checkpoint and records Chrome provenance. A raw assessment 429 can use the
+same lease broker when the still-active preparation handoff pins the same
+saved posting revision and source hash. The existing Jobs parser receives the
+exact visible detail text and publishes under that handoff's refresh receipt.
+Missing, expired, or unavailable Chrome capture leads back to the native retry.
+Listing cooldowns use their normal transport.
 Standalone Discovery remains acquisition-only and reports
 `preparationAvailable: false`. The separate explicit `assess` preparation recipe
 recovers selected saved jobs without another acquisition.
