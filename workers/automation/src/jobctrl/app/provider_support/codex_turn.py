@@ -247,6 +247,7 @@ async def run_codex_turn(
             error=getattr(completed_turn, "error", None),
             turn_status=status,
             reported_error=reported_error,
+            matched_terminal_turn=True,
         )
     final_response = _final_response(items)
     if not final_response:

@@ -51,12 +51,55 @@ const retryAdmissionRefusals = new Map([
   ["preparation_retry_superseded", "This run already has a retry. Follow it in preparation history."],
   ["nothing_to_retry", "All jobs from this search have already finished assessment."],
 ]);
+const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const reassessmentBindingSchema = z.strictObject({
+  fingerprint: fingerprintSchema,
+  sources: z.strictObject({
+    profile_revision: z.number().int().positive(),
+    revision: z.number().int().positive(),
+    posting_revision: z.number().int().positive(),
+    posting_hash: fingerprintSchema,
+    status: z.enum(["complete", "partial"]),
+  }),
+});
+const latestReassessmentSchema = z.strictObject({
+  runId: z.string().min(1),
+  status: z.enum(["pending", "queued", "running", "succeeded", "failed", "cancelled", "start_failed"]),
+  errorCode: z.string().nullable(),
+});
+const eligibleReassessmentSchema = z.strictObject({
+  eligible: z.literal(true),
+  runId: z.string().min(1),
+  jobId: z.string().min(1),
+  receiptId: z.string().min(1),
+  expected: reassessmentBindingSchema,
+  latestRun: latestReassessmentSchema.optional(),
+});
+const fitReassessmentSchema = z.discriminatedUnion("eligible", [
+  z.strictObject({ eligible: z.literal(false), latestRun: latestReassessmentSchema.optional() }),
+  eligibleReassessmentSchema,
+]);
+export type FitReassessment = z.infer<typeof eligibleReassessmentSchema>;
+export function recoverFitReassessment(fence: NonNullable<SessionRequestIdentity["preparationReassessment"]>): FitReassessment {
+  return { eligible: true, runId: fence.runId, jobId: fence.jobId, receiptId: fence.receiptId,
+    expected: { fingerprint: fence.fingerprint, sources: {
+      profile_revision: fence.profileVersion, revision: fence.requirementsRevision, posting_revision: fence.postingRevision,
+      posting_hash: fence.postingHash, status: fence.requirementsStatus,
+    } } };
+}
+type FitReassessmentRequest = {
+  run_id: string; job_id: string; receipt_id: string;
+  expected: FitReassessment["expected"];
+  acknowledge_unresolved_usage: true;
+};
+
 export type PreparationRun = z.infer<typeof runSchema>;
 
 export const preparationKeys = {
   all: (tenantId: string) => ["tenant", tenantId, "preparation"] as const,
   runs: (tenantId: string) => [...preparationKeys.all(tenantId), "runs"] as const,
   detail: (tenantId: string, runId: string) => [...preparationKeys.all(tenantId), "detail", runId] as const,
+  reassessments: (tenantId: string) => [...preparationKeys.all(tenantId), "fit-reassessment"] as const,
 };
 
 export function usePreparationRuns({ enabled = true, databaseInstanceId, active = false }: {
@@ -199,6 +242,25 @@ export function usePreparationRun(runId: string) {
   });
 }
 
+export function useFitReassessmentPreview(runId: string | null, jobId: string) {
+  const tenantId = useTenantId();
+  const { http } = usePorts();
+  return useQuery({
+    queryKey: [...preparationKeys.reassessments(tenantId), runId, jobId],
+    enabled: runId !== null,
+    queryFn: async () => {
+      if (!runId) throw new Error("Select the original preparation run.");
+      const path = `/v1/preparation/runs/${encodeURIComponent(runId)}/jobs/${encodeURIComponent(jobId)}/fit-reassessment`;
+      const parsed = fitReassessmentSchema.safeParse(await http.json<unknown>("GET", path));
+      if (!parsed.success || (parsed.data.eligible && (parsed.data.runId !== runId || parsed.data.jobId !== jobId))) {
+        throw new Error("The new Fit assessment could not be verified for this job.");
+      }
+      return parsed.data;
+    },
+    meta: { suppressGlobalErrorToast: true },
+  });
+}
+
 export function usePreparationCommands() {
   const tenantId = useTenantId();
   const client = useQueryClient();
@@ -206,8 +268,17 @@ export function usePreparationCommands() {
   const recovery = usePreparationRecovery();
   const submit = useMutation({
     mutationKey: preparationAdmissionKey(tenantId),
-    mutationFn: async (input: { action: "preparation.run"; body: PreparationRequest } | { action: "preparation.retry"; body: PreparationRetryRequest }) => {
-      const { identity, previous } = await recovery.begin(input.action, input.body);
+    mutationFn: async (input: { action: "preparation.run"; body: PreparationRequest }
+      | { action: "preparation.retry"; body: PreparationRetryRequest }
+      | { action: "preparation.reassess_fit"; body: FitReassessmentRequest }) => {
+      const fence = input.action === "preparation.reassess_fit" ? {
+        runId: input.body.run_id, jobId: input.body.job_id, receiptId: input.body.receipt_id,
+        fingerprint: input.body.expected.fingerprint,
+        postingHash: input.body.expected.sources.posting_hash, postingRevision: input.body.expected.sources.posting_revision,
+        requirementsRevision: input.body.expected.sources.revision, profileVersion: input.body.expected.sources.profile_revision,
+        requirementsStatus: input.body.expected.sources.status,
+      } : undefined;
+      const { identity, previous } = await recovery.begin(input.action, input.body, fence);
       const path = `/v1/actions/${input.action}`;
       try {
         const parsed = receiptSchema.safeParse(await http.json<unknown>("POST", path, {
@@ -230,7 +301,8 @@ export function usePreparationCommands() {
           (error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status))
           || errorCode === "worker_unavailable" || errorCode === "workspace_changed"
         );
-        if (retryRefusal || (!previous && rejectedBeforeAdmission)) {
+        const reassessmentRefused = input.action === "preparation.reassess_fit" && errorCode === "fit_reassessment_changed";
+        if (retryRefusal || reassessmentRefused || (!previous && rejectedBeforeAdmission)) {
           try { recovery.clear(identity); } catch { /* Retain for explicit reconciliation. */ }
         }
         if (retryRefusal) throw new Error(retryRefusal);
@@ -254,8 +326,8 @@ export function usePreparationCommands() {
 }
 
 export const preparationInvalidation: FeatureEventHandler = {
-  eventTypes: ["PreparationUpdated"] as const,
+  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated"] as const,
   handle(event, invalidate) {
-    invalidate(preparationKeys.all(event.tenantId));
+    invalidate(event.eventType === "PreparationUpdated" ? preparationKeys.all(event.tenantId) : preparationKeys.reassessments(event.tenantId));
   },
 };

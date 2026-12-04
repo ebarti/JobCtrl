@@ -639,8 +639,8 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         await rm(cohortPaused);
       },
       async armModelReceiptPause(operation = "fit.qualification-batch") {
-        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped"].includes(operation))
-          throw new Error("Only declared model settlements can be observed with this debugger.");
+        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped", "fit.assessments-published"].includes(operation))
+          throw new Error("Only declared model and Fit checkpoints can be observed with this debugger.");
         await writeFile(modelReceiptArm, operation, { mode: 0o600, flag: "wx" });
       },
       async waitForModelReceiptPause() {
