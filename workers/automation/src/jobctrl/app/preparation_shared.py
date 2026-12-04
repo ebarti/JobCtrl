@@ -169,10 +169,7 @@ class SharedAssessments:
             "WHERE r.search_id=? AND h.status<>'redirected' ORDER BY h.admitted_order", (search,))]
 
     def _vacancy(self, job, conn):
-        posting = self.preparation.jobs.assert_assessment_admissible(job, connection=conn)
-        if (posting.get('vacancy_id') or posting['job_id']) != job:
-            raise AppError('vacancy_identity_changed', 'This assessment belongs to an earlier vacancy identity.', 409)
-        return posting
+        return self.preparation.jobs.assert_assessment_source(job, vacancy_id=job, connection=conn)
 
     def _authority(self, owner, payload, conn):
         row = self._head(conn, payload['vacancy_id'], payload['profile_id'])
@@ -268,6 +265,11 @@ class SharedAssessments:
                          (requirements['revision'], owner))
         return {'done': True, 'result': {'vacancyId': job, 'generation': payload['generation']}}
 
+    def verify_render(self, job, resume, revision, artifact, binding):
+        with self.database.connect() as conn:
+            self.preparation.resumes.assert_draft_reusable(job, resume, revision, artifact,
+                                                          _draft_fit_binding=binding, connection=conn)
+
     def finalize(self, owner, status, code, conn):
         updated = conn.execute("UPDATE preparation_assessment_generations SET status=?,error_code=? WHERE action_run_id=? AND status='pending'",
                                (status, code, owner)).rowcount
@@ -285,7 +287,8 @@ class SharedAssessments:
         if self._follow_verified_vacancy(search, job, posting, conn):
             return
         self._vacancy(job, conn)
-        delivered = (p.checkpoints.step(search, job, 'fit', connection=conn) or {}).get('result') or {}
+        evaluated = p.checkpoints.step(search, job, 'fit', connection=conn) or {}
+        delivered = evaluated.get('result') or {}
         requirements, score = self._accepted(job, conn)
         if (delivered.get('assessmentRunId') != subscriber['action_run_id'] or requirements is None
                 or (score is not None and delivered.get('revision') != score['revision'])
@@ -295,7 +298,10 @@ class SharedAssessments:
         rendered = p.checkpoints.step(search, job, 'render', connection=conn)
         if rendered and p._ready_search_render(rendered):
             result = rendered['result']
-            p.resumes.assert_draft_reusable(job, result['resume_id'], result['revision_id'], result['artifact_id'], connection=conn)
+            prior = {'fit': evaluated, 'requirements': p.checkpoints.step(search, job, 'requirements', connection=conn)}
+            binding = p._draft_fit_binding(job, p.checkpoints.request(search, connection=conn), prior)
+            p.resumes.assert_draft_reusable(job, result['resume_id'], result['revision_id'], result['artifact_id'],
+                                           _draft_fit_binding=binding, connection=conn)
 
     def _follow_verified_vacancy(self, search, member, posting, conn):
         """Transfer an active request after Jobs verified a shared opening.
@@ -443,5 +449,9 @@ class SharedAssessments:
                     raise AppError('search_cancelled', 'The search was stopped.', 409) from None
                 raise
             if failed:
+                with self.database.transaction() as conn:
+                    posting = p.jobs.get_posting_snapshot(job, connection=conn)
+                    if self._follow_verified_vacancy(search, job, posting, conn):
+                        return {'done': True, 'result': {'searchId': search, 'jobId': job, 'vacancyId': posting['vacancy_id']}}
                 raise AppError('preparation_partial', 'The Fit was delivered. The requested draft needs attention.', 409)
         return {'done': True, 'result': {'searchId': search, 'jobId': job, 'assessmentRunId': row['action_run_id']}}

@@ -34,12 +34,27 @@ function expectAcknowledgedReceipts(checkpoint: Awaited<ReturnType<ApplicationSt
 test("an empty LinkedIn listing fragment ends the search and retains jobs from the previous page", async ({ api, app }) => {
   const search = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"],
     boards: ["linkedin"], hoursOld: 0, newJobLimit: 12 });
-  const listing = await app.external.next();
-  expect(new URL(listing.path, "http://localhost").searchParams.get("start")).toBe("0");
-  listing.raw(Array.from({ length: 10 }, (_, index) => linkedinCard(20100 + index)
-    .replace("Synthetic Systems Engineer", `Synthetic Systems Engineer ${index}`)).join(""));
+  const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
+  const firstPage = await app.external.next();
+  const firstUrl = new URL(firstPage.path, "http://localhost");
+  expect(firstUrl.pathname).toBe(listingPath);
+  expect(firstUrl.searchParams.get("start")).toBe("0");
+  expect(firstUrl.searchParams.get("keywords")).toBe("Synthetic engineer");
+  expect(firstUrl.searchParams.get("location")).toBe("Madrid");
+  const ids = Array.from({ length: 10 }, (_, index) => 20100 + index);
+  firstPage.raw(ids.map(id => linkedinCard(id)
+    .replace("Synthetic Systems Engineer", `Synthetic Systems Engineer ${id}`)).join(""));
+  for (const id of ids) {
+    const detail = await app.external.next();
+    expect(detail.path).toBe(`/jobstreaming/linkedin/jobs/view/${id}`);
+    detail.raw(`<div class="show-more-less-html__markup"><p>Operate synthetic system ${id}.</p></div>`);
+  }
   const empty = await app.external.next();
-  expect(new URL(empty.path, "http://localhost").searchParams.get("start")).toBe("10");
+  const secondUrl = new URL(empty.path, "http://localhost");
+  expect(secondUrl.pathname).toBe(listingPath);
+  expect(secondUrl.searchParams.get("start")).toBe("10");
+  expect(secondUrl.searchParams.get("keywords")).toBe(firstUrl.searchParams.get("keywords"));
+  expect(secondUrl.searchParams.get("location")).toBe(firstUrl.searchParams.get("location"));
   empty.raw("<!DOCTYPE html>\n\n<!-- -->  ");
   expect(await runResult(api, search.runId)).toMatchObject({ status: "completed", newJobs: 10, failures: [] });
   const saved = await app.discoveryCheckpoint(search.runId);
@@ -47,7 +62,8 @@ test("an empty LinkedIn listing fragment ends the search and retains jobs from t
     termination: "source_exhausted", linkedinListingEnding: { httpStatus: 200, emptyDocument: true, sameEndpoint: true },
   }) })]);
   expectAcknowledgedReceipts(saved);
-  expect(app.external.calls).toHaveLength(2);
+  expect(saved.receipts).toEqual({ accepted: 10 });
+  expect(app.external.calls).toHaveLength(ids.length + 2);
 });
 
 test("an unrecognized LinkedIn page stays an incomplete source", async ({ api, app }) => {

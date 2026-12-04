@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { externalBoundaries } from "./external-boundaries.mjs";
-import { groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
+import { draftReceiptPredecessor, groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
 
 const execFile = promisify(execFileCallback);
 export const repo = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -467,7 +467,7 @@ export async function applicationStack(
     }
     if (fitRecoveryDebugger && !["df06b08ae201f7a73dc2c359944c06daf517c69e", "b49dc52e3d727356870317069304ac6ceb9f1237"].includes(sourceRevision))
       throw new Error("The durable-gap debugger requires an exact declared Fit predecessor.");
-    if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![requirementsRetryPredecessor, sharedSearchPredecessor].includes(sourceRevision)))
+    if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![requirementsRetryPredecessor, sharedSearchPredecessor, draftReceiptPredecessor].includes(sourceRevision)))
       throw new Error("The cohort debugger requires the exact current candidate or declared Requirements predecessor.");
     if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![standaloneFitReceiptPredecessor, groupedSearchWordingPredecessor, sharedSearchPredecessor].includes(sourceRevision)))
       throw new Error("The model receipt debugger requires the exact current candidate or a declared Fit predecessor.");
@@ -644,6 +644,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
       fitProviderReceipts: () => inspectProviderReceipts("fit.qualification-batch"),
       wordingCoverageReceipts: () => inspectProviderReceipts("fit.wording-coverage-grouped"),
       requirementsExtractionReceipts: () => inspectProviderReceipts("requirements.extract"),
+      requirementsMatchingReceipts: () => inspectProviderReceipts("requirements.match_catalog"),
       roleAnalysisReceipts: (synthesis = false) => inspectProviderReceipts(synthesis ? "jobs.role_analysis_synthesis" : "jobs.role_analysis"),
       async interviewPracticeCounts(jobId) {
         const inspected = await execFile(pythonExecutable, ["-c", `
@@ -751,7 +752,7 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         if (!sourceRevision || upgraded || preflight)
           throw new Error("Only the fixed owned predecessor runtime can upgrade once.");
         const previous = worker.pid;
-        for (const marker of [recoveryPaused, modelReceiptPaused]) {
+        for (const marker of [recoveryPaused, modelReceiptPaused, cohortPaused]) {
           try {
             if (JSON.parse(await readFile(marker, "utf8")).pid === previous) worker.crash();
           } catch (error) { if (error.code !== "ENOENT") throw error; }

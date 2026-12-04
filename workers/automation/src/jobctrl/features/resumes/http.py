@@ -57,6 +57,8 @@ def routes(service):
         @boundary
         async def endpoint(request):
             kwargs = await payload(request)
+            if "_draft_fit_binding" in kwargs:
+                raise ResumeError("invalid_resume_request")
             if inspect.iscoroutinefunction(method):
                 result = await method(request.path_params["resume_id"], **kwargs)
             else:

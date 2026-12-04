@@ -34,6 +34,9 @@ if len(receipt_matches) != 2:
 stage_boundaries = {}
 for stage, boundary, marker in (
     ("compose", "compose-inputs-frozen", 'context.heartbeat({"jobId": job_id, "stage": stage})'),
+    ("render", "render-inputs-frozen", 'context.heartbeat({"jobId": job_id, "stage": stage})'),
+    ("compose", "compose-receipt", 'warning = (stage == "review"'),
+    ("render", "render-receipt", 'warning = (stage == "review"'),
     ("requirements", "requirements-result", 'warning = (stage == "review"'),
     ("fit", "fit-result-saved", 'previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)'),
 ):
@@ -41,7 +44,7 @@ for stage, boundary, marker in (
                if line.strip().startswith(marker)]
     if len(matches) != 1:
         raise RuntimeError("The per-job preparation checkpoint is ambiguous")
-    stage_boundaries[matches[0]] = (stage, boundary)
+    stage_boundaries[(matches[0], stage)] = boundary
 boundaries = {
     (str(guard_target), guard_matches[0]): "final-currentness-guard",
     (str(receipt_target), receipt_matches[-1]): "fit-receipt",
@@ -52,6 +55,12 @@ compose_matches = [index + 1 for index, line in enumerate(compose_target.read_te
 if len(compose_matches) != 1:
     raise RuntimeError("The early resume publication boundary is ambiguous")
 
+
+render_code = ResumesService.render.__code__
+render_lines = [index + 1 for index, line in enumerate(compose_target.read_text().splitlines())
+                if 'event="ResumeRendered"' in line and "return self.repository.change(resume_id, expected_version, mutate" in line]
+if len(render_lines) > 1:
+    raise RuntimeError("The PDF publication boundary is ambiguous")
 
 refresh_target = root / "features/resumes/wording_refresh.py"
 refresh_code, refresh_line = None, None
@@ -78,7 +87,11 @@ for target, line_number in boundaries:
     if error:
         raise RuntimeError(error)
 def observe_stage(_code, line):
-    if _code is refresh_code:
+    if _code is render_code:
+        if not render_lines or line != render_lines[0]:
+            return
+        boundary = "render-before-publication"
+    elif _code is refresh_code:
         if line != refresh_line:
             return
         boundary = "wording-before-publication"
@@ -87,11 +100,8 @@ def observe_stage(_code, line):
             return
         boundary = "compose-before-publication"
     else:
-        target = stage_boundaries.get(line)
-        if target is None:
-            return
-        stage, boundary = target
-        if sys._getframe(1).f_locals.get("stage") != stage:
+        boundary = stage_boundaries.get((line, sys._getframe(1).f_locals.get("stage")))
+        if boundary is None:
             return
     if not arm.exists() or arm.read_text() != boundary:
         return
@@ -108,6 +118,7 @@ monitor.use_tool_id(tool, "jobctrl-preparation-checkpoint")
 monitor.register_callback(tool, monitor.events.LINE, observe_stage)
 monitor.set_local_events(tool, code, monitor.events.LINE)
 monitor.set_local_events(tool, ResumesService.compose.__code__, monitor.events.LINE)
+monitor.set_local_events(tool, render_code, monitor.events.LINE)
 if refresh_code:
     monitor.set_local_events(tool, refresh_code, monitor.events.LINE)
 try:
@@ -115,6 +126,7 @@ try:
 finally:
     monitor.set_local_events(tool, code, 0)
     monitor.set_local_events(tool, ResumesService.compose.__code__, 0)
+    monitor.set_local_events(tool, render_code, 0)
     if refresh_code:
         monitor.set_local_events(tool, refresh_code, 0)
     monitor.free_tool_id(tool)

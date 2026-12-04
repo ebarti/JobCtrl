@@ -534,10 +534,11 @@ snapshot must be current, English and complete. Direct demands are not selected.
 One source-bound model batch returns exactly one corrected reusable meaning per
 selected occurrence ID, using owned verbatim posting quotes. Split, merge,
 deletion, extra/missing IDs, unsupported evidence and ambiguity refuse the
-operation. This corrected batch enters the same whole-retained-catalog
-consolidation. Original fields of unselected occurrences remain unchanged;
-their capability/demand bindings can be reconciled under the complete captured
-source authority. There is no arbitrary catalog edit or direct SQL merge.
+operation. Current posting corrections reuse accepted mappings for the exact
+qualified standards and send the remaining corrected standards to full-catalog
+matching. Unselected occurrences retain their original semantic fields,
+bindings and evidence. Predecessor snapshots use their pinned normalization
+contract.
 
 Publication rechecks the exact prior snapshot and every original canonical head,
 posting revision/hash, catalog epoch and cancellation in one transaction. All
@@ -549,12 +550,12 @@ prior extraction under `provenance.origin`. New meanings cite the correction and
 matching receipts. The snapshot retains its full original extraction provenance,
 adds namespaced correction quotes and appends `correction_history`.
 
-The operation permits one correction batch and one complete normalization call.
-Append-only intents reserve allowance before dispatch; exact settled authority
-can be recovered without another call. An unsettled reserved input refuses
-instead of spending again. Worker recovery cannot reset allowance. Races cannot
-expand the selected set; changed captured input refuses publication. These
-writes admit no Fit followup.
+The correction batch reserves its call before dispatch and reuses an exact
+settled result on recovery. A current catalog comparison binds its provider
+receipt to the correction run and comparison input. Recovery reports
+`model_operation_unsettled` when that receipt has an unresolved charge. The
+run retains its last accepted snapshot and creates no replacement receipt.
+Changed captured input refuses publication. These writes admit no Fit followup.
 
 ## Public entrypoints
 

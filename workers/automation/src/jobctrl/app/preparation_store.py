@@ -123,12 +123,16 @@ class PreparationStore:
             return [row[0] for row in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected' ORDER BY admitted_order", (run_id,))]
 
     def project_shared_step(self, run_id, job_id, stage, status, inputs, result, connection):
+        # A started draft owns the exact Requirements and Fit that authorized it. A later
+        # effective score gets a separate delivery after the old draft intent settles.
         changed = connection.execute(
             'INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) '
             'VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(run_id,job_id,stage) DO UPDATE SET status=EXCLUDED.status, '
             'input_json=EXCLUDED.input_json,result_json=EXCLUDED.result_json,error_code=NULL,updated_at=EXCLUDED.updated_at '
             'WHERE (preparation_steps.status,preparation_steps.input_json,preparation_steps.result_json) '
-            'IS DISTINCT FROM (EXCLUDED.status,EXCLUDED.input_json,EXCLUDED.result_json)',
+            'IS DISTINCT FROM (EXCLUDED.status,EXCLUDED.input_json,EXCLUDED.result_json) '
+            'AND NOT EXISTS (SELECT 1 FROM preparation_steps draft WHERE draft.run_id=EXCLUDED.run_id '
+            "AND draft.job_id=EXCLUDED.job_id AND draft.stage IN ('compose','render') AND draft.input_json IS NOT NULL)",
             (run_id, job_id, stage, status, _json(inputs), _json(result), now()),
         ).rowcount
         if changed:
