@@ -25,7 +25,7 @@ def controlled_registry(workspace):
 
     access = os.environ.get("JOBCTRL_E2E_BOARD_ACCESS")
 
-    def use_loopback(adapter, *, linkedin=False):
+    def use_loopback(adapter, *, linkedin=False, ziprecruiter=False):
         loopback = urlsplit(endpoint)
         wrapped = set()
 
@@ -39,6 +39,8 @@ def controlled_registry(workspace):
                 parts = urlsplit(url)
                 if linkedin:
                     url = endpoint + "/linkedin" + urlunsplit(("", "", parts.path, parts.query, ""))
+                elif ziprecruiter and parts.netloc == "www.ziprecruiter.com" and parts.path == "/jobs/j":
+                    url = endpoint + "/ziprecruiter" + urlunsplit(("", "", parts.path, parts.query, ""))
                 elif parts.netloc != loopback.netloc or not parts.path.startswith(loopback.path + "/"):
                     raise AppError("synthetic_boundary_unowned", "The SDK request must stay on the synthetic listener.", 503)
                 kwargs["allow_redirects"] = False
@@ -76,9 +78,8 @@ def controlled_registry(workspace):
         # All SDK origins are still confined even if its request order changes.
         if not authorized:
             adapter.authorization = None
-        adapter.base_url = endpoint + "/ziprecruiter"
         adapter.api_url = endpoint + "/ziprecruiter"
-        return use_loopback(adapter)
+        return use_loopback(adapter, ziprecruiter=True)
 
     def linkedin(**kwargs):
         return use_loopback(LinkedIn(**kwargs), linkedin=True)

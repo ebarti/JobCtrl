@@ -1,5 +1,9 @@
-import { expect, json, test, type ExternalCall } from "../harness/fixtures.js";
-import { createBaseline } from "./core-data.js";
+import { action, completed, expect, json, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
+import { acceptBaseline, createBaseline, current } from "./core-data.js";
+import { acceptedPdf } from "./consolidation-data.js";
+import { typedExtraction } from "./requirements-data.js";
+import { qualificationBatchDecision } from "./qualification-data.js";
+import { indeedPage } from "./indeed-data.js";
 import { posting } from "./preparation-cohort-data.js";
 
 const id = "00000000-0000-4000-8000-000000000311";
@@ -24,12 +28,38 @@ function sendPage(call: ExternalCall, url: string, { finalUrl = url, postId = id
 }
 
 test("verified Ashby openings link regional saved jobs without changing either posting", async ({ api, app, page }) => {
-  await createBaseline(api);
+  const { profile } = await createBaseline(api);
+  const required = "Candidates must hold the Synthetic Supply Certificate.";
   const capture = (index: number, location: string) => json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
-    ...posting(index), title: "Synthetic Hardware Director", company: "Synthetic Hardware", location,
+    ...posting(index), ...(index === 32 ? { description: required } : {}), title: "Synthetic Hardware Director", company: "Synthetic Hardware", location,
   });
   const north = await capture(31, "North City");
   const south = await capture(32, "South City");
+  const extraction = api.post(`/v1/jobs/${south.job_id}/requirements`, {
+    data: { expected_posting_revision: south.revision, expected_revision: 0 },
+  });
+  const extract = await modelCall(app, "requirements.extract");
+  extract.reply(typedExtraction(extract, { credentials: [{ text: required, credential: "Synthetic Supply Certificate",
+    priority: "must_have", priorityText: required }] }));
+  expect((await extraction).ok()).toBe(true);
+  const assessment = api.post(`/v1/jobs/${south.job_id}/fit/assess`, {
+    data: { expected_revision: 0, prepare_wording: false, prepare_coverage: false },
+  });
+  const qualify = await modelCall(app, "fit.qualification-batch");
+  qualify.reply(qualificationBatchDecision(qualify, () => ({ kind: "missing" })));
+  expect((await assessment).ok()).toBe(true);
+  const fitPath = `/v1/jobs/${south.job_id}/fit`;
+  const scoreBefore = (await json<{ score: unknown }>(api, "get", fitPath)).score;
+  const submitted = await acceptBaseline(api, south.job_id, profile.profileVersion);
+  const artifact = current(submitted).renders[0]!;
+  const pin = { resumeId: submitted.resume_id, revisionId: submitted.accepted_revision_id, artifactId: artifact.artifact_id, sha256: artifact.sha256 };
+  const outcomes = `/v1/jobs/${south.job_id}/outcomes`;
+  const { outcome } = await json<{ outcome: { submittedAttachment: typeof pin } }>(api, "post", outcomes, {
+    requestId: "00000000-0000-4000-8000-000000000311", kind: "applied_confirmation", occurredAt: "2024-01-03T08:30:00.000Z",
+    submittedAttachment: pin,
+  });
+  const pdfBefore = await acceptedPdf(api, submitted.resume_id);
+  expect(outcome.submittedAttachment).toMatchObject({ status: "known", ...pin });
   const other = await capture(33, "West City");
   const primaryUrl = official(board, otherId);
   const primary = await json<typeof north>(api, "post", "/v1/jobs/capture", { ...posting(34), url: primaryUrl });
@@ -51,9 +81,15 @@ test("verified Ashby openings link regional saved jobs without changing either p
     await expect(page.getByRole("link", { name: `${board} · post ${id}` })).toHaveAttribute("href", official());
   }
 
+  const repeat = (job: string) => json(api, "get", `/v1/jobs/${job}/repeat-application`);
+  expect(await repeat(north.job_id)).toMatchObject({ status: "check_required", matchedApplications: [] });
   await attachInJobs(north.job_id, official());
   expect((await history(north.job_id)).employer_postings.related_jobs).toEqual([]);
   await attachInJobs(south.job_id, `${official()}/application?utm_source=synthetic`, "open");
+  await expect(page.getByRole("list", { name: "Conflicting posting observations" })).toContainText(posting(32).url);
+  expect(await repeat(north.job_id)).toMatchObject({ status: "same_opening", matchedApplications: [south.job_id],
+    checkId: null, blockReason: "application_already_confirmed" });
+  expect(await repeat(other.job_id)).toMatchObject({ status: "check_required" });
   const peer = page.getByRole("link", { name: "Synthetic Hardware · Synthetic Hardware Director · North City", exact: true });
   await expect(peer).toHaveAttribute("href", `/jobs/${north.job_id}`);
   await peer.scrollIntoViewIfNeeded();
@@ -112,6 +148,9 @@ test("verified Ashby openings link regional saved jobs without changing either p
     expect(value.snapshots).toEqual(before[index]?.snapshots);
     expect(value.observations).toEqual(before[index]?.observations);
   });
+  expect(await acceptedPdf(api, submitted.resume_id)).toEqual(pdfBefore);
+  expect((await json<{ outcomes: unknown[] }>(api, "get", outcomes)).outcomes).toContainEqual(outcome);
+  expect(await json(api, "get", `/v1/jobs/${south.job_id}`)).toMatchObject({ job_id: south.job_id, vacancy_id: north.job_id });
   const [northAfter, southAfter, otherAfter] = after;
   expect(northAfter && southAfter && otherAfter).toBeTruthy();
   expect(northAfter?.employer_postings).toMatchObject({ sources: [{ provider: "ashby", board, post_id: id, url: official(),
@@ -120,9 +159,32 @@ test("verified Ashby openings link regional saved jobs without changing either p
   expect(southAfter?.employer_postings.sources).toMatchObject([{ provider: "ashby", board, post_id: id, url: `${official()}/application` }]);
   expect(otherAfter?.employer_postings.related_jobs).toEqual([]);
   expect((await json<{ total: number }>(api, "get", "/v1/jobs")).total).toBe(4);
-  expect(app.external.calls.filter(call => call.path === "/posting-page" || call.path === "/model").map(call => call.body.url)).toEqual([
+  expect(app.external.calls.filter(call => call.path === "/posting-page").map(call => call.body.url)).toEqual([
     official(), official(), official(), official(), official(), official(), official(), otherBoard, primaryUrl, primaryUrl, primaryUrl,
     primaryUrl,
     sameUuidOtherBoard, official(), primaryUrl,
   ]);
+  const modelCount = app.external.calls.filter(call => call.path === "/model").length;
+  await json(api, "post", `/v1/jobs/${north.job_id}/delete`, {});
+  const selection = await json<{ selectionId: string }>(api, "post", "/v1/jobs/permanent-delete-selection", { jobIds: [north.job_id] });
+  await json(api, "post", "/v1/jobs/bulk-delete-permanent", { jobIds: [north.job_id], selectionId: selection.selectionId });
+  expect((await api.get(`/v1/jobs/${north.job_id}`)).status()).toBe(404);
+  expect(await json(api, "get", `/v1/jobs/${south.job_id}`)).toMatchObject({
+    job_id: south.job_id, vacancy_id: south.job_id, vacancy_source_conflict: false,
+  });
+  expect(await acceptedPdf(api, submitted.resume_id)).toEqual(pdfBefore);
+  expect((await json<{ outcomes: unknown[] }>(api, "get", outcomes)).outcomes).toContainEqual(outcome);
+  expect(await json(api, "get", fitPath)).toMatchObject({ current: true, score: scoreBefore });
+  const search = await action(api, "discovery.search", {
+    boards: ["indeed"], queries: ["Synthetic Hardware Director"], locations: ["Madrid"], newJobLimit: 2, hoursOld: 0,
+  });
+  const boardCall = await app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
+  boardCall.respond(indeedPage({ jobs: [{ ...posting(32), description: required, title: "Synthetic Hardware Director", company: "Synthetic Hardware" }],
+    cursor: null, complete: true }));
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
+  expect(await json(api, "get", `/v1/preparation/runs/${search.runId}`)).toMatchObject({
+    sharedAssessments: [{ disposition: "reused", status: "succeeded" }],
+  });
+  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(modelCount);
+
 });

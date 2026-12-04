@@ -42,7 +42,8 @@ const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
   postings: PostingCounts.optional(), newJobLimit: z.number().int().positive().optional(),
   boardCoverage: z.array(z.object({
     sourceId: z.string(), sourceStateAtStart: z.string().optional(), lastUnitUpdatedAt: z.string().optional(),
-    outcomes: OutcomeCounts, additionalProviderStops: OutcomeCounts.optional(),
+    outcomes: OutcomeCounts, additionalProviderStops: OutcomeCounts.optional(), detailUnavailable: OutcomeCounts.optional(),
+    assessmentHeld: OutcomeCounts.optional(),
     rateLimitCount: z.number().int().nonnegative(), postings: PostingCounts.optional(),
   })).optional(),
 }).passthrough()), activeCooldowns: z.array(BoardCooldown).optional() });

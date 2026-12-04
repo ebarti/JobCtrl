@@ -45,6 +45,14 @@ def run_coverage(conn, rows):
             other_stops[run_id, board][sdk_stop] += count
         updated[run_id, board] = max(last_update, updated.get((run_id, board), last_update))
 
+    intake_issues = defaultdict(lambda: defaultdict(dict))
+    for run_id, board, kind, reason, count in conn.execute("""
+        SELECT p.run_id,p.site,issue.kind,i.data_json::jsonb->>issue.kind,COUNT(*)
+        FROM discovery_postings p JOIN discovery_intake_receipts i USING(receipt_key)
+        CROSS JOIN (VALUES ('detailUnavailable'), ('assessmentHeld')) AS issue(kind)
+        WHERE p.run_id=ANY(?) AND i.data_json::jsonb->>issue.kind IS NOT NULL GROUP BY 1,2,3,4
+    """, (run_ids,)):
+        intake_issues[run_id, board][kind][reason] = count
     board_postings = defaultdict(dict)
     totals = defaultdict(Counter)
     for run_id, board, status, count in conn.execute("""
@@ -78,6 +86,7 @@ def run_coverage(conn, rows):
             key = run_id, board
             source_id = "jobstreaming:" + board
             entry = {"sourceId": source_id, "outcomes": outcomes.get(key, {}), "rateLimitCount": limits.get(key, 0)}
+            entry.update(intake_issues.get(key, {}))
             if key in other_stops:
                 entry["additionalProviderStops"] = other_stops[key]
             if key in updated:

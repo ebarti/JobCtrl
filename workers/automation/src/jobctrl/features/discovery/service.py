@@ -10,7 +10,7 @@ from contextlib import nullcontext, suppress
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.features.discovery.domain import LINKEDIN_CHROME_DETAIL_METHOD, LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
-from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, has_description_rules, posting_description
+from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules
 from jobctrl.features.discovery.qualification import (
     EXPLICIT_WORK_LOCATION_POLICY,
     ROLE_EVIDENCE_PASSAGES,
@@ -360,6 +360,9 @@ class DiscoveryService:
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
+        if posting["vacancy_id"] != posting["job_id"]:
+            posting = self.jobs.get_posting_snapshot(posting["vacancy_id"])
+            job_id = posting["job_id"]
         review_policy = {"evidence_policy": request.get("roleEvidencePolicy"), "locations": settings["locations"],
                          "saved_locations": settings.get("savedWorkLocations", [])}
         if policy in SCOPED_WORK_LOCATION_POLICIES:
@@ -600,6 +603,18 @@ class DiscoveryService:
                 if yielded:
                     self.repository.finish_retry_peer_turn(lease, yielded)
                 return {"done": False, "wakeAt": 0.0}
+            if not remaining:
+                for unit in units:
+                    previous = states.get(unit["unit_id"])
+                    if previous is None or previous["status"] in {"completed", "failed", "deferred"}:
+                        continue
+                    try:
+                        await self.execution.run_board_unit(context, lease, unit, execution_settings, previous, known_only=True)
+                    except AppError as error:
+                        if error.code == "action_cancelled":
+                            raise
+                        self.repository.record_board_failure(lease, unit, error)
+                states = self.repository.unit_states(run_id)
             outcome = self.repository.finalize_bounded_units(lease, request["settings"]["newJobLimit"])
             failures = [state["result"]["failure"] for state in states.values() if state["result"].get("failure")]
             represented = {board for failure in failures for board in failure.get("boards", [])}
@@ -660,7 +675,17 @@ class DiscoveryService:
             },
         }, EXPLICIT_WORK_LOCATION_POLICY
 
-    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None):
+    def _saved_complete_posting(self, posting, verified_opening):
+        saved = self.jobs.resolve_posting(posting, verified_opening=verified_opening)
+        if saved and saved.get("deleted"):
+            return saved
+        if saved and saved["vacancy_id"] != saved["job_id"]:
+            saved = self.jobs.get_posting_snapshot(saved["vacancy_id"])
+        if saved and saved["full_description"].strip() and saved["content_state"] in {"accepted_detail", "provider_detail"}:
+            return saved
+        return None
+
+    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False):
         decision = None
         unavailable = None
         qualification_source = None
@@ -668,97 +693,92 @@ class DiscoveryService:
         limit = int(settings["newJobLimit"])
         rule_policy = settings.get("postingRulePolicy")
         rule_decision = None
-        detail_checked = False
-        if not excluded and rule_policy and rule_policy["rules"]:
-            employer = evaluate_posting_rules(rule_policy, posting, fields=("employer",))
-            if blocked_by_posting_rules(employer):
-                rule_decision = employer
-            else:
-                if has_description_rules(settings) and not posting_description(posting) and fetch_detail is not None:
-                    settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
-                    if settled is not None:
-                        return settled
-                    details = await fetch_detail()
-                    if details:
-                        posting = with_provider_detail(posting, details)
-                    detail_checked = True
-                rule_decision = evaluate_posting_rules(rule_policy, posting)
+        has_rules = rule_policy and rule_policy["rules"]
+        if not excluded and has_rules:
+            rule_decision = evaluate_posting_rules(rule_policy, posting, fields=("employer",))
             excluded = blocked_by_posting_rules(rule_decision)
-            rule_decision = {**rule_decision, "policyFingerprint": fingerprint(rule_policy)}
         policy = settings.get("_roleTargetPolicy")
-        if not excluded and policy in ROLE_TARGET_POLICIES:
-            settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
+        verified_opening = None
+        missing_detail = None
+        evidence_posting = posting
+
+        if known_only and excluded:
+            return None
+        if not excluded:
+            settled = self.repository.settled_intake(lease, key, None if known_only else limit, context.cancelled)
             if settled is not None:
                 return settled
-            plan = search_qualification_plan(settings, policy)
-            scoped_locations = policy in SCOPED_WORK_LOCATION_POLICIES
-            if scoped_locations:
-                # Match by source identity only. Discovery cannot replace an
-                # accepted revision, so qualify against it even when the board
-                # sends a description. Reuse provider detail for thin cards.
-                saved = self.jobs.resolve_posting({**posting, "description": "", "full_description": ""})
-                if saved and not saved["deleted"] and posting_description(saved):
-                    if saved["content_state"] == "accepted_detail" or (
-                        saved["content_state"] == "provider_detail" and not posting_description(posting)
-                    ):
-                        qualification_source = with_accepted_work_location(saved, self.jobs.history)
-            if not scoped_locations and fetch_detail is not None:
-                known = self.repository.accept_posting(
-                    lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
-                    posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
-                )
-                if known is not None:
-                    return known
-            if not detail_checked and qualification_source is None and not posting_description(posting) and fetch_detail is not None:
+            if not known_only:
+                verified_opening = await self.jobs.verify_discovery_opening(posting, source_activity=context.source_activity)
+            saved = self._saved_complete_posting(posting, verified_opening)
+            if known_only and saved is None:
+                return None
+            if saved is None and not posting.get("full_description") and fetch_detail is not None:
+                previous_locator = posting.get("application_url")
                 details = await fetch_detail()
-                if details:
+                if details and details.strip():
                     posting = with_provider_detail(posting, details)
-                    if not scoped_locations:
-                        known = self.repository.accept_posting(
-                            lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
-                            posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
-                        )
-                        if known is not None:
-                            return known
+                    if previous_locator != posting.get("application_url"):
+                        verified_opening = await self.jobs.verify_discovery_opening(posting, source_activity=context.source_activity)
+                # The fetched detail can expose the same exact employer opening, or
+                # another capture may have committed while this request was pending.
+                saved = self._saved_complete_posting(posting, verified_opening)
+            if saved and (
+                saved["deleted"] or not posting.get("full_description")
+                or saved["full_description"] == posting["full_description"]
+                or (not self.jobs.is_verified_employer_posting(posting, verified_opening)
+                    and (saved["content_state"] == "accepted_detail" or saved["url"] != posting["url"]))
+            ):
+                qualification_source = with_accepted_work_location(saved, self.jobs.history)
             evidence_posting = qualification_source or posting
-            if posting_role_evidence(evidence_posting)["description"].strip():
-                # A different source may have settled this receipt or filled the
-                # last slot while detail or a model lane was pending.
-                def guard(connection):
-                    settled = self.repository.settled_intake(lease, key, limit, context.cancelled, connection)
-                    if settled is not None:
-                        raise _SettledIntake(settled)
-                    if qualification_source is not None:
-                        self.jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
-                                                         qualification_source["source_hash"], connection=connection)
-
-                def wait_cancelled():
-                    if context.cancelled():
-                        return True
-                    guard(None)  # Stop waiting as soon as another source fills the run.
-                    return False
-
-                owner = "role-call:intake:" + fingerprint([lease["run_id"], posting["source_id"], posting.get("source_native_id") or posting["url"]])
-                wait = (wait_for_model_capacity(wait_cancelled, lane="discovery",
-                            on_wait=lambda reason: self.repository.waiting_for_role_capacity(lease, unit["unit_id"], reason))
-                        if settings.get("_durableRoleChecks") else nullcontext())
-                try:
-                    with wait:
-                        if on_role_review is not None:
-                            on_role_review()
-                        decision = await match_role_targets(self.model, evidence_posting, plan, store=self.repository, owner=owner, guard=guard,
-                                                            legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
-                                                            repair_evidence=bool(settings.get("_durableRoleChecks")),
-                                                            evidence_policy=settings.get("_roleEvidencePolicy"),
-                                                            policy=policy, locations=settings["locations"],
-                                                            saved_locations=settings.get("savedWorkLocations", []))
-                except _SettledIntake as previous:
-                    return previous.outcome
-                posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
-                excluded = decision["verdict"] != "match"
-            else:
-                unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": policy}
+            if not evidence_posting.get("full_description", "").strip() and not evidence_posting.get("deleted"):
+                missing_detail = posting["provenance"].get("detailUnavailable", "posting_description_missing")
                 excluded = True
+                if policy in ROLE_TARGET_POLICIES:
+                    plan = search_qualification_plan(settings, policy)
+                    unavailable = {"reason": "posting_description_missing", "targetPlanId": plan["planId"], "policy": policy}
+            if has_rules and not excluded:
+                rule_decision = evaluate_posting_rules(rule_policy, {**posting, "description": evidence_posting["full_description"],
+                                                                    "full_description": evidence_posting["full_description"]})
+                excluded = blocked_by_posting_rules(rule_decision)
+        if rule_decision:
+            rule_decision = {**rule_decision, "policyFingerprint": fingerprint(rule_policy)}
+        if not excluded and policy in ROLE_TARGET_POLICIES and not evidence_posting.get("deleted"):
+            plan = search_qualification_plan(settings, policy)
+            # A different source may have settled this receipt or filled the
+            # last slot while detail or a model lane was pending.
+            def guard(connection):
+                settled = self.repository.settled_intake(lease, key, None if known_only or qualification_source else limit, context.cancelled, connection)
+                if settled is not None:
+                    raise _SettledIntake(settled)
+                if qualification_source is not None:
+                    self.jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
+                                                     qualification_source["source_hash"], connection=connection)
+
+            def wait_cancelled():
+                if context.cancelled():
+                    return True
+                guard(None)  # Stop waiting as soon as another source fills the run.
+                return False
+
+            owner = "role-call:intake:" + fingerprint([lease["run_id"], posting["source_id"], posting.get("source_native_id") or posting["url"]])
+            wait = (wait_for_model_capacity(wait_cancelled, lane="discovery",
+                        on_wait=lambda reason: self.repository.waiting_for_role_capacity(lease, unit["unit_id"], reason))
+                    if settings.get("_durableRoleChecks") else nullcontext())
+            try:
+                with wait:
+                    if on_role_review is not None:
+                        on_role_review()
+                    decision = await match_role_targets(self.model, evidence_posting, plan, store=self.repository, owner=owner, guard=guard,
+                                                        legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
+                                                        repair_evidence=bool(settings.get("_durableRoleChecks")),
+                                                        evidence_policy=settings.get("_roleEvidencePolicy"),
+                                                        policy=policy, locations=settings["locations"],
+                                                        saved_locations=settings.get("savedWorkLocations", []))
+            except _SettledIntake as previous:
+                return previous.outcome
+            posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
+            excluded = decision["verdict"] != "match"
         return self.repository.accept_posting(
             lease,
             unit,
@@ -770,6 +790,9 @@ class DiscoveryService:
             role_target_unavailable=unavailable,
             posting_rule_decision=rule_decision,
             qualification_source=qualification_source,
+            verified_opening=verified_opening,
+            missing_detail=missing_detail,
+            known_at_limit=known_only,
             existing_only=qualification_source is not None,
             limit=limit,
             cancelled=context.cancelled,

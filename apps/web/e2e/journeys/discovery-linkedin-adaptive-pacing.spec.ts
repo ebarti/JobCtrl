@@ -45,6 +45,7 @@ test("LinkedIn listing and detail traffic recovers its ordinary spacing after a 
   expect(retry.receivedAtMs).toBeGreaterThanOrEqual(throttle!.retryAtEpochSeconds * 1000 - 50);
   const ids = [7971, 7972, 7973, 7974, 7975];
   retry.raw([7970, ...ids].map(linkedinCard).join(""));
+  await serveRoleTarget(roleTargetStream(app), "match");
   let priorArrival = retry.receivedAtMs;
   const gaps: number[] = [];
   for (const [index, id] of ids.entries()) {
@@ -73,7 +74,7 @@ test("repeated LinkedIn throttles bound ordinary pacing across searches while th
     attempt.raw("Busy", { status: 429, ...(count ? { headers: { "Retry-After": "1" } } : {}) });
   }
   const retry = await request(app, listing);
-  retry.raw(linkedinCard(7981));
+  retry.raw("");
   await completed(api, search.runId);
   const events = await throttleHistory(api, search.runId);
   expect(events.map((e) => e.retryAfterSeconds)).toEqual([null, 1, 1, 1]);
@@ -96,7 +97,7 @@ test("repeated LinkedIn throttles bound ordinary pacing across searches while th
   const gap = ordinary.receivedAtMs - retry.receivedAtMs;
   expect(gap).toBeGreaterThanOrEqual(14_900);
   expect(events.map((e) => e.ordinaryRequestIntervalSeconds)).toEqual([8, 12, 16, 16]);
-  ordinary.raw(linkedinCard(7982));
+  ordinary.raw("");
   await completed(api, fresh.runId);
   const cancelled = await action(api, "discovery.search", { ...scope, queries: ["Cancelled synthetic search"] });
   await expect.poll(async () => {
@@ -109,7 +110,7 @@ test("repeated LinkedIn throttles bound ordinary pacing across searches while th
   const next = await request(app, listing);
   expect(new URL(next.path, "http://localhost").searchParams.get("keywords")).toBe("Final synthetic search");
   expect(next.receivedAtMs - ordinary.receivedAtMs).toBeGreaterThanOrEqual(13_900);
-  next.raw(linkedinCard(7983));
+  next.raw("");
   await completed(api, probe.runId);
   await info.attach("linkedin-bounded-pacing", { contentType: "application/json", body: JSON.stringify({ waits, gap }) });
 });

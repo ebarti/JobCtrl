@@ -25,6 +25,12 @@ test("LinkedIn copies with one Ashby requisition share a job while distinct requ
   ] as const) {
     const detail = await app.external.next({ match: (call) => call.path === `/jobstreaming/linkedin/jobs/view/${id}` });
     detail.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div><code id="applyUrl">https://www.linkedin.com/redir/redirect?url=${encodeURIComponent(url)}</code>`);
+    const locator = id === 1296 ? second : first;
+    const official = await app.external.next({ match: (call) => call.path === "/posting-page" });
+    expect(official.body.url).toBe(locator);
+    official.respond({ finalUrl: locator, statusCode: 200, evidenceComplete: true, visibilityVerified: true,
+      html: `<main><a href="${locator}/application">Apply</a></main>`,
+      jsonLd: [{ "@type": "JobPosting", identifier: { value: locator.split("/").at(-1) }, url: locator }] });
     if (id === 1294) await serveRoleTarget(roleTargetStream(app), "match");
   }
 
