@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field, StrictStr, ValidationError
 
-from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.app.errors import AppError
 from jobctrl.app.model_capacity import retry_model_admission_outside_coordination
 from jobctrl.features.discovery.domain import fingerprint
 from jobctrl.features.discovery.role_calls import dispatch_role_call
@@ -96,11 +96,8 @@ class QualificationSourceChanged(Exception):
     """Retry intake with the latest saved posting; its previous revision cannot authorize a verdict."""
 
 
-def assert_intake_source_current(jobs, saved, connection):
-    try:
-        jobs.assert_posting_current(saved["job_id"], saved["revision"], saved["source_hash"], connection=connection)
-    except (ConflictError, NotFoundError) as error:
-        raise QualificationSourceChanged from error
+def intake_source_version(saved):
+    return (saved["job_id"], saved["revision"], saved["source_hash"], saved.get("deleted")) if saved else None
 
 
 def intake_role_posting(posting, saved, title_decision):
@@ -310,15 +307,19 @@ async def match_role_targets(model, posting, plan, *, store, owner, guard, legac
 
     async def determine(call_owner, call_request):
         expected = model.fingerprint(**call_request)
+        source_key = (fingerprint({key: value for key, value in call_request.items() if key != "execution"})
+                      if intake_cancelled is not None else None)
+
         async def dispatch():
-            coordination = (model.coordinate_work(["discovery.role_target_match:" + expected], intake_cancelled,
-                                                  require_model_owner=False) if intake_cancelled is not None else nullcontext())
+            coordination = (model.coordinate_work(["discovery.role_target_match:" + source_key], intake_cancelled,
+                                                  require_model_owner=False) if source_key else nullcontext())
             async with coordination:
                 return await dispatch_role_call(model, store, call_owner, call_request, expected, validate, guard,
-                                                legacy_recovery=legacy_recovery, version_inputs=intake_cancelled is not None)
+                                                legacy_recovery=legacy_recovery, source_key=source_key)
 
-        receipt = await retry_model_admission_outside_coordination("discovery", dispatch)
-        _verify_role_receipt(receipt, expected, execution.provider, execution.model, call_request["prompt_version"])
+        receipt, paid = await retry_model_admission_outside_coordination("discovery", dispatch)
+        provider, model_name = (execution.provider, execution.model) if paid == expected else (receipt["provider"], receipt["model"])
+        _verify_role_receipt(receipt, paid, provider, model_name, call_request["prompt_version"])
         return receipt, validate(receipt["value"])
 
     try:

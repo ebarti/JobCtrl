@@ -57,13 +57,15 @@ escape hatch.
   intake still checks applicable role and work-location criteria, reusing
   a valid role receipt for the same inputs.
   Gateway admission atomically records the paid receipt for the run, board posting
-  and exact model inputs, or for the exact historical review revision. A changed
-  listing title or description can receive a new assessment. Unchanged input
-  across queries reuses its receipt, including receipts from older runs. If a
-  saved description changes during a check, intake retries against the current
-  revision. A verdict on a different listing title stays with that observation. Recovery resolves that receipt
-  before any provider call. A matching interrupted legacy receipt also blocks
-  redispatch. A recovered older saved-role run without exact paid-call custody
+  and exact posting evidence, targets and prompt. Historical reviews retain a
+  receipt for the requested saved revision. A changed listing title or description
+  can receive a new assessment. Repeated observations retain the original paid
+  receipt, including its provider and model, even if execution settings change.
+  If a saved description appears or changes during a check, intake retries
+  against the current revision. A verdict on a different listing title stays
+  with that observation. Recovery resolves the receipt before any provider call.
+  An older interrupted receipt also blocks redispatch when its original evidence
+  cannot be distinguished from an execution-settings change. A recovered older saved-role run without exact paid-call custody
   needs a new deliberate search for a candidate whose outcome cannot be recovered.
   New runs freeze passage selection with the role policy. The provider selects
   source passage identifiers, and Discovery derives exact quotations from the

@@ -20,9 +20,9 @@ from jobctrl.features.discovery.qualification import (
     SCOPED_WORK_LOCATION_POLICIES,
     WORK_LOCATION_POLICY,
     QualificationSourceChanged,
-    assert_intake_source_current,
     has_remote_locations,
     intake_role_posting,
+    intake_source_version,
     match_role_targets,
     posting_role_evidence,
     read_role_decision,
@@ -702,12 +702,12 @@ class DiscoveryService:
             },
         }, EXPLICIT_WORK_LOCATION_POLICY
 
-    def _saved_complete_posting(self, posting, verified_opening):
-        saved = self.jobs.resolve_posting(posting, verified_opening=verified_opening)
+    def _saved_complete_posting(self, posting, verified_opening, connection=None):
+        saved = self.jobs.resolve_posting(posting, connection=connection, verified_opening=verified_opening)
         if saved and saved.get("deleted"):
             return saved
         if saved and saved["vacancy_id"] != saved["job_id"]:
-            saved = self.jobs.get_posting_snapshot(saved["vacancy_id"])
+            saved = self.jobs.get_posting_snapshot(saved["vacancy_id"], connection=connection)
         if saved and saved["full_description"].strip() and saved["content_state"] in {"accepted_detail", "provider_detail"}:
             return saved
         return None
@@ -789,6 +789,7 @@ class DiscoveryService:
         decision = None
         unavailable = None
         qualification_source = None
+        source_guard = None
         excluded, rule_decision = self._initial_filter(settings, posting, forced_exclusion)
         limit = int(settings["newJobLimit"])
         rule_policy = settings.get("postingRulePolicy")
@@ -851,14 +852,17 @@ class DiscoveryService:
             rule_decision = {**rule_decision, "policyFingerprint": fingerprint(rule_policy)}
         if not excluded and policy in ROLE_TARGET_POLICIES and not evidence_posting.get("deleted"):
             plan = search_qualification_plan(settings, policy)
-            # A different source may have settled this receipt or filled the
-            # last slot while detail or a model lane was pending.
+            def source_guard(connection):
+                latest = self._saved_complete_posting(posting, verified_opening, connection)
+                if intake_source_version(latest) != intake_source_version(saved):
+                    raise QualificationSourceChanged
+
+            # A capture can create or replace the accepted description during the model call.
             def guard(connection):
                 settled = self.repository.settled_intake(lease, key, None if known_only or qualification_source else limit, context.cancelled, connection)
                 if settled is not None:
                     raise _SettledIntake(settled)
-                if qualification_source is not None:
-                    assert_intake_source_current(self.jobs, qualification_source, connection)
+                source_guard(connection)
 
             def wait_cancelled():
                 if context.cancelled():
@@ -899,7 +903,7 @@ class DiscoveryService:
             title_decision=title_decision,
             role_target_unavailable=unavailable,
             posting_rule_decision=rule_decision,
-            qualification_source=qualification_source,
+            qualification_source=qualification_source, source_guard=source_guard,
             verified_opening=verified_opening,
             missing_detail=missing_detail,
             known_at_limit=known_only,
