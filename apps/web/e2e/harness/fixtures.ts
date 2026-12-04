@@ -65,6 +65,7 @@ export type ApplicationStack = {
   armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
+  fitSharedReservations(): Promise<{ bindingKey: string; receiptId: string; validationError: string | null }[]>;
   wordingCoverageReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   requirementsExtractionReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   requirementsMatchingReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
