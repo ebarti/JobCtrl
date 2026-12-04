@@ -88,8 +88,10 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
     : resumes.error ? "State unavailable" : resumes.isPending ? "Loading…" : "Not prepared";
   const score = fit.data?.score;
   const undeterminedCount = score?.summary?.undetermined_count ?? score?.undetermined_requirements?.length ?? 0;
-  const provisional = undeterminedCount > 0;
-  const unsupportedLanguage = currentRequirements?.status === "unsupported_language";
+  const bounds = score?.score_range;
+  const provisional = (score?.summary?.unknown_count ?? undeterminedCount) > 0 || (bounds?.low != null && bounds.high != null && bounds.low !== bounds.high);
+  const ambiguousLanguage = currentRequirements?.status === "language_undetermined";
+  const unsupportedLanguage = ambiguousLanguage || currentRequirements?.status === "unsupported_language";
   const availability = posting?.active_state ?? "unknown";
   const availabilityLabel = POSTING_AVAILABILITY_LABELS[availability] ?? "Unverified";
   const availabilityTone = availability === "active" ? "ok" : availabilityLabel === "Unverified" ? "warn" : "danger";
@@ -103,10 +105,10 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
     else if (score?.fit_band === "stretch") fitTone = "warn";
   }
   const fitFreshness = fit.data?.stale_reasons.includes("contract_changed") ? " · historical" : " · stale";
-  const fitLabel = unsupportedLanguage ? "Skipped · non-English posting" : score
-    ? provisional ? `${score.score === null ? "No score" : `${score.score}/10`} · Provisional${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
-      : score.score === null ? "No score · no eligible demands"
-        : `${score.score}/10${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
+  const savedScoreLabel = score?.score == null ? provisional ? "No score" : "No score · no eligible demands" : `${score.score}/10`;
+  const fitLabel = ambiguousLanguage ? "On hold · posting language uncertain" : unsupportedLanguage ? "Skipped · non-English posting" : score
+    ? savedScoreLabel + (score.correction ? " · corrected" : provisional ? " · Provisional" : "")
+      + (fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness) + (fit.error ? " · last saved" : "")
     : fit.error ? "Unavailable" : fit.isPending ? "Loading…" : reason?.label ?? "Not assessed";
   const resumeTone = resumes.error ? "warn" : !latestResume ? "muted"
     : latestResume.composition_freshness?.current === false ? "warn"
@@ -149,9 +151,9 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
           {currentRequirements?.status === "complete" && currentRequirements.credentials === undefined
             ? <p>Credential demands were unchecked in the saved extraction. Refresh requirements to include certifications and licenses in Fit.</p>
             : null}
-          <PersonFitPanel jobId={jobId} sources={sources.data?.sources ?? []} achievements={wording.data?.roles.flatMap((role) => role.achievements) ?? []} defaultMode={settings.data?.resumeMode ?? null} managedPreparation={Boolean(preparationControls)} requirementsStatus={currentRequirements?.status}
-            preparationNotice={reason && (currentRequirements?.status !== "unsupported_language" || reason.runId) ? <p role="status">
-              {currentRequirements?.status !== "unsupported_language" ? reason.detail + " " : null}
+          <PersonFitPanel jobId={jobId} sources={sources.data?.sources ?? []} achievements={wording.data?.roles.flatMap((role) => role.achievements) ?? []} defaultMode={settings.data?.resumeMode ?? null} managedPreparation={Boolean(preparationControls)} requirementsStatus={currentRequirements?.status} requirementSources={requirements.data ?? null}
+            preparationNotice={reason && (!unsupportedLanguage || reason.runId) ? <p role="status">
+              {!unsupportedLanguage ? reason.detail + " " : null}
               {reason.runId ? <Link to="/runs/$runId" params={{ runId: reason.runId }}>View preparation run</Link> : null}
             </p> : null} />
           {overview.map(renderSection)}

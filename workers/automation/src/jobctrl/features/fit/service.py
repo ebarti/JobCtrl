@@ -20,7 +20,7 @@ from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, cu
                        require_demand, reusable)
 from .coverage import Coverage, variant_fingerprint
 from .coverage_current import collect_groups, group_bindings
-from .domain import FORMULA_VERSION, fit_band, score_with_sources
+from .domain import FORMULA_VERSION, draft_decision, fit_band, score_with_sources
 from .models import (QualificationDecision, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION,
                      WORDING_GROUP_VERSION, WORDING_PROMPT_VERSION)
 from .ports import FitStorePort, ModelPort, ProfilePort, RequirementsPort, SettingsPort
@@ -58,12 +58,24 @@ def unique_requirements(snapshot: dict) -> list[dict]:
         row = deepcopy(occurrence)
         require_demand(row)
         ident = row["requirement_id"]
+        if "priority" in row:
+            row["priority_occurrences"] = [{k: row[k] for k in ("occurrence_id", "priority", "priority_evidence_refs", "spans")}]
         if ident in rows:
             previous = rows[ident]
             if any(previous.get(key) != row.get(key) for key in ("requirement_revision", "definition", "category", "name",
                                                                 "capability_definition", "demand_fingerprint", "normalization_version")):
                 raise AppError("fit_requirement_snapshot_invalid", "A canonical requirement has conflicting definitions.", 409)
             previous["occurrence_ids"].append(row["occurrence_id"])
+            if "priority" in row:
+                if "priority_occurrences" not in previous or any(previous.get(k) != row.get(k) for k in
+                        ("alternatives", "qualification_conditions", "accepts_equivalent_experience")):
+                    raise AppError("fit_requirement_snapshot_invalid", "Repeated occurrences have conflicting qualification inputs.", 409)
+                previous["priority_occurrences"].extend(row["priority_occurrences"])
+                priorities = {o["priority"] for o in previous["priority_occurrences"]} - {"unspecified"}
+                previous["priority"] = priorities.pop() if len(priorities) == 1 else "unspecified"
+                previous["priority_evidence_refs"] = list(dict.fromkeys([*previous["priority_evidence_refs"], *row["priority_evidence_refs"]]))
+                previous["evidence_refs"] = list(dict.fromkeys([*previous["evidence_refs"], *row["evidence_refs"]]))
+                previous["spans"].extend(span for span in row["spans"] if span not in previous["spans"])
         else:
             row["occurrence_ids"] = [row["occurrence_id"]]
             rows[ident] = row
@@ -76,8 +88,10 @@ def scored_demands(score):
     if any(not current_qualification(row) for row in score["assessments"]):
         return None
     binding = score["source_binding"]
+    policy_rows = [dict(row, priority=occurrence["priority"]) if occurrence else row for row in score["assessments"]
+                   for occurrence in (row.get("priority_occurrences") or [None])]
     return {"revision": binding["requirements_revision"], "posting_hash": binding["posting_hash"],
-            "job_demands": job_demand_fingerprints(score["assessments"]),
+            "job_demands": job_demand_fingerprints(policy_rows),
             "undetermined_fingerprint": binding.get("undetermined_fingerprint")}
 
 
@@ -92,7 +106,7 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
         return ["requirements_consolidation_required"]
 
     binding, assessments = score["source_binding"], score["assessments"]
-    reasons = []
+    reasons = (["posting_requirements_out_of_date"] if "posting_changed_or_unavailable" in requirements["stale_reasons"] else [])
     semantics_changed = scored is None
     if semantics_changed:
         reasons.append("qualification_semantics_changed")
@@ -107,20 +121,19 @@ def score_stale_reasons(score, profile, guidance_fingerprint, requirements, scor
         if changed_categories or not changed:
             reasons.append("profile_language_evidence_changed" if changed_categories == {"language"}
                            else "profile_facts_changed")
-    if (binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
-            or scored is not None and scored["job_demands"] != requirements["job_demands"] and not requirements["regrouped"]):
+    if (binding["posting_hash"] != requirements["posting_hash"]
+            or binding.get("undetermined_fingerprint") != requirements.get("undetermined_fingerprint")
+            or scored is not None and scored["job_demands"] != requirements["job_demands"]):
         reasons.append("requirements_changed")
-    if "profile_language_evidence_changed" in reasons:
-        if "posting_changed_or_unavailable" in requirements["stale_reasons"]:
-            reasons.append("posting_requirements_out_of_date")
-        if "requirements_changed" not in reasons and ("requirement_revised" in requirements["stale_reasons"] or {
-            qualification_key(row) for row in binding["requirements"]
-        } != {qualification_key(row) for row in requirements["current_requirement_revisions"]}):
-            reasons.append("requirements_bindings_changed")
+    elif ("requirement_revised" in requirements["stale_reasons"] or requirements["regrouped"]
+          or not qualification_bindings_match(binding["requirements"], requirements["current_requirement_revisions"])):
+        reasons.append("requirements_bindings_changed")
     return reasons
 
 
 class FitService(InitialCohortService):
+    draft_decision = staticmethod(draft_decision)
+
     def __init__(self, *, store: FitStorePort, model: ModelPort, profile: ProfilePort,
                  requirements: RequirementsPort, settings: SettingsPort | None = None):
         self.store, self.model = store, model
@@ -272,16 +285,17 @@ class FitService(InitialCohortService):
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
                          operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
                          restrict_citation_ids=True, use_citation_indices=True, use_requirement_indices=True,
-                         expected_reassessment_sources=None) -> dict:
+                         expected_reassessment_sources=None, reassess_stale=False) -> dict:
         self._expected_revision(expected_revision)
-        if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage)):
+        if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage, reassess_stale)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
         operation_fingerprint = fingerprint({"action": "assess", "job_id": job_id, "profile_id": profile_id,
                                              "contract_version": CONTRACT_VERSION,
                                              "qualification_semantics_version": QUALIFICATION_SEMANTICS_VERSION,
                                              "qualification_prompt_version": QUALIFICATION_PROMPT_VERSION,
                                              "expected_revision": expected_revision, "force": force,
-                                             "prepare_wording": prepare_wording, "prepare_coverage": prepare_coverage})
+                                             "prepare_wording": prepare_wording, "prepare_coverage": prepare_coverage,
+                                             **({"reassess_stale": True} if reassess_stale else {})})
         replay = self._replay_operation(operation_id, operation_fingerprint)
         if replay is not None:
             return replay
@@ -296,16 +310,18 @@ class FitService(InitialCohortService):
         rows = unique_requirements(requirements_snapshot)
         retained_withdrawals = {}
         with self.store.read_snapshot() as read:
-            read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment)
+            read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment, qualification_only=True)
             previous_score = self._assert_score_revision(read, job_id, expected_revision)
-            self._require_manual_refresh(read, job_id, profile_id, force=force)
+            if not reassess_stale and not (current_contract(previous_score) and
+                    previous_score.get("formula_version") == "requirement-fit-v3-equal" and not force):
+                self._require_manual_refresh(read, job_id, profile_id, force=force)
             initial_assessment = previous_score is None
             scored_ids = set(previous_score["source_binding"]["assessment_ids"]) if previous_score else set()
             facts = fact_sources(profile)
             for requirement in rows:
                 previous = read.latest_requirement_assessment(profile_id, requirement["requirement_id"],
                                                                demand_fingerprint=requirement.get("demand_fingerprint"))
-                if previous is None or (initial_assessment and not force):
+                if previous is None or ((initial_assessment or reassess_stale) and not force):
                     continue
                 if not force and current_qualification(previous) and qualification_key(previous) == qualification_key(requirement):
                     if previous["source_fingerprint"] == qualification_fingerprint(profile, requirement, facts):
@@ -318,11 +334,11 @@ class FitService(InitialCohortService):
         # Direct initial Fit and saved-job Preparation share the same qualification
         # authorities as Search. Keep an existing Search stage's original receipt owner.
         custody = (model_call_scope(initial_qualification_owner(operation_id or str(uuid4())), allow_settled_replacement=True)
-                   if initial_assessment and current_owner() is None else nullcontext())
+                   if (initial_assessment or reassess_stale) and current_owner() is None else nullcontext())
         with custody:
             records, reused = await self.qualification.resolve_many(
                 profile_snapshot, rows, requirements_snapshot, force=force,
-                initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids,
+                initial_assessment=initial_assessment, reassess_stale=reassess_stale, restrict_achievement_ids=restrict_achievement_ids,
                 restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices,
                 use_requirement_indices=use_requirement_indices,
                 reassessment=reassessment, retained_withdrawals=retained_withdrawals, cancelled=cancelled,
@@ -454,7 +470,7 @@ class FitService(InitialCohortService):
                   "requirements_current": False, "qualifications_current": False,
                   "stale_reasons": [], "score": score, "coverage": None}
         threshold = read.settings_snapshot().get("minFitScore", 7)
-        result["selection"] = {"min_fit_score": threshold, "ready_for_materials": False}
+        result["selection"] = {**draft_decision(None, threshold), "status": "stale" if score else "unscored"}
         if score is None:
             return result
         if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION:
@@ -484,11 +500,8 @@ class FitService(InitialCohortService):
             not reasons and not requirements["regrouped"]
             and qualification_bindings_match(binding["requirements"], requirements["current_requirement_revisions"])
         )
-        result["selection"]["ready_for_materials"] = (
-            result["qualifications_current"] and result["requirements_current"] and score["score"] is not None and score["score"] >= threshold
-            and not score.get("undetermined_requirements")
-            and score["eligibility"]["status"] != "blocked"
-        )
+        if result["qualifications_current"] and result["requirements_current"]:
+            result["selection"] = draft_decision(score, threshold)
         if (include_coverage and requirements and requirements["status"] == "complete"
                 and requirements["posting_available"] and requirements["job_demands"] is not None
                 and not score.get("undetermined_requirements")):
@@ -946,8 +959,10 @@ class FitService(InitialCohortService):
             ident for score in scores.values() if current_contract(score)
             for ident in score["source_binding"]["assessment_ids"]
         ])
+        threshold = read.settings_snapshot().get("minFitScore", 7)
         result = {ident: {"contract_version": CONTRACT_VERSION, "job_id": ident, "current": False,
-                          "qualifications_current": False, "stale_reasons": [], "score": None, "normalized_keywords": []} for ident in ids}
+                          "qualifications_current": False, "stale_reasons": [], "selection": draft_decision(None, threshold),
+                          "score": None, "normalized_keywords": []} for ident in ids}
         if postings is not None:
             for ident in result.keys() - scores.keys():
                 requirements = requirement_bindings.get(ident)
@@ -970,13 +985,15 @@ class FitService(InitialCohortService):
                 for row in score["assessments"] for label in row["keywords"] if label.strip()})
             summary = {key: score[key] for key in ("revision", "score", "computed_score", "fit_band", "confidence",
                                                    "eligibility", "created_at", "source_binding")}
-            summary.update({key: score[key] for key in ("contract_version", "formula_version", "policy_version", "summary") if key in score})
+            summary.update({key: score[key] for key in ("contract_version", "formula_version", "policy_version", "summary", "core_status", "score_range", "correction") if key in score})
             qualifications_current = (
                 not reasons and not current_requirements["regrouped"]
                 and qualification_bindings_match(source["requirements"], current_requirements["current_requirement_revisions"])
             )
             result[ident] = {"contract_version": CONTRACT_VERSION, "job_id": ident, "current": not reasons,
                              "qualifications_current": qualifications_current,
+                             "selection": (draft_decision(score, threshold) if qualifications_current and not current_requirements["stale"]
+                                           else {**draft_decision(None, threshold), "status": "stale"}),
                              "stale_reasons": reasons, "score": summary, "normalized_keywords": keywords}
         return result
 
@@ -1102,7 +1119,7 @@ class FitService(InitialCohortService):
             result.update({"current": False, "stale_reasons": ["superseded"],
                            "current_revision": current["score"]["revision"] if current["score"] else None})
             result["qualifications_current"] = False
-            result["selection"]["ready_for_materials"] = False
+            result["selection"].update(ready_for_materials=False, status="stale")
         else:
             result.update({"current": current["current"], "stale_reasons": current["stale_reasons"]})
         return result
@@ -1114,7 +1131,7 @@ class FitService(InitialCohortService):
                            "current_revision": result["score"]["revision"] if result["score"] else None,
                            "score": deepcopy(accepted)})
             result["qualifications_current"] = False
-            result["selection"]["ready_for_materials"] = False
+            result["selection"].update(ready_for_materials=False, status="stale")
         return result
 
     def _assert_score_revision(self, read, job_id, expected_revision):

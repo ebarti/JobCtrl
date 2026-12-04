@@ -14,6 +14,7 @@ from .association_storage import AssociationStorage
 from .current_wording_storage import CurrentWordingStorage
 from .cohort_storage import InitialCohortStorage
 from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, current_contract, current_qualification, qualification_key, require_contract
+from .domain import retain_applicable_correction
 from .coverage_current import JobCoverageSources
 from .sources import dto
 
@@ -60,6 +61,26 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
         elif "meanings_fingerprint" in requirements_snapshot and "job_id" not in requirements_snapshot:
             self.requirements.assert_current_catalog(requirements_snapshot, connection=connection)
         else:
+            self.requirements.assert_current(requirements_snapshot, connection=connection)
+
+    def _assert_qualification_sources(self, connection, profile_snapshot, requirements_snapshot, *, full_profile=False):
+        try:
+            self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
+        except ConflictError as exc:
+            if (full_profile or getattr(profile_snapshot, "manual_refresh", False)
+                    or (exc.details or {}).get("reason") != "stale_profile_version"):
+                raise
+            # A different factual section can change Profile's aggregate revision
+            # while every permitted fact for this fixed job remains identical.
+            from .service import unique_requirements
+            from .sources import job_fingerprint
+            rows = unique_requirements(requirements_snapshot)
+            with self.read_snapshot(connection) as read:
+                latest = read.profile_snapshot(profile_snapshot.profile_id)
+            if job_fingerprint(dto(profile_snapshot), rows) != job_fingerprint(dto(latest), rows):
+                raise
+            if latest.scoring_guidance != profile_snapshot.scoring_guidance:
+                raise ConflictError("The user scoring guidance changed during assessment.")
             self.requirements.assert_current(requirements_snapshot, connection=connection)
 
     def _assert_assessment(self, connection, assessment, *, expected_id=None):
@@ -117,10 +138,16 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             raise AppError("fit_qualification_partition_invalid", "The Fit publication requires one expected head for every candidate.", 422)
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
-            self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
+            validate = self._assert_qualification_sources if expected_prior_assessment_ids is not None else self._assert_sources
+            validate(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
             if initial_job_id is not None:
                 self._assert_score(connection, initial_job_id, 0)
             for record in records:
+                if peer_id := record.get("reused_direct_assessment_id"):
+                    peer = self.assessment(peer_id, connection)
+                    if peer is None:
+                        raise ConflictError("The shared direct qualification is no longer available.")
+                    self._assert_assessment(connection, peer)
                 latest = self.latest_assessment(
                     record["profile_id"], record["requirement_id"], record["requirement_revision"],
                     source_fingerprint=record["source_fingerprint"], connection=connection,
@@ -144,7 +171,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                       retained_withdrawal_ids=None, cancelled=lambda: False):
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
-            self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
+            self._assert_qualification_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
             previous = self._assert_score(connection, candidate["job_id"], expected_revision)
             for record in qualifications:
                 self._assert_assessment(connection, record)
@@ -154,7 +181,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                     if latest is None or latest["assessment_id"] != record["assessment_id"]:
                         raise ConflictError("The saved language qualification changed before publication.")
             source_binding = candidate["source_binding"]
-            same_binding = current_contract(previous) and all(
+            same_binding = current_contract(previous) and previous.get("formula_version") == candidate["formula_version"] and all(
                 previous["source_binding"].get(key) == source_binding.get(key) for key in (
                     "profile_id", "requirements_revision", "posting_revision",
                     "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint",
@@ -164,7 +191,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                     or previous["source_binding"].get("source_fingerprint") == source_binding.get("source_fingerprint")):
                 accepted = previous
             else:
-                accepted = candidate
+                accepted = retain_applicable_correction(previous, candidate)
                 self.save_score(connection, accepted, expected_revision=expected_revision)
                 self._event(connection, "FitAssessed", {"jobId": accepted["job_id"], "revision": accepted["revision"],
                             "profileId": source_binding["profile_id"]}, accepted["job_id"])
@@ -527,7 +554,8 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             connection.execute("DELETE FROM fit_refresh_operations WHERE operation_id=ANY(?::text[])", (refreshes,))
         assessments = connection.execute("SELECT assessment_id,assessment_json FROM fit_assessments")
         direct = [ident for ident, record in ((ident, json.loads(raw)) for ident, raw in assessments)
-                  if record.get("job_id") == job_id and record.get("category") in DIRECT_CATEGORIES]
+                  if record.get("job_id") == job_id and (record.get("category") in DIRECT_CATEGORIES
+                     or record.get("catalog_link_status") == "unresolved")]
         if direct:
             connection.execute("DELETE FROM fit_assessments WHERE assessment_id=ANY(?::text[])", (direct,))
 
@@ -599,6 +627,17 @@ class PostgresFitReadSession:
     def latest_assessment(self, profile_id, requirement_id, requirement_revision, *, source_fingerprint=None):
         return self._store.latest_assessment(profile_id, requirement_id, requirement_revision,
                                              source_fingerprint=source_fingerprint, connection=self._connection)
+
+    def equivalent_direct_assessment(self, profile_id, source_fingerprint):
+        row = self._connection.execute(
+            "SELECT a.assessment_json FROM fit_assessments a WHERE profile_id=? AND source_fingerprint=?"
+            " AND NOT EXISTS (SELECT 1 FROM fit_assessments n WHERE n.profile_id=a.profile_id"
+            " AND n.requirement_id=a.requirement_id AND n.requirement_revision=a.requirement_revision"
+            " AND n.source_fingerprint=a.source_fingerprint AND n.insertion_order>a.insertion_order)"
+            " AND origin='model' AND assessment_json::jsonb->>'qualification_fingerprint' IS NOT NULL"
+            " ORDER BY insertion_order DESC LIMIT 1", (profile_id, source_fingerprint),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
 
     def latest_assessments(self, profile_id, bindings):
         if not bindings:
@@ -730,7 +769,8 @@ class PostgresFitReadSession:
     def requirement_bindings(self, job_ids, *, postings=None, scored=None):
         return self._store.requirements.job_bindings(job_ids, connection=self._connection, postings=postings, scored=scored)
 
-    def validate_sources(self, profile_snapshot, requirements_snapshot, assessment=None, *, facts_only=True):
-        self._store._assert_sources(self._connection, profile_snapshot, requirements_snapshot, full_profile=not facts_only)
+    def validate_sources(self, profile_snapshot, requirements_snapshot, assessment=None, *, facts_only=True, qualification_only=False):
+        validate = self._store._assert_qualification_sources if qualification_only else self._store._assert_sources
+        validate(self._connection, profile_snapshot, requirements_snapshot, full_profile=not facts_only)
         if assessment is not None:
             self._store._assert_assessment(self._connection, assessment)

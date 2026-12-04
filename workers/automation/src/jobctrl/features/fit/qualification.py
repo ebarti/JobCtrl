@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment
 
-from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, current_qualification, qualification_binding,
+from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, QUALIFIER_FIELDS, current_qualification, qualified_fields, qualification_binding,
                        qualification_key, require_contract, require_demand)
 from .models import (
     INDEXED_QUALIFICATION_INSTRUCTIONS, QUALIFICATION_INSTRUCTIONS, QUALIFICATION_PROMPT_VERSION,
@@ -29,7 +29,7 @@ from .cohort_citations import (
 )
 from .sources import (
     achievement_inventory, achievements, dto, evidence_category, evidence_refs,
-    fact_sources, fingerprint, permitted_facts, qualification_fingerprint,
+    fact_sources, fingerprint, permitted_facts, permits_equivalent_experience, qualification_fingerprint, requirement_source,
     semantic_sources, source_id, uncited_language_withdrawal, validate_citations,
 )
 
@@ -143,7 +143,7 @@ class Qualification:
             return read.profile_snapshot(profile_id)
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
-                           initial_assessment=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
+                           initial_assessment=False, reassess_stale=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
                            use_citation_indices=False, use_requirement_indices=False, reassessment=False,
                            retained_withdrawals=None, cancelled=lambda: False):
         profile = dto(profile_snapshot)
@@ -157,7 +157,7 @@ class Qualification:
         def pending():
             current, missing, heads = {}, [], {}
             with self.store.read_snapshot() as read:
-                read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment)
+                read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment, qualification_only=True)
                 for requirement in requirements:
                     ident = qualification_key(requirement)
                     if ident in retained_withdrawals:
@@ -175,7 +175,7 @@ class Qualification:
                         continue
                     previous = read.latest_requirement_assessment(profile["profile_id"], requirement["requirement_id"],
                                                                    demand_fingerprint=requirement.get("demand_fingerprint"))
-                    if previous is not None and (not initial_assessment or force):
+                    if previous is not None and (not (initial_assessment or reassess_stale) or force):
                         raise AppError("fit_refresh_required", "Saved inputs changed. Start a manual Fit refresh to update existing assessments.", 409)
                     heads[ident] = previous["assessment_id"] if previous else None
                     missing.append(requirement)
@@ -191,14 +191,28 @@ class Qualification:
         async with self.model.coordinate_work(keys(missing), cancelled) as locked:
             if locked:
                 current, missing, prior_heads = pending()
-            assert_reassessment_scope(keys(missing))
             reused = len(current)
             if missing:
                 if cancelled():
                     raise asyncio.CancelledError()
-                with self.model.share_receipt(keys(missing)) as work:
+                # New direct demands keep job-local IDs. Rebind an identical
+                # factual judgment while holding its shared evidence key.
+                rebound, to_assess = [], []
+                with self.store.read_snapshot() as read:
+                    for requirement in missing:
+                        peer = None
+                        if (not force and requirement["category"] in DIRECT_CATEGORIES
+                                and requirement.get("qualification_fingerprint")):
+                            peer = read.equivalent_direct_assessment(profile["profile_id"], hashes[qualification_key(requirement)])
+                        if peer is None:
+                            to_assess.append(requirement)
+                        else:
+                            rebound.append(self._rebind_direct(requirement, peer))
+                reused += len(rebound)
+                assert_reassessment_scope(keys(to_assess))
+                with self.model.share_receipt(keys(to_assess)) as work:
                     try:
-                        candidates = await self.candidates(profile_snapshot, missing,
+                        candidates = await self.candidates(profile_snapshot, to_assess,
                             restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
                             use_citation_indices=use_citation_indices, use_requirement_indices=use_requirement_indices,
                             on_admitted=verify_admission if reassessment else None)
@@ -206,12 +220,29 @@ class Qualification:
                         if work is not None:
                             work.reject(failure.code)
                         raise
-                    published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
+                    published = self.store.publish_assessments([*candidates, *rebound], facts, profile_snapshot, requirements_snapshot,
                         {qualification_key(row): None for row in missing}, expected_prior_assessment_ids=prior_heads,
                         initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
                         full_profile=reassessment, cancelled=cancelled)
                 current.update({qualification_key(row): row for row in published})
         return [current[qualification_key(row)] for row in requirements], reused
+
+    @staticmethod
+    def _rebind_direct(requirement, peer):
+        source = requirement_source(requirement)
+        if (not current_qualification(peer) or requirement_source(peer)["text"] != source["text"]
+                or not peer["requirement_citations"]
+                or any(citation["source_id"] != "requirement:" + qualification_key(peer)
+                       or not citation["quote"].strip() or citation["quote"] not in source["text"]
+                       for citation in peer["requirement_citations"])):
+            raise ConflictError("The direct qualification cannot be bound to the exact current requirement.")
+        binding = qualification_key(requirement)
+        return {**peer, "requirement_id": requirement["requirement_id"], "job_id": requirement["job_id"],
+                "requirement_revision": requirement["requirement_revision"],
+                "assessment_id": "fit-assessment-" + fingerprint([peer["assessment_id"], binding]),
+                "origin": "revalidated", "reused_direct_assessment_id": peer["assessment_id"],
+                "created_at": now(), "requirement_citations": [
+                    {**citation, "source_id": "requirement:" + binding} for citation in peer["requirement_citations"]]}
 
     @staticmethod
     def _batch_sources(requirements, profile, facts):
@@ -229,6 +260,7 @@ class Qualification:
             "requirements": [{**qualification_binding(row),
                               "category": row["category"], "name": row["name"], "definition": row["definition"],
                               "capability_definition": row.get("capability_definition"), "alternative": row.get("alternative"),
+                              **qualified_fields(row),
                               "source_id": "requirement:" + qualification_key(row),
                               "permitted_evidence_ids": ["evidence:" + source["source_id"] for source in permitted_facts(row, facts)]}
                              for row in requirements],
@@ -404,10 +436,11 @@ class Qualification:
             "requirement_revision": requirement["requirement_revision"], "definition": requirement["definition"],
             "category": requirement["category"], "name": requirement["name"],
             "demand_fingerprint": requirement.get("demand_fingerprint"),
-            **{key: requirement[key] for key in ("capability_definition", "normalization_version", "demand_provenance")
+            **{key: requirement[key] for key in ("capability_definition", "normalization_version", "demand_provenance", "catalog_link_status")
                if key in requirement},
-            **({"job_id": requirement["job_id"]} if requirement.get("category") in DIRECT_CATEGORIES else {}),
-            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency", "credential", "conditions") if key in requirement},
+            **({"job_id": requirement["job_id"]} if (requirement.get("category") in DIRECT_CATEGORIES
+               or requirement.get("catalog_link_status") == "unresolved") else {}),
+            **{key: requirement[key] for key in ("alternative", "qualification", "subjects", "language", "proficiency", "credential", "conditions", *QUALIFIER_FIELDS) if key in requirement},
             "kind": result.kind, "strength": result.strength,
             "evidence_route": result.evidence_route, "wording_support": result.wording_support,
             "achievement_inventory": achievement_inventory(profile),
@@ -437,7 +470,7 @@ class Qualification:
         category = requirement["category"]
         if (category == "education" and supported and result.evidence_route is None
                 or category != "education" and result.evidence_route is not None
-                or result.evidence_route == "equivalent_experience" and not requirement.get("alternative")
+                or result.evidence_route == "equivalent_experience" and not permits_equivalent_experience(requirement)
                 ):
             raise AppError("fit_evidence_route_invalid", "The qualification route does not match the recorded education alternative.", 422)
         permitted = {row["source_id"] for row in permitted_facts(requirement, facts, evidence_route=result.evidence_route)}
