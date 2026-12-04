@@ -31,6 +31,15 @@ Return exactly one decision per supplied local_id. Never assess a candidate, dec
 create a second definition. No outside sources, tools, or matching by name alone."""
 
 
+REPAIR_PROMPT = "requirements-qualified-target-repair-v1"
+DELTA_PROMPT = "requirements-qualified-catalog-delta-v1"
+REPAIR_INSTRUCTION = """Reconsider only these incoming items. Their previous positive links failed the
+named structural constraint. Choose only an offered target of the same category and compatible qualifications.
+If no supplied candidate satisfies the complete evidence standard, choose new. Choose unresolved when uncertain."""
+DELTA_INSTRUCTION = """These incoming standards already had a validated new verdict covering the previous
+complete catalog. Compare them only against the supplied new or revised heads. Choose new only if none is
+equivalent. The owner joins the previous coverage and this comparison before publication."""
+
 class QualifiedDecision(Value):
     local_id: StrictStr = Field(min_length=1, max_length=120)
     verdict: Literal["equivalent", "same_input", "new", "unresolved", "unclear_source"]
@@ -79,12 +88,13 @@ def _unverified_legacy_target(row, target):
         target["definition"] != row["definition"] or any(row[key] for key in QUALIFIERS))
 
 
-def validate_batch(value, rows, offers, candidates):
+def validate_batch(value, rows, offers, candidates, *, isolate_targets=False):
     incoming = {row["local_id"]: row for row in rows}
     by_id = {item.local_id: item for item in value.decisions}
     if set(by_id) != set(incoming) or len(by_id) != len(value.decisions):
         raise RequirementError("incomplete_catalog_matching")
     peers = {_source_id(key): key for key in incoming}
+    rejected = {}
     for ident, decision in by_id.items():
         row = incoming[ident]
         if decision.evidence_ref not in row["evidence_refs"] or not decision.reason.strip():
@@ -98,13 +108,21 @@ def validate_batch(value, rows, offers, candidates):
                     raise RequirementError("invalid_matching_target")
                 visited.add(peer)
                 link = by_id[peer]
-            if link.verdict == "equivalent" and (link.target not in offers[link.local_id]
-                    or not _compatible_target(row, candidates[link.target])):
-                raise RequirementError("invalid_matching_target")
+            if link.verdict == "equivalent":
+                reason = None
+                if link.target not in offers[link.local_id]:
+                    reason = "target_not_offered"
+                elif not _compatible_target(row, candidates[link.target]):
+                    reason = "incompatible_qualification_scope"
+                if reason:
+                    if not isolate_targets:
+                        raise RequirementError("invalid_matching_target")
+                    rejected[ident] = reason
         elif decision.verdict == "new" and any(standard(candidates[ref]) == standard(row) for ref in offers[ident]):
             raise RequirementError("invalid_matching_target")
         elif decision.target is not None:
             raise RequirementError("invalid_matching_target")
+    return rejected
 
 
 def merge_mentions(rows):
@@ -131,7 +149,7 @@ def merge_mentions(rows):
 
 def qualified_match_request(rows, candidates, offers, *, epoch, mode):
     """Build the exact model transport from the caller's frozen input inventory."""
-    if set(offers) != {row["local_id"] for row in rows} or (mode == "full_catalog" and
+    if set(offers) != {row["local_id"] for row in rows} or (mode in {"full_catalog", "catalog_delta"} and
             any(set(refs) != candidates.keys() for refs in offers.values())):
         raise RequirementError("incomplete_catalog_matching")
     sources, incoming = [], []
@@ -153,16 +171,30 @@ def qualified_match_request(rows, candidates, offers, *, epoch, mode):
 
 
 class QualifiedCatalogService:
-    async def _qualified_batch(self, *, rows, candidates, offers, epoch, mode, posting, operation_id, index_version, cancelled):
+    async def _qualified_batch(self, *, rows, candidates, offers, epoch, mode, posting, operation_id, index_version, cancelled,
+                               previous=None, repair=None, allow_repair=True):
         self._check_cancel(cancelled)
         sources, context = qualified_match_request(rows, candidates, offers, epoch=epoch, mode=mode)
+        prompt, instruction = QUALIFIED_MATCH_PROMPT, MATCH_INSTRUCTION
+        if previous is not None:
+            prompt, instruction = DELTA_PROMPT, instruction + "\n" + DELTA_INSTRUCTION
+            context["prior_comparisons"] = {ident: {key: result["authority"][key] for key in
+                ("catalog_revision", "checked_inventory_id")} | {"receipt_id": result["authority"]["receipt"]["receipt_id"]}
+                for ident, result in previous.items()}
+        if repair is not None:
+            prompt, instruction = REPAIR_PROMPT, instruction + "\n" + REPAIR_INSTRUCTION
+            context["target_repair"] = {ident: {"reason": result["authority"]["local_reason"],
+                "receipt_id": result["authority"]["receipt"]["receipt_id"]} for ident, result in repair.items()}
         incoming = context["incoming"]
         offered = [row["source_id"] for row in context["candidates"]]
         def guard(connection):
             self.jobs.assert_posting_current(posting["job_id"], posting["revision"], posting["source_hash"], connection=connection)
 
         # Each separately admitted shortlist, fallback or conflicting catalog view has its own durable custody.
-        stage = "catalog:" + fingerprint([mode, epoch, incoming, offered])
+        stage_inputs = [mode, epoch, incoming, offered]
+        if previous is not None or repair is not None:
+            stage_inputs.extend([context.get("prior_comparisons"), context.get("target_repair")])
+        stage = "catalog:" + fingerprint(stage_inputs)
         owner = current_owner() or f"requirements.refresh:{operation_id}"
         scope = owner + ":" + stage
         budget = ModelCallBudget(scope, 1, reserve=lambda digest, connection:
@@ -176,12 +208,13 @@ class QualifiedCatalogService:
         keys = ["requirements.mapping:" + mapping_key(row) for row in rows]
         with model_call_scope(scope, allow_settled_replacement=True), self.model.share_receipt(keys) as work:
             selection, receipt = await self.model.determine(kind="requirements.match_catalog", schema=QualifiedBatch,
-                prompt_version=QUALIFIED_MATCH_PROMPT, instruction=MATCH_INSTRUCTION, sources=sources,
-                context=context, entity_id=None, validate=lambda value: validate_batch(value, rows, offers, candidates),
+                prompt_version=prompt, instruction=instruction, sources=sources, context=context, entity_id=None,
+                validate=lambda value: validate_batch(value, rows, offers, candidates, isolate_targets=allow_repair),
                 budget=budget, catalog_guard=guard)
             if work is not None:
                 work.used(receipt["receipt_id"])
         elapsed_ms = round((perf_counter() - started) * 1000)
+        rejected = validate_batch(selection, rows, offers, candidates, isolate_targets=allow_repair)
         choices = {item.local_id: item for item in selection.decisions}
         inventory_ids = self.store.record_checked_inventories(offers)
         decisions = {}
@@ -194,20 +227,33 @@ class QualifiedCatalogService:
                          "decision": choice.model_dump(),
                          "extraction_determination_id": row["extraction_determination_id"], "posting_content_id": row["model_source_id"],
                          "evidence": row["spans"][row["evidence_refs"].index(choice.evidence_ref)]}
+            if previous is not None:
+                authority["previous_catalog_comparison"] = previous[ident]["authority"]
+            if repair is not None:
+                authority["rejected_match"] = repair[ident]["authority"]
+            if ident in rejected:
+                authority["local_reason"] = rejected[ident]
             decisions[ident] = {"choice": choice, "authority": authority}
+        if rejected and repair is None:
+            affected = [row for row in rows if row["local_id"] in rejected]
+            corrected = await self._qualified_batch(rows=affected, candidates=candidates,
+                offers={ident: offers[ident] for ident in rejected}, epoch=epoch, mode=mode, posting=posting,
+                operation_id=operation_id, index_version=index_version, cancelled=cancelled,
+                previous={ident: previous[ident] for ident in rejected} if previous is not None else None,
+                repair={ident: decisions[ident] for ident in rejected})
+            decisions.update(corrected)
         return decisions
 
-    async def _qualified_resolutions(self, rows, heads, cached, retained, epoch, posting, operation_id, cancelled, *, correction=False):
+    async def _qualified_resolutions(self, rows, heads, cached, epoch, posting, operation_id, cancelled, *, correction=False):
         candidates = {candidate_ref(head): head for head in heads}
-        retained = {ident: result for ident, result in retained.items() if result["choice"].target in candidates}
-        pending = [row for row in rows if mapping_key(row) not in cached and row["local_id"] not in retained]
+        pending = [row for row in rows if mapping_key(row) not in cached]
         diagnostics = {"cache_hits": len(rows) - len(pending), "incoming_count": len(rows), "fallback_count": 0}
         if not pending:
-            return retained, diagnostics
+            return {}, diagnostics
         if correction:
             offers = {row["local_id"]: sorted(candidates) for row in pending}
             decisions = await self._qualified_batch(rows=pending, candidates=candidates, offers=offers, epoch=epoch,
-                mode="full_catalog", posting=posting, operation_id=operation_id, index_version=None, cancelled=cancelled)
+                mode="full_catalog", posting=posting, operation_id=operation_id, index_version=None, cancelled=cancelled, allow_repair=False)
             return decisions, diagnostics
         documents = {ref: canonical_json(standard(head)) for ref, head in candidates.items()}
         queries = {row["local_id"]: canonical_json(standard(row)) for row in pending}
@@ -239,7 +285,7 @@ class QualifiedCatalogService:
                     result["authority"]["shortlist"] = decisions[ident]["authority"]
                 decisions.update(fallback)
                 diagnostics["fallback_count"] = len(outstanding)
-        return {**retained, **decisions}, diagnostics
+        return decisions, diagnostics
 
     async def _qualified_extraction(self, extraction, *, posting, expected_revision, extraction_receipt,
                                     source_binding, operation_id, cancelled, heartbeat, force):
@@ -260,32 +306,32 @@ class QualifiedCatalogService:
         keys = [mapping_key(row) for row in rows]
         claims = ["requirements.mapping:" + key for key in keys]
         async with self.model.coordinate_work(claims, cancelled):
-            retained = {}
-            for _ in range(3):
-                with self.store.read_session() as connection:
-                    if correction_snapshot is not None:
-                        self.assert_current(correction_snapshot, connection=connection)
-                    epoch, heads = self.store.catalog_snapshot(connection)
-                    known = self.store.qualified_mappings(keys, heads, connection)
-                    if known:
-                        targets = {candidate_ref(head): head for head in heads}
-                        known = {key: known[key] for key, row in zip(keys, rows, strict=True)
-                                 if key in known and _compatible_target(row, targets[known[key]["target"]])
-                                 and not _unverified_legacy_target(row, targets[known[key]["target"]])}
-                    cached = {} if force else known
-                if heartbeat:
-                    heartbeat({"phase": "requirements_matching", "catalog_revision": epoch, "cache_hits": len(cached)})
-                decisions, diagnostics = await self._qualified_resolutions(rows, heads, cached, retained, epoch, posting, operation_id,
-                    cancelled, correction=correction_snapshot is not None)
-                if required_target is not None:
-                    choice = decisions[rows[0]["local_id"]]["choice"]
-                    if choice.verdict != "equivalent" or choice.target != required_target:
-                        raise RequirementError("binding_not_equivalent")
-                for row in rows:
-                    prior = known.get(mapping_key(row))
-                    result = decisions.get(row["local_id"])
-                    if prior and result and result["choice"].verdict == "new":
-                        raise RequirementError("invalid_matching_target")
+            with self.store.read_session() as connection:
+                if correction_snapshot is not None:
+                    self.assert_current(correction_snapshot, connection=connection)
+                epoch, heads = self.store.catalog_snapshot(connection)
+                known = self.store.qualified_mappings(keys, heads, connection)
+                if known:
+                    targets = {candidate_ref(head): head for head in heads}
+                    known = {key: known[key] for key, row in zip(keys, rows, strict=True)
+                             if key in known and _compatible_target(row, targets[known[key]["target"]])
+                             and not _unverified_legacy_target(row, targets[known[key]["target"]])}
+                cached = {} if force else known
+            if heartbeat:
+                heartbeat({"phase": "requirements_matching", "catalog_revision": epoch, "cache_hits": len(cached)})
+            decisions, diagnostics = await self._qualified_resolutions(rows, heads, cached, epoch, posting, operation_id,
+                cancelled, correction=correction_snapshot is not None)
+            if required_target is not None:
+                choice = decisions[rows[0]["local_id"]]["choice"]
+                if choice.verdict != "equivalent" or choice.target != required_target:
+                    raise RequirementError("binding_not_equivalent")
+            for row in rows:
+                result = decisions.get(row["local_id"])
+                if mapping_key(row) in known and result and result["choice"].verdict == "new":
+                    raise RequirementError("invalid_matching_target")
+            # At most one comparison against later additions. Never dispatch a model while holding a publication lock.
+            delta_checked = False
+            while True:
                 with self.store.database.transaction() as connection:
                     self._check_cancel(cancelled)
                     self.jobs.assert_posting_current(posting["job_id"], posting["revision"], posting["source_hash"], connection=connection)
@@ -294,29 +340,48 @@ class QualifiedCatalogService:
                         raise ConflictError("The accepted requirement snapshot changed.")
                     current_epoch = self.store.catalog_revision(connection)
                     if correction_snapshot is not None:
-                        # Unselected rows keep their exact previous head and source bindings. A changed
-                        # head or catalog forbids this correction's one previously admitted comparison.
                         self.assert_current(correction_snapshot, connection=connection)
                         if epoch != current_epoch:
                             raise RequirementError("catalog_changed")
-                    current_heads = heads
+                    added, novel = {}, []
                     if epoch != current_epoch:
-                        _, current_heads = self.store.catalog_snapshot(connection)
                         old = {candidate_ref(head) for head in heads}
-                        new = {candidate_ref(head) for head in current_heads}
-                        # A positive link still describes the same immutable head. Novelty must account
-                        # for every concurrently added or revised candidate before it can create an ID.
-                        valid = self.store.qualified_mappings(keys, current_heads, connection)
-                        if (cached.keys() - valid.keys()
-                            or any(result["choice"].verdict == "equivalent" and result["choice"].target not in new
-                                   for result in decisions.values())
-                            or new - old and any(result["choice"].verdict == "new" for result in decisions.values())):
-                            retained = {ident: result for ident, result in decisions.items()
-                                        if result["choice"].verdict == "equivalent" and result["choice"].target in new}
-                            continue
-                    return self._publish_qualified(rows, current_heads, cached, decisions, diagnostics, fields, current_epoch, posting,
-                        expected_revision, extraction_receipt, operation_id, current, cancelled, connection)
-        raise RequirementError("catalog_changed")
+                        _, heads = self.store.catalog_snapshot(connection)
+                        live = {candidate_ref(head): head for head in heads}
+                        added = {ref: head for ref, head in live.items() if ref not in old}
+                        valid = self.store.qualified_mappings(keys, heads, connection)
+                        for row in rows:
+                            ident, key = row["local_id"], mapping_key(row)
+                            if key in cached:
+                                if key in valid:
+                                    continue
+                                authority = cached[key]["authority"]
+                                decisions[ident] = {"choice": QualifiedDecision.model_validate(authority["decision"]),
+                                    "authority": {**authority, "local_reason": "cached_mapping_changed"}}
+                            item = decisions[ident]
+                            choice = item["choice"]
+                            if item["authority"].get("local_reason"):
+                                continue
+                            if choice.verdict == "equivalent" and choice.target not in live:
+                                item["authority"]["local_reason"] = "catalog_target_changed"
+                            if choice.verdict == "new" and added:
+                                if delta_checked:
+                                    item["authority"]["local_reason"] = "catalog_advanced_after_delta"
+                                else:
+                                    novel.append(row)
+                        cached = {key: value for key, value in cached.items() if key in valid}
+                    if not novel:
+                        diagnostics["publication_catalog_revision"] = current_epoch
+                        return self._publish_qualified(rows, heads, cached, decisions, diagnostics, fields, current_epoch, posting,
+                            expected_revision, extraction_receipt, operation_id, current, cancelled, connection)
+                previous = {row["local_id"]: decisions[row["local_id"]] for row in novel}
+                delta = await self._qualified_batch(rows=novel, candidates=added,
+                    offers={ident: sorted(added) for ident in previous}, epoch=current_epoch, mode="catalog_delta",
+                    posting=posting, operation_id=operation_id, index_version=None, cancelled=cancelled, previous=previous)
+                decisions.update(delta)
+                diagnostics["delta"] = {"previous_catalog_revision": epoch, "catalog_revision": current_epoch,
+                                        "candidate_count": len(added), "incoming_count": len(novel)}
+                epoch, delta_checked = current_epoch, True
 
     def _publish_qualified(self, rows, heads, cached, decisions, diagnostics, fields, epoch, posting,
                            expected_revision, extraction_receipt, operation_id, previous, cancelled, connection):
@@ -332,13 +397,16 @@ class QualifiedCatalogService:
                 return resolved[ident]
             item = decisions[ident]
             choice, authority = item["choice"], item["authority"]
-            if choice.verdict == "equivalent":
+            if authority.get("local_reason"):
+                head = None
+            elif choice.verdict == "equivalent":
                 head = candidates[choice.target]
             elif choice.verdict == "same_input":
                 head, target_authority = resolve(choice.target.removeprefix("incoming:"))
                 authority = {**authority, "peer_authority": target_authority}
             elif choice.verdict == "new":
-                if authority["scope"] != "full_catalog":
+                if not (authority["scope"] == "full_catalog" or authority["scope"] == "catalog_delta"
+                        and authority.get("previous_catalog_comparison", {}).get("scope") == "full_catalog"):
                     raise RequirementError("incomplete_catalog_matching")
                 head = {**standard(row), "contract_version": CONTRACT_VERSION, "revision": 1,
                         "requirement_id": CONTRACT_VERSION + ":" + str(uuid.uuid4()), "created_at": now(),
