@@ -558,7 +558,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     });
   }
 
-  test("a newly approved second achievement after Search inputs freeze reaches the retried PDF", async ({ api, app }) => {
+  test("a retried Search PDF uses the Fit evidence after an unrelated wording was approved", async ({ api, app }) => {
     const { profile, library } = await createBaseline(api);
     const recovery = library.roles[0]!.achievements[0]!;
     const unrelated = library.roles[0]!.achievements[1]!;
@@ -596,14 +596,22 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     await completed(api, retry.runId);
     const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
     const early = current(draft!);
+    const selected = library.variants.find(row => row.variant_id === recovery.baseline_variant_id)!;
+    const assessment = fit.score.assessments[0]!;
     expect(early).toMatchObject({
-      selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
+      selected_variants: [expect.objectContaining({ achievement_id: recovery.achievement_id, variant_id: selected.variant_id })],
+      achievement_selection: { fit_revision: fit.score.revision, selected_achievement_ids: [recovery.achievement_id],
+        omitted_achievement_ids: expect.arrayContaining([unrelated.achievement_id]), provenance: null,
+        requirements: [{ requirement_id: assessment.requirement_id, assessment_id: assessment.assessment_id,
+          authority: "fit_or_approved_coverage", achievement_ids: [recovery.achievement_id] }] },
       renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
     const pdfPath = `/v1/resumes/${draft!.resume_id}/export?format=pdf&artifact_id=${early.renders[0]!.artifact_id}`;
     const pdf = await api.get(pdfPath);
     expect(pdf.ok()).toBe(true);
     const original = await pdf.body();
-    expect((await app.inspectPdf(original)).text.replace(/\s+/g, " ")).toContain(alternate.text);
+    const printed = (await app.inspectPdf(original)).text.replace(/\s+/g, " ");
+    expect(printed).toContain(selected.text);
+    expect(printed).not.toContain(alternate.text);
     expect(current(await readDraft(api, draft!.resume_id))).toMatchObject({ revision_id: early.revision_id,
       selected_variants: early.selected_variants, renders: early.renders });
     expect(await (await api.get(pdfPath)).body()).toEqual(original);
@@ -730,7 +738,7 @@ test("Search keeps the first approved PDF available while a second vacancy quali
   const [early] = await resumeFor(first.url);
   expect(early).toBeDefined();
   const earlyRevision = current(early!);
-  expect(earlyRevision).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]),
+  expect(earlyRevision).toMatchObject({ selected_variants: [{ variant_id: recovery!.baseline_variant_id }],
     renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
   });
   const artifact = earlyRevision.renders[0]!.artifact_id;
@@ -747,7 +755,7 @@ test("Search keeps the first approved PDF available while a second vacancy quali
   expect(await (await exportEarly()).body()).toEqual(bytes);
   const [tailored] = await resumeFor(second.url);
   expect(current(tailored!)).toMatchObject({ renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
-    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]) });
+    selected_variants: [{ variant_id: pending.variant_id }] });
   expect(current(tailored!).fixed_wording_coverage).toBeUndefined();
   expect(await app.fitProviderReceipts()).toHaveLength(2);
   expect(app.external.calls.filter(row => row.body?.["operation"] === "fit.wording-coverage-grouped")).toHaveLength(0);
@@ -836,14 +844,14 @@ test("two search drafts stay current while a requested wording change awaits app
     expectedProfileVersion: withProposals.profileVersion, expectedVariantRevision: proposal.revision,
     exactText: proposal.text, decision: "approve",
   });
-  for (const draft of [firstDraft, laterDraft]) {
-    await expect.poll(async () => current(await getDraft(draft.resume_id)).selected_variants.map(row => row.variant_id),
-      { timeout: 60_000 }).toContain(proposal.variant_id);
-    const updated = await getDraft(draft.resume_id);
-    expect(current(updated).renders).toHaveLength(1);
-    expect(current(updated).revision_id).not.toBe(current(draft).revision_id);
-  }
-  expect((await getDraft(firstDraft.resume_id)).accepted_revision_id).toBe(firstRevision.revision_id);
+  await expect.poll(async () => current(await getDraft(laterDraft.resume_id)).selected_variants.map(row => row.variant_id),
+    { timeout: 60_000 }).toEqual([proposal.variant_id]);
+  const updated = current(await getDraft(laterDraft.resume_id));
+  expect(updated.renders).toHaveLength(1);
+  expect(updated.revision_id).not.toBe(current(laterDraft).revision_id);
+  const unchanged = await getDraft(firstDraft.resume_id);
+  expect(current(unchanged)).toEqual(firstRevision);
+  expect(unchanged.accepted_revision_id).toBe(firstRevision.revision_id);
   await json(api, "patch", "/v1/profile", {
     expectedProfileVersion: approved.profileVersion,
     profile: { ...profile.profile, resume: { ...profile.profile.resume,

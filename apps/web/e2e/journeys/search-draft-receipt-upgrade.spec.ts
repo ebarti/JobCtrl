@@ -6,13 +6,21 @@ import { typedExtraction } from "./requirements-data.js";
 
 test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2", cohortBoundaryDebugger: true });
 
-for (const scenario of ["compose", "render", "render with changed source", "render after a Fit correction"] as const) {
+for (const scenario of ["compose", "render", "render with changed source", "render after a Fit correction", "render followed by a manual PDF on the same revision"] as const) {
   test("Search recovers a committed predecessor " + scenario + " receipt before acknowledging it", async ({ api, app }) => {
     test.setTimeout(120_000);
     await createBaseline(api);
+    // Use a built-in font that the historical renderer verifies on both macOS and Linux.
+    const {template} = await json<{template: {templateId: string; activeVersion: {versionId: string}}}>(
+      api, "post", "/v1/resume-templates", {displayName: "Historical serif résumé", theme: {fontFamily: "serif"}},
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
     const stage = scenario === "compose" ? "compose" : "render";
     const sourceChange = scenario === "render with changed source";
     const corrected = scenario === "render after a Fit correction";
+    const secondRender = scenario === "render followed by a manual PDF on the same revision";
     const description = "The employer would prefer a Workflow Operations Certificate.";
     const posting = { job_key: "draft-receipt-recovery", title: "Synthetic systems engineer", company: "Synthetic employer",
       location: "Madrid", description };
@@ -42,6 +50,13 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     const pdf = (id: string) => api.get("/v1/resumes/" + saved.resume_id + "/export?format=pdf&artifact_id=" + id);
     const originalPdf = stage === "render" ? await (await pdf(current(saved).renders[0]!.artifact_id)).body() : undefined;
     if (originalPdf) expect(originalPdf.subarray(0, 5).toString()).toBe("%PDF-");
+    if (secondRender) {
+      const manual = (await json<{resume: Resume}>(api, "post", "/v1/resumes/" + saved.resume_id + "/render",
+        {expected_version: saved.version})).resume;
+      expect(manual.current_revision).toBe(saved.current_revision);
+      expect(current(manual).renders).toHaveLength(2);
+      expect(current(manual).renders[1]!.artifact_id).not.toBe(current(saved).renders[0]!.artifact_id);
+    }
     const fitRevision = initial.steps.find(step => step.stage === "fit")!.result.revision!;
     if (corrected) await json(api, "post", "/v1/jobs/" + jobId + "/fit/correct", {
       expected_revision: fitRevision, score: 8, rationale: "The owner corrected the effective score before worker recovery.",
@@ -69,10 +84,10 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     expect((await drafts()).resumes).toHaveLength(1);
     expect(retained.current_revision).toBe(saved.current_revision);
     expect(retained.revisions).toHaveLength(saved.revisions.length);
-    expect(current(retained).render_attempts).toHaveLength(1);
-    expect(current(retained).renders).toHaveLength(1);
+    expect(current(retained).render_attempts).toHaveLength(secondRender ? 2 : 1);
+    expect(current(retained).renders).toHaveLength(secondRender ? 2 : 1);
     if (originalPdf) {
-      expect(retained.version).toBe(saved.version);
+      expect(retained.version).toBe(saved.version + (secondRender ? 1 : 0));
       const originalId = current(saved).renders[0]!.artifact_id;
       expect(current(retained).renders[0]!.artifact_id).toBe(originalId);
       expect(await (await pdf(originalId)).body()).toEqual(originalPdf);
@@ -93,6 +108,19 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     } else {
       expect(result).toMatchObject({ status: "succeeded", result: { resume_id: saved.resume_id, revision_id: saved.current_revision } });
       expect(outcome.result).toMatchObject({ preparation: { readyResumes: 1, failedJobs: 0 } });
+    }
+    if (scenario === "compose") {
+      const firstPdf = current(retained).renders[0]!.artifact_id;
+      const bytes = await (await pdf(firstPdf)).body();
+      // A new Prepare may select fresh evidence. Resuming the interrupted Search could only finish its own revision.
+      const prepare = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [jobId],
+        resume_mode: "tailored", allow_below_threshold: true});
+      await completed(api, prepare.runId);
+      const refreshed = await getResume(api, saved.resume_id);
+      expect(refreshed.current_revision).not.toBe(saved.current_revision);
+      expect(current(refreshed)).toMatchObject({achievement_selection: {selected_achievement_ids: [], provenance: null},
+        selected_variants: [], renders: [expect.objectContaining({artifact_id: expect.any(String)})]});
+      expect(await (await pdf(firstPdf)).body()).toEqual(bytes);
     }
     expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(2);
   });

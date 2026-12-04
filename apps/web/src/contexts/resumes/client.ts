@@ -18,6 +18,13 @@ const coverageManifest = z.object({ status: z.string().optional(), requirements:
 const revision = z.object({
   revision_id: z.string(), number: z.number(), profile_revision: z.number(), mode: z.enum(["tailored", "baseline_copy"]),
   document: documentSchema, selected_variants: z.array(z.object({ achievement_id: z.string(), variant_id: z.string(), revision: z.number(), text: z.string() }).passthrough()),
+  achievement_selection: z.object({
+    status: z.enum(["needs_refresh"]).optional(), selected_achievement_ids: z.array(z.string()), omitted_achievement_ids: z.array(z.string()),
+    requirements: z.array(z.object({ name: z.string().optional(), achievement_ids: z.array(z.string()),
+      candidate_achievement_ids: z.array(z.string()).optional() })),
+  }).optional(),
+  profile_snapshot: z.object({ evidence_sources: z.array(z.object({ kind: z.string(), text: z.string().optional(),
+    achievement_id: z.string().nullish() }).passthrough()).optional() }).passthrough().nullish(),
   coverage_manifest: coverageManifest,
   fixed_wording_coverage: z.object({ status: z.enum(["pending", "checked", "failed", "cancelled", "stale", "not_recorded"]), manifest: coverageManifest.optional() }).optional(),
   mechanical: z.object({ status: z.enum(["valid", "invalid"]), failures: z.array(z.string()) }).passthrough(), review,
@@ -31,7 +38,7 @@ const locale = z.object({ locale_id: z.string(), source_locale: z.string(), targ
   document: documentSchema.nullable(),
 }).passthrough();
 const resume = z.object({ resume_id: z.string(), job_id: z.string(), version: z.number(), current_revision: z.string(),
-  wording_refresh: z.object({ status: z.enum(["pending", "rendering", "failed", "conflict", "frozen", "current", "superseded"]), failure_code: z.string().nullable().optional(),
+  wording_refresh: z.object({ status: z.enum(["pending", "rendering", "waiting_fit", "failed", "conflict", "frozen", "current", "superseded"]), failure_code: z.string().nullable().optional(),
     achievement_ids: z.array(z.string()) }).nullable().optional(),
   composition_freshness: z.object({ current: z.boolean(), stale_reasons: z.array(z.string()), revision_id: z.string() }).optional(),
   accepted_revision_id: z.string().nullable(), revisions: z.array(revision),

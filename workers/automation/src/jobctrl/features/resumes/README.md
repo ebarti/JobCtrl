@@ -11,21 +11,30 @@ and asks Applications whether a submission has frozen a draft. All canonical wri
 Profile supplies the complete ordered authored role/achievement inventory and
 approved wording revisions. Requirements supplies current `requirements-v2`
 canonical Skills and Professional Experience IDs. Education and Language demands
-remain outside achievement selection. Fit supplies persisted, source-bound coverage relations; a missing
-relation stays unknown/uncovered. Resumes performs no meaning judgment and does
-not write a person score.
+remain outside achievement selection. Fit supplies qualification assessments,
+achievement evidence and positive wording relations. A recorded missing or
+blocked qualification cannot gain credit from an achievement selection.
 
-Composition uses the current approved wording for each achievement. Profile
-retains previous approvals and decisions. When a historical achievement has
-multiple valid approvals and no recorded current choice, the user confirms
-one in Profile. Each document records the selected achievement, variant revision,
-exact approval and source references. Tailored mode adds any already-recorded
-source-bound wording coverage. Baseline mode copies approved wording and full
-sections without requesting coverage or a model review.
+One unambiguous achievement can be included directly. Competing Fit examples
+and requirements with no specific links share one source-bound model call. It
+selects distinct evidence across the job, taking employer priority into account.
+The gateway checks budget and lane settings and saves its receipt. Identical
+source inputs can reuse a validated result. The revision’s `achievement_selection`
+records job, Fit, requirement and Profile revisions, included and omitted
+achievement IDs, and the decisions behind them. Each printed bullet uses exact
+approved wording, in authored order. A historical achievement with ambiguous
+approved wording needs user confirmation only when it is selected. Baseline
+copies retain the full Profile inventory and require no selection call.
 
 Approval changes enqueue one refresh per affected unapplied draft. The worker
 coalesces waiting changes, guards edited sections and preserves the prior
 revision and verified PDF until its replacement has passed the rendered checks.
+When a new achievement invalidates a search-created draft’s Fit, the update
+waits for the next authorized score publication. That publication wakes the
+pending draft in the same transaction. The old PDF remains available. A
+manual wording approval that invalidates selection citations queues a fresh
+selection. Disjoint edits carry forward. A conflict with an edited bullet
+remains visible for review.
 Publication re-reads current wording, editor revision, posting identity and application
 state in one transaction. When Search renders or reuses a saved draft, it also
 checks the representative vacancy, posting revision and hash, effective Fit score

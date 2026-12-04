@@ -26,7 +26,6 @@ import {
   type RefreshOperation,
 } from "./fit-data.js";
 import {
-  catalogMatching,
   citeSources,
   modelSources,
   typedExtraction,
@@ -260,13 +259,12 @@ async function captureOneExistingRequirement(
   const start = source.text.indexOf(text);
   expect(start).toBeGreaterThanOrEqual(0);
   extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "recovery", text }] }));
-  const matching = await modelCall(app, "requirements.match_catalog");
-  matching.reply(
-    catalogMatching(matching, {
-      recovery: { verdict: "equivalent", requirementId },
-    }),
-  );
-  expect((await extracting).status()).toBe(200);
+  const second = await extracting;
+  expect(second.status()).toBe(200);
+  expect(await second.json()).toMatchObject({
+    requirements: [{requirement_id: requirementId}],
+    normalization_provenance: {matching: {cache_hits: 1}},
+  });
   const beforeAssess = app.external.calls.length;
   await json(api, "post", `/v1/jobs/${posting.job_id}/fit/assess`, {
     expected_revision: 0,
@@ -312,7 +310,7 @@ test("resume freshness follows relevant current wording only and preserves accep
       mode: "tailored",
     })
   ).resume;
-  expect(current(resume).selected_variants).toHaveLength(3);
+  expect(current(resume).selected_variants.map(row => row.achievement_id)).toEqual([a.achievement_id]);
   expect(current(resume).document.experience.map((row) => row.id)).toEqual([
     "role-current",
     "role-earlier",

@@ -368,6 +368,13 @@ class SharedAssessments:
                 continue
             payload = {'shared': 'delivery', 'search_id': search, 'job_id': job, 'posting_revision': posting['revision'],
                        'source_hash': posting['source_hash']}
+            compose = p.checkpoints.step(search, job, 'compose', connection=conn)
+            if compose and previous.get('revision') is not None:
+                prior = {'fit': {'result': previous}, 'requirements': p.checkpoints.step(search, job, 'requirements', connection=conn)}
+                binding = p._draft_fit_binding(job, p.checkpoints.request(search, connection=conn), prior)
+                render = p.checkpoints.step(search, job, 'render', connection=conn)
+                if committed := p.resumes.committed_search_draft(compose, render, binding, conn):
+                    payload['committed_draft'] = committed
             receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
                                         idempotency_key=_key('redeliver', search, job, row['action_run_id']))
             conn.execute("UPDATE preparation_search_jobs SET status='pending',action_run_id=?,posting_revision=?,source_hash=? "
@@ -444,7 +451,8 @@ class SharedAssessments:
         if request.get('prepare_search_drafts'):
             parent = ActionContext(search, context.request_id, lambda: context.cancelled() or p.run_reader(search)['cancellationRequested'], context.heartbeat)
             try:
-                failed = await p._run_job(parent, job, {**request, '_shared_delivery': True}, stages=('compose','render'))
+                request = {**request, '_shared_delivery': True, '_committed_draft': payload.get('committed_draft')}
+                failed = await p._run_job(parent, job, request, stages=('compose','render'))
             except AppError as error:
                 if error.code == 'preparation_job_busy':
                     return _wait()

@@ -24,6 +24,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
         if events is None or profile is None or requirements is None:
             raise RuntimeError("Fit requires committed events and public Profile/Requirements ports.")
         self._database = database
+        self.score_published = None
         self.events, self.profile, self.requirements, self.settings = events, profile, requirements, settings
 
     @contextmanager
@@ -439,6 +440,8 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
              str(score["source_binding"]["fact_semantics_version"]),
              str(score["source_binding"]["requirements_revision"]), encoded(score), score["created_at"]),
         )
+        if self.score_published:
+            self.score_published(score["job_id"], connection=conn)
 
     def history(self, job_id: str, connection=None) -> list[dict]:
         return self._read(lambda conn: [json.loads(row[0]) for row in conn.execute(

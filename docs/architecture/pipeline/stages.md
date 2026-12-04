@@ -85,11 +85,11 @@ expression gap. See [scoring](../scoring.md) for evidence and arithmetic.
 
 ## Tailor
 
-Resumes retains all baseline sections, roles and achievements, including
-Language / Proficiency, and selects exactly one approved wording per achievement.
-Each eligible canonical requirement receives one policy point, followed by
-complementary depth and stable ties. Profile owns wording and approval.
-Fit owns coverage relations. Preparation renders from those current inputs.
+Resumes retains all baseline sections and roles, including Language / Proficiency.
+Full baseline includes every achievement. Tailored composition uses the job's
+Fit evidence and approved wording relations to select relevant achievements.
+Requirements with competing examples or missing evidence links share one source-bound selection request. The PDF uses
+the chosen achievements' exact approved wording in Profile order.
 The user can separately request one advisory coherence review of a tailored
 document. Baseline-copy/off mode makes zero resume model calls. The
 [tailoring contract](../tailoring.md) records the detailed boundaries.

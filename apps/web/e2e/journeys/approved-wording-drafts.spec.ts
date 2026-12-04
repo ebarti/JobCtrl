@@ -5,13 +5,14 @@ import { action, completed, terminal, modelCall, test, expect, json } from "../h
 import { acceptBaseline, createBaseline, createPosting, current, getResume, type Library, type Resume } from "./core-data.js";
 
 import { indeedPage } from "./indeed-data.js";
-import { typedExtraction } from "./requirements-data.js";
+import { catalogMatching, typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
+import type { RequirementSnapshot } from "./reuse-data.js";
 
 const wording = "/v1/profile/wording";
 type Draft = Resume & { wording_refresh: { status: string; achievement_ids: string[] } | null };
-async function approve(api: APIRequestContext, library: Library, text: string, index = 0) {
-  const achievement = library.roles[0]!.achievements[index]!;
+async function approve(api: APIRequestContext, library: Library, text: string, index = 0, roleIndex = 0) {
+  const achievement = library.roles[roleIndex]!.achievements[index]!;
   const proposed = await json<Library>(api, "post", wording, {
     expectedProfileVersion: library.profileVersion, achievementId: achievement.achievement_id,
     sourceRefs: achievement.source_refs, text,
@@ -212,25 +213,35 @@ test("approved wording PDFs retain their explicit job template when the default 
 
 test.describe("upgrading existing approved wording", () => {
   test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
-  test("Choosing all historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {
+  test("choosing only job-relevant historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {
     const { library } = await createBaseline(api);
     const alternatives = ["Documented recovery for the durable service.", "Assigned review owners for operational changes."];
     let historical = library;
     for (const [index, phrase] of alternatives.entries()) historical = await approve(api, historical, phrase, index);
+    const unrelated = "Maintained a versioned import tool and documented its recovery record.";
+    historical = await approve(api, historical, unrelated, 0, 1);
     const ids = historical.roles[0]!.achievements.map(a => a.achievement_id).sort();
     await app.upgradeSource();
     const settings = await json<{revision: number}>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, minFitScore: 9 });
+    const operations = [{localId: "recovery", text: "Maintain recoverable workflows."}, {localId: "ownership", text: "Document ownership of changes."}];
     const posting = {job_key: "waiting-on-two-approvals", title: "Synthetic systems engineer", company: "Synthetic employer",
-      location: "Madrid", description: "The employer would prefer a Workflow Operations Certificate."};
+      location: "Madrid", description: operations.map(row => row.text).join(" ")};
     const search = await action(api, "discovery.search", {queries: ["Systems engineer"], locations: ["Madrid"], boards: ["indeed"],
-      newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes: true});
+      newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes: false});
     (await app.external.next({match: call => call.path === "/jobstreaming/indeed"})).respond(indeedPage({jobs: [posting], cursor: null, complete: true}));
     const extraction = await modelCall(app, "requirements.extract");
-    extraction.reply(typedExtraction(extraction, {credentials: [{text: posting.description, credential: "Workflow Operations Certificate",
-      priority: "nice_to_have", priorityText: posting.description}]}));
+    extraction.reply(typedExtraction(extraction, {requirements: operations}));
+    const matching = await modelCall(app, "requirements.match_catalog");
+    matching.reply(catalogMatching(matching, {recovery: {verdict: "new"}, ownership: {verdict: "new"}}));
     const qualification = await modelCall(app, "fit.qualification-batch");
-    qualification.reply(qualificationBatchDecision(qualification, () => ({kind: "missing"})));
+    const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
+    const requirements = await json<RequirementSnapshot>(api, "get", "/v1/jobs/" + jobs[0]!.job_id + "/requirements");
+    qualification.reply(qualificationBatchDecision(qualification, binding => {
+      const local = requirements.requirements.find(row => row.requirement_id === binding.requirement_id)!.local_id;
+      const selected = historical.roles[0]!.achievements[operations.findIndex(row => row.localId === local)]!;
+      return {achievementIds: [selected.achievement_id], evidenceSourceIds: ["evidence:" + selected.source_refs[0]!.source_id]};
+    }));
     const found = await completed(api, search.runId);
     const [job] = (found.result as {newJobIds: string[]}).newJobIds;
     type Wait = {status: string; achievementIds: string[]; actionRunId: string | null; artifactId: string | null};
@@ -286,6 +297,8 @@ test.describe("upgrading existing approved wording", () => {
     expect(pdf.ok()).toBe(true);
     const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
     for (const phrase of alternatives) expect(text).toContain(phrase);
+    expect(text).not.toContain(unrelated);
+    expect(prepared.selected_variants.map(row => row.achievement_id).sort()).toEqual(ids);
     await app.restartWorker();
     expect((await drafts()).resumes).toEqual(resumes);
     expect((await history(run.runId)).wordingChoiceDrafts).toEqual(final.wordingChoiceDrafts);

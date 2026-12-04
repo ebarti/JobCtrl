@@ -1,0 +1,406 @@
+import type { APIRequestContext } from "@playwright/test";
+import { action, completed, expect, json, modelCall, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { acceptBaseline, baseline, composeBaseline, createBaseline, current, getResume, type Library, type Resume } from "./core-data.js";
+import { qualificationBatchDecision } from "./qualification-data.js";
+import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
+import { indeedPage } from "./indeed-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
+import { impactPartition, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
+
+type Achievement = Library["roles"][number]["achievements"][number];
+const selectionOperation = "resumes.select_achievements";
+
+async function jobWithRequirements(api: APIRequestContext, app: ApplicationStack, slug: string, lines: string[]) {
+  const posting = await captureReusePosting(api, slug, lines.join("\n"));
+  const definitions = lines.map((text, index) => ({ localId: "requirement-" + index, text }));
+  const { snapshot } = await acceptReuseRequirements(api, app, posting, definitions,
+    Object.fromEntries(definitions.map(row => [row.localId, { verdict: "new" as const }])));
+  return { jobId: posting.job_id, requirements: snapshot.requirements };
+}
+
+async function scoreFor(api: APIRequestContext, app: ApplicationStack, jobId: string, achievement: Achievement) {
+  const assessing = api.post("/v1/jobs/" + jobId + "/fit/assess", { data: {
+    expected_revision: 0, prepare_wording: false, prepare_coverage: false,
+  } });
+  const call = await modelCall(app, "fit.qualification-batch");
+  call.reply(qualificationBatchDecision(call, () => ({
+    achievementIds: [achievement.achievement_id],
+    evidenceSourceIds: ["evidence:" + achievement.source_refs[0]!.source_id],
+  })));
+  expect((await assessing).status()).toBe(200);
+}
+
+function tailored(api: APIRequestContext, jobId: string, profileVersion: number, draft?: Resume) {
+  return api.post("/v1/resumes", { data: {
+    job_id: jobId, expected_profile_revision: profileVersion, mode: "tailored",
+    ...(draft && { resume_id: draft.resume_id, expected_version: draft.version }),
+  } });
+}
+
+async function renderText(api: APIRequestContext, app: ApplicationStack, resume: Resume) {
+  const path = "/v1/resumes/" + resume.resume_id;
+  const { resume: rendered } = await json<{ resume: Resume }>(api, "post", path + "/render", { expected_version: resume.version });
+  const file = current(rendered).renders.at(-1)!;
+  const pdf = await api.get(path + "/export?format=pdf&artifact_id=" + file.artifact_id);
+  expect(pdf.status()).toBe(200);
+  return (await app.inspectPdf(await pdf.body())).text.replace(/\s+/gu, " ");
+}
+
+test("two jobs print their own approved Fit evidence and the baseline retains every achievement", async ({ api, app, page }) => {
+  const { library, profile } = await createBaseline(api);
+  const roles = library.roles;
+  const all = roles.flatMap(role => role.achievements);
+  const examples = [
+    { slug: "service-recovery", requirement: "Document how to recover a workflow service.", achievement: roles[0]!.achievements[0]! },
+    { slug: "import-tooling", requirement: "Build versioned data import tools.", achievement: roles[1]!.achievements[0]! },
+  ];
+  for (const { slug, requirement, achievement } of examples) {
+    const job = await jobWithRequirements(api, app, slug, [requirement]);
+    await scoreFor(api, app, job.jobId, achievement);
+    const before = app.external.calls.length;
+    const response = await tailored(api, job.jobId, profile.profileVersion);
+    expect(response.status(), await response.text()).toBe(201);
+    const { resume } = await response.json() as { resume: Resume };
+    const approved = library.variants.find(row => row.variant_id === achievement.baseline_variant_id)!;
+    const omitted = all.filter(row => row.achievement_id !== achievement.achievement_id);
+    expect(current(resume)).toMatchObject({ achievement_selection: { policy: "job-relevance-v1",
+      selected_achievement_ids: [achievement.achievement_id], omitted_achievement_ids: omitted.map(row => row.achievement_id),
+      requirements: [{ requirement_id: job.requirements[0]!.requirement_id, achievement_ids: [achievement.achievement_id] }], provenance: null },
+      selected_variants: [{ variant_id: approved.variant_id, approval_id: approved.approval_id, text: approved.text }] });
+    const printed = await renderText(api, app, resume);
+    expect(printed).toContain(approved.text);
+    for (const row of omitted) {
+      expect(printed).not.toContain(library.variants.find(v => v.variant_id === row.baseline_variant_id)!.text);
+    }
+    await page.goto("/jobs/" + job.jobId + "?jobTab=resume");
+    const summary = page.locator("summary", {hasText: "Achievement selection"});
+    await summary.click();
+    const selection = summary.locator("..");
+    await expect(selection.getByRole("heading", {name: "Included in this résumé"})).toBeVisible();
+    await expect(selection.getByRole("listitem").filter({hasText: approved.text})).toContainText("Selected for ");
+    const excluded = selection.getByRole("list").nth(1);
+    for (const row of omitted) {
+      await expect(excluded).toContainText(library.variants.find(v => v.variant_id === row.baseline_variant_id)!.text);
+    }
+    const full = await composeBaseline(api, job.jobId, profile.profileVersion);
+    const allBullets = baseline.resume.experience_entries.flatMap(role => role.bullets);
+    expect(current(full).document.experience.flatMap(role => role.bullets.map(bullet => bullet.text))).toEqual(allBullets);
+    const printedBaseline = await renderText(api, app, full);
+    for (const bullet of allBullets) expect(printedBaseline).toContain(bullet);
+    expect(app.external.calls.slice(before).filter(call => call.path === "/model")).toEqual([]);
+  }
+});
+
+type SelectionContext = {
+  requirements: { requirement_id: string; source_id: string; candidate_achievement_ids?: string[] }[];
+  achievements: { achievement_id: string; wordings: { variant_id: string; source_id: string }[] }[];
+};
+
+function selectionReply(call: ExternalCall, choices: Record<string, Achievement | null>) {
+  expect(call.body["lane"]).toBe("resumes");
+  const context = call.body["context"] as SelectionContext;
+  const sources = call.body["sources"] as { source_id: string; text: string }[];
+  expect(context.requirements.map(row => row.requirement_id).sort()).toEqual(Object.keys(choices).sort());
+  const quote = (sourceId: string) => {
+    const source = sources.find(row => row.source_id === sourceId);
+    expect(source).toBeDefined();
+    return source!.text;
+  };
+  return { decisions: context.requirements.map(row => {
+    const chosen = choices[row.requirement_id];
+    const variant = chosen && context.achievements.find(achievement => achievement.achievement_id === chosen.achievement_id)
+      ?.wordings.find(wording => wording.variant_id === chosen.baseline_variant_id);
+    if (chosen) expect(variant).toBeDefined();
+    return { requirement_id: row.requirement_id, requirement_quote: quote(row.source_id),
+      evidence: chosen && variant ? [{ achievement_id: chosen.achievement_id, variant_id: variant.variant_id,
+        quote: quote(variant.source_id) }] : [] };
+  }) };
+}
+
+test("overlapping Fit evidence prints the chosen example and keeps the separate core requirement", async ({ api, app }) => {
+  const { profile, library } = await createBaseline(api);
+  const [workflow, ownership] = library.roles[0]!.achievements;
+  const otherRecovery = library.roles[1]!.achievements[0]!;
+  const job = await jobWithRequirements(api, app, "operational-recovery", [
+    "Implement and document a recoverable workflow service.", "Establish who reviews operational changes.",
+  ]);
+  const recoveryId = job.requirements.find(row => row.local_id === "requirement-0")!.requirement_id;
+  const ownershipId = job.requirements.find(row => row.local_id === "requirement-1")!.requirement_id;
+  const assessing = api.post("/v1/jobs/" + job.jobId + "/fit/assess", { data: {
+    expected_revision: 0, prepare_wording: false, prepare_coverage: false,
+  } });
+  const fit = await modelCall(app, "fit.qualification-batch");
+  fit.reply(qualificationBatchDecision(fit, requirement => {
+    const linked = requirement.requirement_id === recoveryId ? [workflow!, otherRecovery] : [ownership!];
+    return { achievementIds: linked.map(row => row.achievement_id),
+      evidenceSourceIds: linked.map(row => "evidence:" + row.source_refs[0]!.source_id) };
+  }));
+  expect((await assessing).status()).toBe(200);
+  const invalid = tailored(api, job.jobId, profile.profileVersion);
+  const invalidCall = await modelCall(app, selectionOperation);
+  invalidCall.reply(selectionReply(invalidCall, { [recoveryId]: ownership! }));
+  const refused = await invalid;
+  expect(refused.status()).toBe(422);
+  expect((await refused.json()).error.code).toBe("resume_selection_invalid");
+  expect((await json<{ resumes: Resume[] }>(api, "get", "/v1/resumes?jobId=" + job.jobId)).resumes).toEqual([]);
+  const composing = tailored(api, job.jobId, profile.profileVersion);
+  const call = await modelCall(app, selectionOperation);
+  const context = call.body["context"] as SelectionContext;
+  expect(context.requirements).toHaveLength(1);
+  expect(context.requirements[0]!.candidate_achievement_ids?.toSorted())
+    .toEqual([workflow!.achievement_id, otherRecovery.achievement_id].sort());
+  expect(call.body["context"]).toMatchObject({ resolved_requirements: [{ requirement_id: ownershipId }] });
+  call.reply(selectionReply(call, { [recoveryId]: workflow! }));
+  const response = await composing;
+  expect(response.status(), await response.text()).toBe(201);
+  const { resume } = await response.json() as { resume: Resume };
+  expect(current(resume).selected_variants.map(row => row.achievement_id)).toEqual([workflow!.achievement_id, ownership!.achievement_id]);
+  const printed = await renderText(api, app, resume);
+  for (const achievement of [workflow!, ownership!]) {
+    expect(printed).toContain(library.variants.find(row => row.variant_id === achievement.baseline_variant_id)!.text);
+  }
+  expect(printed).not.toContain(library.variants.find(row => row.variant_id === otherRecovery.baseline_variant_id)!.text);
+});
+
+async function searchDraft(api: APIRequestContext, app: ApplicationStack, library: Library) {
+  const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
+    locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true });
+  const posting = {job_key: "recover-service", title: "Synthetic Recovery Engineer", company: "Synthetic Company",
+    description: "Maintain recoverable workflow services.", location: "Madrid"};
+  const page = await app.external.next({ match: row => row.path === "/jobstreaming/indeed" });
+  page.respond(indeedPage({jobs: [posting], complete: true, cursor: null}));
+  await serveSearchAssessment(app, library, posting.description);
+  const result = await completed(api, search.runId);
+  expect(result.result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
+  const jobId = (result.result as {newJobIds: string[]}).newJobIds[0]!;
+  const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobId);
+  expect(resumes).toHaveLength(1);
+  return {jobId, resume: resumes[0]!};
+}
+
+test.describe("upgrading a complete tailored document", () => {
+  test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2" });
+  test("Prepare replaces an old all-bullet draft while retaining its accepted PDF", async ({api, app}) => {
+    const {library} = await createBaseline(api);
+    // The historical Linux renderer can verify this entire profile in its serif template.
+    const {template} = await json<{template: {templateId: string; activeVersion: {versionId: string}}}>(
+      api, "post", "/v1/resume-templates", {displayName: "Archived serif résumé", theme: {fontFamily: "serif"}},
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
+    const {jobId, resume} = await searchDraft(api, app, library);
+    const original = current(resume);
+    const all = library.roles.flatMap(role => role.achievements);
+    expect(original.selected_variants.map(row => row.achievement_id)).toEqual(all.map(a => a.achievement_id));
+    const path = "/v1/resumes/" + resume.resume_id;
+    await json(api, "post", path + "/accept", {expected_version: resume.version});
+    const exportPath = path + "/export?format=pdf&accepted=true";
+    const before = await api.get(exportPath);
+    expect(before.status()).toBe(200);
+    await app.upgradeSource();
+    const prepare = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [jobId], resume_mode: "tailored"});
+    await completed(api, prepare.runId);
+    const updated = await getResume(api, resume.resume_id);
+    expect(current(updated).selected_variants.map(row => row.achievement_id)).toEqual([all[0]!.achievement_id]);
+    expect(current(updated).renders).toHaveLength(1);
+    expect(updated.accepted_revision_id).toBe(original.revision_id);
+    expect(await (await api.get(exportPath)).body()).toEqual(await before.body());
+  });
+});
+
+test("a tailored draft keeps an editor formatting change when the Profile name changes", async ({api, app, page}) => {
+  const {library, profile} = await createBaseline(api);
+  const job = await jobWithRequirements(api, app, "formatted-refresh", ["Maintain durable workflow recovery."]);
+  const evidence = library.roles[0]!.achievements[0]!;
+  await scoreFor(api, app, job.jobId, evidence);
+  const response = await tailored(api, job.jobId, profile.profileVersion);
+  expect(response.status()).toBe(201);
+  const path = "/v1/resumes/" + ((await response.json()) as {resume: Resume}).resume.resume_id;
+  const read = async () => (await json<{resume: Resume}>(api, "get", path)).resume;
+  const first = await read();
+  await renderText(api, app, first);
+  const accepted = (await json<{resume: Resume}>(api, "post", path + "/accept", {expected_version: (await read()).version})).resume;
+  const original = await (await api.get(path + "/export?format=pdf&accepted=true")).body();
+  await page.goto("/jobs/" + job.jobId + "?jobTab=resume");
+  const editor = page.getByRole("textbox", {name: "Resume editor", exact: true});
+  await editor.getByText(current(accepted).selected_variants[0]!.text, {exact: true}).dblclick();
+  await page.getByRole("button", {name: "Bold", exact: true}).click();
+  await page.getByRole("button", {name: "Save resume", exact: true}).click();
+  await expect.poll(async () => (await read()).current_revision).not.toBe(accepted.current_revision);
+  type Plate = {semanticId?: string; text?: string; bold?: boolean; children?: Plate[]};
+  const bullet = (resume: Resume) => {
+    const revision = current(resume) as ReturnType<typeof current> & {edit_draft: {plate_document: Plate[]}};
+    const find = (rows: Plate[]): Plate | undefined => rows.map(row =>
+      row.semanticId === evidence.achievement_id ? row : find(row.children ?? [])).find(Boolean);
+    return find(revision.edit_draft.plate_document)?.children;
+  };
+  const formatted = await read();
+  const savedMarks = bullet(formatted);
+  expect(savedMarks).toEqual(expect.arrayContaining([expect.objectContaining({bold: true, text: expect.any(String)})]));
+  const name = "Renamed Synthetic Candidate";
+  const updated = await json<typeof profile>(api, "patch", "/v1/profile", {expectedProfileVersion: profile.profileVersion,
+    profile: {...profile.profile, personal: {...profile.profile.personal, full_name: name}}});
+  const refresh = await tailored(api, job.jobId, updated.profileVersion, formatted);
+  expect(refresh.status(), await refresh.text()).toBe(201);
+  const refreshed = await read();
+  expect(bullet(refreshed)).toEqual(savedMarks);
+  expect(current(refreshed).document.personal.full_name).toBe(name);
+  expect(await renderText(api, app, refreshed)).toContain(name);
+  // A rename across separately styled fragments has no unambiguous mapping.
+  await page.reload();
+  await editor.getByText(name, {exact: true}).dblclick();
+  await page.getByRole("button", {name: "Italic", exact: true}).click();
+  await page.getByRole("button", {name: "Save resume", exact: true}).click();
+  await expect.poll(async () => (await read()).current_revision).not.toBe(refreshed.current_revision);
+  const partlyStyled = await read();
+  const next = await json<typeof profile>(api, "patch", "/v1/profile", {expectedProfileVersion: updated.profileVersion,
+    profile: {...updated.profile, personal: {...updated.profile.personal, full_name: "Another Candidate Name"}}});
+  const refused = await tailored(api, job.jobId, next.profileVersion, partlyStyled);
+  expect(refused.ok()).toBe(false);
+  expect((await refused.json()).error.code).toBe("manual_edit_conflict");
+  expect((await read()).current_revision).toBe(partlyStyled.current_revision);
+  expect(await (await api.get(path + "/export?format=pdf&accepted=true")).body()).toEqual(original);
+});
+
+test("a new authored achievement waits for current Fit and refreshes the same Search PDF", async ({api, app}) => {
+  const {library, profile} = await createBaseline(api);
+  const {jobId, resume} = await searchDraft(api, app, library);
+  const original = current(resume);
+  const printed = "Implemented a tested workflow recovery procedure across all services.";
+  await json(api, "patch", "/v1/profile", {
+    expectedProfileVersion: profile.profileVersion, profile: { ...profile.profile, resume: { ...profile.profile.resume,
+      experience_entries: profile.profile.resume.experience_entries.map((role, index) => index ? role : {...role,
+        achievement_ids: [...library.roles[0]!.achievements.map(a => a.achievement_id), "achievement:added-recovery"], bullets: [...role.bullets, printed]})}},
+  });
+  const read = async () => await getResume(api, resume.resume_id) as Resume & {wording_refresh?: {status: string}};
+  await expect.poll(async () => (await read()).wording_refresh?.status).toBe("waiting_fit");
+  expect(current(await read())).toEqual(original);
+  const updatedLibrary = await json<Library>(api, "get", "/v1/profile/wording");
+  const added = updatedLibrary.roles[0]!.achievements.at(-1)!;
+  expect(updatedLibrary.variants.find(row => row.variant_id === added.baseline_variant_id)?.text).toBe(printed);
+  const before = await json<{score: {assessments: {requirement_id: string}[]}; qualifications_current: boolean}>(api, "get", "/v1/jobs/" + jobId + "/fit");
+  expect(before.qualifications_current).toBe(false);
+  const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
+  const refresh = await startRefresh(api, {...refreshPayload(pending, [jobId]), prepare_wording: false, prepare_coverage: false}, "new-recovery-evidence");
+  const impact = await modelCall(app, "fit.catalog-impact");
+  impact.reply(impactPartition(impact, {[before.score.assessments[0]!.requirement_id]: "affected"}));
+  const qualifier = await modelCall(app, "fit.qualification-batch");
+  qualifier.reply(qualificationBatchDecision(qualifier, () => ({achievementIds: [added.achievement_id],
+    evidenceSourceIds: ["evidence:" + added.source_refs[0]!.source_id]})));
+  await completed(api, refresh.runId);
+  await expect.poll(async () => current(await read()).selected_variants.map(row => row.achievement_id), {timeout: 60_000}).toEqual([added.achievement_id]);
+  const regenerated = current(await read());
+  expect(regenerated.renders).toHaveLength(1);
+  const pdf = await api.get("/v1/resumes/" + resume.resume_id + "/export?format=pdf&artifact_id=" + regenerated.renders[0]!.artifact_id);
+  expect(pdf.status()).toBe(200);
+  expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/gu, " ")).toContain(printed);
+});
+
+test("one source-bound selection resolves unmapped requirements and survives a worker restart", async ({ api, app }) => {
+  const { library, profile } = await createBaseline(api);
+  const chosen = library.roles[1]!.achievements[0]!;
+  const lines = ["Build traceable tools for data ingest.", "Lead a physics laboratory."];
+  const job = await jobWithRequirements(api, app, "batch-evidence", lines);
+  const bySlot = new Map(job.requirements.map(row => [row.local_id, row.requirement_id]));
+  const composing = tailored(api, job.jobId, profile.profileVersion);
+  const call = await modelCall(app, selectionOperation);
+  call.reply(selectionReply(call, { [bySlot.get("requirement-0")!]: chosen, [bySlot.get("requirement-1")!]: null }));
+  const response = await composing;
+  expect(response.status(), await response.text()).toBe(201);
+  const { resume } = await response.json() as { resume: Resume };
+  expect(current(resume)).toMatchObject({ achievement_selection: { selected_achievement_ids: [chosen.achievement_id],
+    provenance: { receipt_id: expect.any(String) } }, selected_variants: [{ variant_id: chosen.baseline_variant_id }] });
+  await app.restartWorker();
+  const again = await tailored(api, job.jobId, profile.profileVersion, resume);
+  expect(again.status(), await again.text()).toBe(201);
+  const saved = (await again.json() as { resume: Resume }).resume;
+  expect(current(saved).selected_variants).toEqual(current(resume).selected_variants);
+  expect(app.external.calls.filter(row => row.body?.["operation"] === selectionOperation)).toHaveLength(1);
+
+  const previouslyOmitted = library.roles[0]!.achievements[0]!;
+  const variantText = "Documented the recovery workflow for an ingestion service.";
+  const proposed = await json<Library>(api, "post", "/v1/profile/wording", {
+    expectedProfileVersion: profile.profileVersion, achievementId: previouslyOmitted.achievement_id,
+    sourceRefs: previouslyOmitted.source_refs, text: variantText,
+  });
+  const variant = proposed.variants.find(row => row.text === variantText)!;
+  await json(api, "post", "/v1/profile/wording/" + encodeURIComponent(variant.variant_id) + "/decision", {
+    expectedProfileVersion: proposed.profileVersion, expectedVariantRevision: variant.revision,
+    exactText: variantText, decision: "approve",
+  });
+  const rechecking = await modelCall(app, selectionOperation);
+  rechecking.reply(selectionReply(rechecking, {
+    [bySlot.get("requirement-0")!]: { ...previouslyOmitted, baseline_variant_id: variant.variant_id },
+    [bySlot.get("requirement-1")!]: null,
+  }));
+  await expect.poll(async () => current(await getResume(api, saved.resume_id)).selected_variants.map(row => row.variant_id),
+    { timeout: 60_000 }).toEqual([variant.variant_id]);
+  const refreshed = current(await getResume(api, saved.resume_id));
+  expect(refreshed.renders).toHaveLength(1);
+  expect(refreshed.document.experience.flatMap(role => role.bullets.map(row => row.text))).toEqual([variantText]);
+});
+
+test("manual wording approval rechecks its relevance against the exact replacement text", async ({api, app}) => {
+  const {library, profile} = await createBaseline(api);
+  const job = await jobWithRequirements(api, app, "manual-selection", ["Document workflow service recovery."]);
+  const requirementId = job.requirements[0]!.requirement_id;
+  const chosen = library.roles[0]!.achievements[0]!;
+  const composing = tailored(api, job.jobId, profile.profileVersion);
+  const call = await modelCall(app, selectionOperation);
+  call.reply(selectionReply(call, { [requirementId]: chosen }));
+  const result = await composing;
+  expect(result.status()).toBe(201);
+  const {resume} = await result.json() as {resume: Resume};
+  await renderText(api, app, resume);
+  const path = "/v1/resumes/" + resume.resume_id;
+  const accepted = (await json<{resume: Resume}>(api, "post", path + "/accept",
+    {expected_version: (await getResume(api, resume.resume_id)).version})).resume;
+  const oldPdf = await api.get(path + "/export?format=pdf&accepted=true");
+  expect(oldPdf.status()).toBe(200);
+  const edited = structuredClone(current(accepted).document);
+  const changed = "Documented the recovery procedure for the workflow service I implemented.";
+  edited.experience[0]!.bullets[0]!.text = changed;
+  const staged = (await json<{resume: Resume}>(api, "post", path + "/edit", {expected_version: accepted.version, document: edited})).resume;
+  const approved = (await json<{resume: Resume}>(api, "post", path + "/approve-edits",
+    {expected_version: staged.version, user_confirmed: true})).resume;
+  expect(current(approved)).toMatchObject({achievement_selection: {status: "needs_refresh", requirements: [], provenance: null}});
+  const variant = current(approved).selected_variants[0]!;
+  expect(variant.text).toBe(changed);
+  expect(variant.variant_id).not.toBe(chosen.baseline_variant_id);
+  const verifying = await modelCall(app, selectionOperation);
+  verifying.reply(selectionReply(verifying, { [requirementId]: {...chosen, baseline_variant_id: variant.variant_id} }));
+  await expect.poll(async () => current(await getResume(api, resume.resume_id)), {timeout: 60_000}).toMatchObject({
+    achievement_selection: {requirements: [{citations: {evidence: [{variant_id: variant.variant_id, quote: changed}]}}]},
+    selected_variants: [{variant_id: variant.variant_id, text: changed}], renders: [expect.objectContaining({artifact_id: expect.any(String)})],
+  });
+  const final = await getResume(api, resume.resume_id);
+  expect(final.accepted_revision_id).toBe(accepted.accepted_revision_id);
+  expect(await (await api.get(path + "/export?format=pdf&accepted=true")).body()).toEqual(await oldPdf.body());
+});
+
+for (const fault of ["foreign requirement", "altered approved quote"] as const) {
+  test("a selection with a " + fault + " cannot replace the accepted PDF", async ({ api, app }) => {
+    const { library, profile } = await createBaseline(api);
+    const foreign = await jobWithRequirements(api, app, "other-vacancy", ["Design agricultural sensors."]);
+    const job = await jobWithRequirements(api, app, "preserve-selection", ["Document workflow recovery."]);
+    const original = await acceptBaseline(api, job.jobId, profile.profileVersion);
+    const exportPath = "/v1/resumes/" + original.resume_id + "/export?format=pdf&accepted=true";
+    const before = await api.get(exportPath);
+    expect(before.status()).toBe(200);
+    const composing = tailored(api, job.jobId, profile.profileVersion, original);
+    const call = await modelCall(app, selectionOperation);
+    const answer = selectionReply(call, { [job.requirements[0]!.requirement_id]: library.roles[0]!.achievements[0]! });
+    if (fault === "foreign requirement") answer.decisions[0]!.requirement_id = foreign.requirements[0]!.requirement_id;
+    else answer.decisions[0]!.evidence[0]!.quote = "A claim absent from the approved wording.";
+    call.reply(answer);
+    const refused = await composing;
+    expect(refused.ok()).toBe(false);
+    expect((await refused.json()).error.code).toEqual(expect.stringContaining("selection"));
+    const after = await getResume(api, original.resume_id);
+    expect(after.current_revision).toBe(original.current_revision);
+    expect(after.accepted_revision_id).toBe(original.accepted_revision_id);
+    expect(after.revisions).toEqual(original.revisions);
+    expect(await (await api.get(exportPath)).body()).toEqual(await before.body());
+  });
+}

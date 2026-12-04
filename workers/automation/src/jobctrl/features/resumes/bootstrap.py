@@ -9,7 +9,7 @@ from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.errors import AppError
 from jobctrl.app.synthetic import synthetic_boundary
 
-from . import locales, positioning
+from . import locales, positioning, selection
 from .domain import ResumeError
 from .http import routes
 from .renderer import ResumeRenderer
@@ -89,8 +89,8 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         "resumes.locale_generate": action(locale_generate, asynchronous=True),
         "resumes.locale_review": action(locale_review, asynchronous=True),
     }, action_finalizers={"resumes.refresh_wording": service.wording_refresh.finalize}, action_versions={
-        "resumes.refresh_wording": "approved-current-wording-v1",
-        "resumes.compose": "approved-current-wording-v1:" + ports["fit"].authority_version(),
+        "resumes.refresh_wording": selection.POLICY,
+        "resumes.compose": selection.POLICY + ":" + ports["fit"].authority_version(),
         "resumes.review": ports["fit"].authority_version(),
         "resumes.render": "requirements-v2",
         "resumes.locale_generate": "requirements-v2",

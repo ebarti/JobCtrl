@@ -144,6 +144,9 @@ class FitService(InitialCohortService):
         self.coverage = Coverage(model=model, profile=profile, store=store, qualification=self.qualification)
         self.manual_refresh = ManualRefresh(self)
 
+    def bind_score_publication(self, callback):
+        self.store.score_published = callback
+
     @staticmethod
     def authority_version():
         """Public durable-action authority; consumers never import private prompts."""
