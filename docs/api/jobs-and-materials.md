@@ -184,20 +184,25 @@ interpretation, and global canonical revision, which can stale other jobs.
 ## Typed Fit Results
 
 Fit results carry `contract_version: requirements-v2` and
-`formula_version: requirement-fit-v4-priority`. The score includes
+`formula_version: requirement-fit-v5-weighted`. The score includes
 `computed_score`, effective `score`, `score_range: {low, high}` and
-`core_status` (met, unmet, uncertain or unestablished). The summary contains
-`priority_counts`, `unknown_count`, `priority_unassessed_count`, observed
-`qualification_coverage`, and the assessed, supported and blocker counts. Legacy
-`weighted_fit` retains the observed coverage fraction. Empty evidence has a
-null point estimate. Unresolved posting items retain their exact provenance
-under `undetermined_requirements`. Each score binds `job_requirements_key`
-and `accepted_judgments_key`. Historical scores retain their formula.
+`core_status` (met, unmet, uncertain or unestablished) for the full-weight
+requirements. The summary contains `priority_counts`, `unknown_count`,
+`priority_unassessed_count`, unweighted `qualification_coverage`,
+`weighted_fit` (the observed weighted coverage used to calculate the score),
+and assessed, supported and blocker counts. Each row’s `contribution.max_points`
+is its effective weight. Its `awarded_points` is the weighted credit earned or
+null for an unknown. No determinate evidence gives a null point estimate.
+`undetermined_requirements` retains unresolved posting items and their sources.
+Each score binds `job_requirements_key` and `accepted_judgments_key`.
 
 The detail read's `selection` contains `min_fit_score`, `score_range`,
-`ready_for_materials` and `status` (eligible, blocked, uncertain, below_threshold,
-unscored or stale). A manual correction collapses the effective selection range
-to the corrected score. The source-bound computed range remains on the score.
+`ready_for_materials` and `status`. New decisions return eligible, blocked,
+below_threshold, unscored or stale. Historical v4 decisions can record
+uncertain. A current effective score qualifies at or above the numeric cutoff.
+A threshold override leaves recorded eligibility blockers in force.
+A manual correction collapses the selection range to the corrected score.
+The original computed range stays on the score for audit.
 A language-only evidence change yields `profile_language_evidence_changed` in
 `stale_reasons`.
 

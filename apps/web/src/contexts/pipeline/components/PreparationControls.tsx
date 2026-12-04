@@ -388,8 +388,8 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {jobStatus === "succeeded" ? hasResume ? "ready for review" : "complete" : jobStatus}.{searchContinues ? " The search is still running." : ""}{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
     {belowThreshold ? <p role="status">This job is below the cutoff for this request{typeof cut?.threshold === "number" ? ` (${cut.threshold}/10)` : ""}. Choose the exception in preparation options to prepare it.</p> : null}
     {cut?.skip === "fit_ineligible" ? <p role="status">A recorded eligibility blocker prevents résumé preparation.</p> : null}
-    {cut?.skip === "fit_uncertain" ? <p role="status">Unresolved Fit evidence could change the cutoff decision for this request.</p> : null}
-    {jobSteps.some((step) => step.result?.skip === "requirements_partial") ? <p role="status">Fit is provisional. Tailored resume preparation needs a complete assessment.</p> : null}
+    {cut?.skip === "fit_uncertain" ? <p role="status">This request used an earlier Fit policy and was held because its score range crossed the cutoff.</p> : null}
+    {jobSteps.some((step) => step.result?.skip === "requirements_partial") ? <p role="status">This preparation step required complete posting requirements.</p> : null}
     {stop?.cancellationRequested && ["pending", "queued", "running"].includes(stop.status) ? <p role="status">Stop requested. {stop.cancellationDelivery === "pending"
       ? "The workflow service has not confirmed receipt." : "Waiting for this run to settle."}</p> : null}
     {submit.error || cancel.error ? <p role="alert">{(submit.error ?? cancel.error)?.message}</p> : null}

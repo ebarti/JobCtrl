@@ -140,7 +140,7 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
               : update === "partial" ? <><p data-typography="label">Example: partial result</p><p data-typography="body">The factual stage published, but later wording preparation failed. The recorded result shows that boundary and keeps existing accepted artifacts.</p><p data-typography="body">In the local app, Retry failed wording explicitly retries selected eligible failures without rerunning factual assessments or updating scores. Approval remains separate.</p></>
               : <p data-typography="body">Select an outcome to see what remains available.</p>}
           </div>
-          <p data-typography="body">Fit counts each distinct demand once. Meeting every confirmed must-have starts the score at 7/10, and preferred requirements can raise it to 10. Unassessed evidence or unspecified priorities can widen the range across a search’s cutoff.</p>
+          <p data-typography="body">Fit counts each distinct demand once. Must-have and unlabelled requirements get full weight. Explicit preferences get at most half weight each. Matching two of three full-weight requirements earns 7/10 and qualifies at a cutoff of 7. The range shows how unresolved evidence could change the score.</p>
         </> : null}
 
         {step === 3 ? <>

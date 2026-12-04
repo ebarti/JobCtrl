@@ -625,7 +625,7 @@ test("demo tour retains local exact wording approval, durable edits and a real a
     await expect(walkthrough.getByRole("status")).toContainText(
       "without rerunning factual assessments or updating scores",
     );
-    await expect(walkthrough).toContainText("Meeting every confirmed must-have starts the score at 7/10");
+    await expect(walkthrough).toContainText("Matching two of three full-weight requirements earns 7/10 and qualifies at a cutoff of 7");
     await testInfo.attach("demo-matching-partial-mobile", {
       contentType: "image/png",
       body: await page.screenshot(),
