@@ -14,6 +14,8 @@ from .association_storage import AssociationStorage
 from .current_wording_storage import CurrentWordingStorage
 from .cohort_storage import InitialCohortStorage
 from .contract import CONTRACT_VERSION, DIRECT_CATEGORIES, current_contract, current_qualification, qualification_key, require_contract
+from .coverage_current import JobCoverageSources
+from .sources import dto
 
 
 class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, InitialCohortStorage):
@@ -44,7 +46,12 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
 
     def _assert_sources(self, connection, profile_snapshot, requirements_snapshot, *, full_profile=False):
         self._assert_profile(connection, profile_snapshot, full_profile=full_profile)
-        if "demands" in requirements_snapshot and "snapshot_heads" in requirements_snapshot:
+        if isinstance(requirements_snapshot, JobCoverageSources):
+            self.requirements.assert_current(requirements_snapshot.job_requirements, connection=connection)
+            with self.read_snapshot(connection) as read:
+                profile = dto(read.profile_snapshot(profile_snapshot.profile_id))
+                requirements_snapshot.assert_current(read, profile)
+        elif "demands" in requirements_snapshot and "snapshot_heads" in requirements_snapshot:
             self.requirements.assert_current_demand_catalog(requirements_snapshot, connection=connection)
         elif "meanings_fingerprint" in requirements_snapshot and "job_id" not in requirements_snapshot:
             self.requirements.assert_current_catalog(requirements_snapshot, connection=connection)
@@ -561,6 +568,25 @@ class PostgresFitReadSession:
     def latest_assessment(self, profile_id, requirement_id, requirement_revision, *, source_fingerprint=None):
         return self._store.latest_assessment(profile_id, requirement_id, requirement_revision,
                                              source_fingerprint=source_fingerprint, connection=self._connection)
+
+    def latest_assessments(self, profile_id, bindings):
+        if not bindings:
+            return {}
+        requested = [{"requirement_id": ident, "requirement_revision": revision, "source_fingerprint": source}
+                     for ident, revision, source in sorted(bindings)]
+        rows = self._connection.execute(
+            """SELECT wanted.requirement_id, wanted.requirement_revision, wanted.source_fingerprint, latest.assessment_json
+            FROM jsonb_to_recordset(?::jsonb) AS wanted(requirement_id TEXT, requirement_revision TEXT, source_fingerprint TEXT)
+            CROSS JOIN LATERAL (
+                SELECT a.assessment_json FROM fit_assessments a
+                WHERE a.profile_id=? AND a.requirement_id=wanted.requirement_id
+                  AND a.requirement_revision=wanted.requirement_revision AND a.source_fingerprint=wanted.source_fingerprint
+                  AND a.assessment_json::jsonb->>'contract_version'=?
+                ORDER BY a.insertion_order DESC LIMIT 1
+            ) AS latest""", (encoded(requested), profile_id, CONTRACT_VERSION),
+        )
+        return {(row["requirement_id"], row["requirement_revision"], row["source_fingerprint"]):
+                json.loads(row["assessment_json"]) for row in rows}
 
     def assessment_sources(self, assessment_id):
         return self._store.assessment_sources(assessment_id, self._connection)

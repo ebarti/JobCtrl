@@ -119,10 +119,24 @@ disconnects existing extension clients. An extension-origin request can use a
 valid token for its scoped routes, but it cannot read, mint, or rotate the token
 itself.
 
-When the user pairs the extension, it verifies the token with the selected JobCtrl loopback API before saving it. The extension’s own network access is restricted to loopback. The user can invoke capture on the current tab and review autofill suggestions. JobStreaming performs automatic board searches.
+When the user pairs the extension, it verifies the token with the local JobCtrl
+API before saving it. Its API requests stay on loopback. JobStreaming performs
+automatic board searches, and a user-started search can ask the paired extension
+to recover a specific LinkedIn posting description after a posting-detail rate
+limit. The extension checks that the lease is still due immediately before it
+navigates a temporary background tab. It verifies the job ID against the
+successful document response and returns the posting URL and rendered
+description to the paired database. When it verifies the visible title in the
+same detail panel, it also sends that panel's title, employer and location when
+available, together with the description. The extension records that database
+identity on its first successful claim request. Switching databases requires
+pairing again. It closes the tab before reporting the result. A redirect to a
+different posting, a sign-in wall, or a page without a readable description
+leaves the capture unavailable. When Chrome exposes a rate-limited posting
+response, the extension reports that outcome without collecting the page text.
 
-Capture requires a click. Before sending the active page URL/visible text to the
-local API, the extension stores it in its local queue. The queue holds up to 25
+Manual capture requires a click. Before sending the active page URL and visible
+text to the local API, the extension stores both in its local queue. The queue holds up to 25
 pending captures. Pending captures remain until JobCtrl acknowledges each one
 or you explicitly discard them; saving a pairing token and the passage of time
 do not remove them. If synchronization times out or JobCtrl has not confirmed an
@@ -136,9 +150,9 @@ Superseded captures are labelled in that review and do not block later syncs.
 and reported; clearing it discards its stored contents. A capture already being
 sent cannot be recalled by discarding it. Autofill
 has page access on ordinary HTTP(S) sites so it is not coupled to a fixed ATS
-host list, but its content script stays passive until **Review autofill** is
-clicked. Only then does it read the current form and receive whitelisted profile
-fields from the loopback API. It shows a review panel and never calls submit.
+host list. After you click **Review autofill**, it reads the current form and
+receives whitelisted profile fields from the loopback API. It shows a review
+panel and never calls submit.
 Passwords, resume content, and generated free-text answers are excluded.
 
 ## Outbound Destination And Sensitive-Tool Binding

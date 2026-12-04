@@ -160,8 +160,10 @@ and null `qualification_coverage`, `score`, `computed_score`, `fit_band` and
 value is neutral `unknown`, with empty eligibility blockers/warnings. A
 provisional score includes `summary.undetermined_count` and, on detailed reads,
 `undetermined_requirements`. Only assessed demands enter the formula. Its
-`current` describes source freshness. `selection.ready_for_materials` is false
-until Fit uses complete Requirements.
+`current` describes source freshness. A change limited to the assessment's
+language evidence is reported as `profile_language_evidence_changed` in
+`stale_reasons`. The accepted score stays available. `selection.ready_for_materials`
+is false until Fit uses complete Requirements.
 
 Assessments retain `category`, `name`, `definition`, `text`, exact `evidence_refs`
 and `achievement_ids`. `evidence_route` is `education`, `equivalent_experience`

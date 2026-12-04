@@ -26,6 +26,7 @@ import {
   groupedCoverageDecision,
   type GroupedCoverageContext,
 } from "./fit-data.js";
+import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
 
 type Source = { source_id: string; text: string };
 type Fit = {
@@ -72,6 +73,39 @@ test("Prepare resume retries a Profile change during grouped wording coverage", 
   const composed = current(resumes[0]!);
   expect(composed.document.languages).toEqual(languages);
   expect(composed.renders).toHaveLength(1);
+});
+
+test("Prepare resume retains grouped coverage across two unrelated Requirements publications", async ({ api, app }) => {
+  const { posting, library, fit, requirements } = await createScoredFit(api, app, "coverage-catalog-retry");
+  const achievement = library.roles[0]!.achievements[0]!;
+  const replyWithApprovedWording = (call: ExternalCall) => call.reply(groupedCoverageDecision(call, {
+    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+    status: "covered",
+    action: "reuse_approved",
+    reusableVariantId: achievement.baseline_variant_id,
+  }));
+  const before = app.external.calls.length;
+  const run = await action(api, "preparation.run", {
+    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  });
+  const held = await modelCall(app, "fit.wording-coverage-grouped");
+  for (const demand of [
+    { localId: "databases", text: "Administer managed database backups." },
+    { localId: "volumes", text: "Maintain water treatment equipment." },
+  ]) {
+    const peer = await captureReusePosting(api, `coverage-catalog-peer-${demand.localId}`, demand.text);
+    await acceptReuseRequirements(api, app, peer, [demand], { [demand.localId]: { verdict: "new" } });
+  }
+  expect(await json(api, "get", `/v1/jobs/${posting.job_id}/requirements`))
+    .toMatchObject({ revision: requirements.revision, stale: false });
+  replyWithApprovedWording(held);
+  await completed(api, run.runId);
+  expect(app.external.calls.slice(before).filter((call) => call.path === "/model").map((call) => call.body["operation"]))
+    .toEqual(["fit.wording-coverage-grouped", "requirements.extract", "requirements.match_catalog",
+      "requirements.extract", "requirements.match_catalog"]);
+  expect(await json(api, "get", `/v1/jobs/${posting.job_id}/fit`)).toMatchObject({ current: true, score: fit.score });
+  const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${posting.job_id}`);
+  expect(current(resumes[0]!).renders).toHaveLength(1);
 });
 
 test("approved wording composes the full baseline and failed model or render refresh retains the accepted PDF", async ({

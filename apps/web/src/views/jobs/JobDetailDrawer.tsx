@@ -121,23 +121,22 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
     {job.isPending ? <p>Loading job…</p> : null}
     {job.error ? <p role="alert">{job.error.message} {posting ? "The last saved posting remains below." : ""}</p> : null}
     {!posting ? <Button type="button" variant="ghost" onClick={onClose}>{returnLabel}</Button> : null}
-    {posting ? <>
-      <header className="job-workspace-header">
-        <div className="job-workspace-header__return"><Button type="button" variant="ghost" onClick={onClose}>{returnLabel}</Button><a href={posting.url} target="_blank" rel="noreferrer">Original posting ↗</a></div>
-        <h1 data-typography="page-title" tabIndex={-1} ref={headingRef}>{posting.title}</h1><p data-typography="body" className="job-workspace-header__company">{[posting.company, posting.location].filter(Boolean).join(" · ") || "Employer and location not recorded"}</p>
-        <dl className="job-workspace-state">
-          <div><dt data-typography="metadata">Availability</dt><dd><StatusBadge tone={availabilityTone}>{availabilityLabel}</StatusBadge></dd></div>
-          <div><dt data-typography="metadata">Person fit</dt><dd><StatusBadge tone={fitTone}>{fitLabel}</StatusBadge></dd></div>
-          <div><dt data-typography="metadata">Latest resume</dt><dd><StatusBadge tone={resumeTone}>{resumeState}</StatusBadge></dd></div>
-        </dl>
-        {preparationControls?.({ defaultMode: settings.data?.resumeMode ?? null, profileVersion: profile.error ? null : profile.data?.profileVersion ?? null, blockedByDraft: resumeDirty, onReviewReady: openResume })}
-        {optionalHeaderActions}
-        {refresh.error ? <p role="alert">{refresh.error.message} The saved posting remains available.</p> : null}
-        {profile.error ? <p role="alert">Profile unavailable: {profile.error.message}</p> : null}
-        {settings.error ? <p role="alert">Saved resume preference unavailable. Choose a resume type explicitly above.</p> : null}
-      </header>
-      <Tabs value={tab} onValueChange={(value) => { const next = visibleTabs.find((item) => item.id === value); if (next) selectTab(next.id); }} className="job-workspace-tabs">
-        <TabsList aria-label="Job workspace" className="job-workspace-tabs__list">{visibleTabs.map((item) => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}</TabsList>
+    {posting ? <Tabs value={tab} onValueChange={(value) => { const next = visibleTabs.find((item) => item.id === value); if (next) selectTab(next.id); }} className="job-workspace-tabs">
+        <header className="job-workspace-header">
+          <div className="job-workspace-header__return"><Button type="button" variant="ghost" onClick={onClose}>{returnLabel}</Button><a href={posting.url} target="_blank" rel="noreferrer">Original posting ↗</a></div>
+          <h1 data-typography="page-title" tabIndex={-1} ref={headingRef}>{posting.title}</h1><p data-typography="body" className="job-workspace-header__company">{[posting.company, posting.location].filter(Boolean).join(" · ") || "Employer and location not recorded"}</p>
+          <TabsList aria-label="Job workspace" className="job-workspace-tabs__list">{visibleTabs.map((item) => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}</TabsList>
+          <dl className="job-workspace-state">
+            <div><dt data-typography="metadata">Availability</dt><dd><StatusBadge tone={availabilityTone}>{availabilityLabel}</StatusBadge></dd></div>
+            <div><dt data-typography="metadata">Person fit</dt><dd><StatusBadge tone={fitTone}>{fitLabel}</StatusBadge></dd></div>
+            <div><dt data-typography="metadata">Latest resume</dt><dd><StatusBadge tone={resumeTone}>{resumeState}</StatusBadge></dd></div>
+          </dl>
+          {preparationControls?.({ defaultMode: settings.data?.resumeMode ?? null, profileVersion: profile.error ? null : profile.data?.profileVersion ?? null, blockedByDraft: resumeDirty, onReviewReady: openResume })}
+          {optionalHeaderActions}
+          {refresh.error ? <p role="alert">{refresh.error.message} The saved posting remains available.</p> : null}
+          {profile.error ? <p role="alert">Profile unavailable: {profile.error.message}</p> : null}
+          {settings.error ? <p role="alert">Saved resume preference unavailable. Choose a resume type explicitly above.</p> : null}
+        </header>
         <TabsContent value="fit" forceMount>
           {currentRequirements?.status === "complete" && currentRequirements.credentials === undefined
             ? <p>Credential demands were unchecked in the saved extraction. Refresh requirements to include certifications and licenses in Fit.</p>
@@ -165,7 +164,6 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
         {application.length ? <TabsContent value="application" forceMount>{application.map(renderSection)}</TabsContent> : null}
         {people.length ? <TabsContent value="people" forceMount>{people.map(renderSection)}</TabsContent> : null}
         {offer.length ? <TabsContent value="offer" forceMount>{offer.map(renderSection)}</TabsContent> : null}
-      </Tabs>
-    </> : null}
+    </Tabs> : null}
   </main>;
 }

@@ -294,7 +294,8 @@ class RefreshStorage:
             return json.loads(row[0]) if row else None
         return self._read(load, connection)
 
-    def publish_wording_group_decision(self, record, profile_snapshot, requirements_snapshot, assessments, *, cancelled=lambda: False):
+    def publish_wording_group_decision(self, record, profile_snapshot, requirements_snapshot, assessments, *,
+                                      expected_wordings=None, cancelled=lambda: False):
         require_contract(record)
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
@@ -305,6 +306,9 @@ class RefreshStorage:
             if previous is not None:
                 require_contract(previous)
                 return previous
+            if expected_wordings is not None and self.current_wordings_fingerprint(
+                    record["profile_id"], [record["achievement_id"]], connection) != expected_wordings:
+                raise ConflictError("The maintained wording group changed during review.")
             connection.execute("INSERT INTO fit_wording_group_decisions VALUES(?,?)", (record["group_key"], encoded(record)))
             return record
 

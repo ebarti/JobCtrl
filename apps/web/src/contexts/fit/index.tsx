@@ -148,7 +148,8 @@ function useFitActions(jobId: string) {
 
 function fitStatusLabel(value: string): string {
   const labels: Record<string, string> = { must_have: "Must-have", nice_to_have: "Nice-to-have", skill: "Skill", professional_experience: "Professional experience",
-    language: "Language", credential: "Certification or license", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed" };
+    language: "Language", credential: "Certification or license", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed",
+    profile_language_evidence_changed: "Profile language evidence changed" };
   const words = value.replaceAll("_", " ");
   return labels[value] ?? (words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words);
 }
@@ -330,7 +331,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {query.error ? <p role="alert">{query.error.message} {fit?.score ? "The last accepted assessment remains below." : ""}</p> : null}
     {unsupportedLanguage ? <p role="status">Person fit was skipped because this posting was identified as non-English. No zero score was assigned. Review the posting-language evidence in requirement details.</p> : null}
     {historical ? <p role="status">The requirements contract changed. This historical result cannot establish current fit or resume readiness. Refresh requirements, then manually update affected matches to obtain a current assessment.</p>
-      : fit && !fit.current && fit.score ? <p role="status">This assessment is out of date: {fit.stale_reasons.map(fitStatusLabel).join("; ") || "a source changed"}. Update affected matches manually; the prior assessment remains available.</p> : null}
+      : fit && !fit.current && fit.score ? <p role="status">This assessment is out of date. {fit.stale_reasons.map(fitStatusLabel).join(". ") || "A source changed"}. Update affected matches manually. The saved assessment stays in place until the update succeeds.</p> : null}
     {fit?.score && fit.current && fit.requirements_current === false ? <p role="status">This score reflects the last analyzed requirements. Analyze the current posting before preparing materials.</p> : null}
     {fit?.score ? <>
       <div className="fit-score-summary" aria-label={historical || unsupportedLanguage ? "Historical person-fit result" : provisional ? "Provisional person-fit result" : "Saved person-fit result"}>

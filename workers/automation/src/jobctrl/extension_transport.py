@@ -189,12 +189,23 @@ def build_extension_routes(runtime, jobs, *, application):
         task = chrome_capture.claim(installation_id) if chrome_capture is not None else None
         return _json({"ok": True, "databaseInstanceId": runtime.database.instance_id, "task": task})
 
+    async def dispatch_posting_capture(request):
+        if request.headers.get("expected-database-instance-id") != runtime.database.instance_id:
+            raise AppError("workspace_changed", "A matching workspace database identity is required.", 409)
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"installationId", "taskId", "leaseId"}:
+            raise AppError("invalid_extension_request", "A Chrome capture lease is required.")
+        if chrome_capture is None:
+            raise ConflictError("Discovery posting capture is unavailable.")
+        expires = chrome_capture.dispatch(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]))
+        return _json({"ok": True, "authorized": True, "dispatchExpiresAt": expires})
+
     async def complete_posting_capture(request):
         if request.headers.get("expected-database-instance-id") != runtime.database.instance_id:
             raise AppError("workspace_changed", "A matching workspace database identity is required.", 409)
         body = await request.json()
         fields = {"installationId", "taskId", "leaseId", "outcome"}
-        if not isinstance(body, dict) or body.get("outcome") not in ("captured", "unavailable"):
+        if not isinstance(body, dict) or body.get("outcome") not in ("captured", "unavailable", "rate_limited"):
             raise AppError("invalid_extension_request", "A Chrome capture outcome is required.")
         captured = body["outcome"] == "captured"
         required = fields | {"capturedUrl", "description"} if captured else fields
@@ -219,6 +230,7 @@ def build_extension_routes(runtime, jobs, *, application):
 
     return (
         Route("/v1/extension/posting-capture/claim", claim_posting_capture, methods=["POST"]),
+        Route("/v1/extension/posting-capture/dispatch", dispatch_posting_capture, methods=["POST"]),
         Route("/v1/extension/posting-capture/complete", complete_posting_capture, methods=["POST"]),
         Route("/v1/extension/pairing-token", token, methods=["GET"]),
         Route("/v1/extension/pairing-token/rotate", token, methods=["POST"]),

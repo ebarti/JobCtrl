@@ -335,7 +335,10 @@ JOBCTRL_E2E_PREVIEW_CLIPBOARD=1 corepack pnpm e2e -- exported-pdf.spec.ts -g "Pr
 
 This opens the same PDFs in macOS Preview, selects and copies the text, pastes
 it into a native plain-text view, and compares the pasted paragraph with the
-source. The clipboard qualification requires its own successful result.
+source. The clipboard qualification requires its own successful result. A separate
+Profile download in the same journey forces a synthetic compound word across
+physical pages. Poppler verifies that the page-local portions remain selectable
+in order and without duplication. Readers may insert whitespace between pages.
 
 Fault controls replace the external browser’s print response only. The worker
 reads those bytes through the production PDF parser. Controls cover changed

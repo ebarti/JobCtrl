@@ -1,9 +1,12 @@
+import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { jsPDF } from "jspdf";
 import { test, expect, json } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, composeBaseline, createBaseline, createPosting, current, getResume, type Profile, type Resume } from "./core-data.js";
 
+const execFile = promisify(execFileCallback);
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 test("Profile and accepted PDF exports preserve whole lines for extraction and selection", async ({ page, api, app }, testInfo) => {
@@ -44,10 +47,8 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
 
   // Deliberately exceed a printable row so Chromium wraps inside this one
   // authored token. No part of the authored identifier contains whitespace.
-  const compound = [
-    "configuration", "observability", "incident", "handover", "recovery", "monitoring",
-    "readiness", "qualification", "reconciliation", "verification", "documentation",
-  ].join("-");
+  const parts = Array.from({ length: 14 }, (_, index) => `releaseTrace${index}`);
+  const compound = parts.join("-");
   const bullet = `Reviewed the ${compound} checklist before release.`;
   const savedProfile = profile.profile;
   const [firstRole, ...rest] = savedProfile.resume.experience_entries;
@@ -81,6 +82,22 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
   await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
   const wrappedBytes = await readFile((await (await wrappedDownload).path())!);
   await expectSelectableText("profile-wrapped-compound", wrappedBytes, bullet);
+
+  // Force the same token to outgrow a physical page without relying on where
+  // earlier content ends or on small differences in host font metrics.
+  await wrappedBullet.evaluate((element) => {
+    element.style.cssText += "; width: 130px; font: 16px/125px Arial; text-align: left;";
+  });
+  const crossPageDownload = page.waitForEvent("download");
+  await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const crossPagePath = (await (await crossPageDownload).path())!;
+  const { stdout } = await execFile("pdftotext", ["-layout", crossPagePath, "-"]);
+  const partsByPage = stdout.split("\f")
+    .map((text) => text.match(/\breleaseTrace[0-9]+\b/gu) ?? [])
+    .filter((pageParts) => pageParts.length > 0);
+  expect(partsByPage.length).toBeGreaterThan(1);
+  expect(partsByPage.flat()).toEqual(parts);
+  await testInfo.attach("profile-page-break-compound", { path: crossPagePath, contentType: "application/pdf" });
 });
 
 test("the exported PDF audit binds ordered Unicode source text and refuses faulty prints without replacing the accepted file", async ({
