@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field, StrictInt, StrictStr
 
-from .domain import Citation, QualifiedMeaning, RequirementError, Value, _nonblank, fingerprint, validate_citations
+from .domain import QUALIFIERS, Citation, QualifiedMeaning, RequirementError, Value, _nonblank, fingerprint, validate_citations
 from .normalization_citations import CitationSelection, bind_citation_selections
 from .cohort_transport import COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, expand_group_references
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION, bind_source_citation_paths
@@ -30,11 +30,13 @@ NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6"
 # still names the exact original schema, instructions and receipt fingerprint.
 BACKGROUND_MANUAL_PROMPT = NORMALIZATION_PROMPT_VERSION + "-background-v1"
 BOUNDED_CONSOLIDATION_PROMPT = BACKGROUND_MANUAL_PROMPT + "-bounded-segments-v1"
+QUALIFIED_CONSOLIDATION_PROMPT = "requirements-qualified-consolidation-v1"
 BACKGROUND_COHORT_PROMPT = COHORT_PROMPT_VERSION + "-background-v1"
 BACKGROUND_REFRESH_PROMPT = TABLE_CATALOG_PROMPT_VERSION + "-background-v1"
 BACKGROUND_TRANSPORTS = {
     BACKGROUND_MANUAL_PROMPT: NORMALIZATION_PROMPT_VERSION,
     BOUNDED_CONSOLIDATION_PROMPT: NORMALIZATION_PROMPT_VERSION,
+    QUALIFIED_CONSOLIDATION_PROMPT: NORMALIZATION_PROMPT_VERSION,
     BACKGROUND_COHORT_PROMPT: COHORT_PROMPT_VERSION,
     BACKGROUND_REFRESH_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
     DEMAND_CHOICE_PROMPT: TABLE_CATALOG_PROMPT_VERSION,
@@ -225,6 +227,28 @@ def _normalization_source_segments(sources):
     return segments
 
 
+def _validate_qualified_groups(value, members, sources):
+    """Preserve already accepted structured conditions at the legacy partition boundary."""
+    definitions = {}
+    for group in value.capabilities:
+        heads = [json.loads(sources[members[ident]["source_id"]])["canonical"] for ident in group.member_ids]
+        standards = [head for head in heads if all(key in head for key in QUALIFIERS)]
+        if not standards:
+            continue
+        first = standards[0]
+        for head in heads:
+            if all(key in head for key in QUALIFIERS):
+                if (sorted(head["alternatives"]) != sorted(first["alternatives"])
+                        or sorted(head["qualification_conditions"]) != sorted(first["qualification_conditions"])
+                        or head["accepts_equivalent_experience"] != first["accepts_equivalent_experience"]):
+                    raise RequirementError("requirements_qualified_standards_conflict")
+            elif any(first[key] for key in QUALIFIERS) or head["definition"] != first["definition"]:
+                raise RequirementError("requirements_qualified_standards_conflict")
+        definitions[group.group_id] = group.definition
+    if any(demand.group_id in definitions and demand.definition != definitions[demand.group_id] for demand in value.demands):
+        raise RequirementError("requirements_qualified_standards_conflict")
+
+
 def validate_normalization(value: CatalogNormalization, *, context: dict, sources: dict[str, str],
                            allow_undetermined=False) -> None:
     _nonblank(value.model_dump())
@@ -244,6 +268,8 @@ def validate_normalization(value: CatalogNormalization, *, context: dict, source
     if len(group_ids) != len(set(group_ids)):
         raise RequirementError("requirements_consolidation_partition_invalid")
     groups = {group.group_id: group for group in value.capabilities}
+    if context.get("normalization_prompt_version") == QUALIFIED_CONSOLIDATION_PROMPT:
+        _validate_qualified_groups(value, members, sources)
     member_groups = {ident: group.group_id for group in value.capabilities for ident in group.member_ids}
     inventory = context["catalog_inventory_source_id"]
     for item in value.unresolved:

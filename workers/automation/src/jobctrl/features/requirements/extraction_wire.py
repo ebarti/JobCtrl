@@ -8,6 +8,8 @@ from pydantic import Field, StrictStr
 from .domain import (BoundQuote, CredentialDemand, EXTRACTION_INSTRUCTION, ExtractionFields, ExtractionSelection,
                      RequirementError, SelectedRequirement)
 
+from .posting_criteria import PRIORITY_EXTRACTION_VERSION, PostingCriteriaSelection
+
 
 LEGACY_EXTRACTION_VERSION = "requirements-v2-extract-v5-content-bound"
 V6_EXTRACTION_VERSION = "requirements-v2-extract-v6-inference-rationale"
@@ -137,7 +139,44 @@ SOURCE_PASSAGE_INSTRUCTION = DEMAND_SCOPE_INSTRUCTION.replace(
 ).replace("including language, quotes, requirements", "including language, requirements")
 
 
+PRIORITY_INSTRUCTION = """For every resolved item, return one fully qualified candidate evidence standard. Keep its
+employer priority separate from its definition. Set priority to must_have when the employer requires the item,
+nice_to_have when preferred or optional, and unspecified when the posting establishes neither. Read the surrounding
+section, including headings. Cite all passages establishing the demand in evidence_refs. Include the subset establishing
+priority in priority_evidence_refs. When unspecified, cite the passage stating the demand. Apply this same priority
+decision and evidence rule to each unresolved item. Never upgrade unspecified to mandatory. If the language itself
+is uncertain, cite the source for that decision, use needs_review and leave all five item arrays empty.
+Combine repeated statements of the same criterion, including paraphrases in different sections, and cite all their
+supporting passages. One OR group is one criterion. In alternatives record each independently acceptable route,
+including an explicitly permitted equivalent; keep compound AND conditions together within their route. In
+qualification_conditions record every additional qualification-changing constraint, including stated thresholds,
+scope or validity. Use empty lists when none are stated. Set accepts_equivalent_experience true only when the
+employer expressly permits an experience-based alternative to the stated qualification, and include that route in
+alternatives. A named substitute or examples of technology alone do not authorize any transferable experience.
+A degree or equivalent experience is one Education demand; fill its alternative field and the corresponding
+alternatives. Use one credential demand for alternative designations. Independent requirements may share evidence.
+Do not score the candidate, assign weights, or infer unstated qualifications."""
+
+
+QUALIFIED_EXTRACTION_INSTRUCTION = SOURCE_PASSAGE_INSTRUCTION.replace(
+    "Do not duplicate the definition there or generate weighting or must-have flags.",
+    "Do not duplicate the definition there.",
+).replace(
+    "Do not assess or reconstruct duration. Numerical years and exact tenure thresholds do not become requirements, "
+    "definitions, qualifiers or unresolved items. Broad stated professional background may still be retained without its duration.",
+    "Preserve expressly stated qualification thresholds, including duration when the employer requires it. Never reconstruct tenure.",
+).replace(
+    "After excluding a duration threshold, do not keep an empty generic residue such as 'industry experience' or "
+    "'professional experience' when it identifies no additional role, domain or operating environment beyond the specific "
+    "background already retained. A duration-only distinction is outside this version's scope; removing the number must "
+    "not manufacture another catalog concept.",
+    "Attach a source-stated duration to the experience it qualifies. Avoid a second generic experience item for the same demand.",
+) + "\n\n" + PRIORITY_INSTRUCTION
+
+
 def extraction_wire(version):
+    if version == PRIORITY_EXTRACTION_VERSION:
+        return PostingCriteriaSelection, QUALIFIED_EXTRACTION_INSTRUCTION
     if version == PARTIAL_EXTRACTION_VERSION:
         return PassageBoundSelection, SOURCE_PASSAGE_INSTRUCTION
     if version == V12_EXTRACTION_VERSION:
