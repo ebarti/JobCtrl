@@ -9,9 +9,9 @@ from functools import partial
 
 from jobctrl.app.errors import ConflictError
 
-from .domain import CONTRACT_VERSION, MEANING_KEYS, ModelCallBudget, RequirementError, canonical_json, fingerprint, meaning_data, now
+from .domain import CONTRACT_VERSION, MEANING_KEYS, QUALIFIERS, QUALIFIED_MATCH_PROMPT, ModelCallBudget, RequirementError, canonical_json, fingerprint, meaning_data, now
 from .normalization_domain import (
-    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
+    BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, QUALIFIED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
     SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, JOB_PARTIAL_REFRESH_INSTRUCTION, JOB_DEMAND_SCOPE_INSTRUCTION, JOB_SOURCE_PATH_INSTRUCTION, JOB_SCOPED_DEMAND_INSTRUCTION, JOB_QUALIFICATION_SCOPE_INSTRUCTION, JOB_BOUND_DEMAND_PATH_INSTRUCTION, demand_fingerprint, validate_normalization,
@@ -35,7 +35,7 @@ PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
                      NORMALIZATION_PARTITION_V4_PROMPT_VERSION: partition_selection_schema_v4,
                      COHORT_PROMPT_VERSION: cohort_partition_schema}
 PARTITION_SCHEMAS.update({prompt: PARTITION_SCHEMAS[wire] for prompt, wire in BACKGROUND_TRANSPORTS.items()})
-PARTITION_SCHEMAS[BOUNDED_CONSOLIDATION_PROMPT] = bounded_consolidation_schema
+PARTITION_SCHEMAS.update(dict.fromkeys((BOUNDED_CONSOLIDATION_PROMPT, QUALIFIED_CONSOLIDATION_PROMPT), bounded_consolidation_schema))
 PARTITION_SCHEMAS[DEMAND_CHOICE_PROMPT] = demand_choice_partition_schema
 PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrence_partition_schema))
 PARTITION_SCHEMAS[BOUND_CAPABILITY_REUSE_PROMPT] = bound_capability_reuse_schema
@@ -147,7 +147,7 @@ class CatalogNormalizationService:
 
     @staticmethod
     def _preserve_complete_snapshot(previous, status, posting_hash):
-        if (status == "partial" and previous and previous.get("status") == "complete"
+        if (status in {"partial", "language_undetermined"} and previous and previous.get("status") == "complete"
                 and previous["posting_hash"] == posting_hash):
             raise RequirementError("requirements_partial_preserves_complete")
 
@@ -204,7 +204,7 @@ class CatalogNormalizationService:
         operation_id = operation_id or str(uuid.uuid4())
         if catalog_prompt_version is None:
             catalog_prompt_version = self.store.admit_consolidation_prompt(
-                operation_id, BOUNDED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION)
+                operation_id, QUALIFIED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION)
         action = fingerprint({"action": "consolidate", "normalization_version": NORMALIZATION_VERSION,
                               "normalization_prompt_version": catalog_prompt_version,
                               "expected_catalog_revision": expected_catalog_revision})
@@ -219,7 +219,7 @@ class CatalogNormalizationService:
             action_fingerprint=action, cancelled=cancelled, heartbeat=heartbeat, prompt_version=catalog_prompt_version)
 
     @staticmethod
-    def _normalization_input(captured, proposals, incoming, postings, guidance, *, job_refresh=False):
+    def _normalization_input(captured, proposals, incoming, postings, guidance, *, job_refresh=False, qualified_consolidation=False):
         roots = {row["requirement_id"]: row for row in captured["roots"]}
         alias_map = {row["requirement_id"]: row["root_requirement_id"] for row in captured["aliases"]}
 
@@ -245,7 +245,8 @@ class CatalogNormalizationService:
             provenance = row["provenance"]
             if not isinstance(provenance.get("original"), dict) or not isinstance(provenance.get("spans"), list):
                 raise RequirementError("catalog_snapshot_invalid")
-            return {key: row[key] for key in ("requirement_id", "revision", *MEANING_KEYS)} | {
+            qualifiers = {key: row[key] for key in QUALIFIERS if key in row} if qualified_consolidation else {}
+            return {key: row[key] for key in ("requirement_id", "revision", *MEANING_KEYS)} | qualifiers | {
                 "original": provenance["original"], "spans": provenance["spans"], "posting": provenance.get("posting")}
 
         for ident, row in sorted(roots.items()):
@@ -370,7 +371,7 @@ class CatalogNormalizationService:
         if job_refresh and (cohort or not proposals or len(proposals) != 1 or set(postings) != set(proposals)):
             raise RequirementError("requirements_consolidation_partition_invalid")
         context, sources, _ = cls._normalization_input(captured, proposals or {}, incoming or [], postings, guidance,
-                                                       job_refresh=job_refresh)
+            job_refresh=job_refresh, qualified_consolidation=version == QUALIFIED_CONSOLIDATION_PROMPT)
         context["operation_id"] = operation_id
         transport = BACKGROUND_TRANSPORTS.get(version, version)
         allowed_transports = (COHORT_PROMPT_VERSION,) if cohort else (
@@ -403,8 +404,16 @@ class CatalogNormalizationService:
                         JOB_PARTIAL_REFRESH_PROMPT: JOB_BOUND_DEMAND_PATH_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
-        if version == BOUNDED_CONSOLIDATION_PROMPT:
+        if version in (BOUNDED_CONSOLIDATION_PROMPT, QUALIFIED_CONSOLIDATION_PROMPT):
             instructions += "\nCopy each segment_id exactly as supplied, including leading zeroes."
+        if version == QUALIFIED_CONSOLIDATION_PROMPT:
+            instructions += (
+                "\nFor a canonical source with qualification_conditions, its complete evidence standard governs partitioning. "
+                "Only group sources for which exactly the same evidence satisfies every member. Keep groups separate when "
+                "their recorded alternatives, conditions or equivalent-experience routes differ. Supply the complete "
+                "qualified standard as both group definition and job demand. Use the broader capability policy only for "
+                "groups of historical records without structured qualifiers."
+            )
         if transport == TABLE_CATALOG_PROMPT_VERSION:
             ranges = version in RANGE_CATALOG_PROMPTS
             context, sources = pack_catalog_tables(context, sources, ranges=ranges, stable_paths=version in SOURCE_PATH_REFRESH_PROMPTS)
@@ -614,7 +623,11 @@ class CatalogNormalizationService:
                     "catalog_revision": captured["catalog_revision"], "members": sorted(group.member_ids), "operation_id": operation_id})))
             previous = existing.get(root_id)
             fields = {"contract_version": CONTRACT_VERSION, **{key: getattr(group, key) for key in ("category", "name", "definition")}}
-            unchanged = previous is not None and not corrections and all(previous[key] == fields[key] for key in MEANING_KEYS)
+            if context.get("normalization_prompt_version") == QUALIFIED_CONSOLIDATION_PROMPT:
+                qualified = next((existing[ident] for ident in prior if all(key in existing[ident] for key in QUALIFIERS)), None)
+                if qualified is not None:
+                    fields.update({key: qualified[key] for key in QUALIFIERS})
+            unchanged = previous is not None and not corrections and all(previous.get(key) == value for key, value in fields.items())
             if unchanged:
                 meaning = previous
             else:
@@ -676,7 +689,7 @@ class CatalogNormalizationService:
                 changed = changed or not same
                 row = {key: value for key, value in occurrence.items() if not key.startswith("_")}
                 row.update(requirement_id=root_id, requirement_revision=meaning["revision"], revision=meaning["revision"],
-                    canonical={key: meaning[key] for key in MEANING_KEYS},
+                    canonical={key: meaning[key] for key in (*MEANING_KEYS, *QUALIFIERS) if key in meaning},
                     normalized_demand=old_demand if same else normalized)
                 if not same:
                     inventory = {"normalization_version": NORMALIZATION_VERSION, "catalog_revision": captured["catalog_revision"],
@@ -699,6 +712,9 @@ class CatalogNormalizationService:
                     "reconciliation_id": operation_id, "citation_binding": citation_binding,
                     "partition_binding": partition_binding}, "created_at": now(),
                 "_attempt_id": snapshot.get("_attempt_id", "normalization:" + operation_id + ":" + job_id)}
+            if (receipt["prompt_version"] == QUALIFIED_CONSOLIDATION_PROMPT
+                    and snapshot.get("normalization_provenance", {}).get("kind") == QUALIFIED_MATCH_PROMPT):
+                replacement["normalization_provenance"]["kind"] = QUALIFIED_MATCH_PROMPT
             replacements.append(replacement)
         return replacements
 
@@ -729,7 +745,12 @@ class CatalogNormalizationService:
                     missing.append(job_id)
                     continue
                 key = (ident, row["requirement_revision"], normalized["demand_fingerprint"])
-                item = demands.setdefault(key, {"contract_version": CONTRACT_VERSION, "normalization_version": NORMALIZATION_VERSION,
+                # Job snapshot reads overlay the versioned standard on the
+                # occurrence. Use the same qualification scope for corrections,
+                # refresh and wording, including explicit empty/false values.
+                standard = {**row, **row["canonical"]}
+                qualifiers = {k: standard[k] for k in QUALIFIERS if k in standard}
+                item = demands.setdefault(key, {**qualifiers, "contract_version": CONTRACT_VERSION, "normalization_version": NORMALIZATION_VERSION,
                     "requirement_id": ident, "requirement_revision": row["requirement_revision"],
                     "category": roots[ident]["category"], "name": roots[ident]["name"],
                     "capability_definition": roots[ident]["definition"], "definition": normalized["definition"],

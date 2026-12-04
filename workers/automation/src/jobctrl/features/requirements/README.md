@@ -62,7 +62,7 @@ Education retains its qualification, subjects and any explicit equivalent-
 experience alternative. Languages retain the stated proficiency without an
 invented proficiency scale. Offered language classes establish no requirement.
 Credential demands record the explicitly sought credential and posting conditions.
-There are no generated tiers, weights, scopes or importance labels.
+Earlier extraction generations did not record priority. Extraction v14 records employer priority and stated qualification thresholds.
 
 The source-bound prompt preserves the reviewed v6 decomposition and equivalence
 rules. In particular, implementing a strategy does not by itself establish
@@ -86,7 +86,43 @@ accepted state.
 
 ## Extraction and accepted DTOs
 
-The strict single-posting extraction response contains:
+Ordinary refresh uses extraction v14. It reads the saved individual posting’s
+`full_description` exactly once. Listing summaries cannot authorize extraction.
+The content identity is the SHA-256 of those exact UTF-8 bytes together with
+the extraction version. The provider receives that complete text. The independent
+execution binding pins provider, model, reasoning effort and configuration.
+Overlapping vacancies can share one validated receipt. Each job binds its own
+revision, source and Unicode offsets when it publishes, including on a cache hit.
+
+Every resolved criterion carries `priority` (`must_have`, `nice_to_have` or
+`unspecified`), its source passage IDs in `priority_evidence_refs`, and all
+supporting `evidence_refs`. The employer’s alternatives, explicit equivalent
+experience route and qualification-changing conditions remain part of the
+standard. A repeated criterion counts once with all its citations. Unresolved
+criteria keep their question, reason, priority and evidence. English with any
+unresolved items produces a partial inventory. An uncertain posting language
+produces `language_undetermined`, without any requirements. Malformed results
+and foreign passage references leave the accepted snapshot in place.
+
+Direct education, language and credentials carry a job-independent
+`qualification_fingerprint` over the exact qualified specification.
+Their job-local IDs stay stable across priority changes and reordering.
+Previous extraction generations retain their original identities and receipts.
+
+Correcting a selected v14 requirement publishes a successor under the same
+qualified catalog contract. The correction cites the complete description,
+including the source of the corrected priority. A priority-only correction
+can retain the standard’s existing catalog mapping and factual assessment.
+A changed standard receives one comparison against the full catalog when its
+exact mapping is unavailable. Explicit binding corrections must independently
+confirm the selected target revision. Unselected items retain their sources,
+receipts and previous occurrence IDs. Repeat searches use the corrected
+snapshot, and Fit applies its employer priority. A change to posting metadata
+with the same complete text and execution settings rebinds the corrected
+evidence to the new posting revision. Earlier accepted revisions
+and their original extraction receipts remain available.
+
+Earlier single-posting extraction responses contain the following fields.
 
 - `status`: `complete`, `needs_review` or `unsupported_language`.
 - `language`: `classification` (`english`, `non_english` or `uncertain`),
@@ -144,17 +180,49 @@ Direct rows expose `requirement_revision`, `occurrence_id`, `name` and the exact
 structured direct meaning serialized as JSON. The adapter makes no semantic
 judgment and does not mutate the accepted snapshot.
 
-## Complete matching and exact reuse
+## Matching qualified standards and exact reuse
 
-One `requirements.match_catalog` determination uses semantic policy
+New refreshes use `requirements-qualified-catalog-v1`. Each catalog ID and revision
+defines the candidate evidence standard, including the permitted alternatives,
+qualification conditions and equivalent-experience route. Employer priority,
+evidence references and exact source spans remain on the job occurrence. Repeated
+mentions of the same standard retain their separately cited interpretations on one
+occurrence. Conflicting explicit priorities remain visible as unspecified.
+
+A validated mapping records the qualified extraction, target revision, model
+receipt, compared candidates and index version. Reuse verifies the live canonical
+head, binds the current posting's evidence and preserves the original authority.
+Additions made under the complete novelty check do not invalidate existing exact
+links. Changes to predecessor catalog records invalidate shared mappings
+conservatively. Historical scores and occurrence revisions remain readable.
+
+For uncached standards, local semantic retrieval selects candidate revisions for
+each item. One source-bound matching call checks the batch. Any proposed new
+standard or unresolved equivalence on an incomplete shortlist receives a complete
+catalog comparison before novelty can be accepted. A clear posting with uncertain
+equivalence remains a job-local requirement. An unclear employer criterion retains
+its citations and reason in the unresolved list. Per-standard claims let unrelated
+comparisons run concurrently. Publication rechecks the posting, accepted job
+revision and competing catalog heads in a short transaction. The accepted snapshot
+records candidate counts, fallback count, retrieval timing and cache reuse.
+
+## Historical catalog partitions and manual consolidation
+
+The predecessor `requirements.match_catalog` determination uses semantic policy
 `requirements-capability-demand-v2`. It sees the complete incoming Skills/Experience
 inventory and retained current-generation catalog, including hidden meanings.
 Canonical sources contain their definitions, original extraction and quoted
 posting evidence; accepted occurrences and available posting sources establish
 job demands. The inventory binds its epoch, complete ID/revision set and source
 authority. There is no top-k selection, paging, chunking, lexical fallback or
-separate novelty judgment. Existing-only repair and every semantic ingestion or
-correction use this mandatory gate.
+separate novelty judgment on those transports. Existing-only repair, explicit
+corrections and retained predecessor admissions continue to use their pinned gate.
+New explicit full-library consolidations pin `requirements-qualified-consolidation-v1`.
+They receive each qualified canonical source's conditions, alternatives and
+equivalent-experience policy. The owner rejects partitions that combine differing
+structured terms or assign a different demand to a qualified group. Accepted
+merges preserve these terms on the root revision and each affected job snapshot.
+Historical-only groups retain their original capability/demand policy.
 
 Single-job refreshes from transport v13 onward use packed catalog tables.
 The request supplies named column lists for repeated object shapes, a dictionary
@@ -202,8 +270,8 @@ final decision. Earlier table comparisons retain their original response schema.
 
 The durable `requirements.refresh` action records its transport in its original
 admission transaction. Searches record it in their initial preparation request
-and keep it during recovery. New single-job refreshes use catalog transport v24
-and extraction v13. The model selects IDs from bounded passages in the frozen
+and keep it during recovery. The preceding single-job refresh generation paired catalog transport v24
+with extraction v13. The model selects IDs from bounded passages in the frozen
 posting. The owner binds each ID to the original text and Unicode offsets before
 catalog matching. Catalog citations select path IDs offered by each source.
 The demand response schema pairs source IDs with the paths offered by their

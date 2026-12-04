@@ -13,6 +13,10 @@ import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvai
 import type { HttpPort } from "../../shared/ports/HttpPort.js";
 import { UndeterminedRequirementsList, undeterminedRequirementsSchema } from "./undetermined.js";
 
+import { postingPriorityFields, PrioritySources, priorityLabel } from "./priority.js";
+export { postingPriorityFields, PrioritySources, priorityLabel } from "./priority.js";
+export type { PostingQuote } from "./priority.js";
+
 export { useRequirementCatalog, useRequirementDetail, useRequirementHistory, useRequirementMeaningCorrection,
   requirementLibraryKeys, canonicalRequirementSchema } from "./library.js";
 export { RequirementConsolidationPanel } from "./consolidation.js";
@@ -23,6 +27,11 @@ export { requirementsLibrarySearchSchema, requirementsReturnTableSchema, require
 export type { RequirementsLibrarySearch, RequirementsTableState } from "./library-navigation.js";
 
 const requirementSchema = z.object({
+  ...postingPriorityFields,
+  catalog_link_status: z.enum(["linked", "unresolved"]).optional(),
+  provenance: z.object({ normalization: z.object({ qualified_mapping: z.object({
+    decision: z.object({ reason: z.string() }).optional(),
+  }).optional() }).optional() }).passthrough().optional(),
   occurrence_id: z.string(), requirement_id: z.string(), requirement_revision: z.number(),
   text: z.string().optional(), definition: z.string(), contract_version: z.string().optional(),
   category: z.enum(["skill", "professional_experience"]).optional(), name: z.string().optional(),
@@ -34,6 +43,7 @@ const requirementSchema = z.object({
   extraction_determination_id: z.string(), equivalence_determination_ids: z.array(z.string()),
 }).passthrough();
 const directDemandSchema = z.object({
+  ...postingPriorityFields,
   requirement_id: z.string(), revision: z.number(), category: z.enum(["education", "language", "credential"]),
   qualification: z.string().optional(), subjects: z.array(z.string()).optional(), alternative: z.string().nullable().optional(),
   credential: z.string().optional(), conditions: z.string().nullable().optional(),
@@ -43,7 +53,7 @@ const directDemandSchema = z.object({
 }).passthrough();
 const requirementsSnapshotSchema = z.object({
   job_id: z.string(), revision: z.number(), posting_revision: z.number(), posting_hash: z.string(),
-  catalog_revision: z.number(), requirements: z.array(requirementSchema), stale: z.boolean(),
+  catalog_revision: z.number(), requirements: z.array(requirementSchema), local_requirements: z.array(requirementSchema).optional(), stale: z.boolean(),
   contract_version: z.string().optional(), stale_reasons: z.array(z.string()).optional(),
   language: z.object({ classification: z.enum(["english", "non_english", "uncertain"]), reason: z.string(),
     evidence_refs: z.array(z.string()) }).passthrough().optional(),
@@ -53,7 +63,7 @@ const requirementsSnapshotSchema = z.object({
 }).passthrough();
 const requirementsSchema = z.union([
   requirementsSnapshotSchema.extend({ status: z.literal("partial"), unresolved: undeterminedRequirementsSchema }),
-  requirementsSnapshotSchema.extend({ status: z.enum(["complete", "unsupported_language"]).optional(), unresolved: z.array(z.unknown()).optional() }),
+  requirementsSnapshotSchema.extend({ status: z.enum(["complete", "unsupported_language", "language_undetermined"]).optional(), unresolved: z.array(z.unknown()).optional() }),
 ]);
 export type RequirementsSnapshot = z.infer<typeof requirementsSchema>;
 export const requirementsKeys = {
@@ -157,16 +167,18 @@ export function RequirementsPanel({ jobId, postingRevision }: { jobId: string; p
   const snapshot = query.data;
   const revision = postingRevision ?? snapshot?.posting_revision ?? null;
   const historical = Boolean(snapshot && snapshot.contract_version !== "requirements-v2");
+  const occurrences = [...(snapshot?.requirements ?? []), ...(snapshot?.local_requirements ?? [])];
   const directDemands = [...(snapshot?.education ?? []), ...(snapshot?.languages ?? []), ...(snapshot?.credentials ?? [])];
   return <section className="section posting-requirements-panel" aria-labelledby="requirements-title">
     <h3 id="requirements-title">Posting requirements</h3>
-    <p>Skills and professional experience use the reusable catalog. Education, languages, and credential demands stay with this job and use their matching Profile sections.</p>
+
     {query.isPending ? <p>Loading requirements…</p> : null}
     {query.error ? <p role="alert">{query.error.message} {snapshot ? "The last accepted snapshot remains below." : ""}</p> : null}
     {historical ? <p role="status">The requirements contract changed. This historical snapshot is retained for inspection. Refresh requirements manually to extract the current categories.</p>
       : snapshot?.stale ? <p role="status">This snapshot belongs to earlier saved inputs. Refresh requirements manually to assess the current posting.</p> : null}
     {snapshot ? <>
       <p className="muted">Snapshot {snapshot.revision} · posting revision {snapshot.posting_revision} · catalog revision {snapshot.catalog_revision}{historical ? " · historical contract" : ""}</p>
+      {snapshot.status === "language_undetermined" ? <p role="status">The posting language is uncertain. Requirements and Fit are on hold.</p> : null}
       {snapshot.status === "unsupported_language" ? <p role="status">This posting was skipped because its recorded language is not English. Requirement extraction and person-fit scoring did not run.</p> : null}
       {snapshot.language ? <details><summary>Posting language and source evidence</summary>
         <p>{snapshot.language.classification === "english" ? "English" : snapshot.language.classification === "non_english" ? "Non-English" : "Language uncertain"}: {snapshot.language.reason}</p>
@@ -174,9 +186,13 @@ export function RequirementsPanel({ jobId, postingRevision }: { jobId: string; p
           return quote ? <blockquote key={id}>{quote.quote}<footer>Posting source {quote.source_id}</footer></blockquote> : <p key={id}>Recorded evidence {id}; its source quote is unavailable in this snapshot.</p>;
         })}
       </details> : null}
-      {snapshot.requirements.length ? <><h4>Reusable skills and professional experience</h4><ul>{snapshot.requirements.map((requirement) => <li key={requirement.occurrence_id}>
-        <strong>{requirement.name ?? requirement.text ?? requirement.definition}</strong> <span>· {categoryLabel(requirement.category)}</span>
+      {occurrences.length ? <><h4>{snapshot.local_requirements?.length ? "Skills and professional experience" : "Reusable skills and professional experience"}</h4><ul>{occurrences.map((requirement) => <li key={requirement.occurrence_id}>
+        <strong>{requirement.name ?? requirement.text ?? requirement.definition}</strong> <span>· {categoryLabel(requirement.category)}{requirement.priority ? ` · ${priorityLabel(requirement.priority)}` : ""}</span>
+        <PrioritySources refs={requirement.priority_evidence_refs ?? []} quotes={snapshot.quotes ?? []} />
         <p>{requirement.definition}</p>
+        {requirement.catalog_link_status === "unresolved" ? <p>Assessed for this job only. Catalog match unresolved.{requirement.provenance?.normalization?.qualified_mapping?.decision?.reason ? ` ${requirement.provenance.normalization.qualified_mapping.decision.reason}` : ""}</p> : null}
+        {requirement.alternatives?.length ? <p>Accepted alternatives · {requirement.alternatives.join(" / ")}</p> : null}
+        {requirement.qualification_conditions?.length ? <p>Conditions · {requirement.qualification_conditions.join(", ")}</p> : null}
         {requirement.basis ? <p className="muted">Posting basis: {requirement.basis.replaceAll("_", " ")}</p> : null}
         {requirement.rationale ? <p>{requirement.rationale}</p> : null}
         {requirement.source_note ? <p>Posting context: {requirement.source_note}</p> : null}
@@ -185,12 +201,13 @@ export function RequirementsPanel({ jobId, postingRevision }: { jobId: string; p
           {requirement.spans.map((span, index) => <blockquote key={`${span.start}:${span.end}:${index}`}>{span.quote}</blockquote>)}
           <p>Extraction {requirement.extraction_determination_id}{requirement.equivalence_determination_ids.length ? `; equivalence ${requirement.equivalence_determination_ids.join(", ")}` : ""}</p>
         </details>
-        {!historical && snapshot.status !== "partial" && revision !== null ? <BindingCorrection jobId={jobId} postingRevision={revision} snapshot={snapshot} occurrenceId={requirement.occurrence_id} /> : null}
-      </li>)}</ul></> : snapshot.status !== "unsupported_language" ? <p>No reusable skills or professional-experience requirements were recorded.</p> : null}
+        {!historical && requirement.catalog_link_status !== "unresolved" && snapshot.status !== "partial" && revision !== null ? <BindingCorrection jobId={jobId} postingRevision={revision} snapshot={snapshot} occurrenceId={requirement.occurrence_id} /> : null}
+      </li>)}</ul></> : (snapshot.status === "partial" || snapshot.status === "complete") ? <p>No reusable skills or professional-experience requirements were recorded.</p> : null}
       {snapshot.status === "complete" && snapshot.credentials === undefined ? <p>Credential demands were unchecked in this extraction. Refresh requirements to include certifications and licenses.</p> : null}
       {directDemands.length ? <><h4>{snapshot.credentials?.length ? "Education, language and credential demands" : "Education and language demands"}</h4><p>Each demand counts once toward person fit. These demands do not enter the reusable catalog or request achievement wording.</p>
         <ul>{directDemands.map((demand) => <li key={demand.requirement_id}>
-          <strong>{demand.category === "education" ? demand.qualification : demand.language ?? demand.credential}</strong> <span>· {categoryLabel(demand.category)}</span>
+          <strong>{demand.category === "education" ? demand.qualification : demand.language ?? demand.credential}</strong> <span>· {categoryLabel(demand.category)}{demand.priority ? ` · ${priorityLabel(demand.priority)}` : ""}</span>
+          <PrioritySources refs={demand.priority_evidence_refs ?? []} quotes={snapshot.quotes ?? []} />
           {demand.category === "education" ? <>
             {demand.subjects?.length ? <p>Subjects: {demand.subjects.join("; ")}</p> : null}
             {demand.alternative ? <p>Posting permits an alternative: {demand.alternative}. An experience route does not assert a degree.</p> : null}
@@ -202,7 +219,7 @@ export function RequirementsPanel({ jobId, postingRevision }: { jobId: string; p
           </details>
         </li>)}</ul></> : null}
       {snapshot.status === "partial" ? <details><summary>Undetermined requirements ({snapshot.unresolved.length})</summary>
-        <UndeterminedRequirementsList items={snapshot.unresolved} />
+        <UndeterminedRequirementsList items={snapshot.unresolved} quotes={snapshot.quotes ?? []} />
       </details> : snapshot.unresolved?.length ? <details><summary>Unresolved posting ambiguities ({snapshot.unresolved.length})</summary><pre>{JSON.stringify(snapshot.unresolved, null, 2)}</pre></details> : null}
     </> : !query.isPending && !query.error ? <p>No requirements have been extracted for this posting.</p> : null}
     <Button type="button" disabled={!availability.available || revision === null || extract.isPending || query.isPending} onClick={() => {

@@ -1,8 +1,8 @@
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline, acceptBaseline, getResume } from "./core-data.js";
-import { catalogMatching, catalogOccurrenceEvidence, citationSelections, CITATION_BINDER_VERSION, memberRoots, occurrenceRoots,
-  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
+import { catalogMatching, partitionCatalogMatching, catalogOccurrenceEvidence, citationSelections, CITATION_BINDER_VERSION, memberRoots, occurrenceRoots,
+  PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
   typedExtraction, type CatalogChoice, type CatalogContext, type ReusableDemand } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { createScoredFit, groupedCoverageDecision, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
@@ -237,7 +237,7 @@ test.describe("retained capability authority", () => {
     expect(runs.runs.map((row) => row.runId)).toEqual([run.runId]);
     const completedRun = await completed(api, run.runId);
     const report = completedRun["result"] as ReconciliationReport;
-    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, lane: "requirements" } });
+    expect(report).toMatchObject({ input_member_count: 3, root_count: 2, receipt: { prompt_version: QUALIFIED_CONSOLIDATION_PROMPT_VERSION, lane: "requirements" } });
     const root = [saved[0]!.id, saved[1]!.id].sort()[0]!;
     const alias = [saved[0]!.id, saved[1]!.id].find((id) => id !== root)!;
     expect(report.mapping).toMatchObject({ [saved[0]!.id]: root, [saved[1]!.id]: root, [saved[2]!.id]: saved[2]!.id });
@@ -483,7 +483,7 @@ test.describe("retained capability authority", () => {
     for (const fault of faults) {
       const attempt = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalogBefore.catalog_revision } });
       const call = await modelCall(app, "requirements.match_catalog");
-      const valid = catalogMatching(call, {});
+      const valid = partitionCatalogMatching(call, {});
       const invalid = structuredClone(valid);
       const members = Object.keys(invalid.member_slots);
       const occurrences = Object.keys(invalid.occurrence_slots);
@@ -631,7 +631,7 @@ test.describe("retained capability authority", () => {
         ...delivery.spans.slice(1).map((span) => ({ source_id: source.sourceId, quote: span.quote })),
       ] }],
     };
-    expect(report.receipt).toMatchObject({ prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION,
+    expect(report.receipt).toMatchObject({ prompt_version: QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
       accepted_result_fingerprint: normalizationFingerprint(normalized) });
     expect(report.partition_binding).toMatchObject({ binder_version: PARTITION_BINDER_VERSION,
       raw_selection_fingerprint: normalizationFingerprint(normalized), intermediate_fingerprint: normalizationFingerprint(expectedIntermediate),
@@ -684,7 +684,7 @@ test.describe("retained capability authority", () => {
       expect(occurrence.normalized_demand.provenance.citations).toEqual(expectedDerived.demands[0]!.citations);
     }
     const regrouped = await json<Fit>(api, "get", fitPath(posting.job_id));
-    expect(regrouped).toMatchObject({ current: true, qualifications_current: false, stale_reasons: [],
+    expect(regrouped).toMatchObject({ current: false, qualifications_current: false, stale_reasons: ["requirements_changed"],
       score: oldFit.score, selection: { ready_for_materials: false } });
     type EarlierRecords = { requirement_id: string; root_requirement_id: string; current: false; stale_reasons: string[];
       assessments: { assessment_id: string; requirement_id: string; determination_id: string }[];
