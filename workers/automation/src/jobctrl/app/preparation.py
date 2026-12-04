@@ -766,6 +766,7 @@ class PreparationService:
             recovered = self.resumes.recover_search_draft_operation(stage, original_draft_inputs, job_id,
                                                                     _draft_fit_binding=inputs["_draft_fit_binding"])
         if stage == "compose":
+            refreshed_presentation = "refresh_presentation" in inputs
             if recovered is not None:
                 value = recovered
             elif "refresh_presentation" in inputs:
@@ -786,9 +787,10 @@ class PreparationService:
             else:
                 value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
+            artifact_id = revision["renders"][-1]["artifact_id"] if refreshed_presentation else inputs.get("_verify_committed_pdf")
             return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"],
                     "mode": revision["mode"],
-                    **({"artifact_id": inputs["_verify_committed_pdf"]} if inputs.get("_verify_committed_pdf") else {}),
+                    **({"artifact_id": artifact_id} if artifact_id else {}),
                     **({"fixedWording": True} if revision.get("fixed_wording_coverage") and revision["mechanical"]["status"] == "valid" else {})}
         if stage == "review":
             value = await self.resumes.review(**inputs, operation_id=op)

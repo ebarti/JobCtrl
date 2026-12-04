@@ -405,9 +405,10 @@ class ResumesService:
         """Recover the last committed effect from this Search before its checkpoints are replaced."""
         for stage, step in (("render", render), ("compose", compose)):
             result = (step or {}).get("result") or {}
-            if result.get("resume_id") and result.get("revision_id") and (stage == "compose" or result.get("artifact_id")):
-                return {key: result[key] for key in ("resume_id", "revision_id", "artifact_id") if key in result}
             inputs = (step or {}).get("input") or {}
+            rendered_here = stage == "render" or "refresh_presentation" in inputs
+            if result.get("resume_id") and result.get("revision_id") and (not rendered_here or result.get("artifact_id")):
+                return {key: result[key] for key in ("resume_id", "revision_id", "artifact_id") if key in result}
             if not inputs.get("_operation_id"):
                 continue
             receipt = self._search_draft_receipt(stage, inputs, binding, connection)
