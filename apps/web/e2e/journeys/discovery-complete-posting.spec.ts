@@ -1,6 +1,7 @@
 import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyExplicitWorkLocation, roleTargetStream } from "./discovery-role-scope-data.js";
+import { replyRoleTarget, roleTargetStream } from "./discovery-role-scope-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
@@ -33,23 +34,24 @@ test.describe("Discovery with ZipRecruiter access", () => {
 });
 
 test("Discovery refuses stale role authority if the accepted full posting changes during qualification", async ({ api, app }) => {
-  await createBaseline(api, { ...baseline, experience: { target_locations: "Madrid" } });
+  const { profile } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic engineer", target_locations: "Madrid" } });
   const url = "https://www.linkedin.com/jobs/view/81932";
   const original = "Maintain the synthetic service. This position is fully remote.";
   const job = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
     url, title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: original,
   });
   const { runId } = await action(api, "discovery.search", {
-    queries: ["Synthetic engineer"], locations: [{ location: "Madrid", remote: true }],
+    queries: [], locations: [], expectedProfileVersion: profile.profileVersion,
     boards: ["linkedin"], hoursOld: 0, newJobLimit: 1,
   });
   const listing = await app.external.next({ match: call => call.path.includes("/seeMoreJobPostings/search") });
   listing.raw(linkedinCard(81932));
+  await serveTitleBatch(app, "ambiguous");
   const pending = await roleTargetStream(app).external.next();
   expect(modelSources(pending)).toContainEqual({ source_id: "posting:description", text: original });
   const revised = "Maintain the synthetic service on site.";
   await json(api, "patch", `/v1/jobs/${job.job_id}`, { expectedRevision: job.revision, description: revised });
-  replyExplicitWorkLocation(pending, "remote_match", ["target:work_locations:1", "posting:description"]);
+  replyRoleTarget(pending, "match");
   expect((await terminal(api, runId)).status).toBe("failed");
   expect(await json(api, "get", `/v1/jobs/${job.job_id}`)).toMatchObject({ full_description: revised, revision: job.revision + 1 });
   expect((await app.discoveryCheckpoint(runId)).receipts).toEqual({});

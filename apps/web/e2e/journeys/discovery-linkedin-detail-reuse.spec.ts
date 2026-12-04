@@ -1,6 +1,7 @@
 import { action, completed, expect, json, test, type ApplicationStack } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { replyRoleTarget } from "./discovery-role-scope-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
@@ -36,7 +37,7 @@ async function decideRole(app: ApplicationStack, descriptionText: string, verdic
 
 test("overlapping LinkedIn locations reuse an excluded posting's successful detail after worker replacement", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api, { ...baseline, experience: {
-    target_role: "Synthetic systems engineer", target_locations: "Madrid\nValencia",
+    target_role: "Synthetic infrastructure engineer", target_locations: "Madrid\nValencia",
   } });
   const saved = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: saved.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 5 });
@@ -46,6 +47,7 @@ test("overlapping LinkedIn locations reuse an excluded posting's successful deta
   const repeated = 7861, initiallyEmpty = 7862;
   const both = linkedinCard(repeated) + linkedinCard(initiallyEmpty);
   (await listingFor(app, "Madrid")).raw(both);
+  await serveTitleBatch(app, "ambiguous");
   await serveDetail(app, repeated, "Review supplier contracts.");
   await decideRole(app, "Review supplier contracts.", "mismatch");
   await serveDetail(app, initiallyEmpty, "");
@@ -75,4 +77,5 @@ test("overlapping LinkedIn locations reuse an excluded posting's successful deta
   const { jobs } = await json<{ jobs: { description: string }[] }>(api, "get", "/v1/jobs");
   expect(jobs).toHaveLength(1);
   expect(jobs[0]!.description).toContain("Design durable workflow software.");
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.title_screen")).toHaveLength(1);
 });

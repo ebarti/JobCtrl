@@ -1342,6 +1342,14 @@ class DiscoveryRepository:
                 return {"job_id": None, "outcome": "budget_exhausted", "replayed": False, "budget_reached": True, "created": False}
             return None
 
+    def guard_title_batch(self, lease, limit, cancelled, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            run = self.guard_run(conn, lease)
+            if cancelled():
+                raise AppError("action_cancelled", "Discovery was cancelled.", 409)
+            if limit is not None and run["new_jobs"] >= limit:
+                raise ConflictError("Discovery reached its new-job limit before the title batch could start.")
+
     def role_call(self, owner, connection=None):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             row = conn.execute("SELECT input_fingerprint,result_json FROM discovery_operations WHERE operation_id=? AND kind='role_target_call'",
@@ -1379,7 +1387,7 @@ class DiscoveryRepository:
         return decision
 
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
-                       role_target_decision=None, role_target_unavailable=None, posting_rule_decision=None,
+                       role_target_decision=None, title_decision=None, role_target_unavailable=None, posting_rule_decision=None,
                        qualification_source=None, existing_only=False, handoff=None, verified_opening=None, missing_detail=None,
                        known_at_limit=False):
         with self.database.transaction() as conn:
@@ -1398,6 +1406,9 @@ class DiscoveryRepository:
                                             qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
             created = False
+            if not excluded and title_decision and (title_decision["verdict"] != "match"
+                    and not (title_decision["verdict"] == "ambiguous" and role_target_decision and role_target_decision["verdict"] == "match")):
+                raise AppError("discovery_title_admission_invalid", "The listing has no accepted title or role decision.", 409)
             if not excluded and (role_target_unavailable or role_target_decision and role_target_decision["verdict"] != "match"):
                 raise AppError("discovery_role_admission_invalid", "The posting has no accepted role decision.", 409)
             if not excluded:
@@ -1441,6 +1452,14 @@ class DiscoveryRepository:
                 evidence["detailUnavailable"] = missing_detail
             if posting_rule_decision:
                 evidence["postingRuleDecision"] = posting_rule_decision
+            if title_decision:
+                evidence["titleScreen"] = title_decision
+                if assessed and not assessed.get("deleted") and not assessed.get("vacancy_source_conflict"):
+                    title_binding = role_binding(lease["run_id"], assessed, title_decision["targetPlanId"], title_decision["policy"])
+                    card = {"item_id": title_decision["itemId"], "title": posting["title"]}
+                    self.role_review(title_binding, decision={"card": card, "screening": title_decision}, connection=conn)
+            if scope := posting["provenance"].get("providerSearchScope"):
+                evidence["providerSearchScope"] = scope
             if role_target_unavailable:
                 evidence["roleTargetUnavailable"] = role_target_unavailable
             if role_target_decision:
@@ -1502,7 +1521,8 @@ class DiscoveryRepository:
             role_counts = conn.execute(
                 """SELECT decision,COUNT(*) AS observations FROM (
                       SELECT COALESCE(data_json::jsonb#>>'{roleTargetMatch,verdict}',
-                                      data_json::jsonb#>>'{roleTargetUnavailable,reason}') AS decision
+                                      data_json::jsonb#>>'{roleTargetUnavailable,reason}',
+                                      data_json::jsonb#>>'{titleScreen,verdict}') AS decision
                       FROM discovery_intake_receipts WHERE run_id=?
                    ) decisions WHERE decision IS NOT NULL GROUP BY decision""",
                 (run_id,),
@@ -1521,11 +1541,14 @@ class DiscoveryRepository:
             **({"roleTargetObservations": {row["decision"]: row["observations"] for row in role_counts}} if role_counts else {}),
         }
 
-    def observed_job(self, run_id, job_id):
+    def observed_source(self, run_id, job_id):
         with self.database.connect() as conn:
-            return conn.execute("SELECT 1 FROM discovery_intake_receipts WHERE run_id=? AND "
-                                "(job_id=? OR data_json::jsonb->>'assessedJobId'=?) LIMIT 1",
-                                (run_id, job_id, job_id)).fetchone() is not None
+            observed = conn.execute(
+                """SELECT data_json::jsonb->>'sourceId' FROM discovery_intake_receipts WHERE run_id=?
+                   AND (job_id=? OR data_json::jsonb->>'assessedJobId'=?)
+                   ORDER BY (job_id=?) DESC,created_at,receipt_key LIMIT 1""", (run_id, job_id, job_id, job_id)
+            ).fetchone()
+            return observed[0] if observed else None
 
     @staticmethod
     def _acquired_posting_receipt(conn, run_id, job_id, revision, source_id):

@@ -1,8 +1,31 @@
 """Receipt ownership for each paid role-target check, before external dispatch."""
 
+import json
+
 from jobctrl.app.errors import AppError
+from jobctrl.features.discovery.domain import fingerprint, now
 
 ROLE_CALL_CUSTODY = "atomic-role-receipt-v1"
+
+
+def title_call_keys(owner, card, targets, policy):
+    identity = [card["item_id"], card["title"], targets, policy]
+    return ("title-item-owner:" + fingerprint([owner, identity]),
+            "title-item-latest:" + fingerprint(identity))
+
+
+def bind_title_call(store, keys, receipt_id, expected, batch, connection):
+    # One immutable original request per receipt. Item owners allow recovery even when a
+    # subsequent search's page groups the same jobs differently.
+    store.role_review({"titleBatchReceipt": receipt_id}, decision=batch, connection=connection)
+    for own_key, latest_key in keys:
+        store.bind_role_call(own_key, expected, receipt_id, connection)
+        connection.execute(
+            "INSERT INTO discovery_operations VALUES(?,'role_target_call',?,?,?) "
+            "ON CONFLICT(operation_id) DO UPDATE SET input_fingerprint=EXCLUDED.input_fingerprint,"
+            "result_json=EXCLUDED.result_json,created_at=EXCLUDED.created_at",
+            (latest_key, expected, json.dumps(receipt_id), now()),
+        )
 
 
 class _RecordedCall(Exception):

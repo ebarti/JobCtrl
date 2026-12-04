@@ -4,7 +4,8 @@ import { action, completed, expect, json, terminal, test, type ApplicationStack,
 import { baseline, createBaseline } from "./core-data.js";
 import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { FitState } from "./fit-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinLocatedCard } from "./linkedin-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 
 const targetRole = "Synthetic systems engineer";
@@ -47,7 +48,7 @@ async function startSearch(page: Page) {
 }
 
 function listingCards(ids: readonly number[], fullPage = false) {
-  const cards = ids.map(linkedinCard);
+  const cards = ids.map(id => linkedinLocatedCard(id, "", "Synthetic position " + id));
   return cards.join("") + (fullPage ? '<div class="base-search-card"></div>'.repeat(10 - ids.length) : "");
 }
 
@@ -99,6 +100,7 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   await page.goto("/jobs");
   const original = await startSearch(page);
   (await listingAt(app, 0)).raw(listingCards([7611, 7612], true));
+  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7611)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
@@ -128,6 +130,7 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   // The provider repeats both rows from the prior page. Its excluded row was
   // never saved to Jobs, so deduplicating only the Jobs table cannot skip it.
   (await listingAt(app, 10)).raw(listingCards([7611, 7612, 7613, 7614]));
+  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7613)).raw(description("Design systems for controlled operations."));
   await serveRoleTarget(roleModel(app), "match");
   await serveSearchAssessment(assessmentModel(app), library, postingText("Design systems for controlled operations."));
@@ -159,6 +162,7 @@ test("a short positive LinkedIn Retry-After resumes the same detail automaticall
   const { profile, library } = await configureSearch(api, 1);
   const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7621]));
+  await serveTitleBatch(app, "ambiguous");
   const first = await detailFor(app, 7621);
   const throttledAt = performance.now();
   first.raw("Too many requests", { status: 429, headers: { "Retry-After": "6" } });
@@ -182,6 +186,7 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   const { profile, library } = await configureSearch(api, 2);
   const first = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7631, 7632, 7633, 7634]));
+  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7631)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
@@ -244,6 +249,7 @@ test("a long source cooldown survives worker replacement while one failed Fit ca
   const { profile, library } = await configureSearch(api, 2);
   const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7641, 7642]));
+  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7641)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."), { invalidEvidence: true });
@@ -357,6 +363,7 @@ test.describe("search timer handoff", () => {
     expect(workerStartedAt).toBeGreaterThan(deadline);
     expect(resumedAt - workerStartedAt).toBeLessThan(12_000);
     retry.raw(listingCards([7651]));
+    await serveTitleBatch(app, "ambiguous");
     (await detailFor(app, 7651)).raw(description("Maintain durable workflow recovery."));
     await serveRoleTarget(roleModel(app), "match");
     await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));

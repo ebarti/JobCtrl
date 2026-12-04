@@ -82,32 +82,24 @@ query/location overrides so older explicit Discovery target rows do not take
 precedence in that path. Existing explicit targets are retained for their
 supported contextual/CLI uses, not rewritten. **Search-only overrides** can
 supply literal queries and locations for one request without replacing saved
-preferences. When your saved work locations include Remote, the posting must
-also meet those saved work-location preferences. The displayed effective
-summary names the inputs used.
+preferences. The effective search summary shows which inputs the run used.
 
-A new search from saved role preferences checks each provider candidate before it
-uses one of the new-job places. It compares the offered role with the roles,
-tracks, levels, functions and specializations saved for that search. The decision
-cites both the posting and the relevant preference. A posting can use a different
-title and still qualify. Unsupported or unresolved role scope stays outside the
-new-job count. If the search includes Remote, the same check also confirms the
-posting’s work location. A city listed under a remote-only preference needs
-evidence of a fully remote option. A LinkedIn card without a description receives a targeted detail
-request before the role check. A missing description leaves role scope unresolved. Model or source failures remain visible
-in the search result. A durable search waits when the model lane is occupied.
-Discovery gives the model exact posting and preference passages to select.
-JobCtrl quotes the selected passages and verifies that they support the
-required source types before a posting can qualify.
-If the worker stops during a paid role check, recovery uses a completed receipt
-or reports that its outcome is unresolved. A one-run query can explore other
-roles. When it requests Remote, Discovery checks work location against the
-posting description or a verified work-location field on the accepted posting.
-A board's Remote filter can
-return onsite or hybrid listings. Those listings and postings with unresolved
-remote eligibility stay outside the new-job count. For exact saved matches,
-Discovery can use the accepted description and retain the saved revision.
-Person Fit runs later and checks your qualifications against the job's requirements.
+For LinkedIn, JobCtrl sends the selected location and remote filter with the role
+query. A result stays eligible even if its description gives a different location
+or says nothing about remote work. Jobs shows the location reported by the source.
+
+In a search using saved roles, an exact saved role title passes directly. JobCtrl
+reviews the remaining LinkedIn titles in parallel batches against your saved
+roles and preferences. It reads a posting’s responsibilities to decide role
+relevance only when the title is ambiguous. A literal one-run query can explore
+other roles. It uses LinkedIn’s location filter without adding a saved-role
+screen.
+
+An accepted job still needs a complete posting before JobCtrl assesses your
+qualifications. Your explicit company, title and description rules also apply.
+An existing complete posting can supply the description. Other boards use their
+own admission policies, and a resumed search keeps the policy it started with.
+Person Fit compares your Profile evidence to the requirements of the saved job.
 
 When multiple board queries share a finite new-job limit, each query gets a
 share of the remaining places. Previously saved jobs, duplicates and exclusions
@@ -136,14 +128,9 @@ already saved, excluded, pending and beyond-limit postings.
 
 The board registry summarizes up to 100 recorded searches per board. Its
 preview reads up to ten saved postings and shows their observation times.
-During a saved-role search, JobCtrl finishes checking each page of LinkedIn
-keyword matches before requesting the next page. While one role check runs,
-JobCtrl can retrieve the next description on that page when at least two
-new-job places remain for the search and query. Role checks and saved results
-follow the order in which the cards arrived.
-An exact match to an already complete posting uses the accepted description.
-Discovery checks the current search’s role and location criteria and reuses a
-role decision when its evidence and criteria match. Each search keeps its own
+LinkedIn titles from each received page can be screened together. JobCtrl reuses
+eligible saved posting details and records decisions against the search criteria.
+Each search keeps its own
 observation. Search details identifies listings whose full description was
 missing, unsupported or returned for a different posting. Retry the search
 when the complete source is available, or import the employer’s posting URL.

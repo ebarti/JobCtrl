@@ -13,7 +13,7 @@ from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost
 from jobctrl.features.jobs.domain.capture import navigation_observer
 from jobctrl.features.jobs.domain.openings import VerifiedOpening, is_verified_employer_posting, opening_locator
 from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost
-from jobctrl.features.jobs.domain.postings import digest, posting_url
+from jobctrl.features.jobs.domain.postings import canonical_posting, digest, posting_url
 
 
 class PostingRepository(Protocol):
@@ -292,6 +292,13 @@ class JobsService:
 
     def possibly_known_listings(self, postings: list[dict]) -> set[int]:
         return self.repository.possibly_known_listings(postings)
+
+    @staticmethod
+    def validate_listing(data: dict) -> None:
+        try:
+            canonical_posting(data)
+        except ValueError:
+            raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
     def resolve_posting(self, data: dict, connection=None, *, verified_opening=None) -> dict | None:
         try:
