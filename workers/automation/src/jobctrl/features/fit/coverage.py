@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from jobctrl.app.errors import AppError, ConflictError
+from jobctrl.app.model_custody import model_child_scope
 
 from .contract import (CONTRACT_VERSION, current_contract, qualification_binding, qualification_key,
                        reusable, wording_demands, wording_selection_inputs)
@@ -36,7 +37,8 @@ class Coverage:
 
     async def refresh(self, profile_snapshot, requirements_snapshot, requirements: list[dict], *,
                       prepare_wording=True, cancelled=lambda: False, operation=None,
-                      assessed_receipts: frozenset[str] = frozenset()) -> dict:
+                      assessed_receipts: frozenset[str] = frozenset(), model_owner: str | None = None,
+                      expected_score_revision: int | None = None) -> dict:
         if requirements_snapshot.get("status") == "partial":
             self._check_cancelled(cancelled, operation)
             return {"status": "skipped", "reason": "requirements_partial", **self._result([], operation)}
@@ -55,6 +57,8 @@ class Coverage:
                 proposals.append(proposal)
             self._check_cancelled(cancelled, operation)
             return self._result(proposals, operation, reused_groups=len(plans))
+        if model_owner is not None:
+            assessed_receipts |= self.model.receipts_for_child_owners(model_owner, "fit.wording-coverage-grouped")
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         variants = profile["approved_variants"]
@@ -67,7 +71,8 @@ class Coverage:
             groups, catalog, maintained = collect_groups(read, profile, requirements, lookup_cache=lookup_cache)
             if lookup_cache is not None:
                 requirements_snapshot = JobCoverageSources(requirements_snapshot, requirements,
-                    group_bindings(groups), approved_fingerprint(profile), lookup_cache)
+                    group_bindings(groups), approved_fingerprint(profile), lookup_cache, expected_score_revision)
+                requirements_snapshot.assert_score_current(read)
             else:
                 requirements_snapshot = catalog
             group_fingerprints = {ident: read.current_wordings_fingerprint(profile["profile_id"], achievement_ids=[ident])
@@ -121,31 +126,38 @@ class Coverage:
                 record = operation.checkpoint_value(group_key)
             inferred = record is None
             if inferred:
+                if expected_score_revision is not None:
+                    with self.store.read_snapshot() as read:
+                        requirements_snapshot.assert_score_current(read)
                 requested_relations = [self._relation_binding(requirement, variant, assessment)
                                        for requirement, assessment in entries for variant in approved
                                        if relation_key(requirement, variant) in missing]
-                result, provenance = await decide(
-                    self.model, operation="fit.wording-coverage-grouped", schema=GroupedCoverageDecision,
-                    instructions=GROUPED_COVERAGE_INSTRUCTIONS, sources=sources,
-                    context={
-                        "binding": {"profile_id": profile["profile_id"], "achievement_id": achievement_id,
-                                    "achievement_source_refs": inventory[achievement_id].get("source_refs", []),
-                                    "requirements": bindings, "approved_variants": approved},
-                        "accepted_qualifications": [assessment for _, assessment in entries],
-                        "missing_relations": requested_relations,
-                        "current_relations": list(relations.values()),
-                        "current_wordings": wording_selection_inputs(heads),
-                        "covered_requirement_ids": sorted({row["requirement_id"] for row, _ in entries
-                                                           if qualification_key(row) not in outstanding}),
-                        "covered_demand_bindings": [qualification_binding(row) for row, _ in entries
-                                                    if qualification_key(row) not in outstanding],
-                        "retained_requirement_ids": sorted({row["requirement_id"] for row, _ in entries
-                                                            if qualification_key(row) in retained_ids}),
-                        "retained_demand_bindings": [qualification_binding(row) for row, _ in entries
-                                                     if qualification_key(row) in retained_ids],
-                        "retained_requests": retained,
-                    }, prompt_version=WORDING_PROMPT_VERSION,
-                )
+                # The achievement identifies the group even if its sources
+                # change. The gateway still fences the exact request digest.
+                group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
+                with model_child_scope(model_owner, group_owner):
+                    result, provenance = await decide(
+                        self.model, operation="fit.wording-coverage-grouped", schema=GroupedCoverageDecision,
+                        instructions=GROUPED_COVERAGE_INSTRUCTIONS, sources=sources,
+                        context={
+                            "binding": {"profile_id": profile["profile_id"], "achievement_id": achievement_id,
+                                        "achievement_source_refs": inventory[achievement_id].get("source_refs", []),
+                                        "requirements": bindings, "approved_variants": approved},
+                            "accepted_qualifications": [assessment for _, assessment in entries],
+                            "missing_relations": requested_relations,
+                            "current_relations": list(relations.values()),
+                            "current_wordings": wording_selection_inputs(heads),
+                            "covered_requirement_ids": sorted({row["requirement_id"] for row, _ in entries
+                                                               if qualification_key(row) not in outstanding}),
+                            "covered_demand_bindings": [qualification_binding(row) for row, _ in entries
+                                                        if qualification_key(row) not in outstanding],
+                            "retained_requirement_ids": sorted({row["requirement_id"] for row, _ in entries
+                                                                if qualification_key(row) in retained_ids}),
+                            "retained_demand_bindings": [qualification_binding(row) for row, _ in entries
+                                                         if qualification_key(row) in retained_ids],
+                            "retained_requests": retained,
+                        }, prompt_version=WORDING_PROMPT_VERSION,
+                    )
                 self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
                                      missing, relations, retained_ids, outstanding, owned_ids=owned_ids)
                 record = {
@@ -214,7 +226,7 @@ class Coverage:
             self._check_cancelled(cancelled, operation)
             proposal = await self._request_wording(
                 profile_snapshot, requirements_snapshot, inventory[achievement_id], entries, record,
-                cancelled=cancelled, operation=operation,
+                cancelled=cancelled, operation=operation, model_owner=model_owner,
             )
             if proposal is not None:
                 proposals.append(proposal)
@@ -394,7 +406,7 @@ class Coverage:
         return current
 
     async def _request_wording(self, profile_snapshot, requirements_snapshot, achievement, entries, record, *,
-                               cancelled, operation, retry_proposal=None):
+                               cancelled, operation, retry_proposal=None, model_owner=None):
         profile = dto(profile_snapshot)
         retained_ids, _ = self._retained_requests(profile, achievement, entries) if retry_proposal is None else (set(), [])
         action = record["decision"]["action"]
@@ -472,10 +484,18 @@ class Coverage:
                                                                if row["achievement_id"] == achievement["achievement_id"]],
                                 **retry_metadata},
         }
+        def guard_sources(connection):
+            with self.store.read_snapshot(connection) as read:
+                read.validate_sources(current, requirements_snapshot)
+
+        guarded = (isinstance(requirements_snapshot, JobCoverageSources)
+                   and requirements_snapshot.expected_score_revision is not None)
         try:
-            proposal = await self.profile.request_authoring(brief, cancelled=cancelled,
-                expected_approved_variants=profile["approved_variants"],
-                retry_of_proposal_id=retry_proposal["proposal_id"] if retry_proposal is not None else None)
+            with model_child_scope(model_owner, "authoring:" + origin):
+                proposal = await self.profile.request_authoring(brief, cancelled=cancelled,
+                    expected_approved_variants=profile["approved_variants"],
+                    retry_of_proposal_id=retry_proposal["proposal_id"] if retry_proposal is not None else None,
+                    **({"source_guard": guard_sources} if guarded else {}))
         except Exception:
             proposal = self.profile.get_authoring_request(origin, profile["profile_id"])
             if proposal is None or proposal["status"] != "failed":

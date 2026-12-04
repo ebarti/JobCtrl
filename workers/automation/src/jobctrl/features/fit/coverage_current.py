@@ -90,8 +90,17 @@ class JobCoverageSources:
     bindings: dict[str, str]
     approved_variants: str
     lookup_cache: QualificationLookupCache
+    expected_score_revision: int | None = None
+
+    def assert_score_current(self, read):
+        if self.expected_score_revision is None:
+            return
+        score = read.latest_score(self.job_requirements["job_id"])
+        if score is None or score["revision"] != self.expected_score_revision:
+            raise AppError("search_fit_changed_before_wording", "The admitted Fit score changed during search wording preparation.", 409)
 
     def assert_current(self, read, profile):
+        self.assert_score_current(read)
         if approved_fingerprint(profile) != self.approved_variants:
             raise ConflictError("The approved wording inventory changed during coverage.", reason="stale_approved_wording")
         groups, _, _ = collect_groups(read, profile, self.requirements, lookup_cache=self.lookup_cache)

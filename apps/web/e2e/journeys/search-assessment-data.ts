@@ -8,6 +8,8 @@ import type { Library } from "./core-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { catalogMatching, citeSources, modelSources, typedExtraction } from "./requirements-data.js";
 
+type Achievement = Library["roles"][number]["achievements"][number];
+
 type SearchPosting = {
   url: string;
   title: string;
@@ -23,19 +25,23 @@ export async function servePostingAssessment(
   posting: SearchPosting,
   {
     kind = "matched",
+    qualificationAchievement,
     beforeFirstModel,
     beforeQualification,
     pageRequest,
     invalidEvidence = false,
     qualificationExpected = true,
+    achievementCount = 1,
     catalogDecision,
   }: {
     kind?: "matched" | "missing";
+    qualificationAchievement?: Achievement;
     beforeFirstModel?: () => Promise<void>;
     beforeQualification?: (call: ExternalCall) => Promise<void>;
     pageRequest?: ExternalCall;
     invalidEvidence?: boolean;
     qualificationExpected?: boolean;
+    achievementCount?: number;
     catalogDecision?: (call: ExternalCall) => unknown;
   } = {},
 ) {
@@ -82,19 +88,23 @@ export async function servePostingAssessment(
   });
   const quality = await modelCall(app, "description_quality");
   quality.reply({ verdict: "sufficient", confidence: "high", citations: citeSources(quality, ["description"]), rationale: "This authored source describes one complete role." });
-  return serveSavedAssessment(app, library, { kind, invalidEvidence, qualificationExpected,
+  return serveSavedAssessment(app, library, { kind, invalidEvidence, qualificationExpected, achievementCount,
+    ...(qualificationAchievement ? { qualificationAchievement } : {}),
     ...(catalogDecision ? { catalogDecision } : {}), ...(beforeQualification ? { beforeQualification } : {}) });
 }
 
 export async function serveSavedAssessment(
   app: ApplicationStack,
   library: Library,
-  { kind = "matched", invalidEvidence = false, beforeQualification, requirementId, qualificationExpected = true, catalogDecision }: {
+  { kind = "matched", invalidEvidence = false, beforeQualification, requirementId, qualificationExpected = true,
+    achievementCount = 1, catalogDecision, qualificationAchievement }: {
     kind?: "matched" | "missing";
+    qualificationAchievement?: Achievement;
     invalidEvidence?: boolean;
     beforeQualification?: (call: ExternalCall) => Promise<void>;
     requirementId?: string;
     qualificationExpected?: boolean;
+    achievementCount?: number;
     catalogDecision?: (call: ExternalCall) => unknown;
   } = {},
 ) {
@@ -112,21 +122,26 @@ export async function serveSavedAssessment(
     : { verdict: "new" } }));
   if (!qualificationExpected) return;
 
-  return serveQualification(app, library, { kind, invalidEvidence, ...(beforeQualification ? { beforeQualification } : {}) });
+  return serveQualification(app, library, { kind, invalidEvidence, achievementCount,
+    ...(qualificationAchievement ? { qualificationAchievement } : {}), ...(beforeQualification ? { beforeQualification } : {}) });
 }
 
 export async function serveQualification(app: ApplicationStack, library: Library,
-  { kind = "matched", invalidEvidence = false, beforeQualification }: {
+  { kind = "matched", invalidEvidence = false, beforeQualification, achievementCount = 1, qualificationAchievement }: {
     kind?: "matched" | "missing";
+    qualificationAchievement?: Achievement;
     invalidEvidence?: boolean;
     beforeQualification?: (call: ExternalCall) => Promise<void>;
+    achievementCount?: number;
   } = {}) {
   const qualification = await modelCall(app, "fit.qualification-batch");
   await beforeQualification?.(qualification);
   if (qualification.closed) return;
-  const achievement = library.roles[0]!.achievements[0]!;
+  const achievements = qualificationAchievement ? [qualificationAchievement] : library.roles[0]!.achievements.slice(0, achievementCount);
+  expect(achievements).toHaveLength(achievementCount);
   const choice = qualificationBatchDecision(qualification, () => kind === "matched"
-    ? { achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`] }
+    ? { achievementIds: achievements.map((row) => row.achievement_id),
+      evidenceSourceIds: achievements.map((row) => `evidence:${row.source_refs[0]!.source_id}`) }
     : { kind: "missing" });
   if (invalidEvidence) choice.requirements[0]!.evidence = [{ source_id: "foreign-unowned-evidence", quote: "A source that was never supplied." }];
   qualification.reply(choice);
