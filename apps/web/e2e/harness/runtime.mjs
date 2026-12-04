@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { externalBoundaries } from "./external-boundaries.mjs";
-import { upgradeRevisions } from "./upgrade-revisions.mjs";
+import { requirementsRetryPredecessor, standaloneFitReceiptPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
 
 const execFile = promisify(execFileCallback);
 export const repo = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -467,8 +467,10 @@ export async function applicationStack(
     }
     if (fitRecoveryDebugger && !["df06b08ae201f7a73dc2c359944c06daf517c69e", "b49dc52e3d727356870317069304ac6ceb9f1237"].includes(sourceRevision))
       throw new Error("The durable-gap debugger requires an exact declared Fit predecessor.");
-    if ((cohortBoundaryDebugger || modelReceiptDebugger) && (sourceRevision || sqlitePredecessor || fitRecoveryDebugger))
-      throw new Error("The selected debugger requires the exact current candidate worker.");
+    if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && sourceRevision !== requirementsRetryPredecessor))
+      throw new Error("The cohort debugger requires the exact current candidate or declared Requirements predecessor.");
+    if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && sourceRevision !== standaloneFitReceiptPredecessor))
+      throw new Error("The model receipt debugger requires the exact current candidate or declared Fit predecessor.");
     if (cohortBoundaryDebugger && modelReceiptDebugger)
       throw new Error("Only one candidate debugger can be installed.");
     if (process.env.JOBCTRL_E2E_INSTALLED === "1") {
@@ -748,9 +750,11 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         if (!sourceRevision || upgraded || preflight)
           throw new Error("Only the fixed owned predecessor runtime can upgrade once.");
         const previous = worker.pid;
-        try {
-          if (JSON.parse(await readFile(recoveryPaused, "utf8")).pid === previous) worker.crash();
-        } catch (error) { if (error.code !== "ENOENT") throw error; }
+        for (const marker of [recoveryPaused, modelReceiptPaused]) {
+          try {
+            if (JSON.parse(await readFile(marker, "utf8")).pid === previous) worker.crash();
+          } catch (error) { if (error.code !== "ENOENT") throw error; }
+        }
         if (whileWorkerSuspended) {
           worker.assertRunning();
           process.kill(previous, "SIGSTOP");

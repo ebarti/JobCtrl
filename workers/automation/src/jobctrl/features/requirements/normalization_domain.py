@@ -484,3 +484,10 @@ keep the full original citation and normalize only the in-scope qualification. D
 condition enter a capability core, a job-demand definition or a reason for uncertainty. Apply that same
 scope check before reusing a retained core, keeping a previous demand or selecting a saved demand.
 """
+
+JOB_BOUND_DEMAND_PATH_INSTRUCTION = JOB_QUALIFICATION_SCOPE_INSTRUCTION + """
+
+For demand citations, pick the offered path_id for the exact selected source_id from the same
+response-schema layout. Different occurrence sources can have different layouts, even when both
+carry an original quotation. Never borrow a path_id from another occurrence's layout.
+"""

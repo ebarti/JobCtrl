@@ -85,8 +85,12 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   respondProducer(await app.external.next(), [updated]);
   for (const operation of ["page_interpretation", "posting_extraction", "description_quality"]) respondProducer(await modelCall(app, operation), [updated]);
   await completed(api, refresh.runId);
-  await expect(row.getByRole("cell", { name: "Not assessed", exact: true })).toBeVisible();
+  const updatedPosting = await json<{ revision: number }>(api, "get", `/v1/jobs/${id}`);
+  expect(updatedPosting.revision).toBeGreaterThan(saved.revision);
+  await expect(row.getByRole("link", { name: "Not assessed · posting changed", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
+  await expect(row.getByRole("link", { name: "Skipped · non-English posting", exact: true })).toHaveCount(0);
   await row.getByRole("link", { name: target.title, exact: true }).click();
+  await expect(fitPanel).toContainText("This preparation run checked an earlier posting revision.");
   await expect(fitPanel).toContainText("No person-fit assessment has been recorded yet.");
 
   // Close the old page before the intentional listener gap, then open the new workspace.

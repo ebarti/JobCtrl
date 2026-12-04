@@ -94,3 +94,11 @@ CREATE TABLE fit_wording_group_decisions (
     decision_json TEXT NOT NULL
 );
 """
+
+ASSESS_ADMISSION_SCHEMA = """
+CREATE TABLE fit_assess_admissions (
+    operation_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    qualification_wire TEXT NOT NULL
+);
+"""

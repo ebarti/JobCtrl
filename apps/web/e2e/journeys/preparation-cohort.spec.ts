@@ -402,7 +402,7 @@ test("an unsupported-language posting is skipped while its English sibling is as
   expect(updated.job_id).toBe(spanishId);
   await expect(fitPanel).toContainText("No person-fit assessment has been recorded yet.");
   await page.goto("/jobs?fit_state=unassessed");
-  await expect(row.getByRole("cell", { name: "Not assessed", exact: true })).toBeVisible();
+  await expect(row.getByRole("link", { name: "Not assessed · posting changed", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "requirements.match_catalog")).toHaveLength(1);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });

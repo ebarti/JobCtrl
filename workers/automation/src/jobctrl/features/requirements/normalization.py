@@ -14,11 +14,11 @@ from .normalization_domain import (
     BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
-    SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, JOB_PARTIAL_REFRESH_INSTRUCTION, JOB_DEMAND_SCOPE_INSTRUCTION, JOB_SOURCE_PATH_INSTRUCTION, JOB_SCOPED_DEMAND_INSTRUCTION, JOB_QUALIFICATION_SCOPE_INSTRUCTION, demand_fingerprint, validate_normalization,
+    SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, JOB_PARTIAL_REFRESH_INSTRUCTION, JOB_DEMAND_SCOPE_INSTRUCTION, JOB_SOURCE_PATH_INSTRUCTION, JOB_SCOPED_DEMAND_INSTRUCTION, JOB_QUALIFICATION_SCOPE_INSTRUCTION, JOB_BOUND_DEMAND_PATH_INSTRUCTION, demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context, retained_demand_choices
-from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, V21_JOB_REFRESH_PROMPT, V22_JOB_REFRESH_PROMPT, SCOPED_REUSE_REFRESH_PROMPTS, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bound_capability_reuse_schema, job_refresh_partition_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
+from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, V21_JOB_REFRESH_PROMPT, V22_JOB_REFRESH_PROMPT, V23_JOB_REFRESH_PROMPT, SCOPED_REUSE_REFRESH_PROMPTS, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bound_capability_reuse_schema, job_refresh_partition_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5, source_slot_partition_schema)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
 from .cohort_transport import (
@@ -43,6 +43,7 @@ PARTITION_SCHEMAS.update(dict.fromkeys(SOURCE_SLOT_PROMPTS, source_slot_partitio
 PARTITION_SCHEMAS.update(dict.fromkeys(JOB_REFRESH_PROMPTS, job_refresh_partition_schema))
 PARTITION_SCHEMAS[V21_JOB_REFRESH_PROMPT] = partial(job_refresh_partition_schema, source_paths=True)
 PARTITION_SCHEMAS.update(dict.fromkeys(SCOPED_REUSE_REFRESH_PROMPTS, partial(job_refresh_partition_schema, source_paths=True, scoped_reuse=True)))
+PARTITION_SCHEMAS[JOB_PARTIAL_REFRESH_PROMPT] = partial(job_refresh_partition_schema, source_paths=True, scoped_reuse=True, bound_demand_paths=True)
 
 
 def _catalog_sources(prepared):
@@ -398,7 +399,8 @@ class CatalogNormalizationService:
                         V20_JOB_REFRESH_PROMPT: JOB_DEMAND_SCOPE_INSTRUCTION,
                         V21_JOB_REFRESH_PROMPT: JOB_SOURCE_PATH_INSTRUCTION,
                         V22_JOB_REFRESH_PROMPT: JOB_SCOPED_DEMAND_INSTRUCTION,
-                        JOB_PARTIAL_REFRESH_PROMPT: JOB_QUALIFICATION_SCOPE_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
+                        V23_JOB_REFRESH_PROMPT: JOB_QUALIFICATION_SCOPE_INSTRUCTION,
+                        JOB_PARTIAL_REFRESH_PROMPT: JOB_BOUND_DEMAND_PATH_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if version == BOUNDED_CONSOLIDATION_PROMPT:

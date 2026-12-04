@@ -442,6 +442,15 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             (ids,),
         )], connection)
 
+    def admit_assess(self, operation_id, job_id, qualification_wire, connection):
+        connection.execute("INSERT INTO fit_assess_admissions VALUES (?,?,?)", (operation_id, job_id, qualification_wire))
+
+    def assess_wire(self, operation_id):
+        def load(conn):
+            row = conn.execute("SELECT qualification_wire FROM fit_assess_admissions WHERE operation_id=?", (operation_id,)).fetchone()
+            return row[0] if row else None
+        return self._read(load)
+
     def operation(self, operation_id, input_fingerprint, connection=None):
         if operation_id is None:
             return None
@@ -480,7 +489,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
         if connection is None:
             with self._database.transaction() as conn:
                 return self.delete_job_data(job_id, conn)
-        for table in ("fit_operation_receipts", "fit_correction_anchors", "fit_score_versions"):
+        for table in ("fit_assess_admissions", "fit_operation_receipts", "fit_correction_anchors", "fit_score_versions"):
             connection.execute(f"DELETE FROM {table} WHERE job_id=?", (job_id,))
         cohorts = connection.execute("SELECT operation_id,state_json FROM fit_initial_cohort_operations")
         cohorts = [ident for ident, state in cohorts

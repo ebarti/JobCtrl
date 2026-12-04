@@ -306,6 +306,19 @@ while retaining its original semantic authority.
 Every pending selected item enters one qualification batch; the complete map is
 checkpointed before individual rows. Publication updates only selected job scores.
 
+Fresh qualification requests constrain `achievement_ids` to the exact saved
+achievement inventory supplied with the request. An empty inventory allows only
+an empty selection. Fit still verifies that each selected achievement has its own
+cited factual source and that the demand permits that evidence. The gateway
+fingerprint binds the exact response schema. Frozen Preparation, cohort and manual
+refresh work retain the schema they were admitted with, and accepted scores keep
+their original receipts and assessment IDs.
+Standalone durable assessments also pin their schema when admitted. An older
+unpinned assessment with a gateway receipt may continue only with an exact match
+to its owned request digest. An unpinned assessment without an owned call uses
+the schema from before pinning. An already published Fit operation keeps its
+original result.
+
 When every frozen prior assessment is absent, all items require initial
 qualification structurally. That case skips the impact model call, records
 `initial_qualification` with structural `all_prior_assessment_ids_absent`

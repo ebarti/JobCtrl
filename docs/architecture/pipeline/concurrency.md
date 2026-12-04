@@ -36,6 +36,13 @@ model call holds their lane or a finite monetary policy serializes provider
 calls. The action retains its stage and emits a `PreparationWaitingForCapacity`
 event with the run, job (for per-job work), stage and capacity reason. Each
 attempt to acquire capacity rechecks current accounting and cancellation. The
+worker gives scoring calls already waiting for a full lane the next available
+turn in arrival order, including when a job has another wording check to run.
+The same order applies when a full scoring lane also hits a Codex weekly
+reservation. A weekly wait caused by another lane preserves an existing scoring
+turn without creating a new one. This ordering applies to actions that opt in
+to capacity waits in the same worker. The database still enforces the saved lane
+and monetary limits. The
 gateway allocates the receipt together with the owner's Requirements or initial
 cohort Fit reservation after admission succeeds. Provider execution occurs once
 outside the capacity wait. Exhausted spend, unresolved accounting and provider

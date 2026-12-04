@@ -283,8 +283,10 @@ while the source is waiting. Its completed stages and other jobs keep their
 records. A LinkedIn pause during the retry shows **Posting check paused**.
 JobCtrl resumes the selected posting check after the shared cooldown, including
 after a worker restart. Use **Request stop** to cancel the retry. Reconcile any
-unresolved paid request before attempting it again. A classified non-English
-posting shows its recorded skip.
+unresolved paid request before attempting it again. The Fit column links a
+recorded cancellation to its preparation run. A classified non-English posting
+shows its recorded skip. When the run's stop, failure or language skip belongs to
+an earlier revision, **Not assessed · posting changed** links to that history.
 The **Not assessed** filter includes jobs without an accepted score.
 
 The search stays active until acquisition and the admitted assessments settle.

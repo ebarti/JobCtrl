@@ -765,6 +765,55 @@ function replyWordingGroup(call: ExternalCall, library: Library, covered = false
   return achievement.achievement_id;
 }
 
+for (const weekly of [false, true]) {
+  test(`first-time Fit gets the next scoring slot between two search wording checks${weekly ? " under the Codex weekly allowance" : ""}`, async ({ api, app }) => {
+    const { library } = await createBaseline(api);
+    const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+    await json(api, "patch", "/v1/settings", {
+      expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 1 },
+    });
+    const text = "Guide the compliance committee through its annual statutory audit.";
+    const peer = await captureReusePosting(api, "scoring-turn-peer", text);
+    const { snapshot } = await acceptReuseRequirements(api, app, peer, [{ localId: "audit", text }], {
+      audit: { verdict: "new" },
+    });
+    const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+    await acquireSearchDraft(app, library, "matched", 2);
+    const firstCoverage = await modelCall(app, "fit.wording-coverage-grouped");
+    if (weekly) {
+      const saved = await json<{ revision: number }>(api, "get", "/v1/settings");
+      await json(api, "patch", "/v1/settings", { expectedRevision: saved.revision, codexSharedWeeklyMaxUsedPercent: 80 });
+    }
+    const reset = Math.floor(Date.now() / 1000) + 86_400;
+    const scoring = weekly ? { ...app, external: { ...app.external, next: async () => {
+      for (;;) {
+        const call = await app.external.next();
+        if (call.body["operation"] !== "providers.codex.subscription_usage") return call;
+        if (!call.closed) call.respond({ account: { type: "chatgpt", binding: "owned-codex-account" },
+          rateLimits: { limitId: "codex", primary: { windowDurationMins: 10080, resetsAt: reset, usedPercent: 12 } } });
+      }
+    } } } : app;
+    const score = await action(api, "preparation.run", { recipe: "score", job_ids: [peer.job_id], resume_mode: "baseline" });
+    const wait = new URLSearchParams({ aggregateId: score.runId, type: "PreparationWaitingForCapacity", stage: "fit" });
+    const reason = weekly ? "codex_weekly_reservation_busy" : "model_lane_busy";
+    await expect.poll(async () => (await json<{ events: { payload: unknown }[] }>(api, "get", `/v1/events?${wait}`)).events)
+      .toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ jobId: peer.job_id, reason }) }));
+    const firstAchievement = replyWordingGroup(firstCoverage, library, true);
+
+    await serveQualification(scoring, library, { kind: "missing", beforeQualification: async (call) => {
+      expect((call.body["context"] as { requirements: { requirement_id: string }[] }).requirements)
+        .toMatchObject([{ requirement_id: snapshot.requirements[0]!.requirement_id }]);
+    } });
+    const secondCoverage = await modelCall(scoring, "fit.wording-coverage-grouped");
+    await completed(api, score.runId);
+    expect(await json(api, "get", `/v1/jobs/${peer.job_id}/fit`)).toMatchObject({ current: true, score: { revision: 1 } });
+    expect(replyWordingGroup(secondCoverage, library, true)).not.toBe(firstAchievement);
+    expect((await completed(api, search.runId)).result).toMatchObject({
+      status: "completed", preparation: { assessedJobs: 1, failedJobs: 0, readyResumes: 1 },
+    });
+  });
+}
+
 test("search owns separate coverage and authoring receipts for two achievements", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const started = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
@@ -1055,7 +1104,7 @@ test("a selected LinkedIn retry resumes the exact posting after cooldown and wor
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
 });
 
-test("stopping a selected LinkedIn retry cancels a paused check of a revised listing", async ({ api, app }) => {
+test("stopping a selected LinkedIn retry cancels a paused check of a revised listing", async ({ api, app, page }, testInfo) => {
   const { search, original } = await failedLinkedInChecks(api, app, 1);
   const jobId = original.jobIds[0]!;
   const revised = await json<{ revision: number; url: string }>(api, "patch", `/v1/jobs/${jobId}`,
@@ -1084,6 +1133,26 @@ test("stopping a selected LinkedIn retry cancels a paused check of a revised lis
   })]) });
   expect(await assessmentRun(api, search.runId)).toEqual(original);
   expect(await json(api, "get", `/v1/jobs/${jobId}`)).toEqual(savedRevision);
+  expect(await json(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ score: null });
+  await createPosting(api, "never-assessed-after-cancellation");
+  await page.goto("/jobs?fit_state=unassessed");
+  const row = page.getByRole("row").filter({ hasText: "Synthetic Revised Posting" });
+  const cancelled = row.getByRole("link", { name: "Posting check cancelled", exact: true });
+  await expect(cancelled).toBeVisible();
+  await expect(cancelled).toHaveAttribute("href", `/runs/${retry.runId}`);
+  const unattempted = page.getByRole("row").filter({ hasText: "Synthetic Reliability Engineer" });
+  await expect(unattempted.getByRole("cell", { name: "Not assessed", exact: true })).toBeVisible();
+  await page.screenshot({ animations: "disabled", path: testInfo.outputPath("fit-cancelled-and-unattempted.png") });
+
+  const newer = await json<{ revision: number }>(api, "patch", `/v1/jobs/${jobId}`, {
+    expectedRevision: revised.revision, title: "Synthetic Newer Posting",
+  });
+  expect(newer.revision).toBeGreaterThan(revised.revision);
+  await page.goto("/jobs?fit_state=unassessed");
+  const newerRow = page.getByRole("row").filter({ hasText: "Synthetic Newer Posting" });
+  await expect(newerRow.getByRole("link", { name: "Not assessed · posting changed", exact: true }))
+    .toHaveAttribute("href", `/runs/${retry.runId}`);
+  await expect(newerRow.getByRole("link", { name: "Posting check cancelled", exact: true })).toHaveCount(0);
   expect(postingChecks(app)).toHaveLength(2);
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
 });
