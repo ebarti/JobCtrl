@@ -136,6 +136,24 @@ def job_fingerprint(profile: dict, requirements: list[dict]) -> str:
                           "sources": qualification_fingerprint(profile, row, facts)} for row in requirements]})
 
 
+def uncited_language_withdrawal(profile, requirement, assessment, facts, load_sources) -> bool:
+    """An uncited missing decision cannot gain support by withdrawing sources alone."""
+    if (requirement["category"] != "language" or assessment["kind"] != "missing"
+            or assessment["strength"] is not None or assessment["evidence_refs"] != []):
+        return False
+    former = load_sources(assessment["assessment_id"])
+    if not former:
+        return False
+    offered = permitted_facts(requirement, former)
+    current = permitted_facts(requirement, facts)
+    before = {row["source_id"]: row for row in offered}
+    if len(current) >= len(offered) or any(row != before.get(row["source_id"]) for row in current):
+        return False
+    # Verify the former inventory against the exact demand and today's guidance.
+    historical_scope = [*offered, *(row for row in facts if row.get("kind") == "user_scoring_guidance")]
+    return qualification_fingerprint(profile, requirement, historical_scope) == assessment["source_fingerprint"]
+
+
 def wording_eligible(assessment: dict) -> bool:
     return (assessment.get("contract_version") == CONTRACT_VERSION
             and assessment.get("category") not in DIRECT_CATEGORIES

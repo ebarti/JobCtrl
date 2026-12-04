@@ -136,21 +136,28 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             return published
 
     def publish_score(self, candidate, profile_snapshot, requirements_snapshot, expected_revision,
-                      qualifications, reuse_if_unchanged, operation_id, input_fingerprint, *, full_profile=False, cancelled=lambda: False):
+                      qualifications, reuse_if_unchanged, operation_id, input_fingerprint, *, full_profile=False,
+                      retained_withdrawal_ids=None, cancelled=lambda: False):
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
             self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
             previous = self._assert_score(connection, candidate["job_id"], expected_revision)
             for record in qualifications:
                 self._assert_assessment(connection, record)
+                if record["assessment_id"] in (retained_withdrawal_ids or ()):
+                    latest = self.latest_requirement_assessment(record["profile_id"], record["requirement_id"], connection,
+                                                               demand_fingerprint=record["demand_fingerprint"])
+                    if latest is None or latest["assessment_id"] != record["assessment_id"]:
+                        raise ConflictError("The saved language qualification changed before publication.")
             source_binding = candidate["source_binding"]
             same_binding = current_contract(previous) and all(
                 previous["source_binding"].get(key) == source_binding.get(key) for key in (
-                    "profile_id", "source_fingerprint", "requirements_revision", "posting_revision",
+                    "profile_id", "requirements_revision", "posting_revision",
                     "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint",
                 )
             )
-            if reuse_if_unchanged and same_binding:
+            if reuse_if_unchanged and same_binding and (retained_withdrawal_ids
+                    or previous["source_binding"].get("source_fingerprint") == source_binding.get("source_fingerprint")):
                 accepted = previous
             else:
                 accepted = candidate
@@ -449,11 +456,11 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
     def admit_assess(self, operation_id, job_id, qualification_wire, connection):
         connection.execute("INSERT INTO fit_assess_admissions VALUES (?,?,?)", (operation_id, job_id, qualification_wire))
 
-    def assess_wire(self, operation_id):
+    def assess_wire(self, operation_id, connection=None):
         def load(conn):
             row = conn.execute("SELECT qualification_wire FROM fit_assess_admissions WHERE operation_id=?", (operation_id,)).fetchone()
             return row[0] if row else None
-        return self._read(load)
+        return self._read(load, connection)
 
     def operation(self, operation_id, input_fingerprint, connection=None):
         if operation_id is None:

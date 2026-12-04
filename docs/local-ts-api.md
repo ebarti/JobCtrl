@@ -355,6 +355,12 @@ need factual Fit. It resumes under the same assessment action and the existing
 worker and model limits. Cancelling the action preserves the registered PDF
 and settles its pending coverage status.
 
+If related qualifications change before a supplemental check is admitted, the
+same action waits and rebuilds its source group. A settled first check keeps
+its receipt and the existing bounded wording recheck. If both checks ran and
+the group changes again, `fit_wording_scope_changed` flags wording for another
+review while the current Fit and registered PDF remain available.
+
 `GET /v1/preparation/runs/{runId}/jobs/{jobId}/fit-reassessment` reports
 eligibility for an explicit saved-job reassessment. For an eligible job it
 returns `eligible: true`, `runId`, `jobId`, `receiptId` and the reviewed source

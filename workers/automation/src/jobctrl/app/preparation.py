@@ -17,7 +17,7 @@ from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.app.model_custody import assert_retryable_owners, model_call_scope
 from jobctrl.app.model_run_usage import model_usage_run
 from jobctrl.app.preparation_ports import PreparationCheckpoints, PreparationSettings, RunReader
-from jobctrl.features.fit.api import initial_qualification_owner
+from jobctrl.features.fit.api import UnadmittedWordingRefresh, initial_qualification_owner
 from jobctrl.features.resumes.domain import ResumeError
 
 RECIPES = {"run", "discover", "search", "assess", "enrich", "analyze", "score", "tailor", "prepare"}
@@ -574,7 +574,7 @@ class PreparationService:
         return {"resume_id": state["resume_id"], "expected_version": state["version"]}
 
 
-    async def _execute_stage(self, context, job_id, stage, inputs, request):
+    async def _execute_stage(self, context, job_id, stage, inputs, request, *, supplemental_wording=None):
         inputs = dict(inputs)
         op = inputs.pop("_operation_id", _operation(context.run_id, job_id, stage))
         def cancelled():
@@ -678,7 +678,9 @@ class PreparationService:
             # Earlier in-flight checkpoints keep their original receipt owner.
             owner = op if inputs.pop("_grouped_model_owners", False) else None
             draft = inputs.pop("_fixed_draft", None)
-            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
+            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner,
+                defer_unadmitted=supplemental_wording is not None,
+                resume_rechecked=bool(supplemental_wording and supplemental_wording.get("resumeRechecked")))
             if draft:
                 await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft)
             return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
@@ -1174,13 +1176,22 @@ class PreparationService:
                         custody = (model_call_scope(_operation(context.run_id, job_id, stage),
                                                     allow_settled_replacement=bool(request.get("search_retry")))
                                    if scoped else nullcontext())
+                        stage_result = (step or {}).get("result") or {}
+                        supplemental = stage_result if stage == "wording" and stage_result.get("supplementalAfterRender") else None
                         with custody, self._capacity_wait(context, job_id, stage):
-                            result = await self._execute_stage(context, job_id, stage, inputs, request)
+                            result = await self._execute_stage(context, job_id, stage, inputs, request, supplemental_wording=supplemental)
                         warning = (stage == "review" and result.get("review_status") not in {None, "pass", "not_applicable"}
                                    or stage == "wording" and result["wordingFailures"])
                         status = "warning" if warning else "succeeded"
                         self.checkpoints.finish_step(context.run_id, job_id, stage, status, result=result)
                     previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)
+                except UnadmittedWordingRefresh as wait:
+                    if self._work_cancelled(context):
+                        raise asyncio.CancelledError() from None
+                    self.checkpoints.finish_step(context.run_id, job_id, stage, "pending", result={
+                        "supplementalAfterRender": True, "resumeRechecked": wait.rechecked,
+                    })
+                    raise SupplementalWordingWait(time.time() + 2) from None
                 except SupplementalWordingWait:
                     raise
                 except PostingCooldown as wait:

@@ -108,6 +108,11 @@ contribution visible. Open **Assessment details** for its complete rationale,
 **Evidence and provenance**, and **Correct this requirement assessment**. Source
 versions and score corrections remain available beside the result.
 
+When updated requirement records still describe the same job demands, the
+saved score can stay current. Job Detail keeps the previous assessments and
+their evidence visible. Use **Update affected matches** before correcting the
+individual assessments or preparing materials from them.
+
 When current approved-wording coverage is not recorded, the panel keeps that
 state explicit. **Wording gap details** retains every requirement's exact status
 and proposal state; **Recorded wording relations** retains the saved identities
