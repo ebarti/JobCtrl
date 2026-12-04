@@ -32,6 +32,13 @@ create a second definition. No outside sources, tools, or matching by name alone
 
 
 REPAIR_PROMPT = "requirements-qualified-target-repair-v1"
+PEER_REPAIR_PROMPT = "requirements-qualified-target-repair-v2-peers"
+PEER_REPAIR_INSTRUCTION = """comparison_peers supplies previously decided sibling criteria as read-only sources.
+Return decisions only for incoming items. Use same_input with the sibling's exact source_id when the same
+evidence would satisfy both, including all qualification conditions. For an independent criterion explain the
+distinction using the supplied evidence and set distinct_from_peer_set_id to the supplied comparison_peer_set_id
+only after comparing every sibling. This judgment is separate from the catalog target. Use null when a sibling
+already covers the criterion or when you cannot establish that the criterion is distinct. New requires a null target."""
 DELTA_PROMPT = "requirements-qualified-catalog-delta-v1"
 REPAIR_INSTRUCTION = """Reconsider only these incoming items. Their previous positive links failed the
 named structural constraint. Choose only an offered target of the same category and compatible qualifications.
@@ -50,6 +57,14 @@ class QualifiedDecision(Value):
 
 class QualifiedBatch(Value):
     decisions: list[QualifiedDecision] = Field(min_length=1, max_length=100)
+
+
+class PeerRepairDecision(QualifiedDecision):
+    distinct_from_peer_set_id: StrictStr | None
+
+
+class PeerRepairBatch(Value):
+    decisions: list[PeerRepairDecision] = Field(min_length=1, max_length=100)
 
 
 def standard(row):
@@ -88,12 +103,15 @@ def _unverified_legacy_target(row, target):
         target["definition"] != row["definition"] or any(row[key] for key in QUALIFIERS))
 
 
-def validate_batch(value, rows, offers, candidates, *, isolate_targets=False):
+def validate_batch(value, rows, offers, candidates, *, isolate_targets=False, comparison_peers=None, peer_set_id=None):
     incoming = {row["local_id"]: row for row in rows}
     by_id = {item.local_id: item for item in value.decisions}
     if set(by_id) != set(incoming) or len(by_id) != len(value.decisions):
         raise RequirementError("incomplete_catalog_matching")
-    peers = {_source_id(key): key for key in incoming}
+    comparison_peers = comparison_peers or {}
+    offered_inputs = {**incoming, **{ident: row for ident, (row, _) in comparison_peers.items()}}
+    peer_choices = {**by_id, **{ident: result["choice"] for ident, (_, result) in comparison_peers.items()}}
+    peers = {_source_id(key): key for key in offered_inputs}
     rejected = {}
     for ident, decision in by_id.items():
         row = incoming[ident]
@@ -101,16 +119,18 @@ def validate_batch(value, rows, offers, candidates, *, isolate_targets=False):
             raise RequirementError("missing_source_citation")
         if decision.verdict in {"equivalent", "same_input"}:
             visited = {ident}
+            reaches_comparison_peer = False
             link = decision
             while link.verdict == "same_input":
                 peer = peers.get(link.target)
-                if peer is None or peer in visited or not _compatible_target(row, incoming[peer]):
+                if peer is None or peer in visited or not _compatible_target(row, offered_inputs[peer]):
                     raise RequirementError("invalid_matching_target")
                 visited.add(peer)
-                link = by_id[peer]
+                reaches_comparison_peer = reaches_comparison_peer or peer in comparison_peers
+                link = peer_choices[peer]
             if link.verdict == "equivalent":
                 reason = None
-                if link.target not in offers[link.local_id]:
+                if link.target not in candidates or (link.local_id not in comparison_peers and link.target not in offers[link.local_id]):
                     reason = "target_not_offered"
                 elif not _compatible_target(row, candidates[link.target]):
                     reason = "incompatible_qualification_scope"
@@ -118,17 +138,24 @@ def validate_batch(value, rows, offers, candidates, *, isolate_targets=False):
                     if not isolate_targets:
                         raise RequirementError("invalid_matching_target")
                     rejected[ident] = reason
+            if peer_set_id and decision.verdict == "same_input" and decision.distinct_from_peer_set_id is not None:
+                if reaches_comparison_peer or decision.distinct_from_peer_set_id != peer_set_id:
+                    rejected[ident] = "peer_comparison_unconfirmed"
         elif decision.verdict == "new" and any(standard(candidates[ref]) == standard(row) for ref in offers[ident]):
             raise RequirementError("invalid_matching_target")
         elif decision.target is not None:
             raise RequirementError("invalid_matching_target")
+        if peer_set_id and decision.verdict in {"equivalent", "new", "unresolved"}:
+            if decision.distinct_from_peer_set_id != peer_set_id or any(
+                    standard(peer) == standard(row) for peer, _ in comparison_peers.values()):
+                rejected[ident] = "peer_comparison_unconfirmed"
     return rejected
 
 
-def merge_mentions(rows):
+def merge_mentions(rows, *, identity="requirement_id"):
     groups = {}
     for row in rows:
-        groups.setdefault(row["requirement_id"], []).append(row)
+        groups.setdefault(row[identity], []).append(row)
     result = []
     for mentions in groups.values():
         first = mentions[0]
@@ -147,6 +174,12 @@ def merge_mentions(rows):
     return result
 
 
+def _incoming_source(row):
+    evidence = dict(zip(row["evidence_refs"], row["spans"], strict=True))
+    return {"source_id": _source_id(row["local_id"]), "text": canonical_json({**standard(row), "posting_evidence": evidence,
+        "extraction_determination_id": row["extraction_determination_id"], "posting_content_id": row["model_source_id"]})}
+
+
 def qualified_match_request(rows, candidates, offers, *, epoch, mode):
     """Build the exact model transport from the caller's frozen input inventory."""
     if set(offers) != {row["local_id"] for row in rows} or (mode in {"full_catalog", "catalog_delta"} and
@@ -155,9 +188,7 @@ def qualified_match_request(rows, candidates, offers, *, epoch, mode):
     sources, incoming = [], []
     for row in rows:
         source_id = _source_id(row["local_id"])
-        evidence = dict(zip(row["evidence_refs"], row["spans"], strict=True))
-        sources.append({"source_id": source_id, "text": canonical_json({**standard(row), "posting_evidence": evidence,
-            "extraction_determination_id": row["extraction_determination_id"], "posting_content_id": row["model_source_id"]})})
+        sources.append(_incoming_source(row))
         incoming.append({"local_id": row["local_id"], "model_source_id": source_id, "evidence_refs": row["evidence_refs"],
             **({"candidate_source_ids": offers[row["local_id"]]} if mode == "shortlist" else {})})
     offered = sorted({ref for values in offers.values() for ref in values})
@@ -172,7 +203,7 @@ def qualified_match_request(rows, candidates, offers, *, epoch, mode):
 
 class QualifiedCatalogService:
     async def _qualified_batch(self, *, rows, candidates, offers, epoch, mode, posting, operation_id, index_version, cancelled,
-                               previous=None, repair=None, allow_repair=True):
+                               previous=None, repair=None, allow_repair=True, comparison_peers=None):
         self._check_cancel(cancelled)
         sources, context = qualified_match_request(rows, candidates, offers, epoch=epoch, mode=mode)
         prompt, instruction = QUALIFIED_MATCH_PROMPT, MATCH_INSTRUCTION
@@ -185,6 +216,17 @@ class QualifiedCatalogService:
             prompt, instruction = REPAIR_PROMPT, instruction + "\n" + REPAIR_INSTRUCTION
             context["target_repair"] = {ident: {"reason": result["authority"]["local_reason"],
                 "receipt_id": result["authority"]["receipt"]["receipt_id"]} for ident, result in repair.items()}
+        peer_set_id = None
+        if comparison_peers:
+            prompt, instruction = PEER_REPAIR_PROMPT, instruction + "\n" + PEER_REPAIR_INSTRUCTION
+            supplied = []
+            for ident, (peer, result) in comparison_peers.items():
+                source = _incoming_source(peer)
+                sources.append(source)
+                supplied.append({"source_id": source["source_id"], "local_id": ident, "verdict": result["choice"].verdict,
+                    "target": result["choice"].target, "receipt_id": result["authority"]["receipt"]["receipt_id"]})
+            peer_set_id = "peers:" + fingerprint(supplied)
+            context.update(comparison_peers=supplied, comparison_peer_set_id=peer_set_id)
         incoming = context["incoming"]
         offered = [row["source_id"] for row in context["candidates"]]
         def guard(connection):
@@ -194,6 +236,8 @@ class QualifiedCatalogService:
         stage_inputs = [mode, epoch, incoming, offered]
         if previous is not None or repair is not None:
             stage_inputs.extend([context.get("prior_comparisons"), context.get("target_repair")])
+        if peer_set_id:
+            stage_inputs.append(peer_set_id)
         stage = "catalog:" + fingerprint(stage_inputs)
         owner = current_owner() or f"requirements.refresh:{operation_id}"
         scope = owner + ":" + stage
@@ -206,15 +250,18 @@ class QualifiedCatalogService:
         # These cross-vacancy reservations share the actual financial outcome for *each* input of a
         # batch, even when the next posting includes a different subset of those requirements.
         keys = ["requirements.mapping:" + mapping_key(row) for row in rows]
+        def validate(value):
+            return validate_batch(value, rows, offers, candidates, isolate_targets=allow_repair,
+                                  comparison_peers=comparison_peers, peer_set_id=peer_set_id)
         with model_call_scope(scope, allow_settled_replacement=True), self.model.share_receipt(keys) as work:
-            selection, receipt = await self.model.determine(kind="requirements.match_catalog", schema=QualifiedBatch,
+            selection, receipt = await self.model.determine(kind="requirements.match_catalog", schema=PeerRepairBatch if comparison_peers else QualifiedBatch,
                 prompt_version=prompt, instruction=instruction, sources=sources, context=context, entity_id=None,
-                validate=lambda value: validate_batch(value, rows, offers, candidates, isolate_targets=allow_repair),
+                validate=validate,
                 budget=budget, catalog_guard=guard)
             if work is not None:
                 work.used(receipt["receipt_id"])
         elapsed_ms = round((perf_counter() - started) * 1000)
-        rejected = validate_batch(selection, rows, offers, candidates, isolate_targets=allow_repair)
+        rejected = validate(selection)
         choices = {item.local_id: item for item in selection.decisions}
         inventory_ids = self.store.record_checked_inventories(offers)
         decisions = {}
@@ -224,23 +271,30 @@ class QualifiedCatalogService:
             authority = {"receipt": receipt, "catalog_revision": epoch, "scope": mode,
                          "index_version": index_version, "determination_elapsed_ms": elapsed_ms,
                          "checked_inventory_id": inventory_ids[ident], "candidate_count": len(offers[ident]),
-                         "decision": choice.model_dump(),
+                         "decision": choice.model_dump(exclude={"distinct_from_peer_set_id"}),
                          "extraction_determination_id": row["extraction_determination_id"], "posting_content_id": row["model_source_id"],
                          "evidence": row["spans"][row["evidence_refs"].index(choice.evidence_ref)]}
             if previous is not None:
                 authority["previous_catalog_comparison"] = previous[ident]["authority"]
             if repair is not None:
                 authority["rejected_match"] = repair[ident]["authority"]
+            if comparison_peers:
+                authority["distinct_from_peer_set_id"] = choice.distinct_from_peer_set_id
+                authority["comparison_peer_set_id"] = peer_set_id
+                authority["comparison_peers"] = context["comparison_peers"]
             if ident in rejected:
                 authority["local_reason"] = rejected[ident]
             decisions[ident] = {"choice": choice, "authority": authority}
         if rejected and repair is None:
             affected = [row for row in rows if row["local_id"] in rejected]
+            comparison_peers = {row["local_id"]: (row, decisions[row["local_id"]])
+                                for row in rows if row["local_id"] not in rejected}
             corrected = await self._qualified_batch(rows=affected, candidates=candidates,
                 offers={ident: offers[ident] for ident in rejected}, epoch=epoch, mode=mode, posting=posting,
                 operation_id=operation_id, index_version=index_version, cancelled=cancelled,
                 previous={ident: previous[ident] for ident in rejected} if previous is not None else None,
-                repair={ident: decisions[ident] for ident in rejected})
+                repair={ident: decisions[ident] for ident in rejected},
+                comparison_peers=comparison_peers)
             decisions.update(corrected)
         return decisions
 
@@ -273,10 +327,10 @@ class QualifiedCatalogService:
             # Resolve all peers dependent on a withheld novelty together. An accepted positive points
             # to an immutable existing head, so it remains valid while the other items widen.
             def unresolved_target(ident):
-                choice = decisions[ident]["choice"]
-                while choice.verdict == "same_input":
-                    choice = decisions[choice.target.removeprefix("incoming:")]["choice"]
-                return choice.verdict in {"new", "unresolved"}
+                item = decisions[ident]
+                while item["choice"].verdict == "same_input" and not item["authority"].get("local_reason"):
+                    item = decisions[item["choice"].target.removeprefix("incoming:")]
+                return not item["authority"].get("local_reason") and item["choice"].verdict in {"new", "unresolved"}
             outstanding = [row for row in pending if unresolved_target(row["local_id"])]
             if outstanding:
                 fallback = await self._qualified_batch(rows=outstanding,
@@ -402,8 +456,11 @@ class QualifiedCatalogService:
             elif choice.verdict == "equivalent":
                 head = candidates[choice.target]
             elif choice.verdict == "same_input":
-                head, target_authority = resolve(choice.target.removeprefix("incoming:"))
+                peer_id = choice.target.removeprefix("incoming:")
+                head, target_authority = resolve(peer_id)
                 authority = {**authority, "peer_authority": target_authority}
+                if head is None:
+                    authority["local_peer_root"] = target_authority.get("local_peer_root", peer_id)
             elif choice.verdict == "new":
                 if not (authority["scope"] == "full_catalog" or authority["scope"] == "catalog_delta"
                         and authority.get("previous_catalog_comparison", {}).get("scope") == "full_catalog"):
@@ -441,15 +498,20 @@ class QualifiedCatalogService:
             origin = authority
             while "peer_authority" in origin:
                 origin = origin["peer_authority"]
-            if local_only and origin["decision"]["verdict"] == "unclear_source":
-                unclear.append({"name": row["name"], "stage": "catalog", "reason": origin["decision"]["reason"],
-                    "spans": row["spans"], "priority": row["priority"], "priority_evidence_refs": row["priority_evidence_refs"],
+            local_root = by_id[authority.get("local_peer_root", row["local_id"])]
+            peer_unconfirmed = origin.get("local_reason") == "peer_comparison_unconfirmed"
+            if local_only and (peer_unconfirmed or origin["decision"]["verdict"] == "unclear_source"):
+                reason = ("The catalog comparison could not establish whether this is a distinct posting criterion."
+                          if peer_unconfirmed else origin["decision"]["reason"])
+                unclear.append({"name": row["name"], "stage": "catalog", "reason": reason,
+                    "source_group_id": local_root["local_id"], "evidence_refs": row["evidence_refs"],
+                    "equivalence_determination_ids": [authority["receipt"]["receipt_id"]], "spans": row["spans"], "priority": row["priority"], "priority_evidence_refs": row["priority_evidence_refs"],
                     "provenance": {"receipt_id": authority["receipt"]["receipt_id"], "occurrence_id": row["occurrence_id"],
                                    "source_binding": self._publication_identity(posting), "qualified_mapping": authority}})
                 continue
             if local_only:
-                head = {"requirement_id": f"{CONTRACT_VERSION}:local:{fingerprint([posting['job_id'], mapping_key(row)])}",
-                        "revision": 1, "contract_version": CONTRACT_VERSION, **standard(row)}
+                head = {"requirement_id": f"{CONTRACT_VERSION}:local:{fingerprint([posting['job_id'], mapping_key(local_root)])}",
+                        "revision": 1, "contract_version": CONTRACT_VERSION, **standard(local_root)}
             requirement_id = head["requirement_id"]
             definition = head["definition"]
             provenance = {"receipt": authority["receipt"], "input_fingerprint": authority["receipt"]["input_fingerprint"],
@@ -488,7 +550,7 @@ class QualifiedCatalogService:
                                          "matching": diagnostics}, "created_at": now()}
         if unclear:
             snapshot["status"] = "partial"
-            snapshot["unresolved"] = [*snapshot["unresolved"], *unclear]
+            snapshot["unresolved"] = [*snapshot["unresolved"], *merge_mentions(unclear, identity="source_group_id")]
         if has_new_uncertainty:
             self._preserve_complete_snapshot(previous, "partial", posting["source_hash"])
         return self.store.publish_qualified(snapshot, list(meanings.values()), mapping_records,

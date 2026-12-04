@@ -875,6 +875,8 @@ class ResumesService:
         revision = current(state)
         # Search can reuse an existing, manually composed revision with no original Fit binding.
         # Pin its current Search authority before rendering and verify it again in the publication transaction.
+        if _draft_fit_binding and revision["mechanical"]["status"] != "valid":
+            raise ResumeError("search_resume_not_current")
         binding = _draft_fit_binding or revision.get("draft_fit_binding")
         if binding and binding.get("job_id", state["job_id"]) != state["job_id"]:
             raise ResumeError("vacancy_identity_changed")
@@ -892,6 +894,8 @@ class ResumesService:
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
             self._fence_revision(revision, conn, draft_fit=binding)
+            if _draft_fit_binding:
+                self._assert_search_revision(latest, state["job_id"], revision["revision_id"], binding, conn)
             if self.frozen(latest["job_id"], conn):
                 raise ResumeError("application_submission_frozen")
             target = current(latest)

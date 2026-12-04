@@ -80,9 +80,15 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     if (sourceChange) {
       expect(result).toMatchObject({ status: "failed", errorCode: "posting_source_changed" });
       expect(outcome.result).toMatchObject({ preparation: { readyResumes: 0 } });
-    } else if (corrected) {
-      expect(final.steps.find(step => step.stage === "fit")!.result.revision).toBeGreaterThan(fitRevision);
-      expect(result).toMatchObject({ status: "skipped", result: { skip: "resume_already_rendered", artifact_id: current(saved).renders[0]!.artifact_id } });
+    } else if (stage === "render") {
+      const previousRevision = fitRevision + (corrected ? 1 : 0);
+      const effectiveRevision = previousRevision + 1;
+      expect(await json(api, "get", "/v1/jobs/" + jobId + "/fit")).toMatchObject({ current: true, score: {
+        formula_version: "requirement-fit-v5-weighted", revision: effectiveRevision, recalculated_from_revision: previousRevision,
+      } });
+      expect(final.steps.find(step => step.stage === "fit")!.result.revision).toBe(effectiveRevision);
+      expect(result).toMatchObject({ status: "skipped", result: { resume_id: saved.resume_id, revision_id: saved.current_revision,
+        skip: "resume_already_rendered", artifact_id: current(saved).renders[0]!.artifact_id } });
       expect(outcome.result).toMatchObject({ preparation: { readyResumes: 1, failedJobs: 0 } });
     } else {
       expect(result).toMatchObject({ status: "succeeded", result: { resume_id: saved.resume_id, revision_id: saved.current_revision } });

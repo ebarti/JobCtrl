@@ -566,9 +566,10 @@ class PreparationService:
             requested_mode = "baseline_copy" if request["resume_mode"] == "baseline" else "tailored"
             existing_revision = next((item for item in documents[-1]["revisions"]
                                       if item["revision_id"] == documents[-1]["current_revision"]), None) if documents else None
+            if fit_binding and existing_revision and existing_revision["mechanical"]["status"] != "valid":
+                raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             compatible = bool(existing_revision and existing_revision["mode"] == requested_mode
-                              and documents[-1]["composition_freshness"]["current"]
-                              and (not request.get("prepare_search_drafts") or existing_revision["mechanical"]["status"] == "valid"))
+                              and documents[-1]["composition_freshness"]["current"])
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
                 if not request.get("prepare_search_drafts") and existing.get("accepted_revision_id") == existing["current_revision"]:
@@ -580,7 +581,7 @@ class PreparationService:
                 if reasons and reasons <= {"template_changed", "renderer_changed"}:
                     return {"refresh_presentation": documents[-1]["resume_id"], "expected_version": documents[-1]["version"],
                             "_draft_fit_binding": fit_binding}
-            if documents and request.get("prepare_search_drafts"):
+            if documents and (request.get("prepare_search_drafts") or fit_binding and existing_revision and existing_revision.get("edit_draft")):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             early = fixed_wording and "wording" not in prior
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(early_wording=early), "mode": request["resume_mode"]}

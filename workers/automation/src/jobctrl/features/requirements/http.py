@@ -8,7 +8,7 @@ from starlette.routing import Route
 
 from jobctrl.app.errors import AppError
 
-from .domain import ExtractedRequirement, RequirementError
+from .domain import ExtractedRequirement, RequirementError, raise_application_error
 
 
 class RequestValue(BaseModel):
@@ -54,25 +54,6 @@ class RebuildRequest(RequestValue):
 
 class ConsolidateRequest(RebuildRequest):
     operation_id: StrictStr | None = Field(default=None, min_length=1, max_length=240)
-
-
-def raise_application_error(failure: RequirementError):
-    if failure.code in {"catalog_changed", "cancelled", "stale_catalog_revision", "retrieval_index_stale", "requirements_contract_changed",
-                         "requirements_correction_call_unsettled", "requirements_consolidation_call_unsettled",
-                         "requirements_cohort_interrupted"}:
-        status = 409
-    elif failure.code in {"model_provenance_missing", "requirements_catalog_unavailable", "catalog_snapshot_invalid"}:
-        status = 503
-    else:
-        status = 422
-    raise AppError(
-        failure.code,
-        ("The complete requirement catalog could not be assessed in one call. Accepted work remains available."
-         if failure.code == "requirements_catalog_unavailable" else
-         "Requirements were not replaced. Review the source or retry the blocked determination."),
-        status,
-        details=failure.details,
-    ) from None
 
 
 async def parse_request(request, schema):

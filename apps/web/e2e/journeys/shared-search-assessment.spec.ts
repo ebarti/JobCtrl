@@ -244,3 +244,31 @@ test("A changed execution policy advances an in-flight assessment without anothe
   expect(finished.assessmentRunId).not.toBe(initial.assessmentRunId);
   expect(app.external.calls.filter(call => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
+
+test("A shared Search reports its exact rejected requirement receipt", async ({ api, app }) => {
+  await createBaseline(api);
+  const search = await action(api, "discovery.search", { queries: ["Synthetic workflow auditor"], locations: ["Madrid"],
+    boards: ["indeed"], resultsPerSite: 1, newJobLimit: 1, hoursOld: 0 });
+  (await app.external.next({ match: call => call.path === "/jobstreaming/indeed" }))
+    .respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+  const extraction = await modelCall(app, "requirements.extract");
+  const decision = typedExtraction(extraction, { requirements: [
+    { text: posting.description, localId: "workflow", priority: "must_have", priorityText: posting.description },
+  ] });
+  decision.requirements[0]!.priority_evidence_refs = ["foreign-evidence-id"];
+  extraction.reply(decision);
+  const result = await completed(api, search.runId);
+  const [job] = (result.result as { newJobIds: string[] }).newJobIds;
+  expect(result.result).toMatchObject({ preparation: { assessedJobs: 0, failedJobs: 1,
+    failures: [{ jobId: job, stage: "requirements", code: "foreign_or_duplicate_evidence_id" }] } });
+  const path = "/v1/jobs/" + job + "/requirements";
+  const attempt = await json<{ attempt_id: string; failure_details: { receiptId: string } }>(api, "get", path + "/attempts/latest");
+  expect(attempt).toMatchObject({ state: "blocked", failure_code: "foreign_or_duplicate_evidence_id", failure_details: { receiptId: expect.any(String) } });
+  const history = await json<{ sharedAssessments: { assessmentRunId: string }[] }>(api, "get", "/v1/preparation/runs/" + search.runId);
+  expect(history).toMatchObject({ steps: expect.arrayContaining([expect.objectContaining({ stage: "requirements", status: "failed",
+    errorCode: "foreign_or_duplicate_evidence_id", result: { attemptId: attempt.attempt_id, receiptId: attempt.failure_details.receiptId } })]) });
+  expect(await json(api, "get", "/v1/action-runs/" + history.sharedAssessments[0]!.assessmentRunId)).toMatchObject({
+    status: "failed", errorCode: "foreign_or_duplicate_evidence_id",
+  });
+  expect(await json(api, "get", path)).toBeNull();
+});
