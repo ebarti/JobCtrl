@@ -79,6 +79,10 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
       return { state: "cancelled", label: label + " cancelled",
         detail: `${label} was cancelled in this preparation run, before a Fit score was saved.`, runId: run.runId };
     }
+    if (stage === "role_analysis" && step.errorCode === "ai_disabled") {
+      return { state: "failed", label: "Role analysis · AI off",
+        detail: "AI actions were turned off. Enable AI actions in Settings, then retry this job.", runId: run.runId };
+    }
     return { state: "failed", label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };
   }
   if (!active(run)) return earlierPosting ? { state: "historical", label: "Not assessed · posting changed",

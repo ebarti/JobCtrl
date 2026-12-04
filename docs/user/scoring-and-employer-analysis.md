@@ -309,6 +309,11 @@ open through enrichment, role analysis, Requirements and Fit. Eligible new jobs
 then receive a draft PDF using approved wording. The run reports source results,
 Fit and résumé preparation separately. An assessment or render failure is a
 per-job outcome. Earlier accepted records remain available.
+When role analysis is blocked before any model call because AI is off, Jobs
+shows **Role analysis · AI off**. Enable **AI actions** in Settings, then retry
+the job to continue. When a multi-model role analysis cannot combine the
+completed observations, the attempt records the observation receipts and
+the reason synthesis stopped.
 The explicit `assess` preparation recipe applies those same prerequisites and
 person-fit work to selected saved Job IDs without another search. Existing scores
 that need updating require the manual affected-matches decision. Fit checks the

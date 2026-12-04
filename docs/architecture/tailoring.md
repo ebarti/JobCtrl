@@ -80,8 +80,10 @@ and template. Grouped wording checks and any proposals continue in the durable
 wording checkpoint. Their supplemental coverage updates leave the document
 revision, PDF bytes and any recorded acceptance unchanged. The draft reports
 coverage pending, checked or stale independently of its document freshness.
-If a later individual approval adds an option, exact current selection decides
-whether the saved document still agrees. Changed source facts, selected wording
+The same Search action can check newly approved wording against its exact
+current Fit and Requirements without repeating factual qualification. If a later
+individual approval adds an option, exact current selection decides whether the
+saved document still agrees. Changed source facts, selected wording
 or layout require their normal revision checks. Accepting a source-current
 approved-text draft while coverage is pending records that status at acceptance.
 

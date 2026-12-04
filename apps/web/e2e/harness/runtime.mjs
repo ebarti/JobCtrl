@@ -660,6 +660,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
       fitProviderReceipts: () => inspectProviderReceipts("fit.qualification-batch"),
       wordingCoverageReceipts: () => inspectProviderReceipts("fit.wording-coverage-grouped"),
       requirementsExtractionReceipts: () => inspectProviderReceipts("requirements.extract"),
+      roleAnalysisReceipts: (synthesis = false) => inspectProviderReceipts(synthesis ? "jobs.role_analysis_synthesis" : "jobs.role_analysis"),
       async interviewPracticeCounts(jobId) {
         const inspected = await execFile(pythonExecutable, ["-c", `
 import json, os, pathlib, sys
