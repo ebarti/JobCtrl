@@ -4,7 +4,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { qualificationBatchDecision, qualificationKey, type QualificationBinding } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
 import { catalogMatching, modelSources, type CatalogContext } from "./requirements-data.js";
-import { createScoredFit, impactPartition, refreshPayload, startRefresh, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
+import { createScoredFit, groupedCoverageDecision, impactPartition, refreshPayload, startRefresh, type GroupedCoverageContext, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
 
 const definitions = [
   { localId: "recovery", text: "Implement durable workflow recovery." },
@@ -220,6 +220,31 @@ test("concurrent initial Job fits share one paid qualification and preserve hist
   expect(await json(api, "get", `/v1/jobs/${seed.posting.job_id}/fit/history`)).toEqual(oldHistory);
   expect((await json<Fit>(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`)).current).toBe(false);
   expect(app.external.calls.slice(before).map((call) => call.body["operation"])).toEqual(["fit.qualification-batch"]);
+});
+
+test("overlapping wording checks can publish the same accepted coverage receipt", async ({ api, app }) => {
+  const seed = await createScoredFit(api, app, "overlapping-wording");
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 } });
+  const path = `/v1/jobs/${seed.posting.job_id}/fit/coverage`;
+  const body = { prepare_wording: false };
+  const first = api.post(path + "/refresh", { data: body });
+  const firstCall = await modelCall(app, "fit.wording-coverage-grouped");
+  const second = api.post(path + "/refresh", { data: body });
+  const secondCall = await modelCall(app, "fit.wording-coverage-grouped");
+  expect(secondCall.body).toEqual(firstCall.body);
+  const evidenceSourceId = `evidence:${seed.library.roles[0]!.achievements[0]!.source_refs[0]!.source_id}`;
+  const { approved_variants: variants } = (firstCall.body["context"] as GroupedCoverageContext).binding;
+  const answer = { evidenceSourceId, status: "covered", action: "reuse_approved", reusableVariantId: variants[0]!.variant_id } as const;
+  firstCall.reply(groupedCoverageDecision(firstCall, answer));
+  const accepted = await first;
+  expect(accepted.status(), await accepted.text()).toBe(200);
+  const before = await json<{ coverage: { relations: { relation_id: string }[] } }>(api, "get", path);
+  expect(before.coverage.relations.length).toBeGreaterThan(0);
+  secondCall.reply(groupedCoverageDecision(secondCall, answer));
+  const replayed = await second;
+  expect(replayed.status(), await replayed.text()).toBe(200);
+  expect(await json(api, "get", path)).toEqual(before);
 });
 
 for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement", "cross-row citation", "non-verbatim evidence", "stale revision"] as const) {

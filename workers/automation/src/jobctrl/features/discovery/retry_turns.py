@@ -28,7 +28,7 @@ def due_retry(state, unit_id, phase, receipt_key, requested_at):
                  and requested_at >= item["retryAtEpochSeconds"]), None)
 
 
-def record_retry_turn(state, unit_id, phase, receipt_key, requested_at, deadline, *, awaiting_progress=False):
+def record_retry_turn(state, unit_id, phase, receipt_key, requested_at, throttle, *, awaiting_progress=False):
     pending = list(state.get("pending", []))
     previous = due_retry(state, unit_id, phase, receipt_key, requested_at)
     yielded = state.get("yieldToPeerOf")
@@ -38,8 +38,8 @@ def record_retry_turn(state, unit_id, phase, receipt_key, requested_at, deadline
         yielded = None
     if previous and not awaiting_progress:
         pending.remove(previous)
-    if deadline is not None:
-        pending.append({"unitId": unit_id, "phase": phase, "retryAtEpochSeconds": deadline,
+    if throttle is not None:
+        pending.append({"unitId": unit_id, "phase": phase, **throttle,
                         **({"receiptKey": receipt_key} if receipt_key else {})})
         if previous:
             yielded = unit_id

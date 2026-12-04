@@ -3,7 +3,8 @@ import { expect, type ExternalCall } from "../harness/fixtures.js";
 
 export type ModelSource = { source_id: string; text: string };
 const V10_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
-export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined";
+const V11_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined";
+export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v12-demand-scope";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
@@ -18,9 +19,10 @@ const V14_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V15_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v15-source-slots";
 const V16_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v16-historical-postings";
 const V17_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v17-job-refresh";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v18-job-refresh-undetermined";
+const V18_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v18-job-refresh-undetermined";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v19-job-refresh-demand-scope";
 const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, V17_NORMALIZATION_PROMPT_VERSION,
-  REFRESH_NORMALIZATION_PROMPT_VERSION];
+  V18_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
   V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, ...SOURCE_SLOT_PROMPTS];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
@@ -120,7 +122,7 @@ export function typedExtraction(
     requirements: reusable,
     education: directEducation,
     languages: directLanguages,
-    ...(call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION || call.body["prompt_version"] === V10_EXTRACTION_PROMPT_VERSION
+    ...([V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
       ? { credentials: directCredentials } : {}),
     unresolved,
   };

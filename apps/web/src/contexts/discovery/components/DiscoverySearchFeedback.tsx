@@ -66,6 +66,17 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const skippedJobs = controller.assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
   const checkpoint = active && !action?.cancellationRequested && !controller.assessment && !assessmentProgress?.unavailable ? assessmentProgress?.checkpoint : null;
   const postingRetryAt = active && !action?.cancellationRequested ? assessmentProgress?.postingRetryAt : null;
+  const postingCooldown = postingRetryAt != null ? controller.activeCooldowns.find((wait) => wait.board === "linkedin") : undefined;
+  const postingDeadline = Math.max(postingRetryAt ?? 0, postingCooldown?.retryAtEpochSeconds ?? 0);
+  const timeNow = Date.now() / 1000;
+  const acquisitionWaits = controller.cooldowns.filter((wait) => {
+    const deadline = wait.retryAtEpochSeconds;
+    return (deadline === undefined || deadline > timeNow) &&
+      (wait.board !== "linkedin" || postingDeadline <= (deadline ?? timeNow));
+  });
+  const acquisitionCooling = acquisitionWaits.some((wait) => wait.board === "linkedin");
+  const postingWaitEstimated = postingCooldown?.retryAtEpochSeconds === postingDeadline &&
+    postingCooldown.retryDelaySource === "estimated";
   const skipped = controller.assessment?.skipped ?? assessmentProgress?.skipped ?? [];
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
@@ -101,8 +112,12 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
       </div>
       {active ? <Progress value={null} aria-label="Job search progress" className="discovery-search-progress" /> : null}
     </div>
-    {controller.cooldowns.map((wait) => <p key={wait.board}>{boardLabel(wait.board)} paused this search. {controller.linkedInPaused ? "You can continue in" : "JobCtrl will retry automatically in"} {Math.ceil(wait.retryAfterSeconds)} seconds{retryTime(wait.retryAtEpochSeconds)}.</p>)}
-    {postingRetryAt != null ? <p role="status">LinkedIn paused posting checks. JobCtrl will retry automatically{retryTime(postingRetryAt)}.</p> : null}
+    {acquisitionWaits.map((wait) => <p key={wait.board}>{boardLabel(wait.board)} paused this search. {controller.linkedInPaused
+      ? "You can continue in" : "JobCtrl will retry automatically. Earliest retry in"} {Math.ceil(wait.retryAtEpochSeconds === undefined
+        ? wait.retryAfterSeconds : wait.retryAtEpochSeconds - timeNow)} seconds
+      {retryTime(wait.retryAtEpochSeconds)}{wait.retryDelaySource === "estimated" ? " (estimated)" : ""}.</p>)}
+    {postingRetryAt != null && !acquisitionCooling ? <p role="status">LinkedIn paused posting checks. JobCtrl will retry automatically.
+      {postingDeadline > timeNow ? <> Earliest retry{retryTime(postingDeadline)}{postingWaitEstimated ? " (estimated)" : ""}.</> : null}</p> : null}
     {checkpoint && assessmentProgress?.totalJobs != null ? <p aria-label="Fit preparation progress">
       {checkpoint.postingsChecked !== null ? `${checkpoint.postingsChecked} of ${assessmentProgress.totalJobs} postings checked. ` : ""}
       {checkpoint.requirementsChecked !== null ? `Requirements checked for ${checkpoint.requirementsChecked} of ${assessmentProgress.totalJobs} jobs. ` : ""}

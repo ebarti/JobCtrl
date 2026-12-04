@@ -13,6 +13,7 @@ from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS,
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, has_description_rules, posting_description
 from jobctrl.features.discovery.qualification import (
     EXPLICIT_WORK_LOCATION_POLICY,
+    ROLE_EVIDENCE_PASSAGES,
     ROLE_TARGET_POLICIES,
     ROLE_TARGET_POLICY,
     SCOPED_ROLE_WORK_LOCATION_POLICY,
@@ -357,19 +358,20 @@ class DiscoveryService:
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
-        location_scope = {"locations": settings["locations"], "saved_locations": settings.get("savedWorkLocations", [])}
+        review_policy = {"evidence_policy": request.get("roleEvidencePolicy"), "locations": settings["locations"],
+                         "saved_locations": settings.get("savedWorkLocations", [])}
         if policy in SCOPED_WORK_LOCATION_POLICIES:
             posting = with_accepted_work_location(posting, self.jobs.history)
         binding = role_binding(run_id, posting, plan["planId"], policy)
         reviewed = self.repository.role_review(binding)
         if reviewed is not None:
-            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, **location_scope)
+            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, **review_policy)
         elif not read_only:
             def current(conn):
                 self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=conn)
 
             reviewed = await match_role_targets(self.model, posting, plan, store=self.repository,
-                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, **location_scope)
+                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, **review_policy)
             reviewed = self.repository.role_review(binding, decision=reviewed, guard=current)
         self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"])
         if read_only and reviewed is None and not posting_role_evidence(posting)["description"].strip():
@@ -455,10 +457,12 @@ class DiscoveryService:
                 "sourceFetchPolicy": SOURCE_FETCH_POLICY,
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
-                **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY}
+                **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY, "roleEvidencePolicy": ROLE_EVIDENCE_PASSAGES}
                    if role_policy else {}),
             }
-        if request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
+        if (request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES}
+                or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}
+                or request.get("roleEvidencePolicy") not in {None, ROLE_EVIDENCE_PASSAGES}):
             raise AppError("discovery_role_policy_unsupported", "This search has an unsupported frozen role policy.", 409)
         if request.get("roleTargetPolicy") and not search_qualification_plan(request["settings"], request["roleTargetPolicy"]):
             raise AppError("discovery_role_targets_missing", "The search lost its frozen role or work-location criteria.", 409)
@@ -469,6 +473,7 @@ class DiscoveryService:
         )
         execution_settings = {**request["settings"], "_criteriaAsOf": request.get("criteriaAsOf"),
                               "_roleTargetPolicy": request.get("roleTargetPolicy"), "_roleCallCustody": request.get("roleCallCustody"),
+                              "_roleEvidencePolicy": request.get("roleEvidencePolicy"),
                               "_durableRoleChecks": durable, "_assessmentHandoff": handoff}
         # Older frozen requests may contain retired feeds. Only the SDK board
         # identity can authorize acquisition when a worker resumes.
@@ -710,6 +715,8 @@ class DiscoveryService:
                             on_role_review()
                         decision = await match_role_targets(self.model, evidence_posting, plan, store=self.repository, owner=owner, guard=guard,
                                                             legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
+                                                            repair_evidence=bool(settings.get("_durableRoleChecks")),
+                                                            evidence_policy=settings.get("_roleEvidencePolicy"),
                                                             policy=policy, locations=settings["locations"],
                                                             saved_locations=settings.get("savedWorkLocations", []))
                 except _SettledIntake as previous:
