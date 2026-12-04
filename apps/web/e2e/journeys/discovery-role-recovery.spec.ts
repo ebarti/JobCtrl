@@ -61,6 +61,42 @@ previousRoleCustody("an upgraded saved role search never dispatches a second pai
   }
 });
 
+const settledRoleCustody = previousRoleCustody.extend({ modelReceiptDebugger: true });
+for (const changed of ["effort", "configuration"] as const) {
+  settledRoleCustody(`an upgrade resolves a settled unpublished role decision after a ${changed} change`, async ({ api, app }) => {
+    const controls = await setup(api);
+    const { runId } = await action(api, "discovery.search", { ...controls, newJobLimit: 3 });
+    await app.armModelReceiptPause("discovery.role_target_match");
+    const page = await app.external.next({ match: row => row.path === "/jobstreaming/indeed" });
+    page.respond(indeedPage({ jobs: [listing("interrupted"), listing("peer")], cursor: null, complete: true }));
+    await serveRoleTarget(app, "match");
+    const originalReceipt = await app.waitForModelReceiptPause();
+    expect((await app.discoveryCheckpoint(runId)).receiptKeys).toEqual([]);
+    if (changed === "effort") {
+      await changeRoleReviewEffort(api, app);
+    } else {
+      const current = await json<{ revision: number }>(api, "get", "/v1/settings");
+      await json(api, "patch", "/v1/settings", { expectedRevision: current.revision, providerConfiguration: { AWS_REGION: "us-east-1" } });
+    }
+    await app.upgradeSource();
+    const peer = await modelCall(app, "discovery.role_target_match");
+    expect(JSON.stringify(peer.body.sources)).toContain("Synthetic position peer");
+    replyRoleTarget(peer, "match");
+    const result = await completed(api, runId);
+    expect(result.result).toMatchObject({ failures: [], newJobs: changed === "effort" ? 2 : 1,
+      roleTargetObservations: changed === "effort" ? { match: 2 } : { match: 1, discovery_role_legacy_evidence_unavailable: 1 } });
+    const recorded = (await app.discoveryCheckpoint(runId)).receiptKeys;
+    expect(recorded).toHaveLength(2);
+    if (changed === "effort") {
+      const { jobs } = await json<{ jobs: { job_id: string; title: string }[] }>(api, "get", "/v1/jobs");
+      const saved = jobs.find(row => row.title === "Synthetic position interrupted")!;
+      const path = `/v1/discovery/runs/${runId}/jobs/${saved.job_id}/role-target`;
+      expect(await json(api, "get", path)).toMatchObject({ decision: { verdict: "match", provenance: { receipt_id: originalReceipt } } });
+    }
+    expect(app.external.calls.filter(row => row.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
+  });
+}
+
 test("a durable saved role search waits for an unrelated historical review to release the discovery lane", async ({ api, app }) => {
   test.setTimeout(80_000);
   const controls = await setup(api);

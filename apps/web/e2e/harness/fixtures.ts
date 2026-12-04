@@ -63,7 +63,7 @@ export type ApplicationStack = {
   armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "compose-receipt" | "render-inputs-frozen" | "render-receipt" | "compose-before-publication" | "wording-before-publication" | "render-before-publication" | "requirements-result" | "fit-result-saved"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
+  armModelReceiptPause(operation?: "discovery.role_target_match" | "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published" | "fit.wording-proposal-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   fitSharedReservations(): Promise<{ bindingKey: string; receiptId: string; validationError: string | null }[]>;

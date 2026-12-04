@@ -47,7 +47,8 @@ def _retained(model, prior, expected, connection=None):
     return receipt
 
 
-async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False, source_key=None):
+async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False,
+                             source_key=None, intake_run_id=None, posting_evidence=None):
     scoped_owner = owner + ":" + source_key if source_key else owner
 
     def owned(connection=None):
@@ -69,11 +70,18 @@ async def dispatch_role_call(model, store, owner, request, expected, validate, g
             if legacy is not None:
                 if legacy["input_fingerprint"] == expected:
                     return _retained(model, legacy, expected, connection)
-                # Older workers stored only the full gateway fingerprint. A changed execution
-                # alone could explain the difference. Never repay a potentially identical call.
                 receipt = model.receipt(legacy["receipt_id"], connection)
+                if receipt["input_fingerprint"] != legacy["input_fingerprint"]:
+                    raise AppError("discovery_role_receipt_invalid", "The role receipt belongs to different inputs.", 409)
+                if model.matches_recorded_inputs(receipt, **request):
+                    return _retained(model, legacy, legacy["input_fingerprint"], connection)
                 if receipt["status"] in {"running", "uncertain"}:
                     raise AppError("discovery_role_call_unsettled", "The earlier role check has no confirmed provider outcome.", 409)
+                seen = store.observed_role_evidence(intake_run_id, legacy["receipt_id"], connection)
+                if seen is None or seen == posting_evidence:
+                    raise AppError("discovery_role_legacy_evidence_unavailable",
+                                   "The earlier role check cannot be verified against this posting. No new check was charged.", 409,
+                                   {"receiptId": receipt["receipt_id"]})
         # Old frozen runs may have gateway receipts predating feature custody.
         # Exact successful authority can be reused. A lost remote outcome
         # cannot be redispatched through another query, source or worker.
@@ -94,7 +102,7 @@ async def dispatch_role_call(model, store, owner, request, expected, validate, g
         if source_key:
             # This search must remember the exact receipt it reused even after the
             # selected model changes, just as if it had dispatched the call itself.
-            prior = store.retain_role_call(scoped_owner, expected, receipt["receipt_id"], guard)
+            prior = store.retain_role_call(scoped_owner, receipt["input_fingerprint"], receipt["receipt_id"], guard)
             paid = prior["input_fingerprint"]
             return _retained(model, prior, paid), paid
         return receipt, expected

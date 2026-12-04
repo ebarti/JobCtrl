@@ -1360,6 +1360,15 @@ class DiscoveryRepository:
         connection.execute("INSERT INTO discovery_operations VALUES(?,'role_target_call',?,?,?)",
                            (owner, expected, json.dumps(receipt_id), now()))
 
+    def observed_role_evidence(self, run_id, receipt_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT data_json::jsonb#>>'{roleTargetMatch,postingEvidenceFingerprint}' FROM discovery_intake_receipts "
+                "WHERE run_id=? AND data_json::jsonb#>>'{roleTargetMatch,provenance,receipt_id}'=? LIMIT 1",
+                (run_id, receipt_id),
+            ).fetchone()
+            return row[0] if row else None
+
     def retain_role_call(self, owner, expected, receipt_id, guard):
         with self.database.transaction() as conn:
             guard(conn)

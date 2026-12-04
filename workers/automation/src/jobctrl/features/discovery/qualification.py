@@ -274,7 +274,7 @@ def read_role_decision(model, saved, posting, plan, *, policy=ROLE_TARGET_POLICY
 
 
 async def match_role_targets(model, posting, plan, *, store, owner, guard, legacy_recovery=False, repair_evidence=False,
-                             policy=ROLE_TARGET_POLICY, evidence_policy=None, locations=(), saved_locations=(), intake_cancelled=None):
+                             policy=ROLE_TARGET_POLICY, evidence_policy=None, locations=(), saved_locations=(), intake_cancelled=None, intake_run_id=None):
     """Assess this posting against authored preferences. Identical model inputs can share authority."""
     offered, sources, scopes = _role_sources(posting, plan, policy, locations, saved_locations)
     schema = _decision_type(policy).model_json_schema()
@@ -315,7 +315,8 @@ async def match_role_targets(model, posting, plan, *, store, owner, guard, legac
                                                   require_model_owner=False) if source_key else nullcontext())
             async with coordination:
                 return await dispatch_role_call(model, store, call_owner, call_request, expected, validate, guard,
-                                                legacy_recovery=legacy_recovery, source_key=source_key)
+                                                legacy_recovery=legacy_recovery, source_key=source_key,
+                                                intake_run_id=intake_run_id, posting_evidence=fingerprint(offered))
 
         receipt, paid = await retry_model_admission_outside_coordination("discovery", dispatch)
         provider, model_name = (execution.provider, execution.model) if paid == expected else (receipt["provider"], receipt["model"])
