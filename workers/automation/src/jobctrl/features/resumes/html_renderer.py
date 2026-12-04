@@ -197,10 +197,10 @@ body {
 }
 .resume-entry {
   margin-block-end: 3.2mm;
-  break-inside: avoid;
 }
 .resume-entry.compact {
   margin-block-end: 2.2mm;
+  break-inside: avoid;
 }
 .resume-entry.resume-entry--no-bullets {
   margin-block-end: 1.6mm;
@@ -213,6 +213,11 @@ body {
   display: grid;
   gap: 0.2mm;
   margin: 0 0 0.9mm;
+  break-inside: avoid;
+}
+.resume-entry-heading:not(:last-child),
+.resume-entry-summary:not(:last-child) {
+  break-after: avoid;
 }
 .resume-entry-row {
   display: grid;
@@ -261,7 +266,8 @@ body {
   line-height: 1.22;
   margin: 0 0 1.1mm;
   text-align: justify;
-  break-inside: avoid;
+  orphans: 2;
+  widows: 2;
 }
 .resume-bullets {
   list-style: disc outside;

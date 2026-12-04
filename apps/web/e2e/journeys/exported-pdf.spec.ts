@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { jsPDF } from "jspdf";
 import { test, expect, json } from "../harness/fixtures.js";
@@ -117,6 +117,55 @@ test("baseline PDF preserves unspaced typographic dashes at a wrap", async ({ ap
   const { text, pdfKitSelection } = await app.inspectPdf(await download.body(), { selectWithPdfKit: true });
   for (const extracted of [text, ...(process.platform === "darwin" ? [pdfKitSelection!] : [])]) {
     expect(extracted.replace(/\s+/gu, " ")).toContain(summary);
+  }
+});
+
+test("exported PDFs split long roles across pages and keep headings with their content", async ({ api, app }, testInfo) => {
+  const bullets = Array.from({ length: 15 }, (_, index) =>
+    `Survey milestone ${index + 1} covered sampling at two field stations, measurement handover and the processing of field reports. The team reviewed instrument settings and checked the calibration records before moving to the next site.`);
+  const overview = Array(6).fill("This synthetic programme compared three field reports and documented the observations for the next fieldwork season.").join(" ");
+  const longSummary = [
+    "Laboratory work began.",
+    ...Array(50).fill("Laboratory teams reviewed samples and recorded temperature and pressure during each procedure."),
+    "Laboratory work concluded.",
+  ].join(" ");
+  const firstRole = baseline.resume.experience_entries[0]!;
+  const roles = [
+    { ...firstRole, company: "Fieldwork Group", title: "Survey Steward", summary: "Organised field teams.", bullets },
+    { ...firstRole, id: "research", company: "Laboratory Group", title: "Research Coordinator",
+      summary: longSummary, bullets: ["Prepared the laboratory report."] },
+    { ...firstRole, id: "planning", company: "Planning Group", title: "Planning Officer",
+      summary: "", bullets: ["Coordinated the fieldwork schedule."] },
+  ];
+  await createBaseline(api, { ...baseline, resume: {
+    ...baseline.resume, executive_profile: { baseline_text: overview }, experience_entries: roles,
+  } });
+  const response = await api.get("/v1/profile/preview.pdf");
+  expect(response.status()).toBe(200);
+  const bytes = await response.body();
+  const path = testInfo.outputPath("long-roles.pdf");
+  await writeFile(path, bytes);
+  const { stdout } = await execFile("pdftotext", ["-raw", path, "-"]);
+  const pages = stdout.split("\f").map((text) => text.replace(/\s+/gu, " ").trim()).filter(Boolean);
+  expect(pages[0]).toContain("EXPERIENCE");
+  expect(pages[0]).toContain(bullets[0]!);
+  expect(pages.slice(1).some((text) => text.includes(bullets.at(-1)!))).toBe(true);
+  const pageOf = (text: string) => {
+    const index = pages.findIndex((page) => page.includes(text));
+    expect(index, text).toBeGreaterThanOrEqual(0);
+    return index;
+  };
+  for (const role of roles) {
+    const headingPage = pageOf(role.company);
+    expect(pageOf(role.title)).toBe(headingPage);
+    expect(pageOf(role.summary.split(".")[0] || role.bullets[0]!)).toBe(headingPage);
+  }
+  expect(pageOf("Laboratory work concluded.")).toBeGreaterThan(pageOf("Laboratory work began."));
+  const copied = await app.inspectPdf(bytes, { selectWithPdfKit: true });
+  for (const text of [copied.text, ...(copied.pdfKitSelection ? [copied.pdfKitSelection] : [])]) {
+    const normalized = text.replace(/\s+/gu, " ");
+    for (const paragraph of [overview, longSummary, ...roles.flatMap((role) => role.bullets)])
+      expect(normalized).toContain(paragraph);
   }
 });
 
