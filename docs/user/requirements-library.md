@@ -21,6 +21,9 @@ in the active list.
 Older catalogs may need **Consolidate skills** before their reusable meanings
 are ready for current matching. This explicit action reviews the complete saved
 catalog and its retained posting sources, including sources from deleted jobs.
+Skills with different recorded alternatives, conditions or equivalent-experience
+routes keep separate identities. If a proposed merge would erase a distinction,
+the run stops and the accepted job requirements stay available.
 It may use your configured model; opening the library does not start it. The
 existing catalog and accepted artifacts remain available if the action is
 refused, cancelled or cannot finish. Check the recorded run before retrying an
@@ -45,8 +48,9 @@ The current `requirements-v2` catalog contains **Skills** and **Professional
 Experience** only. **Education**, **Languages**, and **Certifications and
 licenses** remain direct demands on the job's Fit view, bound to that posting
 and revision. They do not appear in the reusable library, achievement links
-or wording preparation. Personal traits, job conditions and detailed tenure
-analysis remain outside Fit.
+or wording preparation. An explicitly stated experience threshold belongs to
+the relevant qualification. JobCtrl does not reconstruct unstated tenure.
+Personal traits and working arrangements remain outside Fit.
 
 A subject mentioned in an interview agenda enters scoring only when the employer
 independently states it as a job responsibility or a candidate qualification.
@@ -61,17 +65,16 @@ skill. When the posting is unclear about a material demand, JobCtrl records
 that demand with its source excerpt and the question it could not settle.
 Other supported demands can still be assessed for a provisional Fit score.
 
-When a new posting joins the library, Requirements compares its wording with
-the exact demands already saved. It can keep the demand associated with the
-posting evidence, select a specific saved demand shared by the relevant jobs,
-or write a new definition from the posting. Illustrative examples stay with the
-qualifications they explain. JobCtrl reads the surrounding posting to interpret
-shorthand and keeps facets of a single practice together. During extraction,
-the model selects passages and JobCtrl takes exact quotations from the saved
-posting. It flags a demand as undetermined when the employer's wording leaves
-open materially different qualifications. A later inconclusive check preserves
-complete requirements from the same posting. Refresh Requirements with new
-posting evidence to resolve the remaining items.
+Two jobs can share a catalog requirement when they accept the same evidence.
+For example, one employer may require documented service recovery experience
+while another prefers it. Their job details keep separate priorities and exact
+quotes. A condition such as allowing equivalent experience can change which
+standard applies. A search for similar definitions suggests candidates for a
+model comparison. JobCtrl checks the complete catalog before it adds a new
+standard. A clear requirement can remain on the job while its catalog link is
+uncertain. When the employer's actual criterion is unclear, the job shows
+the passage and the unanswered question. A later inconclusive check preserves
+complete requirements from the same posting.
 
 This guide describes the Original redesign source candidate. The
 [active acceptance ledger](../plans/2026-11-11-original-app-redesign.md) separates

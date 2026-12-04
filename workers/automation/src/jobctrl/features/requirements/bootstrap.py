@@ -13,7 +13,8 @@ from .repository import PostgresRequirementStore
 from .schema import ATTEMPT_REFUSAL_SCHEMA, SCHEMA
 from .normalization_schema import REFRESH_TRANSPORT_SCHEMA, SCHEMA as NORMALIZATION_SCHEMA
 from .cohort_storage import SCHEMA as COHORT_SCHEMA
-from .normalization_domain import BOUNDED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION
+from .normalization_domain import QUALIFIED_CONSOLIDATION_PROMPT, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION
+from .qualified_storage import SCHEMA as QUALIFIED_SCHEMA
 from .service import RequirementsService
 
 
@@ -26,6 +27,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
     runtime.database.initialize_feature("requirements_normalization_v1", NORMALIZATION_SCHEMA)
     runtime.database.initialize_feature("requirements_refresh_transport_v1", REFRESH_TRANSPORT_SCHEMA)
     runtime.database.initialize_feature("requirements_initial_cohort_v1", COHORT_SCHEMA)
+    runtime.database.initialize_feature("requirements_qualified_mappings_v1", QUALIFIED_SCHEMA)
     store = PostgresRequirementStore(runtime.database, runtime.events)
     service = RequirementsService(
         store, jobs, RequirementModelAdapter(runtime.model, store, jobs),
@@ -59,7 +61,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
                 "The skills catalog changed before this request started. Review the current catalog and try again.",
                 409, {"currentCatalogRevision": current_revision},
             )
-        store.admit_catalog_prompt(run_id, BOUNDED_CONSOLIDATION_PROMPT, connection)
+        store.admit_catalog_prompt(run_id, QUALIFIED_CONSOLIDATION_PROMPT, connection)
 
     async def consolidate(context, payload):
         body = consolidation_request(payload)

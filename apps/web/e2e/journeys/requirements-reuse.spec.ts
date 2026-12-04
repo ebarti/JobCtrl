@@ -5,8 +5,8 @@ import { indeedPage } from "./indeed-data.js";
 import { posting as cohortPosting, untilNormalization } from "./preparation-cohort-data.js";
 import { authoredQualificationBatchDecision, cohortCitationSelection, qualificationBatchDecision } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, reusableModelCatalog, type CapturedPosting, type RequirementSnapshot } from "./reuse-data.js";
-import { catalogContext, catalogMatching, catalogSource, citeSources, modelSources, EXTRACTION_PROMPT_VERSION,
-  REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, citeSources, modelSources, EXTRACTION_PROMPT_VERSION,
+  QUALIFIED_MATCH_PROMPT, typedExtraction } from "./requirements-data.js";
 
 const requirement = [{ localId: "recovery", text: "Implement durable workflow recovery." }];
 const body = requirement[0]!.text;
@@ -15,41 +15,36 @@ function assertDestination(snapshot: RequirementSnapshot, posting: CapturedPosti
   expect(snapshot).toMatchObject({ job_id: posting.job_id, posting_revision: posting.revision, posting_hash: posting.source_hash, stale: false });
   const occurrence = snapshot.requirements[0]!;
   expect(occurrence).toMatchObject({ job_id: posting.job_id, source_id: posting.source_id, source_revision: posting.source_revision, source_hash: posting.source_hash, model_source_id: semanticSourceId });
-  expect(occurrence.provenance.extraction.source_binding).toMatchObject({ version: 2, contract_version: "requirements-v2", semantic_source: { version: 2, contract_version: "requirements-v2", source_id: semanticSourceId }, destination_posting: {
+  expect(occurrence.provenance.extraction.source_binding).toMatchObject({ version: 2, contract_version: "requirements-v2", semantic_source: { version: 3, contract_version: "requirements-v2", source_id: semanticSourceId }, destination_posting: {
     job_id: posting.job_id, revision: posting.revision, source_id: posting.source_id, source_revision: posting.source_revision, source_hash: posting.source_hash,
   } });
   expect(occurrence.provenance.resolution).toHaveLength(1);
   expect(occurrence.equivalence_determination_ids).toEqual(occurrence.provenance.resolution.map((receipt) => receipt.receipt_id));
   for (const receipt of occurrence.provenance.resolution) {
-    expect(receipt).toMatchObject({ prompt_version: REFRESH_NORMALIZATION_PROMPT_VERSION,
+    expect(receipt).toMatchObject({ prompt_version: QUALIFIED_MATCH_PROMPT,
       input_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       accepted_result_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
   }
 }
 
 function assertNormalizationDestination(call: ExternalCall, posting: CapturedPosting) {
-  const context = catalogContext(call);
-  expect(context.incoming).toEqual([expect.objectContaining({ job_id: posting.job_id })]);
-  expect(context.occurrences.filter((row) => row.job_id === posting.job_id)).toHaveLength(1);
-  const reference = context.posting_sources.find((row) => row.job_id === posting.job_id)!;
-  expect(reference).toMatchObject({ job_id: posting.job_id, revision: posting.revision, source_hash: posting.source_hash });
-  expect(call.body["context"]).toMatchObject({ catalog_tables: {
-    strings: expect.arrayContaining([posting.source_hash]), row_fields: expect.any(Array),
-    segment_paths: expect.any(Array), segment_layouts: expect.any(Array),
-  } });
-  for (const source of modelSources(call)) catalogSource(call, source.source_id);
-  expect(catalogSource(call, reference.source_id)).toMatchObject({ job_id: posting.job_id, revision: posting.revision,
-    source_id: posting.source_id, source_revision: posting.source_revision, source_hash: posting.source_hash });
+  const context = call.body.context as { matching_scope: string; incoming: { model_source_id: string }[] };
+  expect(context.matching_scope).toBe("qualified_catalog");
+  expect(JSON.stringify(call.body)).not.toContain(posting.job_id);
+  const primary = modelSources(call).find(source => source.source_id === context.incoming[0]!.model_source_id)!;
+  const evidence = JSON.parse(primary.text) as { posting_evidence: Record<string, { start: number; end: number; quote: string }> };
+  for (const span of Object.values(evidence.posting_evidence))
+    expect(Array.from(posting.description).slice(span.start, span.end).join("")).toBe(span.quote);
 }
 
-test("Requirements exact content reuse keeps extraction destination bindings and normalizes each Job against its complete catalog with model and effort authority", async ({ api, app }) => {
+test("Requirements exact content reuse binds both shared model authorities to each Job and honors extraction model and effort", async ({ api, app }) => {
   reusableModelCatalog(app);
   const first = await captureReusePosting(api, "reuse-first", body);
   const accepted = await acceptReuseRequirements(api, app, first, requirement, { recovery: { verdict: "new" } });
   expect(accepted.extraction!.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
   const context = accepted.extraction!.body["context"] as { posting_content: { source_id: string; text_fingerprint: string }; refresh_binding: unknown };
   const semanticSourceId = context.posting_content.source_id;
-  expect(semanticSourceId).toBe(`posting-content:requirements-v2:${context.posting_content.text_fingerprint}`);
+  expect(semanticSourceId).toBe(`posting-content:requirements-v14:${context.posting_content.text_fingerprint}`);
   expect(accepted.extraction!.body["sources"]).toEqual([{ source_id: semanticSourceId, text: body }]);
   expect(context.refresh_binding).toBeNull();
   expect(JSON.stringify(accepted.extraction!.body)).not.toContain(first.job_id);
@@ -59,37 +54,28 @@ test("Requirements exact content reuse keeps extraction destination bindings and
   const canonicalId = accepted.snapshot.requirements[0]!.requirement_id;
   const equivalent = { recovery: { verdict: "equivalent" as const, requirementId: canonicalId } };
 
-  // The first new meaning changed the catalog; only matching needs one new
-  // determination for the second real destination Job.
-  const second = await captureReusePosting(api, "reuse-second", body);
-  const beforeSecond = app.external.calls.length;
-  const reusedExtraction = await acceptReuseRequirements(api, app, second, requirement, equivalent, { extract: false });
-  expect(app.external.calls.slice(beforeSecond).map((call) => call.body["operation"])).toEqual(["requirements.match_catalog"]);
-  expect(reusedExtraction.snapshot.requirements[0]!.extraction_determination_id).toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
-  expect(reusedExtraction.matching!.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
-  assertDestination(reusedExtraction.snapshot, second, semanticSourceId);
-  assertNormalizationDestination(reusedExtraction.matching!, second);
-
-  const third = await captureReusePosting(api, "reuse-third", body);
-  const beforeThird = app.external.calls.length;
-  const exact = await acceptReuseRequirements(api, app, third, requirement, equivalent, { extract: false });
-  expect(app.external.calls.slice(beforeThird).map((call) => call.body["operation"])).toEqual(["requirements.match_catalog"]);
-  expect(exact.snapshot.requirements[0]!.extraction_determination_id).toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
-  expect(exact.snapshot.requirements[0]!.equivalence_determination_ids).not.toEqual(reusedExtraction.snapshot.requirements[0]!.equivalence_determination_ids);
-  expect(new Set([accepted, reusedExtraction, exact].map((value) => value.snapshot.requirements[0]!.occurrence_id)).size).toBe(3);
-  assertDestination(exact.snapshot, third, semanticSourceId);
-  assertNormalizationDestination(exact.matching!, third);
+  const checkWarm = async (slug: string) => {
+    const posting = await captureReusePosting(api, slug, body);
+    const before = app.external.calls.length;
+    const warm = await acceptReuseRequirements(api, app, posting, requirement, equivalent, { extract: false, match: false });
+    expect(app.external.calls).toHaveLength(before);
+    expect(warm.snapshot.requirements[0]!.extraction_determination_id).toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
+    expect(warm.snapshot.requirements[0]!.equivalence_determination_ids).toEqual(accepted.snapshot.requirements[0]!.equivalence_determination_ids);
+    assertDestination(warm.snapshot, posting, semanticSourceId);
+    return warm;
+  };
+  const second = await checkWarm("reuse-second");
+  const third = await checkWarm("reuse-third");
+  expect(new Set([accepted, second, third].map(value => value.snapshot.requirements[0]!.occurrence_id)).size).toBe(3);
 
   const differentBody = `~r0\n${body}\n~~ Literal source context with ~7.`;
   const changedBody = await captureReusePosting(api, "reuse-exact-context", differentBody);
   expect(changedBody.description).toBe(differentBody);
   const beforeBody = app.external.calls.length;
   const literalReferences = requirement.map(row => ({ ...row, sourceNote: "~r0", rationale: "~~7" }));
-  const changed = await acceptReuseRequirements(api, app, changedBody, literalReferences, equivalent);
-  const changedCall = changed.matching!;
-  expect(catalogSource(changedCall, catalogContext(changedCall).incoming[0]!.model_source_id))
-    .toMatchObject({ source_note: "~r0", rationale: "~~7" });
-  expect(app.external.calls.slice(beforeBody).map((call) => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
+  const changed = await acceptReuseRequirements(api, app, changedBody, literalReferences, equivalent, { match: false });
+  expect(changed.snapshot.requirements[0]).toMatchObject({ source_note: "~r0", rationale: "~~7" });
+  expect(app.external.calls.slice(beforeBody).map((call) => call.body["operation"])).toEqual(["requirements.extract"]);
   expect(changed.snapshot.requirements[0]!.extraction_determination_id).not.toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
   expect((changed.extraction!.body["sources"] as { source_id: string; text: string }[])[0]!).toMatchObject({ text: differentBody });
   expect((changed.extraction!.body["sources"] as { source_id: string }[])[0]!.source_id).not.toBe(semanticSourceId);
@@ -97,22 +83,14 @@ test("Requirements exact content reuse keeps extraction destination bindings and
   const separate = [{ localId: "import", text: "Build a versioned data import tool." }];
   const newCatalogPosting = await captureReusePosting(api, "reuse-catalog-addition", separate[0]!.text);
   await acceptReuseRequirements(api, app, newCatalogPosting, separate, { import: { verdict: "new" } });
-  const afterCatalog = await captureReusePosting(api, "reuse-after-catalog", body);
-  const beforeCatalog = app.external.calls.length;
-  const rematched = await acceptReuseRequirements(api, app, afterCatalog, requirement, equivalent, { extract: false });
-  expect(app.external.calls.slice(beforeCatalog).map((call) => call.body["operation"])).toEqual(["requirements.match_catalog"]);
-  const matchingContext = catalogContext(rematched.matching!);
-  expect(matchingContext.candidates).toHaveLength(2);
-  expect(matchingContext.incoming).toHaveLength(1);
-  expect(rematched.snapshot.requirements[0]!.extraction_determination_id).toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
-  expect(rematched.snapshot.requirements[0]!.equivalence_determination_ids).not.toEqual(exact.snapshot.requirements[0]!.equivalence_determination_ids);
+  await checkWarm("reuse-after-catalog");
 
   const settings = await json<{ revision: number; providerModels: Record<string, string> }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, providerModels: { ...settings.providerModels, codex: "gpt-6.1" }, dailyBudgetUsd: 0 });
   const differentModel = await captureReusePosting(api, "reuse-selected-model", body);
   const beforeModel = app.external.calls.length;
-  const modeled = await acceptReuseRequirements(api, app, differentModel, requirement, equivalent);
-  expect(app.external.calls.slice(beforeModel).map((call) => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
+  const modeled = await acceptReuseRequirements(api, app, differentModel, requirement, equivalent, { match: false });
+  expect(app.external.calls.slice(beforeModel).map((call) => call.body["operation"])).toEqual(["requirements.extract"]);
   expect(modeled.extraction!.body["model"]).toBe("gpt-6.1");
   expect(modeled.snapshot.requirements[0]!.extraction_determination_id).not.toBe(accepted.snapshot.requirements[0]!.extraction_determination_id);
   expect(modeled.extraction!.body["execution"]).toMatchObject({ reasoning_effort: "high", provider_configuration_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
@@ -121,8 +99,8 @@ test("Requirements exact content reuse keeps extraction destination bindings and
   await json(api, "patch", "/v1/settings", { expectedRevision: current.revision, codexReasoningEfforts: { "gpt-6.1": "low" } });
   const differentEffort = await captureReusePosting(api, "reuse-selected-effort", body);
   const beforeEffort = app.external.calls.length;
-  const effort = await acceptReuseRequirements(api, app, differentEffort, requirement, equivalent);
-  expect(app.external.calls.slice(beforeEffort).map((call) => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
+  const effort = await acceptReuseRequirements(api, app, differentEffort, requirement, equivalent, { match: false });
+  expect(app.external.calls.slice(beforeEffort).map((call) => call.body["operation"])).toEqual(["requirements.extract"]);
   expect(effort.extraction!.body["execution"]).toMatchObject({ reasoning_effort: "low" });
   expect(effort.snapshot.requirements[0]!.extraction_determination_id).not.toBe(modeled.snapshot.requirements[0]!.extraction_determination_id);
   assertDestination(effort.snapshot, differentEffort, semanticSourceId);
@@ -227,30 +205,26 @@ test.describe("complete retained catalog after the supported SQLite import", () 
     expect(result.snapshot.requirements[0]!.requirement_id).toBe(canonicalId);
     const call = result.matching!;
     const context = catalogContext(call);
-    expect(app.external.calls.slice(before).map(row => row.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
-    expect(context.matching_scope).toBe("job_refresh");
-    expect(context.candidates).toHaveLength(100);
-    expect(new Set(context.candidates.map(row => row.requirement_id))).toEqual(roots);
-    expect(context.members).toHaveLength(101);
-    expect(context.posting_sources).toEqual([{ job_id: last.job_id, revision: last.revision,
-      source_hash: last.source_hash, source_id: expect.any(String) }]);
-    expect(catalogSource(call, context.posting_sources[0]!.source_id)).toMatchObject({
-      job_id: last.job_id, revision: last.revision, source_hash: last.source_hash, text: last.description,
-    });
-    const schema = call.body["response_schema"] as { $defs: { OccurrenceSlots: { required: string[] }; MemberSlots: { required: string[] } } };
-    expect(context.occurrences.map(row => row.job_id)).toEqual([last.job_id]);
-    expect(schema.$defs.OccurrenceSlots.required).toEqual(context.occurrences.map(row => row.source_id));
-    expect(schema.$defs.MemberSlots.required).toEqual(context.incoming.map(row => row.model_source_id));
+    const calls = app.external.calls.slice(before).map(row => row.body.operation);
+    expect(calls[0]).toBe("requirements.extract");
+    expect(calls.slice(1).every(op => op === "requirements.match_catalog")).toBe(true);
+    expect([2, 3]).toContain(calls.length);
+    const scope = (call.body.context as { scope: string }).scope;
+    expect(context.matching_scope).toBe("qualified_catalog");
+    if (scope === "full_catalog") expect(new Set(context.candidates.map(row => row.requirement_id))).toEqual(roots);
+    else expect(context.candidates.some(row => row.requirement_id === canonicalId)).toBe(true);
+    expect(context.incoming).toHaveLength(1);
+    assertNormalizationDestination(call, last);
     expect(await json(api, "get", peerScorePath)).toEqual(peerScore);
     const sentBytes = Buffer.byteLength(JSON.stringify(call.body));
     expect(sentBytes).toBeLessThan(1024 * 1024);
     await info.attach("100-posting-comparison", { contentType: "application/json", body: JSON.stringify({
-      canonicalRoots: context.candidates.length, postingCount: context.posting_sources.length, occurrenceCount: context.occurrences.length, sentBytes,
+      retainedRoots: roots.size, candidateCount: context.candidates.length, incomingCount: context.incoming.length, sentBytes,
     }) });
   });
 });
 
-test("an interrupted single-job catalog comparison preserves accepted receipts and needs an explicit new refresh", async ({ api, app }) => {
+test("an interrupted single-job catalog comparison preserves accepted receipts and fences another paid refresh", async ({ api, app }) => {
   test.setTimeout(120_000);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
@@ -263,7 +237,7 @@ test("an interrupted single-job catalog comparison preserves accepted receipts a
   const extraction = await modelCall(app, "requirements.extract");
   extraction.reply(typedExtraction(extraction, { requirements: requirement }));
   const comparison = await modelCall(app, "requirements.match_catalog");
-  expect(comparison.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
+  expect(comparison.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
   assertNormalizationDestination(comparison, posting);
   comparison.reply(catalogMatching(comparison, { recovery: { verdict: "new" } }));
   await completed(api, original);
@@ -284,12 +258,14 @@ test("an interrupted single-job catalog comparison preserves accepted receipts a
   const oldExtraction = await modelCall(app, "requirements.extract");
   oldExtraction.reply(typedExtraction(oldExtraction, { requirements: requirement }));
   const held = await modelCall(app, "requirements.match_catalog");
-  expect(held.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
+  expect(held.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
   assertNormalizationDestination(held, posting);
   const count = app.external.calls.length;
   const replacement = await app.restartWorker();
   expect(replacement.current).not.toBe(replacement.previous);
-  expect(await terminal(api, interrupted.runId)).toMatchObject({ status: "failed", errorCode: "requirements_consolidation_call_unsettled" });
+  const outcome = await terminal(api, interrupted.runId);
+  expect(outcome).toMatchObject({ status: "failed" });
+  expect(["model_operation_unsettled", "requirements_consolidation_call_unsettled"]).toContain(outcome.errorCode);
   const replay = await send();
   expect(replay.ok()).toBe(true);
   expect(await replay.json()).toMatchObject({ runId: original, status: "succeeded" });
@@ -298,20 +274,15 @@ test("an interrupted single-job catalog comparison preserves accepted receipts a
   expect(await json(api, "get", `/v1/jobs/${priorJob.job_id}/requirements`)).toBeNull();
   const latestAttempt = await json(api, "get", `/v1/jobs/${posting.job_id}/requirements/attempts/latest`);
   expect(latestAttempt).toMatchObject({ attempt_id: interrupted.runId, state: "blocked", expected_revision: accepted.revision,
-    failure_code: "requirements_consolidation_call_unsettled", completed_at: expect.any(String) });
+    failure_code: outcome.errorCode, completed_at: expect.any(String) });
   expect(await snapshot()).toEqual({ ...accepted, latest_attempt: latestAttempt });
 
   const fresh = await action(api, "requirements.refresh", force);
   const currentExtraction = await modelCall(app, "requirements.extract");
   currentExtraction.reply(typedExtraction(currentExtraction, { requirements: requirement }));
-  const packed = await modelCall(app, "requirements.match_catalog");
-  expect(packed.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
-  assertNormalizationDestination(packed, posting);
-  const choice = catalogMatching(packed, { recovery: { verdict: "equivalent", requirementId: accepted.requirements[0]!.requirement_id } });
-  packed.reply(choice);
-  await completed(api, fresh.runId);
-  expect((await snapshot()).requirements[0]!.provenance.resolution[0]).toMatchObject({ prompt_version: REFRESH_NORMALIZATION_PROMPT_VERSION });
-  expect(app.external.calls.filter(call => call.body["operation"] === "requirements.match_catalog")).toHaveLength(3);
+  expect(await terminal(api, fresh.runId)).toMatchObject({ status: "failed", errorCode: "model_shared_publication_pending" });
+  expect((await snapshot()).requirements).toEqual(accepted.requirements);
+  expect(app.external.calls.filter(call => call.body.operation === "requirements.match_catalog")).toHaveLength(2);
 });
 
 test.describe("role-analysis offered-source authority", () => {

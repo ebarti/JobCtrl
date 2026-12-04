@@ -12,9 +12,11 @@ from .domain import (CONTRACT_VERSION, MEANING_KEYS, RequirementError, canonical
 from .normalization_storage import NormalizationStore
 from .cohort_storage import CohortStorage
 from .normalization_domain import NORMALIZATION_VERSION
+from .domain import QUALIFIERS
+from .qualified_storage import QualifiedMappingStore
 
 
-class PostgresRequirementStore(NormalizationStore, CohortStorage):
+class PostgresRequirementStore(NormalizationStore, CohortStorage, QualifiedMappingStore):
     def admit_catalog_prompt(self, operation_id, prompt_version, connection):
         connection.execute("INSERT INTO requirements_refresh_transport VALUES (?,?)", (operation_id, prompt_version))
 
@@ -89,6 +91,8 @@ class PostgresRequirementStore(NormalizationStore, CohortStorage):
                 reasons.append("requirement_revised")
             direct = [{"requirement_id": item["requirement_id"], "requirement_revision": item["revision"]}
                       for field in ("education", "languages", "credentials") for item in snapshot.get(field, [])] if current_contract(snapshot) else []
+            direct.extend({"requirement_id": item["requirement_id"], "requirement_revision": item["revision"],
+                "demand_fingerprint": item["normalized_demand"]["demand_fingerprint"]} for item in snapshot.get("local_requirements", []))
             try:
                 job_demands = snapshot_demand_fingerprints(snapshot)
             except (RequirementError, AppError):
@@ -264,7 +268,7 @@ class PostgresRequirementStore(NormalizationStore, CohortStorage):
 
     @staticmethod
     def _document(meaning):
-        return canonical_json({k: meaning[k] for k in MEANING_KEYS})
+        return canonical_json({k: meaning[k] for k in (*MEANING_KEYS, *QUALIFIERS) if k in meaning})
 
     def accepted_occurrence_jobs(self, connection, requirement_id=None):
         """Return accepted occurrence roots; Jobs owns whether each job exists."""
