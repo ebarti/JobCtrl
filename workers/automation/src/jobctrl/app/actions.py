@@ -340,7 +340,7 @@ class Application:
                                        level="info" if status == "succeeded" else "warn" if status == "cancelled" else "error")
 
     async def execute_turn(self, run_id: str, workflow_id: str, *, search: bool, assessment: bool = False,
-                           stopping, source_activity=nullcontext, source_transport=None) -> dict:
+                           stopping, source_activity=nullcontext, source_transport=None, model_activity=nullcontext) -> dict:
         """Run one checkpointed turn. Only the DBOS worker invokes a feature."""
         if workflow_id != f"{self.identity['taskQueue']}-{run_id}":
             raise AppError("worker_workspace_mismatch", "This workspace does not own this workflow.", 409)
@@ -382,7 +382,7 @@ class Application:
                 return stopping() or not custody.owned or user_cancelled()
 
             context = ActionContext(run_id, row["request_id"], cancelled, user_cancelled=user_cancelled,
-                                    source_activity=source_activity, source_transport=source_transport)
+                                    source_activity=source_activity, source_transport=source_transport, model_activity=model_activity)
             try:
                 if stopping():
                     raise asyncio.CancelledError()

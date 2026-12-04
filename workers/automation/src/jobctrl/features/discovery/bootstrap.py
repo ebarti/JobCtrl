@@ -33,7 +33,7 @@ def build_feature(runtime, *, jobs, profile=None):
         execution=execution,
         chrome_capture=chrome_capture,
     )
-    execution.bind_admission(service._admit)
+    execution.bind_admission(service._admit, service._screen_titles)
 
     async def settings(request):
         return JSONResponse(

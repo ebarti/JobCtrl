@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
 import { serveSavedAssessment } from "./search-assessment-data.js";
@@ -155,7 +154,6 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
       }
       native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
     }
-    await serveRoleTarget(app, "match");
     await serveSavedAssessment(app, library);
     expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
@@ -208,7 +206,6 @@ for (const existing of ["captured", "unavailable"] as const) {
       expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...freshLease, outcome: "captured",
         capturedUrl: postingUrl, description } })).json()).toEqual({ ok: true });
     }
-    await serveRoleTarget(app, "match");
     await serveSavedAssessment(app, library);
     expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1 });
     if (existing === "captured") expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);

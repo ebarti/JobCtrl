@@ -3841,6 +3841,15 @@ evidence for [#1473](https://github.com/ebarti/JobCtrl/issues/1473).
 
 ## 2026-11-19: Saved role targets govern discovery admission
 
+**LinkedIn update (2026-12-04).** New searches trust the location and remote
+filters sent to LinkedIn. A conflicting or absent location in the description
+does not reject the listing. For searches from saved preferences, an exact saved
+role title can pass directly. Discovery screens other titles in parallel batches
+and resolves ambiguous titles against their descriptions. Independent postings
+do not need each other’s verdict. Approved posting rules, deduplication and
+obtaining a complete description for Fit remain part of intake. The earlier
+decision below still applies to runs frozen with its policy and to other boards.
+
 New searches that use a saved target plan freeze a role admission policy.
 Boards can return keyword hits outside the role a person asked for, and corporate
 feeds can list several unrelated functions. Before consuming a new-job place,

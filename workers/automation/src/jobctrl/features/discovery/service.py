@@ -8,7 +8,7 @@ import time
 from contextlib import nullcontext, suppress
 
 from jobctrl.app.errors import AppError, ConflictError
-from jobctrl.app.model_capacity import wait_for_model_capacity
+from jobctrl.app.model_capacity import retry_model_admission_outside_coordination, wait_for_model_capacity
 from jobctrl.features.discovery.domain import LINKEDIN_CHROME_DETAIL_METHOD, LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules
 from jobctrl.features.discovery.qualification import (
@@ -32,6 +32,9 @@ from jobctrl.features.discovery.retry_turns import select_retry_turn
 from jobctrl.features.discovery.remote_search import validate_remote_search_scope
 from jobctrl.features.discovery.role_calls import ROLE_CALL_CUSTODY
 from jobctrl.features.discovery.targets import TargetPlanner
+from jobctrl.features.discovery.title_screening import (
+    TITLE_BATCH_SIZE, TITLE_SCREEN_POLICY, literal_title_decision, read_title_decision, screen_titles,
+)
 from jobctrl.features.discovery.ports import DiscoveryStore, ExecutionPort, JobsPort, ModelPort
 
 
@@ -350,10 +353,12 @@ class DiscoveryService:
 
     async def review_role_target(self, run_id, job_id, *, expected_revision=None, read_only=False):
         request = self.repository.run_request(run_id)
-        if request is None or not self.repository.observed_job(run_id, job_id):
+        source = self.repository.observed_source(run_id, job_id)
+        if request is None or source is None:
             raise AppError("discovery_run_job_missing", "This job does not belong to that search.", 404)
         settings = request["settings"]
-        policy = request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
+        title_screen = source == "jobstreaming:linkedin" and request.get("linkedinTitlePolicy") == TITLE_SCREEN_POLICY
+        policy = ROLE_TARGET_POLICY if title_screen else request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
         plan = search_qualification_plan(settings, policy)
         if not plan:
             raise AppError("discovery_role_targets_missing", "This search had no frozen role or work-location criteria.", 409)
@@ -363,6 +368,25 @@ class DiscoveryService:
         if posting["vacancy_id"] != posting["job_id"]:
             posting = self.jobs.get_posting_snapshot(posting["vacancy_id"])
             job_id = posting["job_id"]
+        def current(connection=None):
+            self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=connection)
+
+        if title_screen:
+            binding = role_binding(run_id, posting, plan["planId"], TITLE_SCREEN_POLICY)
+            saved = self.repository.role_review(binding)
+            if saved is None and not read_only:
+                card = self._title_card(posting)
+                results = await screen_titles(self.model, [card], plan, store=self.repository,
+                                              owner="review-title:" + fingerprint(binding), guard=current)
+                result = results[card["item_id"]]
+                if result["verdict"] == "unavailable":
+                    raise AppError(result["reason"], "The saved title could not be assessed.", 409)
+                saved = self.repository.role_review(binding, decision={"card": card, "screening": result}, guard=current)
+            screening = (read_title_decision(self.model, saved["screening"], saved["card"], plan, store=self.repository)
+                         if saved else None)
+            if not screening or screening["verdict"] != "ambiguous":
+                current()
+                return {**binding, "decision": screening}
         review_policy = {"evidence_policy": request.get("roleEvidencePolicy"), "locations": settings["locations"],
                          "saved_locations": settings.get("savedWorkLocations", [])}
         if policy in SCOPED_WORK_LOCATION_POLICIES:
@@ -372,16 +396,13 @@ class DiscoveryService:
         if reviewed is not None:
             reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, **review_policy)
         elif not read_only:
-            def current(conn):
-                self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=conn)
-
             reviewed = await match_role_targets(self.model, posting, plan, store=self.repository,
                                                 owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, **review_policy)
             reviewed = self.repository.role_review(binding, decision=reviewed, guard=current)
-        self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"])
+        current()
         if read_only and reviewed is None and not posting_role_evidence(posting)["description"].strip():
             return {**binding, "decision": None, "reason": "posting_description_missing"}
-        return {**binding, "decision": reviewed}
+        return {**binding, "decision": reviewed, **({"titleScreen": screening} if title_screen else {})}
 
     def check_search_admission(self, run_id, payload, connection):
         if "resumeFromRunId" in payload:
@@ -475,10 +496,12 @@ class DiscoveryService:
                 "sourceFetchPolicy": SOURCE_FETCH_POLICY,
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
+                **({"linkedinTitlePolicy": TITLE_SCREEN_POLICY} if "linkedin" in settings["boards"] else {}),
                 **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY, "roleEvidencePolicy": ROLE_EVIDENCE_PASSAGES}
                    if role_policy else {}),
             }
-        if (request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES}
+        if (request.get("linkedinTitlePolicy") not in {None, TITLE_SCREEN_POLICY}
+                or request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES}
                 or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}
                 or request.get("roleEvidencePolicy") not in {None, ROLE_EVIDENCE_PASSAGES}):
             raise AppError("discovery_role_policy_unsupported", "This search has an unsupported frozen role policy.", 409)
@@ -491,7 +514,7 @@ class DiscoveryService:
         )
         execution_settings = {**request["settings"], "_criteriaAsOf": request.get("criteriaAsOf"),
                               "_roleTargetPolicy": request.get("roleTargetPolicy"), "_roleCallCustody": request.get("roleCallCustody"),
-                              "_roleEvidencePolicy": request.get("roleEvidencePolicy"),
+                              "_roleEvidencePolicy": request.get("roleEvidencePolicy"), "_linkedinTitlePolicy": request.get("linkedinTitlePolicy"),
                               "_durableRoleChecks": durable, "_assessmentHandoff": handoff}
         # Older frozen requests may contain retired feeds. Only the SDK board
         # identity can authorize acquisition when a worker resumes.
@@ -503,7 +526,8 @@ class DiscoveryService:
         if "resumeUnits" in request:
             units = [unit for unit in units if unit["unit_id"] in request["resumeUnits"]]
             execution_settings["_resumeUnits"] = request["resumeUnits"]
-        if units and not saved and "resumeFromRunId" not in request and request.get("roleTargetPolicy"):
+        if (not saved and "resumeFromRunId" not in request and request.get("roleTargetPolicy")
+                and any(not request.get("linkedinTitlePolicy") or u["sites"] != ["linkedin"] for u in units)):
             # Check accounting before reading a board when admission may need
             # a source-bound role or work-location determination.
             self.model.preflight_cost_accounting()
@@ -685,19 +709,90 @@ class DiscoveryService:
             return saved
         return None
 
-    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False):
+    @staticmethod
+    def _initial_filter(settings, posting, forced_exclusion):
+        if forced_exclusion or excluded_title(settings, posting.get("title")):
+            return True, None
+        rules = settings.get("postingRulePolicy")
+        if rules and rules["rules"]:
+            result = evaluate_posting_rules(rules, posting, fields=("employer",))
+            return blocked_by_posting_rules(result), result
+        return False, None
+
+    @staticmethod
+    def _title_card(posting):
+        return {"item_id": fingerprint([posting["source_id"], posting.get("source_native_id") or posting["url"]]),
+                "title": posting["title"]}
+
+    async def _screen_titles(self, context, lease, unit, settings, items, *, known_only=False):
+        plan = settings.get("targetPlan")
+        if settings.get("_linkedinTitlePolicy") != TITLE_SCREEN_POLICY or unit["sites"] != ["linkedin"] or not plan:
+            return
+        cards, by_id = [], {}
+        for item in items:
+            if self._initial_filter(settings, item.posting, item.excluded_by_age)[0]:
+                continue
+            try:
+                self.jobs.validate_listing(item.posting)
+            except AppError as error:
+                item.screen_error = error
+                continue
+            card = self._title_card(item.posting)
+            item.title_decision = literal_title_decision(card, plan)
+            if item.title_decision is None:
+                cards.append(card)
+                by_id[card["item_id"]] = item
+
+        def guard(connection):
+            self.repository.guard_title_batch(lease, None if known_only else settings["newJobLimit"], context.cancelled, connection)
+
+        async def submit(batch):
+            async def screened():
+                async with context.model_activity():
+                    guard(None)
+                    owner = "title-screen:" + lease["run_id"]
+                    return await screen_titles(self.model, batch, plan, store=self.repository, owner=owner, guard=guard,
+                                               cancelled=context.cancelled)
+
+            with wait_for_model_capacity(context.cancelled, lane="discovery",
+                    on_wait=lambda reason: self.repository.waiting_for_role_capacity(lease, unit["unit_id"], reason)):
+                return await retry_model_admission_outside_coordination("discovery", screened)
+
+        # The gateway applies the shared Discovery lane and spend controls. Each
+        # active batch acquires a worker slot, without claiming a board permit.
+        batches = [cards[i:i + TITLE_BATCH_SIZE] for i in range(0, len(cards), TITLE_BATCH_SIZE)]
+        outcomes = await asyncio.gather(*(submit(batch) for batch in batches), return_exceptions=True)
+        for batch, outcome in zip(batches, outcomes):
+            if isinstance(outcome, AppError) and outcome.code != "action_cancelled":
+                for card in batch:
+                    by_id[card["item_id"]].screen_error = outcome
+                continue
+            if isinstance(outcome, BaseException):
+                raise outcome
+            for item_id, decision in outcome.items():
+                item = by_id[item_id]
+                item.title_decision = decision
+                item.needs_role_check = decision["verdict"] == "ambiguous"
+
+    async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None, known_only=False, title_decision=None):
         decision = None
         unavailable = None
         qualification_source = None
-        excluded = forced_exclusion or excluded_title(settings, posting.get("title"))
+        excluded, rule_decision = self._initial_filter(settings, posting, forced_exclusion)
         limit = int(settings["newJobLimit"])
         rule_policy = settings.get("postingRulePolicy")
-        rule_decision = None
         has_rules = rule_policy and rule_policy["rules"]
-        if not excluded and has_rules:
-            rule_decision = evaluate_posting_rules(rule_policy, posting, fields=("employer",))
-            excluded = blocked_by_posting_rules(rule_decision)
         policy = settings.get("_roleTargetPolicy")
+        if posting["source_id"] == "jobstreaming:linkedin" and settings.get("_linkedinTitlePolicy") == TITLE_SCREEN_POLICY:
+            policy = None
+            if not excluded and settings.get("targetPlan"):
+                if title_decision is None:
+                    raise AppError("discovery_title_decision_missing", "The LinkedIn listing has no bound title decision.", 409)
+                excluded = title_decision["verdict"] not in {"match", "ambiguous"}
+                if title_decision["verdict"] == "ambiguous":
+                    policy = ROLE_TARGET_POLICY
+                posting = {**posting, "provenance": {**posting["provenance"], "titleScreen": title_decision}}
+
         verified_opening = None
         missing_detail = None
         evidence_posting = posting
@@ -729,7 +824,8 @@ class DiscoveryService:
                 or (not self.jobs.is_verified_employer_posting(posting, verified_opening)
                     and (saved["content_state"] == "accepted_detail" or saved["url"] != posting["url"]))
             ):
-                qualification_source = with_accepted_work_location(saved, self.jobs.history)
+                qualification_source = (with_accepted_work_location(saved, self.jobs.history)
+                                        if policy in SCOPED_WORK_LOCATION_POLICIES else saved)
             evidence_posting = qualification_source or posting
             if not evidence_posting.get("full_description", "").strip() and not evidence_posting.get("deleted"):
                 missing_detail = posting["provenance"].get("detailUnavailable", "posting_description_missing")
@@ -761,7 +857,9 @@ class DiscoveryService:
                 guard(None)  # Stop waiting as soon as another source fills the run.
                 return False
 
-            owner = "role-call:intake:" + fingerprint([lease["run_id"], posting["source_id"], posting.get("source_native_id") or posting["url"]])
+            owner = ("role-call:ambiguous-role:" if title_decision else "role-call:intake:") + fingerprint(
+                [lease["run_id"], posting["source_id"], posting.get("source_native_id") or posting["url"]])
+
             wait = (wait_for_model_capacity(wait_cancelled, lane="discovery",
                         on_wait=lambda reason: self.repository.waiting_for_role_capacity(lease, unit["unit_id"], reason))
                     if settings.get("_durableRoleChecks") else nullcontext())
@@ -787,6 +885,7 @@ class DiscoveryService:
             receipt_key=key,
             excluded=excluded,
             role_target_decision=decision,
+            title_decision=title_decision,
             role_target_unavailable=unavailable,
             posting_rule_decision=rule_decision,
             qualification_source=qualification_source,

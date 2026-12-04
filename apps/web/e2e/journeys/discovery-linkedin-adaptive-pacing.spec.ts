@@ -2,7 +2,8 @@ import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
+import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
@@ -44,8 +45,8 @@ test("LinkedIn listing and detail traffic recovers its ordinary spacing after a 
   const retry = await request(app, listing);
   expect(retry.receivedAtMs).toBeGreaterThanOrEqual(throttle!.retryAtEpochSeconds * 1000 - 50);
   const ids = [7971, 7972, 7973, 7974, 7975];
-  retry.raw([7970, ...ids].map(linkedinCard).join(""));
-  await serveRoleTarget(roleTargetStream(app), "match");
+  retry.raw(linkedinLocatedCard(7970, "", "Synthetic engineer") + ids.map(linkedinCard).join(""));
+  await serveTitleBatch(app, "ambiguous");
   let priorArrival = retry.receivedAtMs;
   const gaps: number[] = [];
   for (const [index, id] of ids.entries()) {

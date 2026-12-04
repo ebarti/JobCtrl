@@ -25,6 +25,7 @@ class ActionContext:
     user_cancelled: Callable[[], bool] | None = None
     source_activity: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
     source_transport: Callable[[Callable[[], bool]], AbstractContextManager[bool]] | None = None
+    model_activity: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
 
 
 ActionHandler = Callable[[ActionContext, dict], Awaitable[Any]]
