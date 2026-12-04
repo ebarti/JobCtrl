@@ -19,7 +19,7 @@ from jobctrl.features.discovery.domain import (
     fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
 )
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, validate_posting_rules
-from jobctrl.features.discovery.qualification import assert_intake_source_current, intake_role_posting, posting_role_evidence, role_binding
+from jobctrl.features.discovery.qualification import intake_role_posting, posting_role_evidence, role_binding
 from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
 from jobctrl.network.http_client import DEFAULT_RETRY_AFTER_SECONDS
 
@@ -1360,6 +1360,15 @@ class DiscoveryRepository:
         connection.execute("INSERT INTO discovery_operations VALUES(?,'role_target_call',?,?,?)",
                            (owner, expected, json.dumps(receipt_id), now()))
 
+    def retain_role_call(self, owner, expected, receipt_id, guard):
+        with self.database.transaction() as conn:
+            guard(conn)
+            prior = self.role_call(owner, conn)
+            if prior is not None:
+                return prior
+            self.bind_role_call(owner, expected, receipt_id, conn)
+            return {"input_fingerprint": expected, "receipt_id": receipt_id}
+
     def waiting_for_role_capacity(self, lease, unit_id, reason):
         with self.database.transaction() as conn:
             self.guard_run(conn, lease)
@@ -1389,7 +1398,7 @@ class DiscoveryRepository:
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
                        role_target_decision=None, title_decision=None, role_target_unavailable=None, posting_rule_decision=None,
                        qualification_source=None, existing_only=False, handoff=None, verified_opening=None, missing_detail=None,
-                       known_at_limit=False):
+                       known_at_limit=False, source_guard=None):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1401,8 +1410,11 @@ class DiscoveryRepository:
                 return {"job_id": previous["job_id"], "outcome": previous["outcome"], "replayed": True, "budget_reached": limit is not None and run["new_jobs"] >= limit, "created": False}
             if limit is not None and run["new_jobs"] >= limit and not (existing_only or known_at_limit):
                 return {"job_id": None, "outcome": "budget_exhausted", "replayed": False, "budget_reached": True, "created": False}
-            if qualification_source is not None and not qualification_source["deleted"]:
-                assert_intake_source_current(jobs, qualification_source, conn)
+            if source_guard is not None:
+                source_guard(conn)
+            elif qualification_source is not None and not qualification_source["deleted"]:
+                jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
+                                            qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
             created = False
             if not excluded and title_decision and (title_decision["verdict"] != "match"

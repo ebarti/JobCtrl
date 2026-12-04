@@ -29,8 +29,9 @@ def bind_title_call(store, keys, receipt_id, expected, batch, connection):
 
 
 class _RecordedCall(Exception):
-    def __init__(self, receipt):
+    def __init__(self, receipt, *, shared=False):
         self.receipt = receipt
+        self.shared = shared
 
 
 def _retained(model, prior, expected, connection=None):
@@ -46,21 +47,33 @@ def _retained(model, prior, expected, connection=None):
     return receipt
 
 
-async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False, version_inputs=False):
-    def owned(connection=None):
-        # The original key holds the first input, including receipts from older workers.
-        # A changed intake uses its precise model-input fingerprint without replacing that receipt.
-        prior = store.role_call(owner, connection)
-        if prior is None or not version_inputs or prior["input_fingerprint"] == expected:
-            return owner, prior
-        revision_owner = owner + ":" + expected
-        return revision_owner, store.role_call(revision_owner, connection)
+async def dispatch_role_call(model, store, owner, request, expected, validate, guard, *, legacy_recovery=False, source_key=None):
+    scoped_owner = owner + ":" + source_key if source_key else owner
 
-    _, prior = owned()
+    def owned(connection=None):
+        prior = store.role_call(scoped_owner, connection)
+        if prior is not None:
+            # The source key proves the posting, targets and prompt. The paid fingerprint also
+            # binds the original execution, which can differ from today's selected model.
+            paid = prior["input_fingerprint"] if source_key else expected
+            return _retained(model, prior, paid, connection), paid
+        return None
+
+    prior = owned()
     if prior is not None:
-        return _retained(model, prior, expected)
+        return prior
 
     def reusable(connection=None, own_receipt=None):
+        if source_key:
+            legacy = store.role_call(owner, connection)
+            if legacy is not None:
+                if legacy["input_fingerprint"] == expected:
+                    return _retained(model, legacy, expected, connection)
+                # Older workers stored only the full gateway fingerprint. A changed execution
+                # alone could explain the difference. Never repay a potentially identical call.
+                receipt = model.receipt(legacy["receipt_id"], connection)
+                if receipt["status"] in {"running", "uncertain"}:
+                    raise AppError("discovery_role_call_unsettled", "The earlier role check has no confirmed provider outcome.", 409)
         # Old frozen runs may have gateway receipts predating feature custody.
         # Exact successful authority can be reused. A lost remote outcome
         # cannot be redispatched through another query, source or worker.
@@ -77,9 +90,18 @@ async def dispatch_role_call(model, store, owner, request, expected, validate, g
                 return receipt
         return None
 
+    def share(receipt):
+        if source_key:
+            # This search must remember the exact receipt it reused even after the
+            # selected model changes, just as if it had dispatched the call itself.
+            prior = store.retain_role_call(scoped_owner, expected, receipt["receipt_id"], guard)
+            paid = prior["input_fingerprint"]
+            return _retained(model, prior, paid), paid
+        return receipt, expected
+
     settled = reusable()
     if settled is not None:
-        return settled
+        return share(settled)
     if legacy_recovery:
         raise AppError("discovery_role_call_unowned",
                        "This older interrupted search cannot establish the earlier role check. Start a new search for remaining listings.", 409)
@@ -88,16 +110,16 @@ async def dispatch_role_call(model, store, owner, request, expected, validate, g
         # This callback and the model ledger's admission share one transaction.
         # Raising here rolls back the new ledger row before any provider I/O.
         guard(connection)
-        receipt_owner, prior = owned(connection)
+        prior = owned(connection)
         if prior is not None:
-            raise _RecordedCall(_retained(model, prior, expected, connection))
+            raise _RecordedCall(prior)
         settled = reusable(connection, receipt_id)
         if settled is not None:
-            raise _RecordedCall(settled)
-        store.bind_role_call(receipt_owner, expected, receipt_id, connection)
+            raise _RecordedCall(settled, shared=True)
+        store.bind_role_call(scoped_owner, expected, receipt_id, connection)
 
     try:
         result = await model.determine(**request, on_admitted=admitted)
     except _RecordedCall as previous:
-        return previous.receipt
-    return model.receipt(result.provenance["receipt_id"])
+        return share(previous.receipt) if previous.shared else previous.receipt
+    return model.receipt(result.provenance["receipt_id"]), expected

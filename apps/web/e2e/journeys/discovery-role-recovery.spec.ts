@@ -2,7 +2,7 @@ import { indeedPage } from "./indeed-data.js";
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { changeRoleReviewEffort, replyRoleTarget, serveRoleTarget } from "./discovery-role-scope-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
@@ -40,7 +40,10 @@ previousRoleCustody("an upgraded saved role search never dispatches a second pai
   await board(app, "interrupted");
   const interrupted = await modelCall(app, "discovery.role_target_match");
   try {
-    const replacement = await app.upgradeSource({ whileWorkerSuspended: async () => { expect(interrupted.closed).toBe(false); } });
+    const replacement = await app.upgradeSource({ whileWorkerSuspended: async () => {
+      expect(interrupted.closed).not.toBe(true);
+      await changeRoleReviewEffort(api, app);
+    } });
     expect(replacement.current).not.toBe(replacement.previous);
     await expect.poll(() => interrupted.closed).toBe(true);
     const done = terminal(api, runId);
