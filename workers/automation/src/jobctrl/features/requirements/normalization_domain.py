@@ -15,7 +15,7 @@ from .normalization_demand_choices import (
     CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices, retained_demand_choices,
 )
 from .normalization_partitions import (
-    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPTS, JOB_REFRESH_PROMPTS, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
+    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPTS, JOB_REFRESH_PROMPTS, SCOPED_REUSE_REFRESH_PROMPTS, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
 )
 from .normalization_partitions_v4 import bind_partition_selection as bind_partition_selection_v4
 
@@ -159,7 +159,7 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
     allow_undetermined = prompt_version in JOB_PARTIAL_REFRESH_PROMPTS
     if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
         selection = value.model_dump()
-        scoped_reuse = prompt_version == JOB_PARTIAL_REFRESH_PROMPT
+        scoped_reuse = prompt_version in SCOPED_REUSE_REFRESH_PROMPTS
         if scoped_reuse and context.get("retained_demand_choices") != retained_demand_choices(context):
             raise RequirementError("catalog_snapshot_invalid")
         if prompt_version in SOURCE_PATH_REFRESH_PROMPTS:
@@ -474,3 +474,13 @@ the complete definition applies to every incoming occurrence, including all mate
 A newly authored capability, an empty map, or no equivalent saved definition calls for author and the full
 posting-supported definition. A related demand under another capability is never an eligible selection.
 """)
+
+JOB_QUALIFICATION_SCOPE_INSTRUCTION = JOB_SCOPED_DEMAND_INSTRUCTION + """
+
+Apply the extraction scope exclusions when interpreting evidence, including evidence from the surrounding
+posting. Exclude employment conditions such as location, availability to travel, work authorization and
+work arrangements. When a passage also describes an in-scope competence or professional background,
+keep the full original citation and normalize only the in-scope qualification. Do not let an excluded
+condition enter a capability core, a job-demand definition or a reason for uncertainty. Apply that same
+scope check before reusing a retained core, keeping a previous demand or selecting a saved demand.
+"""

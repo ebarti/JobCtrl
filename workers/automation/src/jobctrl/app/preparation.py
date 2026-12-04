@@ -141,6 +141,8 @@ class PreparationService:
                        target_route="per_job", execution_policy={"version": INDEPENDENT_POLICY})
         if prepare_search_drafts:
             request["prepare_search_drafts"] = True
+            if request["resume_mode"] == "tailored":
+                request["prepare_search_wording"] = True
         self.checkpoints.admit_run(run_id, request, connection)
 
     def admit_search(self, run_id, payload, settings, connection):
@@ -158,7 +160,9 @@ class PreparationService:
 
     @staticmethod
     def _search_job_stages(request):
-        return STAGES["search"] + ("compose", "render") if request.get("prepare_search_drafts") else STAGES["search"]
+        wording = ("wording",) if request.get("prepare_search_wording") else ()
+        drafts = ("compose", "render") if request.get("prepare_search_drafts") else ()
+        return STAGES["search"] + wording + drafts
 
     def admit_retry(self, run_id, payload, connection):
         parent = payload.get("run_id")
@@ -291,13 +295,13 @@ class PreparationService:
         return context.cancelled() or self._user_cancelled(context)
 
     def _capacity_wait(self, context, job_id, stage):
-        if stage not in {*STAGES["search"], "requirements_extract", "requirements_normalize", "fit_qualify"}:
+        if stage not in {*STAGES["search"], "requirements_extract", "requirements_normalize", "fit_qualify", "wording"}:
             return nullcontext()
         def waiting(reason):
             self.checkpoints.record_capacity_wait(context.run_id, job_id, stage, reason)
         # Fit can delegate wording proposals to Profile, which has its own
         # interruption/approval contract. Only Fit's scoring calls opt in here.
-        lane = "scoring" if stage in {"fit", "fit_qualify"} else None
+        lane = "scoring" if stage in {"fit", "fit_qualify", "wording"} else None
         return wait_for_model_capacity(context.cancelled, on_wait=waiting, lane=lane)
 
     def get_run(self, run_id):
@@ -323,6 +327,8 @@ class PreparationService:
             stages.insert(0, {"stage": "discover", "scope": "run"})
             return {**run, "stagePlan": stages, "jobConcurrency": 3 if policy["producer_mode"] == "cross_lane" else 1}
         job_stages = STAGES[run["recipe"]]
+        if run.get("prepareSearchWording"):
+            job_stages += ("wording",)
         if run.get("prepareSearchDrafts"):
             job_stages += ("compose", "render")
         stages = [{"stage": stage, "scope": "job"} for stage in job_stages]
@@ -386,12 +392,31 @@ class PreparationService:
         return not any(r.get("accepted_revision_id") for r in self.resumes.list(job_id))
 
 
+    def _resume_fit_gate(self, job_id, request, prior):
+        fit = self.fit.get_job_fit(job_id, include_coverage=False)
+        score = fit.get("score")
+        if not fit.get("qualifications_current") or not fit.get("requirements_current") or not score:
+            raise AppError("fit_not_current", "Current person fit is required before resume preparation.", 409)
+        expected_fit = (prior.get("fit", {}).get("result") or {}).get("revision")
+        if expected_fit is not None and score["revision"] != expected_fit:
+            raise ConflictError("Person fit changed before resume preparation.")
+        if score.get("undetermined_requirements"):
+            return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
+        if score["score"] is None:
+            return {"skip": "no_extractable_requirements"}
+        if request.get("prepare_search_drafts") and score["eligibility"]["status"] == "blocked":
+            return {"skip": "fit_ineligible"}
+        if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
+            return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
+        return {"expected_score_revision": score["revision"]}
+
+
     def _inputs(self, job_id, stage, request, prior):
         baseline_only = request["resume_mode"] == "baseline" and request["recipe"] in {"prepare", "tailor"}
         if baseline_only and stage in {"requirements", "fit"}:
             return {"skip": "full_baseline_needs_no_job_assessment"}
         extraction = prior.get("requirements", {}).get("result") or {}
-        if stage in {"fit", "compose", "review", "render"} and extraction.get("status") == "unsupported_language":
+        if stage in {"fit", "wording", "compose", "review", "render"} and extraction.get("status") == "unsupported_language":
             requirements = self.requirements.get_job_requirements(job_id)
             if requirements.get("stale") or requirements["revision"] != extraction["revision"]:
                 raise ConflictError("The requirement snapshot changed after language classification.")
@@ -442,23 +467,17 @@ class PreparationService:
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
                     "prepare_coverage": prepare_expression}
+        if stage == "wording":
+            gate = self._resume_fit_gate(job_id, request, prior)
+            if "skip" in gate:
+                return gate
+            requirements = self.requirements.get_job_requirements(job_id)
+            return {**gate, "expected_requirements_revision": requirements["revision"]}
         if stage == "compose":
             if not baseline_only:
-                fit = self.fit.get_job_fit(job_id, include_coverage=False)
-                score = fit.get("score")
-                if not fit.get("qualifications_current") or not fit.get("requirements_current") or not score:
-                    raise AppError("fit_not_current", "Current person fit is required before resume preparation.", 409)
-                expected_fit = (prior.get("fit", {}).get("result") or {}).get("revision")
-                if expected_fit is not None and score["revision"] != expected_fit:
-                    raise ConflictError("Person fit changed before resume preparation.")
-                if score.get("undetermined_requirements"):
-                    return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
-                if score["score"] is None:
-                    return {"skip": "no_extractable_requirements"}
-                if request.get("prepare_search_drafts") and score["eligibility"]["status"] == "blocked":
-                    return {"skip": "fit_ineligible"}
-                if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
-                    return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
+                gate = self._resume_fit_gate(job_id, request, prior)
+                if "skip" in gate:
+                    return gate
             documents = self.resumes.list(job_id)
             requested_mode = "baseline_copy" if request["resume_mode"] == "baseline" else "tailored"
             existing_revision = next((item for item in documents[-1]["revisions"]
@@ -600,6 +619,12 @@ class PreparationService:
                                   error_code=value["coverage_failure_code"])
                 raise AppError("coverage_preparation_failed", "Person fit was recorded; wording coverage needs attention.", 409)
             return summary
+        if stage == "wording":
+            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled)
+            return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
+                    "pendingProposalIds": sorted(row["proposal_id"] for row in coverage["proposals"] if row["status"] == "pending"),
+                    "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
+                                         "code": row.get("failure_code")} for row in coverage["wording_failures"]]}
         if stage == "compose":
             if "reuse_resume_id" in inputs:
                 value = self.resumes.get(inputs["reuse_resume_id"])
@@ -1007,7 +1032,9 @@ class PreparationService:
                                    if scoped else nullcontext())
                         with custody, self._capacity_wait(context, job_id, stage):
                             result = await self._execute_stage(context, job_id, stage, inputs, request)
-                        status = "warning" if stage == "review" and result.get("review_status") not in {None, "pass", "not_applicable"} else "succeeded"
+                        warning = (stage == "review" and result.get("review_status") not in {None, "pass", "not_applicable"}
+                                   or stage == "wording" and result["wordingFailures"])
+                        status = "warning" if warning else "succeeded"
                         self.checkpoints.finish_step(context.run_id, job_id, stage, status, result=result)
                     previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)
                 except PostingCooldown as wait:
@@ -1158,8 +1185,9 @@ class PreparationService:
                         if await self._run_job(context, job_id, request, stages=STAGES["search"][:-1]):
                             failed = True
                     self._prepare_search_fit(context, targets, request)
+                stages = self._search_job_stages(request) if request.get("prepare_search_drafts") else None
                 for job_id in targets:
-                    if await self._run_job(context, job_id, request):
+                    if await self._run_job(context, job_id, request, stages=stages):
                         failed = True
                 if request["recipe"] == "search" and self._verify_search_results(context, targets):
                     failed = True
@@ -1357,6 +1385,11 @@ class PreparationService:
         renders = [step for step in run["steps"] if step["stage"] == "render"]
         if renders:
             preparation["readyResumes"] = sum(PreparationService._ready_search_render(step) for step in renders)
+        wording = [step["result"] for step in run["steps"] if step["stage"] == "wording"
+                   and step["status"] in {"succeeded", "warning"}]
+        if wording:
+            preparation["wordingProposals"] = len({ident for result in wording for ident in result["pendingProposalIds"]})
+            preparation["wordingIssues"] = len({row["proposalId"] for result in wording for row in result["wordingFailures"]})
         status = "partial" if run["status"] == "partial" else discovered["status"]
         return {**discovered, "ok": status == "completed", "status": status, "acquisitionStatus": discovered["status"],
                 "preparationAvailable": True, "preparation": preparation}

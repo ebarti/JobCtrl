@@ -22,7 +22,7 @@ from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
-from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, V21_JOB_REFRESH_PROMPT
+from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT, SOURCE_PATH_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT
 from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSIONS,
                               V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
                               V9_EXTRACTION_VERSION, V11_EXTRACTION_VERSION, V12_EXTRACTION_VERSION, extraction_passages, extraction_wire)
@@ -633,8 +633,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 V18_JOB_REFRESH_PROMPT: V11_EXTRACTION_VERSION,
                 V19_JOB_REFRESH_PROMPT: V12_EXTRACTION_VERSION,
                 V20_JOB_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
-                V21_JOB_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
-                JOB_PARTIAL_REFRESH_PROMPT: PARTIAL_EXTRACTION_VERSION,
+                **dict.fromkeys(SOURCE_PATH_REFRESH_PROMPTS, PARTIAL_EXTRACTION_VERSION),
             }.get(catalog_prompt_version, EXTRACTION_VERSION)
             action_fingerprint = fingerprint({**request, "extraction_version": version})
         schema, instruction = extraction_wire(version)

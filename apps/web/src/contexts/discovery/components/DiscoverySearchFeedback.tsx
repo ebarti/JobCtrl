@@ -64,6 +64,8 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const accountingFailure = status === "failed" && action?.errorCode === "cost_accounting_unavailable";
   const assessedJobs = controller.assessment?.assessedJobs ?? assessmentProgress?.assessedJobs ?? null;
   const readyResumes = controller.assessment?.readyResumes ?? assessmentProgress?.readyResumes ?? null;
+  const wordingProposals = controller.assessment?.wordingProposals ?? 0;
+  const wordingIssues = controller.assessment?.wordingIssues ?? 0;
   const failedJobs = controller.assessment?.failedJobs ?? assessmentProgress?.failedJobs ?? null;
   const skippedJobs = controller.assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
   const checkpoint = active && !action?.cancellationRequested && !controller.assessment && !assessmentProgress?.unavailable ? assessmentProgress?.checkpoint : null;
@@ -85,7 +87,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
   const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
     .some((code) => code != null && WEEKLY_CODES.has(code));
-  const resumeFailures = assessmentFailures.some((failure) => failure.stage === "compose" || failure.stage === "render");
+  const resumeFailures = assessmentFailures.some((failure) => ["wording", "compose", "render"].includes(failure.stage));
   const label = accountingFailure ? "Search stopped for missing cost tracking"
     : active && assessmentProgress?.phase === "preparing" ? "Preparing résumés"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
@@ -107,11 +109,13 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     <div className="discovery-search-status">
       <div className="discovery-search-status-row" role="status" aria-atomic="true">
         <h2 data-typography="strong-body">{label}</h2>
-        {(counts || assessmentCount || readyResumes !== null) ? <div className="discovery-search-counts">
+        {(counts || assessmentCount || readyResumes !== null || wordingProposals > 0 || wordingIssues > 0) ? <div className="discovery-search-counts">
           {staleCounts ? <span>Last recorded</span> : null}
           {counts ? <StatusBadge tone={counts.newJobs > 0 ? "ok" : "muted"}>{counts.newJobs} new jobs</StatusBadge> : null}
           {assessmentCount ? <StatusBadge>{assessmentCount}</StatusBadge> : null}
           {readyResumes !== null ? <StatusBadge tone={readyResumes > 0 ? "ok" : "muted"}>{readyResumes} {readyResumes === 1 ? "résumé" : "résumés"} ready</StatusBadge> : null}
+          {wordingProposals > 0 ? <StatusBadge>{wordingProposals} wording {wordingProposals === 1 ? "proposal" : "proposals"} prepared for review</StatusBadge> : null}
+          {wordingIssues > 0 ? <StatusBadge tone="danger">{wordingIssues} wording {wordingIssues === 1 ? "proposal needs" : "proposals need"} attention</StatusBadge> : null}
           {failedJobs && failedJobs > 0 ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
           {skippedJobs && skippedJobs > 0 ? <StatusBadge>{skippedJobs} skipped</StatusBadge> : null}
         </div> : null}
@@ -172,7 +176,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
           <p><strong>{sourceLabel(failure)}</strong>: {failure.message ?? failure.code}</p>
           <p>Code: {failure.code}{failure.boards ? ` · Boards: ${failure.boards.join(", ")}` : ""}{failure.sourceFamily ? ` · Family: ${failure.sourceFamily}` : ""}{failure.sourceId ? ` · Source: ${failure.sourceId}` : ""}{failure.unitId ? ` · Search unit: ${failure.unitId}` : ""}</p>
         </li>)}</ol> : null}
-        {assessmentFailures.length ? <ol aria-label="Recorded fit assessment failures">{assessmentFailures.map((failure, index) => <li key={`${failure.jobId}:${failure.stage}:${index}`}><p>Job: {failure.jobId} · Stage: {failure.stage} · Code: {failure.code ?? "Not recorded"}</p></li>)}</ol> : null}
+        {assessmentFailures.length ? <ol aria-label="Recorded preparation failures">{assessmentFailures.map((failure, index) => <li key={`${failure.jobId}:${failure.stage}:${index}`}><p>Job: {failure.jobId} · Stage: {failure.stage} · Code: {failure.code ?? "Not recorded"}</p></li>)}</ol> : null}
         {skipped.length ? <ol aria-label="Skipped fit assessments">{skipped.map((item) => <li key={item.jobId}>Job: {item.jobId} · {item.reason === "unsupported_posting_language" ? "English postings only" : item.reason === "no_extractable_requirements" ? "No in-scope requirements" : item.reason === "requirements_undetermined" ? "All requirements undetermined" : "Skipped"}</li>)}</ol> : null}
       </details> : null}
     </div>
