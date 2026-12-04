@@ -3,8 +3,8 @@
 This feature owns composition, exact document provenance, staged edits, advisory
 review, acceptance, presentation templates, comments, translations and exports.
 `bootstrap.build_feature` registers its real HTTP and durable application entry
-points. It consumes only the public Profile, Requirements and Fit services. All
-canonical writes and invalidation events share the workspace PostgreSQL transaction.
+points. It reads Profile, Requirements, Fit and Jobs through their public services
+and asks Applications whether a submission has frozen a draft. All canonical writes and invalidation events share the workspace PostgreSQL transaction.
 
 ## Composition authority
 
@@ -26,8 +26,13 @@ sections without requesting coverage or a model review.
 Approval changes enqueue one refresh per affected unapplied draft. The worker
 coalesces waiting changes, guards edited sections and preserves the prior
 revision and verified PDF until its replacement has passed the rendered checks.
-Publication re-reads current wording, editor revision and application state in
-one transaction. Submitted file references and earlier accepted files remain
+Publication re-reads current wording, editor revision, posting identity and application
+state in one transaction. When Search renders or reuses a saved draft, it also
+checks the representative vacancy, posting revision and hash, effective Fit score
+revision and the search’s cutoff in that transaction. These checks cover earlier
+manual drafts as well as automatically composed revisions. A worker recovering
+a committed Search operation verifies the original request receipt, current
+document revision, and registered PDF before completing the interrupted stage. Submitted file references and earlier accepted files remain
 available under their original artifact IDs.
 
 ## Drafts and acceptance

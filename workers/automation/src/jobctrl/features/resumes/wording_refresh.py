@@ -136,7 +136,7 @@ class WordingRefresh:
                     self.store.settle_refresh(conn, resume_id, token, "frozen")
                     return {"resume_id": resume_id, "status": "frozen"}
                 self.store.settle_refresh(conn, resume_id, token, "rendering")
-            self.resumes.jobs.assert_assessment_admissible(state["job_id"])
+            source = self.resumes._draft_source({}, state["job_id"], None)
             previous = head(state)
             snapshot = self.resumes._snapshot(state["profile_id"])
             selected = current_choices(snapshot)
@@ -182,7 +182,7 @@ class WordingRefresh:
                 active = self.store.refresh_request(resume_id, conn)
                 if active["token"] != token:
                     raise ResumeError("wording_refresh_superseded")
-                self.resumes.jobs.assert_assessment_admissible(state["job_id"], connection=conn)
+                self.resumes._draft_source(source, state["job_id"], conn)
                 if self.resumes.frozen(state["job_id"], conn):
                     raise ResumeError("application_submission_frozen")
                 if cancelled():

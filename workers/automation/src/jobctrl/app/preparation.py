@@ -442,6 +442,16 @@ class PreparationService:
         return not any(r.get("accepted_revision_id") for r in self.resumes.list(job_id))
 
 
+    @staticmethod
+    def _draft_fit_binding(job_id, request, prior):
+        requirements = (prior.get("requirements") or {}).get("result") or {}
+        fit = (prior.get("fit") or {}).get("result") or {}
+        if not (requirements.get("postingRevision") is not None and requirements.get("postingHash") and fit.get("revision") is not None):
+            raise AppError("search_draft_binding_missing", "The search has no accepted source and Fit receipt for this draft.", 409)
+        return {"job_id": job_id, "vacancy_id": job_id, "posting_revision": requirements["postingRevision"],
+                "posting_hash": requirements["postingHash"], "revision": fit["revision"],
+                "minimum": request["min_fit_score"], "override": request["allow_below_threshold"]}
+
     def _resume_fit_gate(self, job_id, request, prior):
         fit = self.fit.get_job_fit(job_id, include_coverage=False)
         score = fit.get("score")
@@ -557,8 +567,7 @@ class PreparationService:
                 gate = self._resume_fit_gate(job_id, request, prior)
                 if "skip" in gate:
                     return gate
-            fit_binding = ({"revision": gate["expected_score_revision"], "minimum": request["min_fit_score"],
-                            "override": request["allow_below_threshold"]} if request.get("_shared_delivery") else None)
+            fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") else None
             documents = self.resumes.list(job_id)
             requested_mode = "baseline_copy" if request["resume_mode"] == "baseline" else "tailored"
             existing_revision = next((item for item in documents[-1]["revisions"]
@@ -571,8 +580,8 @@ class PreparationService:
                 if not request.get("prepare_search_drafts") and existing.get("accepted_revision_id") == existing["current_revision"]:
                     return {"skip": "resume_already_accepted", "resume_id": existing["resume_id"]}
                 return {"reuse_resume_id": existing["resume_id"], "expected_version": existing["version"],
-                        "revision_id": existing["current_revision"]}
-            if existing_revision and fit_binding and existing_revision["mode"] == requested_mode:
+                        "revision_id": existing["current_revision"], **({"_draft_fit_binding": fit_binding} if fit_binding else {})}
+            if existing_revision and request.get("_shared_delivery") and existing_revision["mode"] == requested_mode:
                 reasons = set(documents[-1]["composition_freshness"].get("stale_reasons", []))
                 if reasons and reasons <= {"template_changed", "renderer_changed"}:
                     return {"refresh_presentation": documents[-1]["resume_id"], "expected_version": documents[-1]["version"],
@@ -605,20 +614,19 @@ class PreparationService:
         if state["version"] != expected_version:
             raise ConflictError("The resume version changed before the next preparation step.")
         revision = next(item for item in state["revisions"] if item["revision_id"] == state["current_revision"])
+        fit_binding = self._draft_fit_binding(job_id, request, prior) if request.get("prepare_search_drafts") else None
         if revision.get("renders"):
-            if request.get("_shared_delivery"):
-                artifact = revision["renders"][-1]
-                if artifact.get("layout_conflicts") or not artifact.get("text_verified"):
-                    raise AppError("search_resume_not_verified", "The existing PDF has no valid rendering receipt.", 409)
-                self.resumes.export(state["resume_id"], revision_id=revision["revision_id"], artifact_id=artifact["artifact_id"])
+            if fit_binding:
+                self.shared.verify_render(job_id, state["resume_id"], revision["revision_id"], revision["renders"][-1]["artifact_id"], fit_binding)
             result = {"skip": "resume_already_rendered", "resume_id": state["resume_id"]}
             if request.get("prepare_search_drafts"):
                 result.update(revision_id=revision["revision_id"], artifact_id=revision["renders"][-1]["artifact_id"])
             return result
-        return {"resume_id": state["resume_id"], "expected_version": state["version"]}
+        return {"resume_id": state["resume_id"], "expected_version": state["version"],
+                **({"_draft_fit_binding": fit_binding} if fit_binding else {})}
 
 
-    async def _execute_stage(self, context, job_id, stage, inputs, request, *, supplemental_wording=None):
+    async def _execute_stage(self, context, job_id, stage, inputs, request, *, supplemental_wording=None, original_draft_inputs=None):
         inputs = dict(inputs)
         op = inputs.pop("_operation_id", _operation(context.run_id, job_id, stage))
         def cancelled():
@@ -735,12 +743,21 @@ class PreparationService:
                        if inputs.get("fixed_job_plan") is not None else {}),
                     "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
                                          "code": row.get("failure_code")} for row in coverage["wording_failures"]]}
+        recovered = None
+        if original_draft_inputs is not None:
+            recovered = self.resumes.recover_search_draft_operation(stage, original_draft_inputs, job_id,
+                                                                    _draft_fit_binding=inputs["_draft_fit_binding"])
         if stage == "compose":
-            if "refresh_presentation" in inputs:
+            if recovered is not None:
+                value = recovered
+            elif "refresh_presentation" in inputs:
                 resume_id = inputs.pop("refresh_presentation")
                 value = await asyncio.to_thread(self.resumes.refresh_presentation_for_search, resume_id,
                                                 **inputs, operation_id=op, cancelled=cancelled)
             elif "reuse_resume_id" in inputs:
+                if binding := inputs.get("_draft_fit_binding"):
+                    self.jobs.assert_assessment_source(job_id, vacancy_id=binding["vacancy_id"],
+                        posting_revision=binding["posting_revision"], posting_hash=binding["posting_hash"])
                 value = self.resumes.get(inputs["reuse_resume_id"])
                 if value["version"] != inputs["expected_version"] or value["current_revision"] != inputs["revision_id"]:
                     raise ConflictError("The existing resume changed before preparation.")
@@ -758,7 +775,7 @@ class PreparationService:
             if revision["review"]["status"] == "running":
                 raise AppError("resume_review_in_progress", "Wait for the existing resume review to finish.", 409)
             return {"resume_id": value["resume_id"], "version": value["version"], "review_status": revision["review"]["status"]}
-        value = await asyncio.to_thread(self.resumes.render, **inputs, operation_id=op, cancelled=cancelled)
+        value = recovered if recovered is not None else await asyncio.to_thread(self.resumes.render, **inputs, operation_id=op, cancelled=cancelled)
         revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
         attempt = revision["render_attempts"][-1]
         if attempt["status"] != "rendered":
@@ -824,6 +841,7 @@ class PreparationService:
     def _verify_search_results(self, context, targets, connection=None, *, prepare_drafts=False, prepare_wording=False):
         """Check completed Fit, wording and draft artifacts against their current owners."""
         failed = False
+        request = self.checkpoints.request(context.run_id, connection=connection) if prepare_drafts else None
         for job_id in targets:
             if context.cancelled() or self._user_cancelled(context, connection=connection):
                 raise asyncio.CancelledError()
@@ -831,6 +849,7 @@ class PreparationService:
                 wording = self.checkpoints.step(context.run_id, job_id, "wording", connection=connection)
                 if not wording or wording["status"] not in TERMINAL_STEPS:
                     failed = True
+            step = self.checkpoints.step(context.run_id, job_id, "fit", connection=connection)
             if prepare_drafts:
                 render = self.checkpoints.step(context.run_id, job_id, "render", connection=connection)
                 if not render or render["status"] not in {"succeeded", "skipped"}:
@@ -838,17 +857,13 @@ class PreparationService:
                 elif self._ready_search_render(render):
                     try:
                         result = render["result"]
-                        resume = self.resumes.get(result["resume_id"], connection=connection)
-                        revision = next(row for row in resume["revisions"] if row["revision_id"] == resume["current_revision"])
-                        if (resume["job_id"] != job_id or revision["revision_id"] != result["revision_id"]
-                                or not resume["composition_freshness"]["current"]
-                                or not any(row["artifact_id"] == result["artifact_id"] for row in revision["renders"])):
-                            raise ConflictError("The prepared resume changed before search completion.")
-                    except (AppError, ResumeError, KeyError, StopIteration):
+                        prior = {"fit": step, "requirements": self.checkpoints.step(context.run_id, job_id, "requirements", connection=connection)}
+                        self.resumes.assert_draft_reusable(job_id, result["resume_id"], result["revision_id"], result["artifact_id"],
+                                                           _draft_fit_binding=self._draft_fit_binding(job_id, request, prior), connection=connection)
+                    except (AppError, ResumeError, KeyError):
                         self.checkpoints.finish_step(context.run_id, job_id, "render", "failed", result=render["result"],
                                                      error_code="search_resume_not_current", connection=connection)
                         failed = True
-            step = self.checkpoints.step(context.run_id, job_id, "fit", connection=connection)
             if not step or step["status"] not in {"succeeded", "skipped"}:
                 if connection is not None:
                     failed = True
@@ -1230,6 +1245,16 @@ class PreparationService:
                         if stage == "wording" and request.get("_durable_posting_retry"):
                             self._yield_supplemental_wording(context.run_id, job_id, step, inputs, previous)
                         inputs = self.checkpoints.start_step(context.run_id, job_id, stage, inputs)
+                        original_draft_inputs = None
+                        if request.get("prepare_search_drafts") and stage in {"compose", "render"}:
+                            # Older in-flight searches may have pinned only the numeric decision. Recover the
+                            # remaining provenance from this search's accepted stages, never today's source.
+                            binding = self._draft_fit_binding(job_id, request, previous)
+                            if any(binding.get(key) != value for key, value in (inputs.get("_draft_fit_binding") or {}).items()):
+                                raise ConflictError("The checkpoint no longer matches the original draft inputs.")
+                            if inputs.get("_draft_fit_binding") != binding:
+                                original_draft_inputs = inputs
+                                inputs = {**inputs, "_draft_fit_binding": binding}
                         context.heartbeat({"jobId": job_id, "stage": stage})
                         scoped = request.get("_acquired_posting") is not None or request.get("search_retry")
                         custody = (model_call_scope(_operation(context.run_id, job_id, stage),
@@ -1238,7 +1263,8 @@ class PreparationService:
                         stage_result = (step or {}).get("result") or {}
                         supplemental = stage_result if stage == "wording" and stage_result.get("supplementalAfterRender") else None
                         with custody, self._capacity_wait(context, job_id, stage):
-                            result = await self._execute_stage(context, job_id, stage, inputs, request, supplemental_wording=supplemental)
+                            result = await self._execute_stage(context, job_id, stage, inputs, request, supplemental_wording=supplemental,
+                                                               original_draft_inputs=original_draft_inputs)
                         warning = (stage == "review" and result.get("review_status") not in {None, "pass", "not_applicable"}
                                    or stage == "wording" and result["wordingFailures"])
                         status = "warning" if warning else "succeeded"

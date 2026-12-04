@@ -207,7 +207,18 @@ class JobsService:
         return cls._assessment_refusal(posting) is None
 
     def assert_assessment_admissible(self, job_id, connection=None):
+        return self.assert_assessment_source(job_id, connection=connection)
+
+    def assert_assessment_source(self, job_id, *, vacancy_id=None, posting_revision=None, posting_hash=None, connection=None):
+        """Fence the source that authorized an automatic assessment or draft in the writer's transaction."""
         posting = self.get_posting_snapshot(job_id, connection=connection, include_deleted=True)
+        if vacancy_id is not None and (posting["vacancy_id"] != vacancy_id or job_id != vacancy_id):
+            raise AppError("vacancy_identity_changed", "The verified vacancy representative changed.", 409,
+                           {"jobId": job_id, "vacancyId": posting["vacancy_id"]})
+        if ((posting_revision is not None and posting["revision"] != posting_revision)
+                or (posting_hash is not None and posting["source_hash"] != posting_hash)):
+            raise AppError("posting_source_changed", "The accepted posting changed before publication.", 409,
+                           {"jobId": job_id, "currentRevision": posting["revision"]})
         if reason := self._assessment_refusal(posting):
             raise AppError("posting_assessment_inadmissible", "The saved posting cannot authorize an assessment.", 409,
                            {"jobId": job_id, "reason": reason})

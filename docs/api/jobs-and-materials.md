@@ -172,10 +172,13 @@ and `correction_history` records the separately accepted correction stage.
 
 Posting/snapshot identity, all original canonical heads, catalog epoch and
 cancellation fence publication atomically. Failure preserves accepted history.
-At most five new call intents are admitted across worker recovery; settled exact
-authority is reused, while a previously reserved unsettled input refuses with
-409 `requirements_correction_call_unsettled`. This action does not start Fit or
-wording work. It differs from binding correction, which preserves the original
+The correction stage reuses settled exact authority across worker recovery. A
+previously reserved correction input without a settled result returns 409
+`requirements_correction_call_unsettled`. If recovery finds an unresolved
+provider receipt for current qualified catalog matching, the action and latest
+attempt report `model_operation_unsettled`. The original receipt keeps
+ownership of the call and recovery stops before another dispatch. This action
+does not start Fit or wording work. It differs from binding correction, which preserves the original
 interpretation, and global canonical revision, which can stale other jobs.
 
 ## Typed Fit Results

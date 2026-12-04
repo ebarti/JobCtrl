@@ -41,8 +41,11 @@ separate verified revision that contains only approved text. Search rechecks
 the effective default template, manual presentation, selected approvals and
 rendering contract before reusing a PDF. An explicit per-job template remains
 bound to its chosen version. A failed render leaves the previous revision and PDF available.
-Publication rechecks the draft revision, applicable Fit and Profile inputs, and
-whether Applications holds a submit intent or confirmed application. The same
+Before Search publishes or delivers a PDF, it verifies the representative vacancy,
+posting revision and source hash, effective Fit revision and cutoff, and current
+Profile inputs. The same checks apply when Search renders an earlier manual draft.
+Publication also checks the draft revision and whether Applications holds a submit
+intent or confirmed application. The same
 writer lock serializes submission and publication.
 
 ## Review and acceptance

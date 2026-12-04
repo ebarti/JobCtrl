@@ -240,12 +240,13 @@ persisted determination. Unavailable or invalid work remains unavailable.
 The API also supports explicitly correcting selected posting occurrences rather
 than interpreting the whole posting again. Each correction must be supported by
 that posting, and your reason guides the review without becoming evidence.
-The corrected batch passes through the complete retained-catalog consolidation,
-which can also reconcile other existing meanings and job-demand bindings.
-Unselected occurrences retain their original semantic fields and evidence, and
-earlier snapshots remain in history. The correction does not automatically
-reassess your Fit or rewrite achievement wording; changed bindings can require
-review.
+For current postings, JobCtrl reuses a current mapping for the corrected
+standard when one exists. It compares the remaining corrected standards with
+the complete catalog. Unselected occurrences keep their original meanings and
+evidence. Earlier snapshots remain in history. If a worker stops during that
+comparison and the provider charge is unresolved, the correction stops before
+another call and the last accepted snapshot stays available. A changed
+requirement binding can require a new Fit assessment or wording review.
 
 The API ownership and revision fences are documented in
 [Jobs and Materials API](../api/jobs-and-materials.md#requirements-library-and-associations).

@@ -1,6 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
 import { test, expect, json, modelCall, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { catalogMatching, typedExtraction, modelSources } from "./requirements-data.js";
+import { catalogMatching, typedExtraction, modelSources, QUALIFIED_MATCH_PROMPT } from "./requirements-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
 
 const ACTION = "requirements.correct_occurrences";
@@ -337,18 +337,35 @@ test("scoped occurrence corrections retain settled revision authority and refuse
   const value = await seed(api, app, "occurrence-worker-recovery");
   const payload = body(value, "Bounded recovery");
   const before = app.external.calls.length;
+  const previousReceipts = await app.requirementsMatchingReceipts();
   const run = await start(api, payload, "occurrence-worker-recovery");
   const call = await modelCall(app, ACTION);
   call.reply(revision(call, value));
   const held = await modelCall(app, "requirements.match_catalog");
+  expect(held.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+  const dispatchedReceipts = await app.requirementsMatchingReceipts();
+  const newReceipts = dispatchedReceipts.filter(row => !previousReceipts.some(previous => previous.receiptId === row.receiptId));
+  expect(newReceipts).toHaveLength(1);
+  const dispatched = newReceipts[0]!;
+  expect(dispatched).toMatchObject({ status: "running", costUsd: null });
+  expect(dispatched.ownerKey).toContain(`requirements.correction:${run.runId}:catalog:`);
   const replacement = await app.restartWorker();
   expect(replacement.current).not.toBe(replacement.previous);
   await expect.poll(() => held.closed).toBe(true);
   expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: "model_operation_unsettled" });
+  expect(await json(api, "get", `${snapshotPath(value.posting)}/attempts/latest`)).toMatchObject({
+    attempt_id: run.runId, state: "blocked", failure_code: "model_operation_unsettled",
+  });
+  const recoveredReceipts = await app.requirementsMatchingReceipts();
+  expect(recoveredReceipts.map(row => row.receiptId)).toEqual(dispatchedReceipts.map(row => row.receiptId));
+  const recovered = recoveredReceipts.find(row => row.receiptId === dispatched.receiptId)!;
+  expect(recovered).toMatchObject({ ownerKey: dispatched.ownerKey, inputFingerprint: dispatched.inputFingerprint, costUsd: null });
+  expect(["running", "uncertain"]).toContain(recovered.status);
   await retained(api, value);
   expect((await json<Catalog>(api, "get", "/v1/requirements?limit=200")).requirements).toEqual(value.catalog.requirements);
   expect(operations(app, before)).toEqual([ACTION, "requirements.match_catalog"]);
   const beforeReplay = app.external.calls.length;
   expect((await start(api, payload, "occurrence-worker-recovery")).runId).toBe(run.runId);
   expect(app.external.calls).toHaveLength(beforeReplay);
+  expect(await app.requirementsMatchingReceipts()).toEqual(recoveredReceipts);
 });
