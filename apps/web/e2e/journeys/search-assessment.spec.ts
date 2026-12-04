@@ -558,7 +558,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     });
   }
 
-  test("a newly approved second achievement after Search inputs freeze reaches the retried PDF", async ({ api, app }) => {
+  test("a retried Search PDF uses the Fit evidence after an unrelated wording was approved", async ({ api, app }) => {
     const { profile, library } = await createBaseline(api);
     const recovery = library.roles[0]!.achievements[0]!;
     const unrelated = library.roles[0]!.achievements[1]!;
@@ -596,14 +596,22 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     await completed(api, retry.runId);
     const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
     const early = current(draft!);
+    const selected = library.variants.find(row => row.variant_id === recovery.baseline_variant_id)!;
+    const assessment = fit.score.assessments[0]!;
     expect(early).toMatchObject({
-      selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
+      selected_variants: [expect.objectContaining({ achievement_id: recovery.achievement_id, variant_id: selected.variant_id })],
+      achievement_selection: { fit_revision: fit.score.revision, selected_achievement_ids: [recovery.achievement_id],
+        omitted_achievement_ids: expect.arrayContaining([unrelated.achievement_id]), provenance: null,
+        requirements: [{ requirement_id: assessment.requirement_id, assessment_id: assessment.assessment_id,
+          authority: "fit_or_approved_coverage", achievement_ids: [recovery.achievement_id] }] },
       renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
     const pdfPath = `/v1/resumes/${draft!.resume_id}/export?format=pdf&artifact_id=${early.renders[0]!.artifact_id}`;
     const pdf = await api.get(pdfPath);
     expect(pdf.ok()).toBe(true);
     const original = await pdf.body();
-    expect((await app.inspectPdf(original)).text.replace(/\s+/g, " ")).toContain(alternate.text);
+    const printed = (await app.inspectPdf(original)).text.replace(/\s+/g, " ");
+    expect(printed).toContain(selected.text);
+    expect(printed).not.toContain(alternate.text);
     expect(current(await readDraft(api, draft!.resume_id))).toMatchObject({ revision_id: early.revision_id,
       selected_variants: early.selected_variants, renders: early.renders });
     expect(await (await api.get(pdfPath)).body()).toEqual(original);

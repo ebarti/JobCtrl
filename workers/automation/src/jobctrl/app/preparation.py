@@ -570,6 +570,14 @@ class PreparationService:
                                       if item["revision_id"] == documents[-1]["current_revision"]), None) if documents else None
             if fit_binding and existing_revision and existing_revision["mechanical"]["status"] != "valid":
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
+            if committed := request.get("_committed_draft"):
+                if not existing_revision or documents[-1]["resume_id"] != committed["resume_id"] or (
+                        existing_revision["revision_id"] != committed["revision_id"] or existing_revision["mode"] != requested_mode):
+                    raise ConflictError("The resume changed before this search resumed.")
+                artifact = existing_revision["renders"][-1] if existing_revision["renders"] else None
+                return {"reuse_resume_id": committed["resume_id"], "revision_id": committed["revision_id"],
+                        "expected_version": documents[-1]["version"], "_draft_fit_binding": fit_binding,
+                        **({"_verify_committed_pdf": artifact["artifact_id"]} if artifact else {})}
             upgrade_selection = bool(requested_mode == "tailored" and existing_revision and existing_revision["mode"] == "tailored"
                                      and not existing_revision.get("achievement_selection"))
             compatible = bool(not upgrade_selection and existing_revision and existing_revision["mode"] == requested_mode
@@ -771,7 +779,9 @@ class PreparationService:
                 value = self.resumes.get(inputs["reuse_resume_id"])
                 if value["version"] != inputs["expected_version"] or value["current_revision"] != inputs["revision_id"]:
                     raise ConflictError("The existing resume changed before preparation.")
-                if not value["composition_freshness"]["current"]:
+                if artifact := inputs.get("_verify_committed_pdf"):
+                    self.shared.verify_render(job_id, value["resume_id"], value["current_revision"], artifact, binding)
+                elif not value["composition_freshness"]["current"]:
                     raise ConflictError("The existing resume uses changed source inputs.")
             else:
                 value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)

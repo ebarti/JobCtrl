@@ -209,6 +209,60 @@ test.describe("upgrading a complete tailored document", () => {
   });
 });
 
+test("a tailored draft keeps an editor formatting change when the Profile name changes", async ({api, app, page}) => {
+  const {library, profile} = await createBaseline(api);
+  const job = await jobWithRequirements(api, app, "formatted-refresh", ["Maintain durable workflow recovery."]);
+  const evidence = library.roles[0]!.achievements[0]!;
+  await scoreFor(api, app, job.jobId, evidence);
+  const response = await tailored(api, job.jobId, profile.profileVersion);
+  expect(response.status()).toBe(201);
+  const path = "/v1/resumes/" + ((await response.json()) as {resume: Resume}).resume.resume_id;
+  const read = async () => (await json<{resume: Resume}>(api, "get", path)).resume;
+  const first = await read();
+  await renderText(api, app, first);
+  const accepted = (await json<{resume: Resume}>(api, "post", path + "/accept", {expected_version: (await read()).version})).resume;
+  const original = await (await api.get(path + "/export?format=pdf&accepted=true")).body();
+  await page.goto("/jobs/" + job.jobId + "?jobTab=resume");
+  const editor = page.getByRole("textbox", {name: "Resume editor", exact: true});
+  await editor.getByText(current(accepted).selected_variants[0]!.text, {exact: true}).dblclick();
+  await page.getByRole("button", {name: "Bold", exact: true}).click();
+  await page.getByRole("button", {name: "Save resume", exact: true}).click();
+  await expect.poll(async () => (await read()).current_revision).not.toBe(accepted.current_revision);
+  type Plate = {semanticId?: string; text?: string; bold?: boolean; children?: Plate[]};
+  const bullet = (resume: Resume) => {
+    const revision = current(resume) as ReturnType<typeof current> & {edit_draft: {plate_document: Plate[]}};
+    const find = (rows: Plate[]): Plate | undefined => rows.map(row =>
+      row.semanticId === evidence.achievement_id ? row : find(row.children ?? [])).find(Boolean);
+    return find(revision.edit_draft.plate_document)?.children;
+  };
+  const formatted = await read();
+  const savedMarks = bullet(formatted);
+  expect(savedMarks).toEqual(expect.arrayContaining([expect.objectContaining({bold: true, text: expect.any(String)})]));
+  const name = "Renamed Synthetic Candidate";
+  const updated = await json<typeof profile>(api, "patch", "/v1/profile", {expectedProfileVersion: profile.profileVersion,
+    profile: {...profile.profile, personal: {...profile.profile.personal, full_name: name}}});
+  const refresh = await tailored(api, job.jobId, updated.profileVersion, formatted);
+  expect(refresh.status(), await refresh.text()).toBe(201);
+  const refreshed = await read();
+  expect(bullet(refreshed)).toEqual(savedMarks);
+  expect(current(refreshed).document.personal.full_name).toBe(name);
+  expect(await renderText(api, app, refreshed)).toContain(name);
+  // A rename across separately styled fragments has no unambiguous mapping.
+  await page.reload();
+  await editor.getByText(name, {exact: true}).dblclick();
+  await page.getByRole("button", {name: "Italic", exact: true}).click();
+  await page.getByRole("button", {name: "Save resume", exact: true}).click();
+  await expect.poll(async () => (await read()).current_revision).not.toBe(refreshed.current_revision);
+  const partlyStyled = await read();
+  const next = await json<typeof profile>(api, "patch", "/v1/profile", {expectedProfileVersion: updated.profileVersion,
+    profile: {...updated.profile, personal: {...updated.profile.personal, full_name: "Another Candidate Name"}}});
+  const refused = await tailored(api, job.jobId, next.profileVersion, partlyStyled);
+  expect(refused.ok()).toBe(false);
+  expect((await refused.json()).error.code).toBe("manual_edit_conflict");
+  expect((await read()).current_revision).toBe(partlyStyled.current_revision);
+  expect(await (await api.get(path + "/export?format=pdf&accepted=true")).body()).toEqual(original);
+});
+
 test("a new authored achievement waits for current Fit and refreshes the same Search PDF", async ({api, app}) => {
   const {library, profile} = await createBaseline(api);
   const {jobId, resume} = await searchDraft(api, app, library);

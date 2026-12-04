@@ -381,8 +381,7 @@ class ResumesService:
             payload["draft_fit_binding"] = _draft_fit_binding
         return self._operation(operation_id, payload)
 
-    def recover_search_draft_operation(self, stage, inputs, job_id, *, _draft_fit_binding):
-        """Recover exactly the operation committed before the durable stage acknowledged its result."""
+    def _search_draft_receipt(self, stage, inputs, binding, connection):
         if "reuse_resume_id" in inputs or "skip" in inputs:
             return None
         if stage not in {"compose", "render"} or not inputs.get("_operation_id"):
@@ -393,21 +392,40 @@ class ResumesService:
             stage = "refresh_presentation"
             frozen["resume_id"] = frozen.pop("refresh_presentation")
         original = self._draft_operation(stage, operation_id, **frozen)
-        expanded = self._draft_operation(stage, operation_id, **{**frozen, "_draft_fit_binding": _draft_fit_binding})
+        try:
+            return self.repository.operation_result(original, connection=connection)
+        except ResumeError as error:
+            if error.code != "resume_operation_input_conflict" or frozen.get("_draft_fit_binding") == binding:
+                raise
+            # A second interruption can leave an expanded receipt with the same old checkpoint.
+            expanded = self._draft_operation(stage, operation_id, **{**frozen, "_draft_fit_binding": binding})
+            return self.repository.operation_result(expanded, connection=connection)
+
+    def committed_search_revision(self, compose, binding, connection):
+        """Pin only the document this same Search actually composed before Fit redelivery."""
+        result = compose.get("result") or {}
+        if result.get("resume_id") and result.get("revision_id"):
+            return {"resume_id": result["resume_id"], "revision_id": result["revision_id"]}
+        inputs = compose.get("input") or {}
+        if inputs.get("_operation_id"):
+            receipt = self._search_draft_receipt("compose", inputs, binding, connection)
+            if receipt:
+                return {"resume_id": receipt["resume_id"], "revision_id": receipt["current_revision"]}
+        return None
+
+    def recover_search_draft_operation(self, stage, inputs, job_id, *, _draft_fit_binding):
+        """Recover exactly the operation committed before the durable stage acknowledged its result."""
         with self.repository.transaction() as conn:
-            try:
-                receipt = self.repository.operation_result(original, connection=conn)
-            except ResumeError as error:
-                if error.code != "resume_operation_input_conflict" or original == expanded:
-                    raise
-                # A second interruption can leave an expanded receipt with the same old checkpoint.
-                receipt = self.repository.operation_result(expanded, connection=conn)
+            receipt = self._search_draft_receipt(stage, inputs, _draft_fit_binding, conn)
             if receipt is None:
                 return None
             state = self.repository.get(receipt["resume_id"], connection=conn)
             if (state["version"], state["current_revision"]) != (receipt["version"], receipt["current_revision"]):
                 raise ResumeError("resume_version_conflict")
-            revision = self._assert_search_revision(state, job_id, receipt["current_revision"], _draft_fit_binding, conn)
+            if "refresh_presentation" in inputs:
+                stage = "refresh_presentation"
+            revision = self._assert_search_revision(state, job_id, receipt["current_revision"], _draft_fit_binding, conn,
+                                                    verifying_file=stage in {"render", "refresh_presentation"})
             if stage in {"render", "refresh_presentation"}:
                 recorded = current(receipt)
                 if stage == "render":
@@ -608,8 +626,10 @@ class ResumesService:
                 raise ResumeError("resume_source_identity_mismatch")
             fence(conn)
             prior = current(state)
-            if prior.get("edit_draft"):
-                edits, staged = preserve_editor(prior, revision["document"], revision["selected_variants"])
+            # A new baseline copy always uses the current approved Profile, including its name.
+            # Earlier applications and accepted files still point at their original revision.
+            if prior["mode"] == "tailored" and mode == "tailored" and prior.get("edit_draft"):
+                edits, staged = preserve_editor(prior, revision, self.renderer)
                 revision["edit_draft"] = edits
                 if staged is not None:
                     revision["document"] = staged
@@ -918,9 +938,9 @@ class ResumesService:
                                    {**review, "recovered": True}, claim.get("operation"))
 
     @staticmethod
-    def render_key(revision):
+    def render_key(revision, *, renderer="approved-resume-html-v2"):
         from .pdf_audit import POLICY
-        return digest({"renderer": "approved-resume-html-v2", "audit": POLICY, "mode": revision["mode"],
+        return digest({"renderer": renderer, "audit": POLICY, "mode": revision["mode"],
                        "document": revision["document"], "selected_variants": revision["selected_variants"],
                        "theme": revision["theme"], "template": revision.get("template"),
                        "plate_document": (revision.get("edit_draft") or {}).get("plate_document")})
@@ -934,28 +954,35 @@ class ResumesService:
         artifact["render_inputs_sha256"] = self.render_key(revision)
         return artifact
 
-    def _assert_search_revision(self, state, job_id, revision_id, binding, connection):
+    def _assert_search_revision(self, state, job_id, revision_id, binding, connection, *, verifying_file=False):
         if not binding:
             raise ResumeError("search_resume_binding_missing")
         self._draft_fit(binding, job_id, connection)
         if self.frozen(job_id, connection):
             raise ResumeError("application_submission_frozen")
         revision = current(state)
+        reasons = set(self._composition_freshness(revision, connection)["stale_reasons"])
+        if verifying_file:
+            reasons.discard("renderer_changed")  # The exact file is independently checked before delivery.
         if (state["job_id"] != job_id or revision["revision_id"] != revision_id
-                or revision["mechanical"]["status"] != "valid" or not self._composition_freshness(revision, connection)["current"]):
+                or revision["mechanical"]["status"] != "valid" or reasons):
             raise ResumeError("search_resume_not_current")
         return revision
 
     def _verify_search_file(self, state, revision, artifact_id):
         artifact = self._artifact(state, artifact_id, revision_id=revision["revision_id"])
-        if (not artifact.get("text_verified") or artifact.get("layout_conflicts")
-                or artifact.get("render_inputs_sha256") != self.render_key(revision)):
+        if not artifact.get("text_verified") or artifact.get("layout_conflicts"):
             raise ResumeError("search_resume_not_verified")
+        if artifact.get("render_inputs_sha256") != self.render_key(revision):
+            if artifact.get("render_inputs_sha256") != self.render_key(revision, renderer="approved-resume-html-v1"):
+                raise ResumeError("search_resume_not_verified")
+            # Verify the original bytes with today's audit before delivering a predecessor's file.
+            artifact.pop("pdf_audit", None)
         self.renderer.verify_for_acceptance(artifact, revision)
 
     def assert_draft_reusable(self, job_id, resume_id, revision_id, artifact_id, *, _draft_fit_binding, connection):
         state = self.repository.get(resume_id, connection=connection)
-        revision = self._assert_search_revision(state, job_id, revision_id, _draft_fit_binding, connection)
+        revision = self._assert_search_revision(state, job_id, revision_id, _draft_fit_binding, connection, verifying_file=True)
         self._verify_search_file(state, revision, artifact_id)
 
     def refresh_presentation_for_search(self, resume_id, *, expected_version, _draft_fit_binding, cancelled=lambda: False,

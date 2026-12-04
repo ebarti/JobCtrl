@@ -99,11 +99,20 @@ def merge_edited_value(before, edited, after, key):
     raise manual_conflict([key])
 
 
-def preserve_editor(previous, approved, selected):
+def rendered_text_fields(document, theme):
+    from bs4 import BeautifulSoup
+    from .html_renderer import build_resume_html
+    source = BeautifulSoup(build_resume_html(document, resume_theme=theme), "html.parser")
+    return {node["data-resume-layout-target"]: node.get_text() for node in source.select("[data-resume-layout-target]")
+            if node.find() is None}
+
+
+def preserve_editor(previous, revision, renderer):
     edits = deepcopy(previous.get("edit_draft"))
     if not edits:
         return None, None
     edits.pop("verified_revision_id", None)
+    approved, selected = revision["document"], revision["selected_variants"]
     base = assemble(previous["profile_snapshot"], previous["selected_variants"])
     edited = previous["document"]
     before = {row["achievement_id"]: row for row in previous["selected_variants"]}
@@ -113,9 +122,6 @@ def preserve_editor(previous, approved, selected):
     if protected & changed:
         raise manual_conflict(protected & changed)
     plate = edits.get("plate_document")
-    updates = {key: (before[key]["text"], after[key]["text"]) for key in before.keys() & after.keys()
-               if before[key]["text"] != after[key]["text"]}
-    update_plate(plate, updates)
     old_roles = {role["id"]: role for role in base["experience"]}
     edited_roles = {role["id"]: role for role in edited["experience"]}
     new_roles = {role["id"]: role for role in approved["experience"]}
@@ -142,6 +148,18 @@ def preserve_editor(previous, approved, selected):
             raise manual_conflict(old_bullets.keys() ^ local_bullets.keys())
         result["bullets"] = [merge_edited_value(old_bullets.get(r["id"]), local_bullets.get(r["id"]), r, r["id"]) for r in role["bullets"]]
         staged["experience"].append(result)
+    if plate is not None:
+        # Keep marks on unchanged sections and on single-text fields that acquired new source text.
+        old = rendered_text_fields(edited, previous["theme"])
+        new = rendered_text_fields(staged, revision["theme"])
+        changes = {key: (old[key], new[key]) for key in old.keys() & new.keys() if old[key] != new[key]}
+        update_plate(plate, changes)
+        try:
+            renderer.html(staged, revision["theme"], plate, (revision.get("template") or {}).get("layout"))
+        except ResumeError as error:
+            if error.code != "editor_source_binding_invalid":
+                raise
+            raise manual_conflict(old.keys() ^ new.keys() | changes.keys()) from error
     return edits, staged if staged != approved else None
 
 
@@ -247,7 +265,7 @@ class WordingRefresh:
             revision = self.resumes._revision(snapshot, prepared, requirements, coverage, theme, template=chosen)
             if binding:
                 revision["draft_fit_binding"] = binding
-            edits, staged = preserve_editor(previous, revision["document"], selected)
+            edits, staged = preserve_editor(previous, revision, self.resumes.renderer)
             revision["edit_draft"] = edits if staged is None else None
             revision["number"] = len(state["revisions"]) + 1
             editor = None
@@ -260,8 +278,6 @@ class WordingRefresh:
                               edit_draft={**edits, "verified_revision_id": revision["revision_id"]},
                               coverage_manifest={"status": "not_assessed", "reason": "unapproved_manual_edits",
                                                  "requirements": [], "selected_relations": [], "objective": None})
-                self.resumes.renderer.html(staged, editor["theme"], edits.get("plate_document"),
-                                           (editor.get("template") or {}).get("layout"))
             artifact = self.resumes.render_revision(resume_id, revision)
             if artifact.get("layout_conflicts") or not artifact.get("text_verified"):
                 raise ResumeError("resume_layout_or_text_verification_failed")

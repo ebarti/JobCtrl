@@ -381,6 +381,13 @@ test("approved baseline copy preserves every role, requires exact edit approval 
     await expect(applicationEditor).toContainText(applicationName);
     resume = await getResume(api, resume!.resume_id);
     expect(current(resume).document.personal.full_name).toBe(applicationName);
+    expect(current(resume).document.experience[0]!.bullets[0]!.text).toBe(editedText);
+    const preparedId = current(resume).renders.at(-1)!.artifact_id;
+    const preparedPdf = await api.get(`/v1/resumes/${resume.resume_id}/export?format=pdf&artifact_id=${preparedId}`);
+    expect(preparedPdf.status()).toBe(200);
+    const printed = (await app.inspectPdf(await preparedPdf.body())).text.replace(/\s+/gu, " ");
+    expect(printed).toContain(applicationName);
+    expect(printed).toContain(editedText);
     expect(current(resume).document.experience.map((role) => role.id)).toEqual(
       baseline.resume.experience_entries.map((role) => role.id),
     );
