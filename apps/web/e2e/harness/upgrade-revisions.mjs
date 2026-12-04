@@ -34,5 +34,6 @@ export const upgradeRevisions = Object.freeze([
   groupedSearchWordingPredecessor,
   sharedSearchPredecessor,
   draftReceiptPredecessor,
+  "be1085c42a6b477eb632fc7b9677341d7eeb6bd2",
   "e23c0c3ca2d1c6d473a44b54c367ddc16343cbee",
 ]);

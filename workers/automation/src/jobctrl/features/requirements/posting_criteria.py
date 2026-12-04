@@ -92,24 +92,20 @@ class BoundCriteriaCorrection(OccurrenceCorrection):
     requirements: list[BoundCriterion]
 
 
-def _check_priorities(rows):
+def _check_alternatives(rows):
     for row in rows:
-        if (len(row.priority_evidence_refs) != len(set(row.priority_evidence_refs))
-                or not set(row.priority_evidence_refs).issubset(row.evidence_refs)):
-            raise RequirementError("foreign_or_duplicate_evidence_id")
         if getattr(row, "accepts_equivalent_experience", False) and not row.alternatives:
             raise RequirementError("equivalent_experience_route_missing")
 
 
 def bind_criteria_correction(selection, *, source_id, text, occurrence_ids):
-    _check_priorities(selection.requirements)
+    _check_alternatives(selection.requirements)
     return bind_occurrence_correction(selection, source_id=source_id, text=text, occurrence_ids=occurrence_ids,
                                       row_type=BoundCriterion, correction_type=BoundCriteriaCorrection)
 
 
 def bind_posting_criteria(selection, passages):
-    _check_priorities([*selection.requirements, *selection.education, *selection.languages,
-                       *selection.credentials, *selection.unresolved])
+    _check_alternatives([*selection.requirements, *selection.education, *selection.languages, *selection.credentials])
     bound = bind_extraction_passages(selection, passages, extraction_type=BoundPostingCriteria, row_type=BoundCriterion,
                                      allow_uncertain_language=True)
     # The receipt retains all raw occurrences. Literal duplicates of one complete direct standard share a job link.

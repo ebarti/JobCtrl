@@ -661,7 +661,7 @@ export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<str
     candidate_scope: string; incoming: { local_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
     candidates: { source_id: string; requirement_id: string }[];
   };
-  expect(call.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+  expect([QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1", "requirements-qualified-catalog-delta-v1"]).toContain(call.body["prompt_version"]);
   expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
   return { decisions: request.incoming.map(row => {
     const choice = choices[row.local_id]!;

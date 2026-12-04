@@ -96,7 +96,10 @@ revision, source and Unicode offsets when it publishes, including on a cache hit
 
 Every resolved criterion carries `priority` (`must_have`, `nice_to_have` or
 `unspecified`), its source passage IDs in `priority_evidence_refs`, and all
-supporting `evidence_refs`. The employer’s alternatives, explicit equivalent
+qualification passages in `evidence_refs`. A heading can establish priority
+while a separate passage describes the qualification. Both lists resolve against
+the exact posting and preserve their roles. Their union supplies the snapshot’s
+verbatim quote inventory. The employer’s alternatives, explicit equivalent
 experience route and qualification-changing conditions remain part of the
 standard. A repeated criterion counts once with all its citations. Unresolved
 criteria keep their question, reason, priority and evidence. English with any
@@ -203,8 +206,17 @@ catalog comparison before novelty can be accepted. A clear posting with uncertai
 equivalence remains a job-local requirement. An unclear employer criterion retains
 its citations and reason in the unresolved list. Per-standard claims let unrelated
 comparisons run concurrently. Publication rechecks the posting, accepted job
-revision and competing catalog heads in a short transaction. The accepted snapshot
-records candidate counts, fallback count, retrieval timing and cache reuse.
+revision and competing catalog heads in a short transaction. After a successful
+complete comparison, new or revised heads go into one incremental comparison for
+the outstanding proposed roots. Its receipt links to the previous complete
+inventory. If another publisher changes the catalog again, affected proposals
+keep their source-bound local standards and the reason `catalog_advanced_after_delta`.
+Stable links remain usable. A positive suggestion with an unoffered or
+structurally incompatible target gets one scoped repair on that comparison.
+Repeatedly invalid links stay local and record both receipts. Fit can assess
+these sourced requirements independently. The accepted snapshot records the
+publication revision, checked inventories, candidate counts, fallback count,
+retrieval timing and cache reuse.
 
 ## Historical catalog partitions and manual consolidation
 
