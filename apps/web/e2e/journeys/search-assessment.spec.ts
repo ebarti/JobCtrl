@@ -2177,6 +2177,31 @@ for (const outcome of ["below cutoff", "unsupported language", "failed PDF"] as 
   });
 }
 
+test("the latest same-posting Requirements failure replaces its earlier reason without claiming a score", async ({ api, app }) => {
+  await createBaseline(api);
+  const search = await action(api, "discovery.search", { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
+    queries: ["Synthetic engineer"], locations: ["Madrid"], prepareResumes: true });
+  const posting = {job_key: "latest-requirements-failure", title: "Synthetic Engineer", company: "Synthetic employer",
+    description: "Maintain recoverable workflows.", location: "Madrid"};
+  (await boardPage(app)).respond(indeedPage({jobs: [posting], cursor: null, complete: true}));
+  (await modelCall(app, "requirements.extract")).reply({});
+  const original = await completed(api, search.runId);
+  const first = original.result as {newJobIds: string[]; preparation: {failures: {code: string}[]}};
+  const job = first.newJobIds[0]!;
+  expect(first.preparation.failures).toEqual([{jobId: job, stage: "requirements", code: expect.any(String)}]);
+  const firstCode = first.preparation.failures[0]!.code;
+  expect(firstCode).not.toBe("ai_disabled");
+  const settings = await json<{revision: number}>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", {expectedRevision: settings.revision, aiExecutionPolicy: {enabled: false}});
+  const retry = await action(api, "preparation.retry", {run_id: search.runId, job_ids: [job]});
+  expect(await terminal(api, retry.runId)).toMatchObject({status: "failed"});
+  const url = "/v1/preparation/runs/" + search.runId;
+  expect(await json(api, "get", url + "?view=search-progress")).toMatchObject({currentPreparation: {
+    assessedJobs: 0, failedJobs: 1, failures: [{jobId: job, stage: "requirements", code: "ai_disabled"}],
+  }, steps: expect.arrayContaining([expect.objectContaining({jobId: job, stage: "requirements", errorCode: firstCode})])});
+  expect(await json(api, "get", "/v1/jobs/" + job + "/fit")).toMatchObject({score: null});
+});
+
 test("search finalization keeps a current Fit after an equivalent Requirements revision", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const search = await action(api, "discovery.search", { boards: ["indeed"], hoursOld: 0, newJobLimit: 3,

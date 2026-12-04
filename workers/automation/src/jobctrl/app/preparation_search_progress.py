@@ -63,9 +63,14 @@ def _current_steps(service, row, artifact, conn):
     service.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=row["posting_revision"],
                                           posting_hash=row["source_hash"], connection=conn)
     requirements, score = service.shared._accepted(job, conn)
+    requirement_step = service.checkpoints.step(owner, job, "requirements", connection=conn)
     if not requirements:
+        # The handoff pins this failed attempt to the exact posting even when it
+        # never produced a Requirements revision or a Fit.
+        if row["status"] == "failed" and requirement_step and requirement_step["status"] == "failed":
+            return {"requirements": requirement_step}
         return None
-    prior = {stage: service.checkpoints.step(owner, job, stage, connection=conn) for stage in ("requirements", "fit")}
+    prior = {"requirements": requirement_step, "fit": service.checkpoints.step(owner, job, "fit", connection=conn)}
     req = (prior["requirements"] or {}).get("result") or {}
     if (req.get("postingRevision"), req.get("postingHash")) != (row["posting_revision"], row["source_hash"]):
         return None
