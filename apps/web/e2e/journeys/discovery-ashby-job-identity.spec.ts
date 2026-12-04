@@ -1,6 +1,5 @@
 import { action, completed, expect, json, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
@@ -31,7 +30,6 @@ test("LinkedIn copies with one Ashby requisition share a job while distinct requ
     official.respond({ finalUrl: locator, statusCode: 200, evidenceComplete: true, visibilityVerified: true,
       html: `<main><a href="${locator}/application">Apply</a></main>`,
       jsonLd: [{ "@type": "JobPosting", identifier: { value: locator.split("/").at(-1) }, url: locator }] });
-    if (id === 1294) await serveRoleTarget(roleTargetStream(app), "match");
   }
 
   expect((await completed(api, search.runId)).result).toMatchObject({
@@ -45,5 +43,5 @@ test("LinkedIn copies with one Ashby requisition share a job while distinct requ
   expect(history.snapshots).toHaveLength(1);
   expect(history.observations.map((item) => item.observed_url).sort())
     .toEqual(["https://www.linkedin.com/jobs/view/1294", "https://www.linkedin.com/jobs/view/1295"]);
-  expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(1);
+  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
 });
