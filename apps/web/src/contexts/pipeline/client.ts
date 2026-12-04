@@ -34,8 +34,16 @@ const runSchema = z.object({
   runId: z.string(), status: z.string(), recipe: z.enum([...recipeSchema.options, "search", "assess"]), parentRunId: z.string().nullable(),
   cohortFrozen: z.boolean().optional(), targetRoute: z.string().optional(),
   prepareSearchDrafts: z.literal(true).optional(),
+  minFitScore: z.number().int().min(1).max(10).optional(), allowBelowThreshold: z.boolean().optional(),
   prepareSearchWording: z.literal(true).optional(),
   executionPolicy: z.object({ version: z.enum(["search-cohort-v1", "search-jobs-v1"]) }).optional(),
+  sharedAssessments: z.array(z.object({
+    jobId: z.string(), vacancyId: z.string(), profileId: z.string(), generation: z.number().int(),
+    postingRevision: z.number().int(), assessmentRunId: z.string(), status: z.enum(["pending", "succeeded", "failed", "cancelled"]),
+    disposition: z.enum(["started", "joined", "reused"]),
+    assessmentStatus: z.enum(["pending", "start_failed", "queued", "running", "failed", "cancelled", "succeeded"]),
+    stage: z.enum(["requirements", "fit"]),
+  })).optional(),
   pendingSearchAssessments: z.array(z.object({
     jobId: z.string(), postingRevision: z.number().int().positive(), sourceHash: z.string(),
     status: z.enum(["queued", "running"]),
@@ -159,7 +167,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     const fits = new Set(targetSteps.filter((step) => step.stage === "fit" && step.status === "succeeded" && typeof step.result?.score === "number").map((step) => step.jobId));
     const skipped = targetSteps.flatMap((step) => {
       if (!step.jobId || step.stage !== "fit") return [];
-      if (step.status === "skipped" && step.result?.skip === "unsupported_posting_language") return [{ jobId: step.jobId, reason: "unsupported_posting_language" }];
+      if (step.status === "skipped" && (step.result?.skip === "unsupported_posting_language" || step.result?.skip === "posting_language_undetermined")) return [{ jobId: step.jobId, reason: step.result.skip }];
       if (step.status === "succeeded" && step.result?.score === null) {
         return [{ jobId: step.jobId, reason: step.result.undeterminedCount ? "requirements_undetermined" : "no_extractable_requirements" }];
       }
@@ -195,6 +203,9 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     return { phase: !active ? null : preparing ? "preparing" as const : discovered ? "assessing" as const : "acquiring" as const,
       checkpoint,
       readyResumes,
+      joined: run.sharedAssessments?.filter((item) => item.disposition === "joined").length ?? 0,
+      reused: run.sharedAssessments?.filter((item) => item.disposition === "reused").length ?? 0,
+      belowCutoff: targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
       postingRetryAt,
       assessedJobs: haveTargets ? fits.size : null,
       failedJobs: haveTargets ? new Set(failures.map((failure) => failure.jobId)).size : null,
@@ -239,6 +250,7 @@ export function usePreparationRun(runId: string) {
       if (!parsed.success) throw new Error("The preparation run could not be read safely.");
       return parsed.data;
     },
+    refetchInterval: (query) => ["pending", "queued", "running"].includes(query.state.data?.status ?? "") ? 3000 : false,
     meta: { suppressGlobalErrorToast: true },
   });
 }

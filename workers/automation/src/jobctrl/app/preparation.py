@@ -114,6 +114,7 @@ class PreparationService:
         self.fit, self.resumes, self.discovery = fit, resumes, discovery
         self.run_reader: RunReader | None = None
         self.action_admitter = None
+        self.shared = None
 
     def bind_action_admitter(self, admit):
         self.action_admitter = admit
@@ -132,7 +133,10 @@ class PreparationService:
         self.run_reader = reader
 
     def pending_child_actions(self, run_id, connection):
-        return self.checkpoints.pending_child_actions(run_id, connection)
+        children = self.checkpoints.pending_child_actions(run_id, connection)
+        if self.shared is not None:
+            children.extend(self.shared.cancel_children(run_id, connection))
+        return children
 
     def uses_durable_retry(self, run_id, connection):
         return bool((self.checkpoints.request(run_id, connection=connection) or {}).get("retry_acquisition_run_id"))
@@ -154,18 +158,16 @@ class PreparationService:
                        cohort_catalog_prompt_version=self.requirements.cohort_catalog_prompt_version,
                        resume_mode=request.get("resume_mode", settings.get("resumeMode", "tailored")),
                        min_fit_score=request["min_fit_score"] or settings.get("minFitScore", 7),
-                       target_route="per_job", execution_policy={"version": INDEPENDENT_POLICY})
+                       shared_assessment=True, target_route="per_job", execution_policy={"version": INDEPENDENT_POLICY})
         if prepare_search_drafts:
             request["prepare_search_drafts"] = True
-            if request["resume_mode"] == "tailored":
-                request["prepare_search_wording"] = True
-                request["approved_text_first"] = True
-                request["fixed_job_wording"] = True
         self.checkpoints.admit_run(run_id, request, connection)
 
     def admit_search(self, run_id, payload, settings, connection):
         discovery = dict(payload)
         prepare = discovery.pop("prepareResumes", False)
+        minimum = discovery.pop("minFitScore", None)
+        override = discovery.pop("allowBelowThreshold", False)
         if type(prepare) is not bool:
             raise AppError("invalid_preparation_option", "Resume preparation must be requested explicitly.")
         if self.discovery is not None:
@@ -173,14 +175,17 @@ class PreparationService:
         if continuation := discovery.get("resumeFromRunId"):
             original = self.checkpoints.request(continuation, connection=connection) or {}
             prepare = original.get("prepare_search_drafts", False)
-        self.admit(run_id, {"recipe": "search", "scope": "pending", "discovery": discovery, "limit": SEARCH_JOB_LIMIT},
+            minimum = original.get("min_fit_score", minimum)
+            override = original.get("allow_below_threshold", override)
+        self.admit(run_id, {"recipe": "search", "scope": "pending", "discovery": discovery, "limit": SEARCH_JOB_LIMIT,
+                           "min_fit_score": minimum, "allow_below_threshold": override},
                    settings, connection, prepare_search_drafts=prepare)
 
     @staticmethod
     def _search_job_stages(request):
         wording = ("wording",) if request.get("prepare_search_wording") else ()
         drafts = ("compose", "render") if request.get("prepare_search_drafts") else ()
-        return STAGES["search"] + wording + drafts
+        return (("requirements", "fit") if request.get("shared_assessment") else STAGES["search"]) + wording + drafts
 
     def admit_retry(self, run_id, payload, connection):
         parent = payload.get("run_id")
@@ -228,7 +233,10 @@ class PreparationService:
                     postings = self.jobs.get_job_snapshots(batch, connection=connection)
                     for job_id in batch:
                         if job_id in postings:
-                            self._dispatch_discovered(run_id, postings[job_id], connection)
+                            dispatched = self._dispatch_discovered(run_id, postings[job_id], connection)
+                            if request.get("shared_assessment") and not dispatched:
+                                self.checkpoints.finish_step(run_id, job_id, "requirements", "failed",
+                                                             error_code="complete_posting_required", connection=connection)
                         else:
                             self.checkpoints.finish_step(run_id, job_id, "enrich", "failed",
                                                          error_code="not_found", connection=connection)
@@ -366,7 +374,7 @@ class PreparationService:
                            {"stage": "fit_qualify", "scope": "run"}, {"stage": "fit", "scope": "job"}])
             stages.insert(0, {"stage": "discover", "scope": "run"})
             return {**run, "stagePlan": stages, "jobConcurrency": 3 if policy["producer_mode"] == "cross_lane" else 1}
-        job_stages = STAGES[run["recipe"]]
+        job_stages = (("requirements", "fit") if "sharedAssessments" in run or run.get("sharedAssessment") else STAGES[run["recipe"]])
         if run.get("prepareSearchWording"):
             job_stages += ("wording",)
         if run.get("prepareSearchDrafts"):
@@ -440,11 +448,19 @@ class PreparationService:
         expected_fit = (prior.get("fit", {}).get("result") or {}).get("revision")
         if expected_fit is not None and score["revision"] != expected_fit:
             raise ConflictError("Person fit changed before resume preparation.")
+        if request.get("_shared_delivery"):
+            decision = self.fit.draft_decision(score, request["min_fit_score"], override=request["allow_below_threshold"])
+            if decision["ready_for_materials"]:
+                return {"expected_score_revision": score["revision"]}
+            reason = {"below_threshold": "below_fit_threshold", "blocked": "fit_ineligible", "uncertain": "fit_uncertain",
+                      "unscored": "no_extractable_requirements"}[decision["status"]]
+            return {"skip": reason, "score": score["score"], "scoreRange": decision["score_range"],
+                    "threshold": request["min_fit_score"], "fitRevision": score["revision"]}
         if score.get("undetermined_requirements"):
             return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
         if score["score"] is None:
             return {"skip": "no_extractable_requirements"}
-        if (request.get("prepare_search_drafts") or request.get("_fixed_wording_first")) and score["eligibility"]["status"] == "blocked":
+        if score["eligibility"]["status"] == "blocked":
             return {"skip": "fit_ineligible"}
         if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
             return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
@@ -456,11 +472,12 @@ class PreparationService:
         if baseline_only and stage in {"requirements", "fit"}:
             return {"skip": "full_baseline_needs_no_job_assessment"}
         extraction = prior.get("requirements", {}).get("result") or {}
-        if stage in {"fit", "wording", "compose", "review", "render"} and extraction.get("status") == "unsupported_language":
+        if stage in {"fit", "wording", "compose", "review", "render"} and extraction.get("status") in {"unsupported_language", "language_undetermined"}:
             requirements = self.requirements.get_job_requirements(job_id)
             if requirements.get("stale") or requirements["revision"] != extraction["revision"]:
                 raise ConflictError("The requirement snapshot changed after language classification.")
-            return {"skip": "unsupported_posting_language", "requirements_revision": requirements["revision"]}
+            reason = "unsupported_posting_language" if extraction["status"] == "unsupported_language" else "posting_language_undetermined"
+            return {"skip": reason, "requirements_revision": requirements["revision"]}
         if stage == "enrich":
             posting = self.jobs.snapshot(job_id)
             if request.get("_acquired_posting") is not None:
@@ -538,6 +555,8 @@ class PreparationService:
                 gate = self._resume_fit_gate(job_id, request, prior)
                 if "skip" in gate:
                     return gate
+            fit_binding = ({"revision": gate["expected_score_revision"], "minimum": request["min_fit_score"],
+                            "override": request["allow_below_threshold"]} if request.get("_shared_delivery") else None)
             documents = self.resumes.list(job_id)
             requested_mode = "baseline_copy" if request["resume_mode"] == "baseline" else "tailored"
             existing_revision = next((item for item in documents[-1]["revisions"]
@@ -551,10 +570,17 @@ class PreparationService:
                     return {"skip": "resume_already_accepted", "resume_id": existing["resume_id"]}
                 return {"reuse_resume_id": existing["resume_id"], "expected_version": existing["version"],
                         "revision_id": existing["current_revision"]}
+            if existing_revision and fit_binding and existing_revision["mode"] == requested_mode:
+                reasons = set(documents[-1]["composition_freshness"].get("stale_reasons", []))
+                if reasons and reasons <= {"template_changed", "renderer_changed"}:
+                    return {"refresh_presentation": documents[-1]["resume_id"], "expected_version": documents[-1]["version"],
+                            "_draft_fit_binding": fit_binding}
             if documents and request.get("prepare_search_drafts"):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             early = fixed_wording and "wording" not in prior
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(early_wording=early), "mode": request["resume_mode"]}
+            if fit_binding:
+                args["_draft_fit_binding"] = fit_binding
             if early:
                 args["_fixed_fit_revision"] = gate["expected_score_revision"]
             if documents:
@@ -578,6 +604,11 @@ class PreparationService:
             raise ConflictError("The resume version changed before the next preparation step.")
         revision = next(item for item in state["revisions"] if item["revision_id"] == state["current_revision"])
         if revision.get("renders"):
+            if request.get("_shared_delivery"):
+                artifact = revision["renders"][-1]
+                if artifact.get("layout_conflicts") or not artifact.get("text_verified"):
+                    raise AppError("search_resume_not_verified", "The existing PDF has no valid rendering receipt.", 409)
+                self.resumes.export(state["resume_id"], revision_id=revision["revision_id"], artifact_id=artifact["artifact_id"])
             result = {"skip": "resume_already_rendered", "resume_id": state["resume_id"]}
             if request.get("prepare_search_drafts"):
                 result.update(revision_id=revision["revision_id"], artifact_id=revision["renders"][-1]["artifact_id"])
@@ -703,7 +734,11 @@ class PreparationService:
                     "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
                                          "code": row.get("failure_code")} for row in coverage["wording_failures"]]}
         if stage == "compose":
-            if "reuse_resume_id" in inputs:
+            if "refresh_presentation" in inputs:
+                resume_id = inputs.pop("refresh_presentation")
+                value = await asyncio.to_thread(self.resumes.refresh_presentation_for_search, resume_id,
+                                                **inputs, operation_id=op, cancelled=cancelled)
+            elif "reuse_resume_id" in inputs:
                 value = self.resumes.get(inputs["reuse_resume_id"])
                 if value["version"] != inputs["expected_version"] or value["current_revision"] != inputs["revision_id"]:
                     raise ConflictError("The existing resume changed before preparation.")
@@ -1139,6 +1174,8 @@ class PreparationService:
         try:
             self.checkpoints.claim_job(context.run_id, job_id, self._owner_reclaimable)
         except Exception as error:
+            if request.get("_shared_delivery") and getattr(error, "code", None) == "preparation_job_busy":
+                raise
             if request.get("_durable_posting_retry"):
                 wording = self.checkpoints.step(context.run_id, job_id, "wording")
                 if (wording and wording["status"] in {"pending", "running"}
@@ -1152,7 +1189,8 @@ class PreparationService:
                                   error_code=_error_code(error) if index == 0 else "upstream_stage_failed")
             return True
         abandoned = False
-        previous = {}
+        previous = ({stage: self.checkpoints.step(context.run_id, job_id, stage) for stage in ("requirements", "fit")}
+                    if request.get("_shared_delivery") else {})
         blocked = False
         try:
             for stage in self._job_stage_order(context.run_id, job_id, stages):
@@ -1182,7 +1220,11 @@ class PreparationService:
                             await self._finish_fixed_wording_failure(previous, inputs["skip"])
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "skipped", result=inputs)
                     else:
-                        inputs.setdefault("_operation_id", _operation(context.run_id, job_id, stage))
+                        operation_stage = stage
+                        if request.get("_shared_delivery"):
+                            effective_revision = (previous["fit"]["result"] or {}).get("revision")
+                            operation_stage = f"{stage}:{effective_revision}"
+                        inputs.setdefault("_operation_id", _operation(context.run_id, job_id, operation_stage))
                         if stage == "wording" and request.get("_durable_posting_retry"):
                             self._yield_supplemental_wording(context.run_id, job_id, step, inputs, previous)
                         inputs = self.checkpoints.start_step(context.run_id, job_id, stage, inputs)
@@ -1394,6 +1436,8 @@ class PreparationService:
             raise AppError("assessment_dispatch_unavailable", "The assessment queue is unavailable.", 503)
         if self.run_reader(search_id, connection=connection)["cancellationRequested"]:
             raise AppError("action_cancelled", "The search was stopped.", 409)
+        if self.checkpoints.request(search_id, connection=connection).get("shared_assessment"):
+            return self.shared.subscribe(search_id, posting, connection)
         payload = {"search_id": search_id, "job_id": posting["job_id"], "posting_revision": posting["revision"],
                    "source_hash": posting["source_hash"]}
         receipt = self.action_admitter("preparation.assess_discovered", payload, connection=connection,
@@ -1429,6 +1473,10 @@ class PreparationService:
         )
 
     async def assess_discovered(self, context, payload, *, durable=False):
+        if payload.get("shared") == "assessment":
+            return await self.shared.assess(context, payload)
+        if payload.get("shared") == "delivery":
+            return await self.shared.deliver(context, payload)
         search, job = payload["search_id"], payload["job_id"]
         if not self.checkpoints.owns_handoff(context.run_id, payload):
             raise ConflictError("This assessment does not own the saved Discovery posting.")
@@ -1489,6 +1537,8 @@ class PreparationService:
         return {"done": True, "result": {"searchId": search, "jobId": job}}
 
     def finalize_discovered(self, run_id, status, error_code, connection):
+        if self.shared is not None:
+            self.shared.finalize(run_id, status, error_code, connection)
         if status != "succeeded":
             wording = self.checkpoints.supplemental_wording(run_id, connection=connection)
             if wording:
@@ -1514,7 +1564,10 @@ class PreparationService:
         failed = self.checkpoints.settle_search(run_id, False,
             lambda conn: self._verify_search_results(context, request["job_ids"], connection=conn,
                                                   prepare_drafts=request.get("prepare_search_drafts", False),
-                                                  prepare_wording=request.get("prepare_search_wording", False)))
+                                                  prepare_wording=request.get("prepare_search_wording", False)),
+            redeliver=self.shared.redeliver_changes if request.get("shared_assessment") else None)
+        if failed is None:
+            return {"done": False, "wakeAt": time.time() + 1.0}
         if failed:
             raise AppError("preparation_partial", "Some preparation steps need attention. Inspect the run for each outcome.", 409)
         return {"done": True, "result": self.get_run(run_id)}
@@ -1535,21 +1588,26 @@ class PreparationService:
                 discovered = turn["result"]
             except AppError as failure:
                 discovered = self.discovery.search_outcome(context.run_id) if failure.code == "discovery_sources_failed" else None
-                if discovered is None or not discovered.get("newJobIds"):
+                if discovered is None or not (discovered.get("newJobIds") or self.checkpoints.handoff_jobs(context.run_id)):
                     raise
-            if discovered["status"] == "failed" and not discovered.get("newJobIds"):
+            if discovered["status"] == "failed" and not (discovered.get("newJobIds") or self.checkpoints.handoff_jobs(context.run_id)):
                 raise AppError("discovery_sources_failed", "The selected sources could not complete their search.", 502)
             self.checkpoints.finish_step(context.run_id, "", "discover", "warning" if discovered.get("failures") else "succeeded",
                                          result=discovered)
         else:
             discovered = settled["result"]
-        targets, _ = self.checkpoints.save_targets(context.run_id, self._search_targets(request, discovered), route="per_job")
+        selected = (self.checkpoints.handoff_jobs(context.run_id) if request.get("shared_assessment")
+                    else self._search_targets(request, discovered))
+        targets, _ = self.checkpoints.save_targets(context.run_id, selected, route="per_job")
         if self.checkpoints.handoffs_pending(context.run_id):
             return {"done": False, "wakeAt": time.time() + 1.0}
         failed = self.checkpoints.settle_search(context.run_id, bool(discovered.get("failures")),
                      lambda conn: self._verify_search_results(context, targets, connection=conn,
                                                            prepare_drafts=request.get("prepare_search_drafts", False),
-                                                           prepare_wording=request.get("prepare_search_wording", False)))
+                                                           prepare_wording=request.get("prepare_search_wording", False)),
+            redeliver=self.shared.redeliver_changes if request.get("shared_assessment") else None)
+        if failed is None:
+            return {"done": False, "wakeAt": time.time() + 1.0}
         run = self.get_run(context.run_id)
         if preparation_recipe:
             if failed:
@@ -1573,6 +1631,9 @@ class PreparationService:
 
     @staticmethod
     def _search_result(run, discovered):
+        if "sharedAssessments" in run:
+            targets = set(run["jobIds"])
+            run = {**run, "steps": [step for step in run["steps"] if not step["jobId"] or step["jobId"] in targets]}
         failures = [{"jobId": step["jobId"], "stage": step["stage"], "code": step["errorCode"]}
                     for step in run["steps"] if step["jobId"] and step["status"] == "failed"]
         if run.get("targetRoute") == "cohort":
@@ -1583,9 +1644,9 @@ class PreparationService:
                             for job_id in run["jobIds"] if job_id not in reported | completed)
         assessed = sum(step["stage"] == "fit" and step["status"] == "succeeded"
                        and type((step.get("result") or {}).get("score")) in {int, float} for step in run["steps"])
-        skipped = [{"jobId": step["jobId"], "reason": "unsupported_posting_language"}
+        skipped = [{"jobId": step["jobId"], "reason": step["result"]["skip"]}
                    for step in run["steps"] if step["stage"] == "fit" and step["status"] == "skipped"
-                   and (step.get("result") or {}).get("skip") == "unsupported_posting_language"]
+                   and (step.get("result") or {}).get("skip") in {"unsupported_posting_language", "posting_language_undetermined"}]
         skipped.extend({"jobId": step["jobId"], "reason": ("requirements_undetermined" if step["result"].get("undeterminedCount")
                                                         else "no_extractable_requirements")}
                        for step in run["steps"] if step["stage"] == "fit" and step["status"] == "succeeded"

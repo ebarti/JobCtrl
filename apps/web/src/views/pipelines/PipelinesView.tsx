@@ -47,9 +47,10 @@ export function PipelinesView() {
         <Caveats items={telemetry.data.worker.caveats} />
         <h3>Model lanes</h3>
         {telemetry.data.modelLanes.available ? <>
-          <p>Observed {telemetry.data.modelLanes.observedAt} · Default configured lane capacity: {telemetry.data.modelLanes.defaultCapacity}.</p>
+          <p>Observed {telemetry.data.modelLanes.observedAt} · Capacity for unlisted lanes: {telemetry.data.modelLanes.defaultCapacity}.</p>
           {telemetry.data.modelLanes.lanes.length ? <ul className="pipeline-evidence-list">{telemetry.data.modelLanes.lanes.map((lane) => <li key={lane.lane}>
-            <strong>{lane.lane}</strong>: {lane.active} active · {lane.capacity} configured · {lane.availableCapacity ?? "unknown"} available · {lane.unresolved} unresolved
+            <strong>{lane.lane}</strong>: {lane.active} active · {lane.capacity === null ? "No lane cap" : `${lane.capacity} capacity · ${lane.availableCapacity ?? "unknown"} available`}
+            {lane.tokenSerialization ? " · waits for lane token usage to settle" : ""} · {lane.unresolved} unresolved
           </li>)}</ul> : <p>No configured or active lane-specific records. Other lanes use the displayed default.</p>}
           <p>Monetary serialization: {telemetry.data.modelLanes.monetarySerialization ? "enabled" : "disabled"}{telemetry.data.modelLanes.budgetBusy ? " · a model call is currently settling" : ""}.</p>
         </> : <p>Model-lane observation unavailable ({telemetry.data.modelLanes.errorCode}).</p>}

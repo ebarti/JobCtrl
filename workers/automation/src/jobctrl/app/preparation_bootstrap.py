@@ -4,18 +4,21 @@ from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.preparation import PreparationService
 from jobctrl.app.preparation_http import build_routes
 from jobctrl.app.preparation_fit_reassessment import ACTION as REASSESS_FIT, FitReassessment
+from jobctrl.app.preparation_shared import SCHEMA as SHARED_SCHEMA, SharedAssessments
 from jobctrl.app.preparation_store import SCHEMA, PreparationStore
 
 
 def build_feature(runtime: Runtime, *, profile, jobs, requirements, fit, resumes,
                   discovery=None, **_ports) -> Feature:
     runtime.database.initialize_feature("preparation", SCHEMA)
+    runtime.database.initialize_feature("shared_assessment", SHARED_SCHEMA)
     checkpoints = PreparationStore(runtime.database, runtime.events, requirements.record_cohort_attempts)
     service = PreparationService(
         checkpoints, runtime.settings.snapshot,
         profile=profile, jobs=jobs, requirements=requirements, fit=fit,
         resumes=resumes, discovery=discovery,
     )
+    service.shared = SharedAssessments(runtime.database, service)
     if discovery is not None and discovery.chrome_capture is not None:
         discovery.chrome_capture.bind_assessment(service.chrome_assessment_target, service.defer_chrome_assessment)
 

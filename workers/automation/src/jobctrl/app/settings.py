@@ -22,7 +22,7 @@ DEFAULTS = {
     "providerConfiguration": {},
     "resumeMode": "tailored",
     "aiExecutionPolicy": {"enabled": True},
-    "workerActivitySlots": 4,
+    "workerActivitySlots": 8,
     "applyConcurrency": 1,
     "applyMaxBudgetUsd": 5,
     "applyTimeoutSeconds": 900,
@@ -58,7 +58,8 @@ class Settings:
         row = connection.execute("SELECT revision,value_json FROM app_settings WHERE id=1").fetchone()
         if row is None:
             raise AppError("settings_uninitialized", "Finish initial JobCtrl startup before changing workspace settings.", 409)
-        return {"codexSharedWeeklyMaxUsedPercent": None, "codexJobCtrlWeeklyMaxUsedPercent": None,
+        return {"workerActivitySlots": DEFAULTS["workerActivitySlots"],
+                "codexSharedWeeklyMaxUsedPercent": None, "codexJobCtrlWeeklyMaxUsedPercent": None,
                 "codexEstimatedJobCtrlWeeklyMaxUsedPercent": None, **json.loads(row["value_json"]), "revision": row["revision"]}
 
     def get(self, key: str, default=None):
