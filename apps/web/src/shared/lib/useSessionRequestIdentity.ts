@@ -19,6 +19,14 @@ const IdentitySchema = z.object({
   resumeFromRunId: z.string().min(1).max(200).optional(),
   requestKind: z.enum(["preview", "compare", "choose", "update"]).optional(),
   sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  // An exact reassessment can be reconciled after its live preview changes.
+  // This stores only recorded identifiers and version pins, never approval or source content.
+  preparationReassessment: z.strictObject({
+    runId: z.string().min(1).max(120), jobId: z.string().min(1).max(120), receiptId: z.string().min(1).max(120),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/), postingHash: z.string().regex(/^[a-f0-9]{64}$/),
+    postingRevision: z.number().int().positive(), requirementsRevision: z.number().int().positive(), profileVersion: z.number().int().positive(),
+    requirementsStatus: z.enum(["complete", "partial"]),
+  }).optional(),
 }).strict();
 export type SessionRequestIdentity = z.infer<typeof IdentitySchema>;
 

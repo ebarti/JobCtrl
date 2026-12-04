@@ -21,6 +21,12 @@ null. A transport interruption can leave provider execution or spend uncertain;
 the gateway retains that uncertainty rather than inventing zero cost.
 A call known to fail before dispatch is distinct from a call with unknown
 provider execution. Unresolved accounting can block subsequent budgeted work.
+A Codex `turn/completed` observation for the exact native thread and turn
+can establish an unsuccessful terminal execution even when the provider
+supplies no tokens or cost. The gateway commits that execution observation
+with the failed receipt and retains missing metering as unavailable. A lost
+stream without a matching terminal observation remains unresolved, even if a
+usage sample arrived before the stream failed.
 Before opening a Codex generation thread, the native adapter checks the
 workspace's saved account and requests one managed refresh if the account is
 absent. An unavailable account stops before dispatch. The explicit credential
@@ -51,6 +57,16 @@ stage and retains the exact input fingerprint. An interrupted Search stage
 reuses results already recorded under that stage. An explicit preparation retry
 checks the earlier stage and its child receipts for unsettled calls before
 admission.
+
+An explicit saved-job reassessment can replace the qualification keys held by
+one retired Fit request. The application requires the exact failed preparation
+action, job, receipt, current saved sources and original literal-citation
+request digest. The user must acknowledge that this starts a new assessment
+and the previous provider usage remains unknown. The gateway compares and
+replaces only the reviewed shared keys in the transaction that admits the new
+call. The old action, receipt, tokens and cost are retained. The usual daily,
+weekly and scoring-lane gates still apply. Diagnostic log lines cannot
+retroactively settle a model receipt.
 
 ## Local operations telemetry
 

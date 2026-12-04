@@ -62,7 +62,7 @@ export type ApplicationStack = {
   armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "requirements-result"): Promise<void>;
   waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "requirements-result"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped"): Promise<void>;
+  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped" | "fit.assessments-published"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
   wordingCoverageReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
@@ -142,7 +142,7 @@ type Fixtures = {
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
       | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
-      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate" | "fit.refresh"; idempotencyKey: string; databaseInstanceId: string },
+      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "preparation.reassess_fit" | "requirements.consolidate" | "fit.refresh"; idempotencyKey: string; databaseInstanceId: string },
     forwardedResponse?: APIResponse,
   ) => Promise<void>;
 };
@@ -197,6 +197,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
           const current = (await health.json() as { databaseInstanceId?: string }).databaseInstanceId;
           expect(current).toMatch(/^[a-f0-9]{64}$/);
           expect(current).not.toBe(expected.databaseInstanceId);
+        } else if (expected.code === "fit_reassessment_changed") {
+          expect(expected.method).toBe("POST");
+          expect(url.pathname).toBe("/v1/actions/preparation.reassess_fit");
         } else if (expected.method === "PATCH") {
           expect(url.pathname).toBe("/v1/profile");
           expect(url.search).toBe("");

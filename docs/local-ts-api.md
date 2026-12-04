@@ -349,6 +349,17 @@ For a newer saved revision, the event belongs to the retry and records the
 current revision without an intake receipt key. Cancelling the retry stops its
 outstanding children and preserves completed stages.
 
+`GET /v1/preparation/runs/{runId}/jobs/{jobId}/fit-reassessment` reports
+eligibility for an explicit saved-job reassessment. For an eligible job it
+returns `eligible: true`, `runId`, `jobId`, `receiptId` and the reviewed source
+pins in `expected`. The `preparation.reassess_fit` action accepts those pins
+unchanged with `run_id`, `job_id`, `receipt_id` and
+`acknowledge_unresolved_usage: true`. This authorizes a fresh model assessment
+under current usage limits. The earlier receipt and its unknown usage remain
+in history. Once a replacement action exists for that exact original run and
+job, the read includes `latestRun` with `runId`, `status` and `errorCode` even
+if the original receipt is no longer eligible for reassessment.
+
 ### Interview round workbooks
 
 `GET /v1/jobs/{jobId}/interview-rounds` lists saved rounds. Append an immutable workbook revision with `PUT /v1/jobs/{jobId}/interview-rounds/{roundId}`, including `expectedRevision` (zero for creation), title, ordered stable item IDs, source labels and optional round context. A selection of confirmed evidence binds to the submitted Profile version. Changed source bindings and concurrent saves return 409. The detail GET returns the latest round and its revision numbers. Append `/revisions/{revision}` to read a historical snapshot. The `InterviewRoundSaved` event carries only job, round and revision identity.
