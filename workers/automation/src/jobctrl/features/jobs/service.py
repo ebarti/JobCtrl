@@ -65,20 +65,49 @@ def _capture_failure_evidence(error):
     return {key: failure[key] for key in ("stage", "kind", "reason_code")}
 
 
+def _analysis_failure_record(failure):
+    if (not isinstance(failure, dict)
+            or not isinstance(failure.get("code"), str) or not 0 < len(failure["code"]) <= 100
+            or not all(char.isalnum() or char in "_-" for char in failure["code"])
+            or not isinstance(failure.get("provider"), str) or failure["provider"] not in {"codex", "claude", "google"}
+            or not isinstance(failure.get("model"), str) or not 0 < len(failure["model"]) <= 240
+            or not failure["model"].isprintable()):
+        return None
+    return {key: failure[key] for key in ("code", "provider", "model")}
+
+
+def _is_analysis_receipt_id(value):
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
 def _analysis_failure_evidence(error):
     """Persist bounded identifiers, never arbitrary model/exception context."""
-    if not isinstance(error, AppError) or error.code != "role_analysis_failed" or not isinstance(error.details, dict):
-        return []
+    if (not isinstance(error, AppError) or error.code not in {"role_analysis_failed", "ai_disabled"}
+            or not isinstance(error.details, dict)):
+        return {}
     failures = error.details.get("failures")
-    if not isinstance(failures, list):
-        return []
-    return [{key: failure[key] for key in ("code", "provider", "model")}
-            for failure in failures[:3] if isinstance(failure, dict)
-            and isinstance(failure.get("code"), str) and 0 < len(failure["code"]) <= 100
-            and all(char.isalnum() or char in "_-" for char in failure["code"])
-            and isinstance(failure.get("provider"), str) and failure["provider"] in {"codex", "claude", "google"}
-            and isinstance(failure.get("model"), str) and 0 < len(failure["model"]) <= 240
-            and failure["model"].isprintable()]
+    evidence = {}
+    if isinstance(failures, list):
+        records = [record for failure in failures[:3] if (record := _analysis_failure_record(failure))]
+        if records:
+            evidence["failures"] = records
+    synthesis_failure = error.details.get("synthesis_failure")
+    if synthesis := _analysis_failure_record(synthesis_failure):
+        if _is_analysis_receipt_id(synthesis_failure.get("receipt_id")):
+            synthesis["receipt_id"] = synthesis_failure["receipt_id"]
+        evidence["synthesis_failure"] = synthesis
+        receipts = error.details.get("observation_receipts")
+        if isinstance(receipts, list):
+            evidence["observation_receipts"] = [{"receipt_id": row["receipt_id"], "accepted": row["accepted"]}
+                                                for row in receipts[:3] if isinstance(row, dict)
+                                                and _is_analysis_receipt_id(row.get("receipt_id"))
+                                                and type(row.get("accepted")) is bool]
+    return evidence
 
 
 class JobsService:
@@ -561,6 +590,6 @@ class JobsService:
                 job_id=job_id,
                 url=posting["url"],
                 failure_code=getattr(error, "code", "role_analysis_failed"),
-                data={"operation": "role_analysis", **({"failures": failure_evidence} if failure_evidence else {})},
+                data={"operation": "role_analysis", **failure_evidence},
             )
             raise

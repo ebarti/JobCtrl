@@ -138,7 +138,12 @@ class SourceBoundRoleAnalysis:
             # Join canonical authority even for a newly returned determination.
             receipt = self.model.receipt(response.provenance["receipt_id"])
             self._check_receipt(receipt, request, expected)
-            result = self._validate(receipt["value"], source, refs)
+            try:
+                result = self._validate(receipt["value"], source, refs)
+            except (AppError, DeterminationFailure, ValidationError) as error:
+                raise AppError(getattr(error, "code", "analysis_failed"),
+                               "The role analysis did not pass validation against the saved posting.",
+                               409, {"receiptId": receipt["receipt_id"]}) from None
         provenance = {key: receipt[key] for key in (
             "receipt_id", "provider", "model", "lane", "prompt_version", "input_fingerprint", "created_at",
         )}
@@ -154,11 +159,20 @@ class SourceBoundRoleAnalysis:
                 or receipt.get("lane") != request["lane"]):
             raise AppError("analysis_receipt_invalid", "The role analysis receipt does not match its exact input.", 409)
 
+    @staticmethod
+    def _failed_request(request, error):
+        execution = request["execution"]
+        failure = {"provider": execution.provider, "model": execution.model, "code": getattr(error, "code", "analysis_failed")}
+        if isinstance(error, AppError) and isinstance(error.details, dict) and isinstance(error.details.get("receiptId"), str):
+            failure["receipt_id"] = error.details["receiptId"]
+        return failure
+
     async def analyze(self, posting, *, models=None, requirement_context=None, cancelled=None, refresh_identity=None):
         known = requirement_context or []
         refs = {row.get("requirement_id") or row.get("id") for row in known}
         selected, source, requests, synthesis = self._requests(posting, models, known)
         observations, failures, accepted_requests = [], [], []
+        refused_receipts = []
         for model, base_request in zip(selected, requests, strict=True):
             if cancelled and cancelled():
                 raise AppError("action_cancelled", "Role analysis was cancelled.", 409)
@@ -171,10 +185,14 @@ class SourceBoundRoleAnalysis:
                 # from an explicit force action's unique provider receipt.
                 accepted_requests.append(self.model.fingerprint(**base_request))
             except Exception as error:
-                execution = request["execution"]
-                failures.append({"provider": execution.provider, "model": execution.model,
-                                 "code": getattr(error, "code", "analysis_failed")})
+                failure = self._failed_request(request, error)
+                if receipt_id := failure.pop("receipt_id", None):
+                    refused_receipts.append({"receipt_id": receipt_id, "accepted": False})
+                failures.append(failure)
         if not observations:
+            if failures and all(failure["code"] == "ai_disabled" for failure in failures):
+                raise AppError("ai_disabled", "AI actions are turned off. Enable them in Settings, then retry role analysis.",
+                               409, {"failures": failures})
             raise AppError("role_analysis_failed", "No source-bound role analysis completed; the last accepted analysis is retained.",
                            503, {"failures": failures})
         accepted = observations[0]
@@ -183,7 +201,21 @@ class SourceBoundRoleAnalysis:
                 raise AppError("action_cancelled", "Role analysis was cancelled.", 409)
             request = {**synthesis, "context": {**synthesis["context"], "observations": observations,
                        **({"refresh_identity": refresh_identity} if refresh_identity is not None else {})}}
-            accepted = await self._observation(request, source, refs)
+            try:
+                accepted = await self._observation(request, source, refs)
+            except Exception as error:
+                if isinstance(error, AppError) and error.code == "action_cancelled":
+                    raise
+                failure = self._failed_request(request, error)
+                message = "The completed observations could not be combined into an accepted role analysis."
+                if failure["code"] == "ai_disabled":
+                    message = ("AI actions were turned off before role analysis could combine the completed observations. "
+                               "Enable AI actions in Settings, then retry role analysis.")
+                raise AppError("role_analysis_failed", message + " Any previous accepted analysis is retained.", 503, {
+                    "failures": failures, "synthesis_failure": failure,
+                    "observation_receipts": [{"receipt_id": row["provenance"]["receipt_id"], "accepted": True}
+                                             for row in observations] + refused_receipts,
+                }) from None
         return {
             **accepted, "observations": observations, "failures": failures, "models": selected,
             "prompt_version": PROMPT_VERSION,
