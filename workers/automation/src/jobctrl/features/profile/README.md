@@ -89,3 +89,9 @@ confirms or rejects the exact current text. The source history joins each
 append-only decision to its reviewed revision. New wording cannot cite
 unresolved evidence, and coaching sees the open review status without the
 contested text.
+
+
+Saving new authored achievements notifies dependent résumé drafts after all
+achievement IDs and source revisions for that Profile save have been assigned.
+A historical achievement with several approvals and no explicit current wording
+keeps its existing choice semantics.

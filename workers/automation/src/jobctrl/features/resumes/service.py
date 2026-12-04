@@ -179,11 +179,12 @@ class ResumesService:
                 except Exception:
                     reasons.append("requirements_changed")
                 try:
-                    if relevance := revision.get("achievement_selection"):
-                        self._assert_selection_fit(relevance, revision["profile_snapshot"]["profile_id"], connection)
+                    relevance = revision.get("achievement_selection")
+                    if relevance:
+                        self._assert_selection_authority(relevance, latest, revision["requirements_snapshot"], connection)
                     if fixed := revision.get("fixed_wording_coverage"):
                         self._assert_fixed_fit(fixed, connection, revision["requirements_snapshot"])
-                    else:
+                    elif not relevance:
                         self.fit.assert_current(revision["fit_snapshot"], connection=connection)
                 except Exception:
                     reasons.append("fit_changed" if revision.get("fixed_wording_coverage") else "fit_coverage_changed")
@@ -306,17 +307,33 @@ class ResumesService:
                     raise ResumeError("profile_revision_conflict")
                 if not self._document_profile_current(revision, snapshot, connection):
                     raise ResumeError("profile_revision_conflict")
-        elif revision["fit_snapshot"] is not None:
+        elif revision["fit_snapshot"] is not None and not revision.get("achievement_selection"):
             self.fit.assert_current(revision["fit_snapshot"], connection=connection)
         if relevance := revision.get("achievement_selection"):
-            self._assert_selection_fit(relevance, snapshot["profile_id"], connection)
+            self._assert_selection_authority(relevance, snapshot, requirements, connection)
         return binding
 
-    def _assert_selection_fit(self, relevance, profile_id, connection):
-        fit = self.fit.get_job_fit(relevance["job_id"], profile_id=profile_id, include_coverage=False, connection=connection)
+    def _assert_selection_fit(self, job_id, profile_id, fit_revision, connection):
+        fit = self.fit.get_job_fit(job_id, profile_id=profile_id, include_coverage=False, connection=connection)
         score = fit["score"] if fit["requirements_current"] and fit["qualifications_current"] else None
-        if (score and score["revision"]) != relevance["fit_revision"]:
+        if (score and score["revision"]) != fit_revision:
             raise ResumeError("fit_not_current")
+
+    def _assert_selection_authority(self, relevance, snapshot, requirements, connection):
+        if relevance.get("status") == "needs_refresh":
+            raise ResumeError("resume_selection_needs_refresh")
+        self._assert_selection_fit(relevance["job_id"], snapshot["profile_id"], relevance["fit_revision"], connection)
+        relied_on = {key for row in relevance["requirements"] for key in row.get("relation_ids", ())}
+        self._assert_selection_relations(relied_on, snapshot, requirements, connection)
+
+    def _assert_selection_relations(self, relation_ids, snapshot, requirements, connection):
+        if not relation_ids:
+            return
+        from jobctrl.features.requirements import snapshot_items
+        variants = [v for _, options in selection.eligible_wordings(snapshot) for v in options]
+        coverage = self.fit.coverage_for(snapshot, snapshot_items(requirements), connection=connection, fixed_variants=variants)
+        if not relation_ids.issubset(rel["relation_id"] for rel in coverage["relations"]):
+            raise ResumeError("resume_selection_coverage_changed")
 
     @staticmethod
     def _operation(operation_id, payload):
@@ -435,14 +452,31 @@ class ResumesService:
         coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection, fixed_variants=fixed_variants))
         return requirements, coverage
 
-    def _composition_sources(self, job_id, snapshot, mode, binding, cancelled):
+    def _composition_sources(self, job_id, snapshot, mode, binding, cancelled, *, operation_id, owner_guard=None):
         if mode == "baseline_copy":
             return None, None, None
         if mode != "tailored":
             raise ResumeError("unsupported_composition_mode")
         candidates = [v for _, variants in selection.eligible_wordings(snapshot) for v in variants]
         requirements, coverage = self._coverage(job_id, snapshot, fixed_variants=candidates, draft_fit=binding)
-        relevance = selection.select(self, snapshot, requirements, coverage, cancelled=cancelled)
+        def guard(conn, expected_fit_revision):
+            if conn is None:
+                with self.repository.transaction() as read:
+                    return guard(read, expected_fit_revision)
+            if cancelled():
+                raise ResumeError("resume_action_cancelled")
+            if self.frozen(job_id, conn):
+                raise ResumeError("application_submission_frozen")
+            self.requirements.assert_current(requirements, connection=conn)
+            if composition_inputs(self._snapshot(snapshot["profile_id"], conn)) != composition_inputs(snapshot):
+                raise ResumeError("profile_revision_conflict")
+            self._assert_selection_fit(job_id, snapshot["profile_id"], expected_fit_revision, conn)
+            self._assert_selection_relations({r["relation_id"] for r in coverage["relations"]}, snapshot, requirements, conn)
+            if binding:
+                self._draft_fit(binding, job_id, conn)
+            if owner_guard:
+                owner_guard(conn)
+        relevance = selection.select(self, snapshot, requirements, coverage, cancelled=cancelled, operation_id=operation_id, guard=guard)
         return requirements, coverage, relevance
 
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
@@ -503,7 +537,11 @@ class ResumesService:
         binding = self._draft_fit(_draft_fit_binding, job_id, None)
         if fixed:
             self._assert_fixed_fit(fixed, None)
-        requirements, coverage, relevance = self._composition_sources(job_id, snapshot, mode, binding, cancelled)
+        def owner_guard(conn):
+            if resume_id is not None and self.repository.get(resume_id, connection=conn)["version"] != expected_version:
+                raise ResumeError("resume_version_conflict")
+        requirements, coverage, relevance = self._composition_sources(job_id, snapshot, mode, binding, cancelled,
+                                                                    operation_id=operation_id, owner_guard=owner_guard)
         try:
             prepared = compose(snapshot, coverage or {}, mode=mode, selection=relevance, cancelled=cancelled)
         except ResumeError as exc:
@@ -712,7 +750,14 @@ class ResumesService:
                                       "mechanical": check},
                                       requirements, coverage, previous["theme"], template=previous.get("template"))
             if relevance := previous.get("achievement_selection"):
-                revision["achievement_selection"] = deepcopy(relevance)
+                relevance = deepcopy(relevance)
+                if selections != previous["selected_variants"] and (
+                        relevance.get("provenance") or any(row.get("relation_ids") for row in relevance["requirements"])):
+                    # The prior revision retains its citations. They cannot establish selection
+                    # for the user's edited wording until the queued refresh checks that text.
+                    relevance.update(status="needs_refresh", profile_revision=snapshot["profile_revision"],
+                                     requirements=[], provenance=None, previous_revision_id=previous["revision_id"])
+                revision["achievement_selection"] = relevance
             revision["number"] = len(state["revisions"]) + 1
             if binding := previous.get("draft_fit_binding"):
                 revision["draft_fit_binding"] = deepcopy(binding)

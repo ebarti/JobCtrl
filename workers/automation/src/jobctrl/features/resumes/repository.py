@@ -160,6 +160,12 @@ class PostgresResumeRepository:
                                 @> jsonb_build_array(?::text)))
             ORDER BY d.resume_id""", (profile_id, achievement_id, achievement_id, approval_id, achievement_id, achievement_id)))
 
+    def waiting_fit(self, conn, job_id):
+        return list(conn.execute(
+            "SELECT q.resume_id, q.desired_json FROM resumes_wording_refresh q JOIN resumes_documents d USING (resume_id) "
+            "WHERE d.job_id=? AND (q.status='waiting_fit' OR (q.status='failed' AND q.failure_code='fit_not_current'))",
+            (job_id,)))
+
     def refresh_request(self, resume_id, connection=None):
         if not self.refresh_available:
             return None

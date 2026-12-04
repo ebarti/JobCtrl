@@ -456,3 +456,8 @@ Validation follows `docs/local-reliability-qa.md`: actual public application
 journeys in owned synthetic workspaces, controlled only at the external provider
 boundary. No labeled semantic corpus, internal replacement service, snapshot test
 or recorded-output replay establishes model authority.
+
+
+A score publication also wakes an already-pending résumé update for that job.
+Resumes rechecks the saved cutoff, posting identity and application state.
+This handoff never admits a new qualification assessment.
