@@ -129,6 +129,13 @@ class PreparationService:
         if recipe != "search":
             if isinstance(recipe, str) and "requirements" in STAGES.get(recipe, ()):
                 self.requirements.admit_refresh_catalog_prompt(run_id, connection)
+            if recipe in {"prepare", "tailor"} and raw.get("resume_mode", settings.get("resumeMode", "tailored")) == "tailored":
+                request = _validate(raw)
+                request.update(contract_version="requirements-v2", resume_mode="tailored",
+                               min_fit_score=request["min_fit_score"] or settings.get("minFitScore", 7),
+                               refresh_catalog_prompt_version=self.requirements.refresh_catalog_prompt_version,
+                               approved_text_first=True)
+                self.checkpoints.admit_run(run_id, request, connection)
             return
         request = _validate(raw)
         if request["scope"] != "pending" or request["force"]:
@@ -144,6 +151,7 @@ class PreparationService:
             request["prepare_search_drafts"] = True
             if request["resume_mode"] == "tailored":
                 request["prepare_search_wording"] = True
+                request["approved_text_first"] = True
         self.checkpoints.admit_run(run_id, request, connection)
 
     def admit_search(self, run_id, payload, settings, connection):
@@ -179,6 +187,9 @@ class PreparationService:
             if original.get("prepare_search_drafts"):
                 completed &= {step["jobId"] for step in prior["steps"]
                               if step["stage"] == "render" and step["status"] in TERMINAL_STEPS}
+            if original.get("prepare_search_wording"):
+                completed &= {step["jobId"] for step in prior["steps"]
+                              if step["stage"] == "wording" and step["status"] in TERMINAL_STEPS}
             unfinished = [job for job in prior["jobIds"] if job not in completed]
             if not original.get("search_retry"):
                 eligible = self.checkpoints.failed_handoffs(parent, connection)
@@ -422,7 +433,7 @@ class PreparationService:
             return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
         if score["score"] is None:
             return {"skip": "no_extractable_requirements"}
-        if request.get("prepare_search_drafts") and score["eligibility"]["status"] == "blocked":
+        if (request.get("prepare_search_drafts") or request.get("_fixed_wording_first")) and score["eligibility"]["status"] == "blocked":
             return {"skip": "fit_ineligible"}
         if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
             return {"skip": "below_fit_threshold", "score": score["score"], "threshold": request["min_fit_score"]}
@@ -481,17 +492,25 @@ class PreparationService:
                 if requirements.get("stale") or requirements["revision"] != expected_requirements:
                     raise ConflictError("The requirement snapshot changed before fit assessment.")
             current = self.fit.get_job_fit(job_id, include_coverage=False)
-            prepare_expression = request["recipe"] not in {"search", "assess"} and request["resume_mode"] != "baseline"
+            fixed_wording = bool(request.get("approved_text_first") and not self.resumes.list(job_id)
+                                 and self.resumes.has_fixed_wording_choices())
+            prepare_expression = (not fixed_wording and request["recipe"] not in {"search", "assess"}
+                                  and request["resume_mode"] != "baseline")
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
                     "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True, "_restrict_citation_ids": True,
-                    "_use_citation_indices": True}
+                    "_use_citation_indices": True, **({"_fixed_wording_first": True} if fixed_wording else {})}
+        fixed_wording = bool((prior.get("fit", {}).get("input") or {}).get("_fixed_wording_first"))
+        if fixed_wording:
+            request = {**request, "_fixed_wording_first": True}
         if stage == "wording":
             gate = self._resume_fit_gate(job_id, request, prior)
             if "skip" in gate:
                 return gate
             requirements = self.requirements.get_job_requirements(job_id)
-            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True}
+            composed = prior.get("compose", {}).get("result") or {}
+            draft = {"_fixed_draft": {key: composed[key] for key in ("resume_id", "revision_id")}} if composed.get("fixedWording") else {}
+            return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True, **draft}
         if stage == "compose":
             if not baseline_only:
                 gate = self._resume_fit_gate(job_id, request, prior)
@@ -512,6 +531,8 @@ class PreparationService:
             if documents and request.get("prepare_search_drafts"):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(), "mode": request["resume_mode"]}
+            if fixed_wording:
+                args["_fixed_fit_revision"] = gate["expected_score_revision"]
             if documents:
                 args.update(resume_id=documents[-1]["resume_id"], expected_version=documents[-1]["version"])
             return args
@@ -621,6 +642,7 @@ class PreparationService:
             restrict_achievement_ids = inputs.pop("_restrict_achievement_ids", False)
             restrict_citation_ids = inputs.pop("_restrict_citation_ids", False)
             use_citation_indices = inputs.pop("_use_citation_indices", False)
+            inputs.pop("_fixed_wording_first", None)
             if cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
                     expected_revision=inputs["expected_revision"], operation_id=op, cancelled=cancelled)
@@ -641,7 +663,15 @@ class PreparationService:
         if stage == "wording":
             # Earlier in-flight checkpoints keep their original receipt owner.
             owner = op if inputs.pop("_grouped_model_owners", False) else None
-            coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
+            draft = inputs.pop("_fixed_draft", None)
+            try:
+                coverage = await self.fit.prepare_job_wording(job_id, **inputs, cancelled=cancelled, model_owner=owner)
+            except Exception as error:
+                if draft:
+                    await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft, failure_code=_error_code(error))
+                raise
+            if draft:
+                await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft)
             return {"assessedRelations": coverage["assessed_relations"], "reusedRelations": coverage["reused_relations"],
                     "pendingProposalIds": sorted(row["proposal_id"] for row in coverage["proposals"] if row["status"] == "pending"),
                     "wordingFailures": [{"proposalId": row["proposal_id"], "status": row["status"],
@@ -651,13 +681,13 @@ class PreparationService:
                 value = self.resumes.get(inputs["reuse_resume_id"])
                 if value["version"] != inputs["expected_version"] or value["current_revision"] != inputs["revision_id"]:
                     raise ConflictError("The existing resume changed before preparation.")
-                revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
                 if not value["composition_freshness"]["current"]:
                     raise ConflictError("The existing resume uses changed source inputs.")
-                return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"], "mode": revision["mode"]}
-            value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
+            else:
+                value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
-            return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"], "mode": revision["mode"]}
+            return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"],
+                    "mode": revision["mode"], **({"fixedWording": True} if revision.get("fixed_wording_coverage") else {})}
         if stage == "review":
             value = await self.resumes.review(**inputs, operation_id=op)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
@@ -727,12 +757,16 @@ class PreparationService:
                 raise ConflictError("Requirements changed after the search cohort was prepared.")
             self.requirements.assert_current(current, connection=connection)
 
-    def _verify_search_results(self, context, targets, connection=None, *, prepare_drafts=False):
-        """Check completed Fit and draft artifacts against their current owners."""
+    def _verify_search_results(self, context, targets, connection=None, *, prepare_drafts=False, prepare_wording=False):
+        """Check completed Fit, wording and draft artifacts against their current owners."""
         failed = False
         for job_id in targets:
             if context.cancelled() or self._user_cancelled(context, connection=connection):
                 raise asyncio.CancelledError()
+            if prepare_wording:
+                wording = self.checkpoints.step(context.run_id, job_id, "wording", connection=connection)
+                if not wording or wording["status"] not in TERMINAL_STEPS:
+                    failed = True
             if prepare_drafts:
                 render = self.checkpoints.step(context.run_id, job_id, "render", connection=connection)
                 if not render or render["status"] not in {"succeeded", "skipped"}:
@@ -1004,6 +1038,20 @@ class PreparationService:
                     self.checkpoints.release_job(context.run_id, job_id)
 
 
+    def _job_stage_order(self, run_id, job_id, stages):
+        if "fit" not in stages or "compose" not in stages:
+            yield from stages
+            return
+        offset = stages.index("fit") + 1
+        yield from stages[:offset]
+        following = stages[offset:]
+        fit = self.checkpoints.step(run_id, job_id, "fit") or {}
+        if (fit.get("input") or {}).get("_fixed_wording_first"):
+            yield from (stage for stage in following if stage != "wording")
+            yield "wording"
+        else:
+            yield from following
+
     async def _run_job(self, context, job_id, request, *, stages=None):
         stages = STAGES[request["recipe"]] if stages is None else stages
         try:
@@ -1018,7 +1066,7 @@ class PreparationService:
         previous = {}
         blocked = False
         try:
-            for stage in stages:
+            for stage in self._job_stage_order(context.run_id, job_id, stages):
                 if self._work_cancelled(context):
                     raise asyncio.CancelledError()
                 step = self.checkpoints.step(context.run_id, job_id, stage)
@@ -1322,7 +1370,8 @@ class PreparationService:
             return {"done": False, "wakeAt": time.time() + 1.0}
         failed = self.checkpoints.settle_search(run_id, False,
             lambda conn: self._verify_search_results(context, request["job_ids"], connection=conn,
-                                                  prepare_drafts=request.get("prepare_search_drafts", False)))
+                                                  prepare_drafts=request.get("prepare_search_drafts", False),
+                                                  prepare_wording=request.get("prepare_search_wording", False)))
         if failed:
             raise AppError("preparation_partial", "Some preparation steps need attention. Inspect the run for each outcome.", 409)
         return {"done": True, "result": self.get_run(run_id)}
@@ -1356,7 +1405,8 @@ class PreparationService:
             return {"done": False, "wakeAt": time.time() + 1.0}
         failed = self.checkpoints.settle_search(context.run_id, bool(discovered.get("failures")),
                      lambda conn: self._verify_search_results(context, targets, connection=conn,
-                                                           prepare_drafts=request.get("prepare_search_drafts", False)))
+                                                           prepare_drafts=request.get("prepare_search_drafts", False),
+                                                           prepare_wording=request.get("prepare_search_wording", False)))
         run = self.get_run(context.run_id)
         if preparation_recipe:
             if failed:

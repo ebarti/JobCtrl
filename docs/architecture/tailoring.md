@@ -74,6 +74,18 @@ Baseline currentness checks Profile inputs without Fit/Requirements coverage. So
 freshness, exact approval, mechanical document validity and user acceptance
 remain separate facts; no freshness read schedules preparation.
 
+When every included achievement has exactly one approved choice, new Search
+and tailored Prepare actions can render an approved-text draft after complete,
+eligible Fit. It binds the exact Profile, Requirements, Fit revision, approvals
+and template. Grouped wording checks and any proposals continue in the durable
+wording checkpoint. Their supplemental coverage updates leave the document
+revision, PDF bytes and any recorded acceptance unchanged. The draft reports
+coverage pending, checked or stale independently of its document freshness.
+If a later individual approval adds an option, exact current selection decides
+whether the saved document still agrees. Changed source facts, selected wording
+or layout require their normal revision checks. Accepting a source-current
+approved-text draft while coverage is pending records that status at acceptance.
+
 Person fit describes the person and stays separate from document coverage.
 Missing approved wording cannot lower factual qualification. A new supported
 requirement can prompt a grounded wording proposal, but Profile owns the

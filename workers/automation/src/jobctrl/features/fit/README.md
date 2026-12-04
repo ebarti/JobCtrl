@@ -393,6 +393,11 @@ checks the complete Requirements catalog. Ordinary assessment can retry
 coverage once after a Profile or relevant group conflict when the same job
 posting, Requirements, score and qualifications remain current.
 
+Overlapping ordinary wording checks coordinate on the full gateway request
+fingerprint. A waiting job can use the accepted wording decision from the same
+request once its first caller publishes it. The waiting job still validates
+the decision and its own current sources before publishing coverage.
+
 ## Public surfaces and adapter boundary
 
 HTTP, CLI and durable actions call the same `FitService`; `bootstrap.build_feature`
