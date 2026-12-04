@@ -1,5 +1,5 @@
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, expect, json, modelCall, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, composeBaseline, createBaseline, current, getResume, type Library, type Resume } from "./core-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
@@ -176,6 +176,77 @@ async function searchDraft(api: APIRequestContext, app: ApplicationStack, librar
   const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobId);
   expect(resumes).toHaveLength(1);
   return {jobId, resume: resumes[0]!};
+}
+
+for (const change of ["unrelated", "selected", "stop search", "record application"] as const) {
+  test("Search rechecks the first draft after an approved wording changes during selection (" + change + ")", async ({api, app}) => {
+    const {library} = await createBaseline(api);
+    const chosen = library.roles[0]!.achievements[0]!;
+    const changed = change === "unrelated" ? library.roles[1]!.achievements[0]! : chosen;
+    const original = library.variants.find(row => row.variant_id === changed.baseline_variant_id)!;
+    const wordingPath = "/v1/profile/wording";
+    const written = await json<Library>(api, "post", wordingPath, { expectedProfileVersion: library.profileVersion,
+      achievementId: changed.achievement_id, sourceRefs: changed.source_refs, text: "Recorded decisions for the synthetic workflow." });
+    const alt = written.variants.find(row => row.text === "Recorded decisions for the synthetic workflow.")!;
+    const selectWording = (lib: Library, variant: typeof original) => json<Library>(api, "post",
+      wordingPath + "/" + variant.variant_id + "/decision", { expectedProfileVersion: lib.profileVersion,
+        expectedVariantRevision: variant.revision, exactText: variant.text, decision: "approve" });
+    const updated = await selectWording(written, alt);
+    const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
+      locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true });
+    const posting = {job_key: "wording-change", title: "Synthetic Recovery Engineer", company: "Synthetic Company",
+      description: "Maintain recoverable workflow services.", location: "Madrid"};
+    (await app.external.next({ match: row => row.path === "/jobstreaming/indeed" }))
+      .respond(indeedPage({jobs: [posting], complete: true, cursor: null}));
+    await serveSearchAssessment(app, updated, posting.description, {achievementCount: 2});
+    const held = await modelCall(app, selectionOperation);
+    const requirementId = (held.body["context"] as SelectionContext).requirements[0]!.requirement_id;
+    const answer = selectionReply(held, {[requirementId]: change === "unrelated" ? chosen : {...chosen, baseline_variant_id: alt.variant_id}});
+    const chosenProfile = await selectWording(updated, original);
+    if (change === "stop search" || change === "record application") {
+      const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
+      expect(jobs).toHaveLength(1);
+      const job = jobs[0]!.job_id;
+      if (change === "stop search") {
+        await json(api, "post", "/v1/action-runs/" + search.runId + "/cancel", {});
+      } else {
+        await json(api, "post", "/v1/jobs/" + job + "/outcomes", {kind: "applied_confirmation", idempotencyKey: "applied-before-draft"});
+      }
+      if (!held.closed) held.reply(answer);
+      if (change === "stop search") {
+        expect((await terminal(api, search.runId)).status).toBe("cancelled");
+      } else {
+        const outcome = await completed(api, search.runId);
+        expect(outcome.result).toMatchObject({preparation: {readyResumes: 0, failedJobs: 1,
+          failures: expect.arrayContaining([expect.objectContaining({stage: "compose", code: "application_submission_frozen"})])}});
+      }
+      expect(await json(api, "get", "/v1/resumes?jobId=" + job)).toMatchObject({resumes: []});
+      expect(app.external.calls.filter(row => row.body["operation"] === selectionOperation)).toHaveLength(1);
+      return;
+    }
+    held.reply(answer);
+    if (change === "selected") {
+      const currentSelection = await modelCall(app, selectionOperation);
+      currentSelection.reply(selectionReply(currentSelection, {[requirementId]: chosen}));
+    }
+    const result = await completed(api, search.runId);
+    expect(result.result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
+    const [jobId] = (result.result as {newJobIds: string[]}).newJobIds;
+    const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobId);
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0]!.revisions).toHaveLength(1);
+    const revision = current(resumes[0]!);
+    expect(revision).toMatchObject({profile_snapshot: {profile_revision: change === "selected" ? chosenProfile.profileVersion : updated.profileVersion}});
+    expect(revision.selected_variants.map(row => row.variant_id)).toEqual([chosen.baseline_variant_id]);
+    expect(revision.renders).toHaveLength(1);
+    const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf");
+    expect(pdf.ok()).toBe(true);
+    const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
+    expect(text).toContain(library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!.text);
+    expect(text).not.toContain(alt.text);
+    expect(app.external.calls.filter(row => row.path === "/model" && row.body["operation"] === selectionOperation))
+      .toHaveLength(change === "selected" ? 2 : 1);
+  });
 }
 
 test.describe("upgrading a complete tailored document", () => {

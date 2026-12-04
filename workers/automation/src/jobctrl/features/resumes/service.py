@@ -277,7 +277,8 @@ class ResumesService:
             return False
         relevance = revision.get("achievement_selection")
         if relevance and relevance["provenance"]:
-            if dict(selection.eligible_wordings(previous)) != dict(selection.eligible_wordings(latest)):
+            offered = selection.offered_achievements(relevance["requirements"])
+            if selection.wording_inputs(previous, offered) != selection.wording_inputs(latest, offered):
                 return False
         try:
             return current_choices(latest, relevance) == revision["selected_variants"]
@@ -532,21 +533,23 @@ class ResumesService:
             coverage["selection_assignment_pins"] = {rel["relation_id"]: pins[rel["relation_id"]] for rel in coverage["relations"]
                                                      if rel["relation_id"] in pins}
 
-        def guard(conn, expected_fit_revision, expected_scope):
+        def guard(conn, expected_fit_revision, expected_scope, offered):
             if conn is None:
                 with self.repository.transaction() as read:
-                    return guard(read, expected_fit_revision, expected_scope)
+                    return guard(read, expected_fit_revision, expected_scope, offered)
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
             if self.frozen(job_id, conn):
                 raise ResumeError("application_submission_frozen")
             self.requirements.assert_current(requirements, connection=conn)
-            if composition_inputs(self._snapshot(snapshot["profile_id"], conn)) != composition_inputs(snapshot):
+            latest = self._snapshot(snapshot["profile_id"], conn)
+            if (not self._same_authored_inputs(snapshot, latest) or
+                    selection.wording_inputs(snapshot, offered) != selection.wording_inputs(latest, offered)):
                 raise ResumeError("profile_revision_conflict")
             score = self._assert_selection_fit(job_id, snapshot["profile_id"], expected_fit_revision, conn)
-            self._assert_selection_relations(set(), snapshot, requirements, conn, score, expected_scope)
+            self._assert_selection_relations(set(), latest, requirements, conn, score, expected_scope)
             if pins := coverage.get("selection_assignment_pins"):
-                current = self._assignment_pins(snapshot, requirements, conn)
+                current = self._assignment_pins(latest, requirements, conn)
                 if any(current.get(key) != pin for key, pin in pins.items()):
                     raise ResumeError("resume_selection_coverage_changed")
             if binding:
@@ -615,6 +618,8 @@ class ResumesService:
         if fixed:
             self._assert_fixed_fit(fixed, None)
         def owner_guard(conn):
+            if binding and resume_id is None and self.repository.has_job_document(job_id, conn):
+                raise ResumeError("resume_already_exists")
             if resume_id is not None and self.repository.get(resume_id, connection=conn)["version"] != expected_version:
                 raise ResumeError("resume_version_conflict")
         requirements, coverage, relevance = self._composition_sources(job_id, snapshot, mode, binding, cancelled,
@@ -641,6 +646,7 @@ class ResumesService:
                                              "requirements": [], "selected_relations": [], "objective": None}
 
         def fence(conn):
+            owner_guard(conn)
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
             if self.frozen(job_id, conn):

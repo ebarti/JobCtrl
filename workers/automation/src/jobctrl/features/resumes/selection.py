@@ -100,6 +100,14 @@ def plan(snapshot, requirements, coverage, score):
     return candidates, decisions, pending
 
 
+def offered_achievements(rows):
+    return {ident for row in rows for ident in (*row.get("candidate_achievement_ids", ()), *row["achievement_ids"])}
+
+
+def wording_inputs(snapshot, offered):
+    return {ident: variants for ident, variants in eligible_wordings(snapshot) if ident in offered}
+
+
 def evidence_scope(rows, pending):
     # Compare eligibility, independently of incidental coverage receipts and refinements
     # that cannot change which approved examples the selector was allowed to use.
@@ -144,8 +152,7 @@ async def _supplement(model, candidates, pending, rows, job, *, cancelled, opera
             sources.append({"source_id": source_id, "text": req["definition"]})
             resolved.append({"source_id": source_id, **{key: row[key] for key in
                 ("requirement_id", "name", "priority", "fit_kind", "achievement_ids")}})
-    offered = {key for row in pending for key in row["candidate_achievement_ids"]}
-    offered.update(key for row in resolved for key in row["achievement_ids"])
+    offered = offered_achievements(rows.values())
     achievements = []
     for ident, variants in candidates.items():
         if ident not in offered:
@@ -236,7 +243,7 @@ def select(service, snapshot, requirements, coverage, *, cancelled, operation_id
         def check_inputs(connection):
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
-            guard(connection, fit_revision, scope)
+            guard(connection, fit_revision, scope, offered_achievements(rows.values()))
 
         resolved, provenance = asyncio.run(_supplement(service.model, candidates, pending, rows, requirements,
             cancelled=cancelled, operation_id=operation_id, guard=check_inputs))
