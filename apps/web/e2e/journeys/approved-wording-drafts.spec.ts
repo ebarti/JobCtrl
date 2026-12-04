@@ -7,6 +7,7 @@ import { acceptBaseline, createBaseline, createPosting, current, getResume, type
 import { indeedPage } from "./indeed-data.js";
 import { catalogMatching, typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
 import type { RequirementSnapshot } from "./reuse-data.js";
 
 const wording = "/v1/profile/wording";
@@ -213,6 +214,48 @@ test("approved wording PDFs retain their explicit job template when the default 
 
 test.describe("upgrading existing approved wording", () => {
   test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
+  test("a search removes a recovered wording failure while another posting still needs assessment", async ({ api, app, page }) => {
+    const { library } = await createBaseline(api);
+    const wording = "Documented recovery for the durable service.";
+    const historical = await approve(api, library, wording);
+    await app.upgradeSource();
+    const search = await action(api, "discovery.search", { boards: ["indeed"], hoursOld: 0, newJobLimit: 2,
+      queries: ["Synthetic engineer", "Synthetic manager"], locations: ["Madrid"], prepareResumes: true });
+    const posting = { job_key: "recover-search-wording", title: "Synthetic Engineer", company: "Synthetic employer",
+      location: "Madrid", description: "Maintain recoverable workflows." };
+    const board = () => app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
+    (await board()).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+    const peerBoard = await board();
+    await serveSearchAssessment(app, historical, posting.description);
+    const historyUrl = "/v1/preparation/runs/" + search.runId;
+    const history = () => json<{wordingChoiceDrafts: {jobId: string; status: string}[]; steps: {stage: string; errorCode: string | null}[]}>(api, "get", historyUrl);
+    await expect.poll(async () => (await history()).wordingChoiceDrafts[0]?.status).toBe("waiting");
+    const {jobId} = (await history()).wordingChoiceDrafts[0]!;
+    await page.goto("/jobs/" + jobId);
+    const progress = page.getByRole("region", {name: "Job search progress", exact: true});
+    await expect(progress.getByText("1 failed", {exact: true})).toBeVisible();
+    await page.goto("/profile?section=experience");
+    await page.getByRole("article", {name: "Saved wording", exact: true}).filter({hasText: wording})
+      .getByRole("button", {name: "Use as current wording", exact: true}).click();
+    await expect.poll(async () => (await history()).wordingChoiceDrafts[0]?.status).toBe("succeeded");
+    await page.goto("/jobs");
+    await expect(progress.getByText("1 résumé ready", {exact: true})).toBeVisible();
+    await expect(progress.getByText(/^\d+ failed$/)).toHaveCount(0);
+
+    const other = { ...posting, job_key: "unresolved-search-fit", title: "Synthetic Manager", description: "Manage release approvals." };
+    peerBoard.respond(indeedPage({ jobs: [other], cursor: null, complete: true }));
+    await serveSearchAssessment(app, historical, other.description, {invalidEvidence: true});
+    await completed(api, search.runId);
+    await page.reload();
+    await expect(progress.getByText("1 failed", {exact: true})).toBeVisible();
+    await expect(progress.getByText("1 résumé ready", {exact: true})).toBeVisible();
+    expect((await history()).steps).toContainEqual(expect.objectContaining({ stage: "compose", errorCode: "wording_choice_required" }));
+    const outcome = await json(api, "get", historyUrl + "?view=search-progress");
+    expect(outcome).toMatchObject({ currentPreparation: { readyResumes: 1, failedJobs: 1, failures: [
+      { jobId: expect.not.stringMatching(jobId), stage: "fit" },
+    ] } });
+  });
+
   test("choosing only job-relevant historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {
     const { library } = await createBaseline(api);
     const alternatives = ["Documented recovery for the durable service.", "Assigned review owners for operational changes."];
