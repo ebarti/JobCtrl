@@ -65,6 +65,8 @@ async def run_worker(workspace: Path, *, enabled_features=None):
         slots = application.runtime.settings.get("workerActivitySlots", 4)
         binding.action_slots = asyncio.Semaphore(slots)
         binding.assessment_slots = asyncio.Semaphore(max(1, slots - 1))
+        # Waiting supplemental work queues before acquiring either shared permit.
+        binding.supplemental_wording_slot = asyncio.Semaphore(1)
         DBOS(config={
             "name": DBOS_APPLICATION, "system_database_engine": application.runtime.database.engine,
             "dbos_system_schema": DBOS_SCHEMA, "serializer": DBOSPortableJSONSerializer(),
