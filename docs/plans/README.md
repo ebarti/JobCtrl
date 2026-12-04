@@ -34,6 +34,9 @@ docs to describe the delivered behavior. Delivery history lives in the git log
 
 ## Active Plans
 
+The [shared posting assessment plan](2026-12-03-shared-posting-assessments.md)
+describes cross-job reuse, employer-weighted Fit, and automatic résumé preparation.
+
 The [Original app redesign](2026-11-11-original-app-redesign.md) records the
 authorized whole-product implementation, retained capabilities and pending
 verification. It covers the application, offline demo and owning documentation;

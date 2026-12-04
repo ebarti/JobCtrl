@@ -528,17 +528,26 @@ activity slots govern their actual execution scopes. Ordinary preparation uses
 one **Prepare resume** action rather than stage-by-stage concurrency setup.
 Existing admitted work retains its own captured input and allowance.
 
+In **Runtime and provider limits**, Requirements and scoring have no lane cap
+unless set in **Lane concurrency**. Scoring includes supplemental résumé wording
+checks. Other model lanes default to one concurrent call. An uncapped lane with
+a token limit settles each call before starting another in that lane. A daily
+monetary model budget settles one call at a time across lanes. The Pipelines
+page shows current lane activity and capacity.
+
 ### Worker activity slots {#runtime-setting-worker-activity-slots}
 
-**Worker activity slots** (`workerActivitySlots`, default `4`) sets how many
-ordinary actions and per-posting search assessments can execute at the same
-time. Restart the worker to load a changed value.
+**Worker activity slots** (`workerActivitySlots`, default `8`) sets how many
+ordinary actions, per-posting search assessments and runnable Search source
+acquisitions can execute at the same time. Restart the worker to load a changed value.
 
-Search assessments use a separate DBOS queue. With the default four slots, up
-to three assessments can run at once, leaving one slot available for actions
-such as a manual URL import. Ordinary actions can use all four slots when
-capacity is available. With a single slot, an import waits for the current
-action to release it. The worker queues excess work. Per-host access rules,
+Search assessments can use all eight default slots while the boards are idle,
+including during source cooldowns and ordinary pacing. Across active searches,
+one runnable board or employer-source request at a time gets the next available
+slot. Waiting ordinary actions, including URL imports, have priority over
+queued assessments. Already running actions finish their turns.
+
+Previously saved workspace slot counts remain in effect. Per-host access rules,
 model lane capacity and spend limits continue to apply inside each action.
 
 ## Compensation Sources

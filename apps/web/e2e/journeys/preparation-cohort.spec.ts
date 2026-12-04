@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, memberRoots, normalizationFingerprint, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, partitionCatalogMatching, memberRoots, normalizationFingerprint, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -243,7 +243,7 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
     expect(input.incoming).toHaveLength(1);
     expect(input.incoming[0]).toMatchObject({ job_id: job.job_id, local_id: "r1" });
     const retained = requirements[0];
-    const decision = catalogMatching(matching, {
+    const decision = partitionCatalogMatching(matching, {
       r1: retained ? { verdict: "equivalent", requirementId: retained.requirement_id } : { verdict: "new" },
     });
     matching.reply(decision);
@@ -301,7 +301,7 @@ for (const fault of ["missing member", "foreign member", "foreign citation", "wo
     expect(input.incoming).toHaveLength(1);
     expect(input.members).toEqual(expect.arrayContaining([expect.objectContaining({ requirement_id: accepted.requirements[0]!.requirement_id })]));
     const incoming = input.incoming[0]!.model_source_id;
-    const invalid = catalogMatching(matching, { r1: { verdict: "new" } });
+    const invalid = partitionCatalogMatching(matching, { r1: { verdict: "new" } });
     const assignment = invalid.member_slots[incoming];
     expect(assignment).toBeDefined();
     if (fault === "missing member") delete invalid.member_slots[incoming];

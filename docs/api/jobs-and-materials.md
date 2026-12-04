@@ -57,6 +57,16 @@ that verified opening and includes their saved locations. Source attachment emit
 `JobEmployerPostingVerified` without creating a posting revision. The same read
 appears as `employer_postings` in the job's snapshots response.
 
+Jobs snapshots include `vacancy_id`, the shared representative, and
+`vacancy_source_conflict`. Historical members keep their own `job_id`, revisions
+and submitted artifacts. When evidence differs, the employer-postings response
+includes `source_conflicts` with observation IDs, incoming and accepted URLs.
+New source observations in snapshots carry `posting` and `disposition`.
+Permanently deleting the representative promotes a surviving linked Job. This
+changes its group’s `vacancy_id` to the surviving representative’s ID. The
+survivor keeps its original `job_id`, accepted assessments and application files.
+
+
 `GET /v1/jobs/{job_id}/snapshots` includes recorded capture attempts. A failed
 employer analysis keeps `failure_code: role_analysis_failed` and, when available,
 stores up to three underlying `{code, provider, model}` entries in
@@ -170,20 +180,23 @@ interpretation, and global canonical revision, which can stale other jobs.
 
 ## Typed Fit Results
 
-New Fit JSON carries `contract_version: requirements-v2`. Its `formula_version`
-and `policy_version` are `requirement-fit-v3-equal`. The score summary records
-`qualification_coverage`, `assessed_count`, `supported_count` and `blocker_count`.
-The retained `weighted_fit` compatibility field is the same equal-item average;
-it does not restore posting weights. An empty assessed set has `assessed_count: 0`
-and null `qualification_coverage`, `score`, `computed_score`, `fit_band` and
-`confidence`. With job conditions excluded, the compatibility `eligibility`
-value is neutral `unknown`, with empty eligibility blockers/warnings. A
-provisional score includes `summary.undetermined_count` and, on detailed reads,
-`undetermined_requirements`. Only assessed demands enter the formula. Its
-`current` describes source freshness. A change limited to the assessment's
-language evidence is reported as `profile_language_evidence_changed` in
-`stale_reasons`. The accepted score stays available. `selection.ready_for_materials`
-is false until Fit uses complete Requirements.
+Fit results carry `contract_version: requirements-v2` and
+`formula_version: requirement-fit-v4-priority`. The score includes
+`computed_score`, effective `score`, `score_range: {low, high}` and
+`core_status` (met, unmet, uncertain or unestablished). The summary contains
+`priority_counts`, `unknown_count`, `priority_unassessed_count`, observed
+`qualification_coverage`, and the assessed, supported and blocker counts. Legacy
+`weighted_fit` retains the observed coverage fraction. Empty evidence has a
+null point estimate. Unresolved posting items retain their exact provenance
+under `undetermined_requirements`. Each score binds `job_requirements_key`
+and `accepted_judgments_key`. Historical scores retain their formula.
+
+The detail read's `selection` contains `min_fit_score`, `score_range`,
+`ready_for_materials` and `status` (eligible, blocked, uncertain, below_threshold,
+unscored or stale). A manual correction collapses the effective selection range
+to the corrected score. The source-bound computed range remains on the score.
+A language-only evidence change yields `profile_language_evidence_changed` in
+`stale_reasons`.
 
 Assessments retain `category`, `name`, `definition`, `text`, exact `evidence_refs`
 and `achievement_ids`. `evidence_route` is `education`, `equivalent_experience`
@@ -192,7 +205,7 @@ Coverage's `section_support` rows record `{requirement_id, assessment_id,
 category, evidence_refs}` and prevent a supported section from becoming a false
 achievement-wording gap. Direct Education/Languages demands remain outside the
 reusable coverage/library/authoring inventory. Their qualification still
-contributes an equal item to the job score.
+contributes one item in its recorded priority tier.
 
 Legacy Fit reads return `current: false` with `contract_changed` in
 `stale_reasons`. Incompatible Fit operations refuse with HTTP 409
@@ -315,10 +328,16 @@ posting revision identify one retained receipt. The original Requirements read r
 optional accepted snapshot.
 
 Consolidation uses semantic policy `requirements-capability-demand-v2`. New explicit
-catalog consolidation uses
-`requirements-capability-demand-partition-v6-background-v1-bounded-segments-v1`.
-Corrections keep `requirements-capability-demand-partition-v6-background-v1`.
-New single-job refreshes and new searches on the per-job route use
+catalog consolidation pins `requirements-qualified-consolidation-v1`. Its complete
+partition preserves any structured conditions, alternatives and equivalent-experience
+routes on qualified canonical sources. An incompatible grouping or a different
+job demand for that qualified standard returns HTTP 422 with
+`requirements_qualified_standards_conflict`. Older admitted consolidations retain
+their original bounded-segment or predecessor transport.
+
+Current single-job refresh and Search use `requirements-qualified-catalog-v1`.
+The following transports describe historical admissions. Older corrections used
+`requirements-capability-demand-partition-v6-background-v1`. Earlier single-job refreshes used
 `requirements-capability-demand-partition-v11-cited-occurrences`. Every occurrence
 slot declares `cited` or `unresolved`. A demand group assigns an occurrence by
 citing an offered segment of its original source. The owner rejects an occurrence
