@@ -30,10 +30,16 @@ receipt_matches = [index + 1 for index, line in enumerate(receipt_target.read_te
                    if line.strip() == "self.service.store.complete_initial_cohort_call(self.operation_id, raw)"]
 if len(receipt_matches) != 2:
     raise RuntimeError("The fresh cohort receipt checkpoint is ambiguous")
-compose_matches = [index + 1 for index, line in enumerate(guard_target.read_text().splitlines())
-                   if line.strip() == 'context.heartbeat({"jobId": job_id, "stage": stage})']
-if len(compose_matches) != 1:
-    raise RuntimeError("The per-job preparation checkpoint is ambiguous")
+stage_boundaries = {}
+for stage, boundary, marker in (
+    ("compose", "compose-inputs-frozen", 'context.heartbeat({"jobId": job_id, "stage": stage})'),
+    ("requirements", "requirements-result", 'warning = (stage == "review"'),
+):
+    matches = [index + 1 for index, line in enumerate(guard_target.read_text().splitlines())
+               if line.strip().startswith(marker)]
+    if len(matches) != 1:
+        raise RuntimeError("The per-job preparation checkpoint is ambiguous")
+    stage_boundaries[matches[0]] = (stage, boundary)
 boundaries = {
     (str(guard_target), guard_matches[0]): "final-currentness-guard",
     (str(receipt_target), receipt_matches[-1]): "fit-receipt",
@@ -55,12 +61,15 @@ for target, line_number in boundaries:
     error = debugger.set_break(target, line_number)
     if error:
         raise RuntimeError(error)
-def observe_compose(_code, line):
-    if (line != compose_matches[0] or not arm.exists() or arm.read_text() != "compose-inputs-frozen"
-            or sys._getframe(1).f_locals.get("stage") != "compose"):
+def observe_stage(_code, line):
+    target = stage_boundaries.get(line)
+    if target is None:
+        return
+    stage, boundary = target
+    if not arm.exists() or arm.read_text() != boundary or sys._getframe(1).f_locals.get("stage") != stage:
         return
     arm.unlink()
-    paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": "compose-inputs-frozen"}))
+    paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
     os.kill(os.getpid(), signal.SIGSTOP)
 
 
@@ -68,8 +77,8 @@ def observe_compose(_code, line):
 monitor = sys.monitoring
 tool = monitor.COVERAGE_ID
 code = PreparationService._run_job.__code__
-monitor.use_tool_id(tool, "jobctrl-compose-checkpoint")
-monitor.register_callback(tool, monitor.events.LINE, observe_compose)
+monitor.use_tool_id(tool, "jobctrl-preparation-checkpoint")
+monitor.register_callback(tool, monitor.events.LINE, observe_stage)
 monitor.set_local_events(tool, code, monitor.events.LINE)
 try:
     debugger.runcall(main)

@@ -219,6 +219,12 @@ class PreparationService:
                 eligible = self._retry_jobs(previous)
                 selected = eligible if requested is None else eligible.intersection(requested)
                 assert_retryable_owners((_operation(parent, job, "fit") for job in selected), connection)
+                for step in previous["steps"]:
+                    job = step["jobId"]
+                    if job in selected and step["stage"] == "requirements" and step["status"] == "failed":
+                        # Pin only the new operation. Cancelled sibling steps can
+                        # carry their original operation IDs into this retry.
+                        self.requirements.admit_refresh_catalog_prompt(_operation(run_id, job, "requirements"), connection)
             return
         if (previous["status"] not in {"failed", "partial", "cancelled"}
                 or not self._owner_reclaimable(parent, connection=connection)):
@@ -472,7 +478,7 @@ class PreparationService:
             prepare_expression = request["recipe"] not in {"search", "assess"} and request["resume_mode"] != "baseline"
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
-                    "prepare_coverage": prepare_expression}
+                    "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True}
         if stage == "wording":
             gate = self._resume_fit_gate(job_id, request, prior)
             if "skip" in gate:
@@ -588,8 +594,10 @@ class PreparationService:
         if stage == "requirements":
             if cancelled():
                 raise asyncio.CancelledError()
+            catalog_prompt_version = (self.requirements.admitted_catalog_prompt(op)
+                                      or request.get("refresh_catalog_prompt_version"))
             value = await self.requirements.refresh(job_id, **inputs, operation_id=op,
-                                                   catalog_prompt_version=request.get("refresh_catalog_prompt_version"),
+                                                   catalog_prompt_version=catalog_prompt_version,
                                                    cancelled=cancelled, heartbeat=context.heartbeat)
             if value.get("stale"):
                 raise ConflictError("The accepted requirement snapshot is stale.")
@@ -602,11 +610,14 @@ class PreparationService:
         if stage == "fit":
             inputs.pop("_requirements_binding", None)
             cohort_operation = inputs.pop("_cohort_operation_id", None)
+            # A retained step keeps the response schema of its original paid call.
+            restrict_achievement_ids = inputs.pop("_restrict_achievement_ids", False)
             if cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
                     expected_revision=inputs["expected_revision"], operation_id=op, cancelled=cancelled)
             else:
-                value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled)
+                value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled,
+                                                  restrict_achievement_ids=restrict_achievement_ids)
             summary = {"revision": value["score"]["revision"], "score": value["score"]["score"],
                        "coverageFailureCode": value.get("coverage_failure_code")}
             if count := value["score"]["summary"].get("undetermined_count"):
@@ -1088,7 +1099,8 @@ class PreparationService:
                 if parent_request.get("contract_version") != request["contract_version"]:
                     raise AppError("action_contract_changed", "Start a new preparation run for the revised matching contract. The earlier run remains in history.", 409)
                 request["resume_mode"] = parent_request["resume_mode"]
-                catalog_prompt_version = parent_request.get("refresh_catalog_prompt_version")
+                catalog_prompt_version = (self.requirements.admitted_catalog_prompt(context.run_id)
+                                          or parent_request.get("refresh_catalog_prompt_version"))
             else:
                 # An explicit task choice is already part of the durable action
                 # payload admitted by Actions. Never replace it with a later

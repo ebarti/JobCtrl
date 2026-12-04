@@ -161,6 +161,15 @@ exact requested IDs, revisions and demand fingerprints once each. Each row must 
 requirement; no requirement can prove a candidate fact or substitute for another
 row's meaning. All rows pass schema, evidence and immutable gateway-receipt
 validation before the new assessments publish together in one transaction.
+The response schema for a fresh request offers only the exact saved achievement
+IDs from its Profile snapshot. Every selected ID still needs a cited source
+owned by that achievement and permitted for its demand. A saved operation's
+original schema remains part of its request identity.
+Standalone durable `fit.assess` records its qualification response schema at
+admission. Earlier unpinned actions with a gateway receipt recover the original
+schema only from the exact digest for that action's receipt owner. A mismatch
+refuses recovery before another call. Operations that already published their
+score return the retained result through the existing action and Fit receipts.
 Direct demands also bind their job-local identities, exact posting source and
 revision. They cannot reuse another job's qualification or gain reusable catalog
 identity from similar fields.
