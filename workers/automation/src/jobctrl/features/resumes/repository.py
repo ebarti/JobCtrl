@@ -132,6 +132,20 @@ class PostgresResumeRepository:
             self._receipt(conn, operation, state)
         return state
 
+    def publish_wording_coverage(self, resume_id, revision_id, update):
+        """Record supplemental coverage without changing document or editor version."""
+        with self.runtime.database.transaction() as conn:
+            state = self.get(resume_id, connection=conn)
+            if state["current_revision"] != revision_id:
+                return False
+            revision = next(row for row in state["revisions"] if row["revision_id"] == revision_id)
+            if not update(revision, conn):
+                return False
+            conn.execute("UPDATE resumes_documents SET state_json=? WHERE resume_id=?",
+                         (canonical(state), resume_id))
+            self._event(conn, state, "ResumeWordingCoverageUpdated")
+        return True
+
     def _event(self, conn, state, event):
         self.runtime.events.append(conn, event, {"resumeId": state["resume_id"], "jobId": state["job_id"],
                                                "version": state["version"]},

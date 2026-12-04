@@ -100,6 +100,14 @@ learning milestone cannot prove capability. Unknowns and correction history
 remain visible. Rejected/deferred proposals are deduplicated rather than
 regenerated for every posting.
 
+For Search draft preparation, hold the grouped wording call while reviewing a
+rendered document whose achievements have one approved wording each. Check the
+pending coverage label, canonical PDF bytes and explicit acceptance. After
+coverage and worker replacement, verify the same revision, artifact and frozen
+acceptance. Approve an individual alternative during a held check and verify
+that the existing PDF stays exact unless current selection changes. Exercise a
+separate Profile edit before attempting to accept the old draft.
+
 For Search draft preparation, exercise a single job supported by two
 achievements. Both grouped coverage requests and both Profile origins must
 retain distinct receipts. Kill the worker during the second coverage call and
