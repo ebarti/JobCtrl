@@ -1,7 +1,7 @@
 import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
-import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { catalogContext, catalogMatching, modelCitationSelections, EXTRACTION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION,
+import { posting } from "./preparation-cohort-data.js";
+import { qualifiedCatalogMatching, EXTRACTION_PROMPT_VERSION, QUALIFIED_MATCH_PROMPT,
   typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 
@@ -12,21 +12,10 @@ const unclearReason = "The posting supplies no expansion for QSX and different i
 const licenseReason = "The jurisdiction and license designation are unspecified.";
 
 function partialComparison(call: ExternalCall) {
-  const value = catalogMatching(call, { response: { verdict: "new" }, integration: { verdict: "uncertain" } });
-  const context = catalogContext(call);
-  const incoming = context.incoming.find((row) => row.local_id === "integration")!;
-  const occurrence = context.occurrences.find((row) => row.occurrence_id === incoming.occurrence_id)!;
-  const member = value.member_slots[incoming.model_source_id]!;
-  const pending = value.occurrence_slots[occurrence.source_id]!;
-  if (member.kind !== "unresolved" || pending.kind !== "unresolved") throw new Error("Expected an authored unresolved decision");
-  member.citations = modelCitationSelections(call, [
-    { sourceId: incoming.model_source_id, valuePath: ["spans", 0, "quote"] }, { sourceId: context.catalog_inventory_source_id },
-  ]);
-  pending.reason = unclearReason;
-  for (const [id, group] of Object.entries(value.capability_groups))
-    if (group?.citations.some((ref) => ref.source_id === incoming.model_source_id)) value.capability_groups[id] = null;
-  for (const [id, group] of Object.entries(value.demand_groups))
-    if (group?.citations.some((ref) => ref.source_id === occurrence.source_id)) value.demand_groups[id] = null;
+  const value = qualifiedCatalogMatching(call, { response: { verdict: "new" }, integration: { verdict: "uncertain" } });
+  const unclear = value.decisions.find(row => row.local_id === "integration")!;
+  unclear.verdict = "unclear_source";
+  unclear.reason = unclearReason;
   return value;
 }
 
@@ -38,7 +27,6 @@ test("Fit scores supported requirements and shows separately undetermined postin
     url: source.url, title: source.title, company: source.company, description,
   });
   const prepare = await action(api, "preparation.run", { recipe: "assess", job_ids: [job.job_id], scope: "selected" });
-  respondProducer(await modelCall(app, "jobs.role_analysis"), [source]);
   const extraction = await modelCall(app, "requirements.extract");
   expect(extraction.body.prompt_version).toBe(EXTRACTION_PROMPT_VERSION);
   extraction.reply(typedExtraction(extraction, { status: "needs_review", requirements: [
@@ -46,7 +34,7 @@ test("Fit scores supported requirements and shows separately undetermined postin
     { localId: "integration", text: unclear, name: "QSX integration", category: "skill" },
   ], undetermined: [{ text: license, question: "Which license is required?", reason: licenseReason }] }));
   const matching = await modelCall(app, "requirements.match_catalog");
-  expect(matching.body.prompt_version).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
+  expect(matching.body.prompt_version).toBe(QUALIFIED_MATCH_PROMPT);
   const selection = partialComparison(matching);
   matching.reply(selection);
   const qualification = await modelCall(app, "fit.qualification-batch");
@@ -70,8 +58,10 @@ test("Fit scores supported requirements and shows separately undetermined postin
       provenance: expect.objectContaining({ receipt_id: expect.any(String), occurrence_id: expect.any(String) }) }),
   ];
   expect(requirements).toMatchObject({ status: "partial", unresolved, requirements: [expect.objectContaining({ definition: clear })] });
-  const audit = await app.requirementsReconciliation(requirements.normalization_provenance.reconciliation_id);
-  expect(audit.authority_receipt.value).toEqual(selection);
+  expect(requirements.unresolved[1]).toMatchObject({ provenance: { qualified_mapping: {
+    decision: selection.decisions.find(row => row.local_id === "integration"),
+    receipt: { prompt_version: QUALIFIED_MATCH_PROMPT, accepted_result_fingerprint: expect.any(String) },
+  } } });
   const fitPath = `/v1/jobs/${job.job_id}/fit`;
   expect(await json(api, "get", fitPath)).toMatchObject({ current: true, selection: { ready_for_materials: false },
     score: { score: 10, summary: { assessed_count: 1, undetermined_count: 2, qualification_coverage: 1 },
@@ -91,7 +81,7 @@ test("Fit scores supported requirements and shows separately undetermined postin
     job_id: job.job_id, expected_profile_revision: profile.profileVersion, mode: "tailored",
   });
   expect(await terminal(api, compose.runId)).toMatchObject({ status: "failed", errorCode: "requirements_partial" });
-  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(4);
+  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(3);
 
   const refresh = api.post(requirementsPath, { data: {
     expected_posting_revision: job.revision, expected_revision: requirements.revision, force: true,
@@ -103,17 +93,11 @@ test("Fit scores supported requirements and shows separately undetermined postin
   ] }));
   const nextMatch = await modelCall(app, "requirements.match_catalog");
   const invalid = partialComparison(nextMatch);
-  const context = catalogContext(nextMatch);
-  const memberSource = context.incoming.find((row) => row.local_id === "integration")!.model_source_id;
-  const slot = invalid.member_slots[memberSource]!;
-  if (slot.kind !== "unresolved") throw new Error("Expected an authored unresolved decision");
-  slot.citations = modelCitationSelections(nextMatch, [
-    { sourceId: memberSource, valuePath: ["local_id"] }, { sourceId: context.catalog_inventory_source_id },
-  ]);
+  invalid.decisions.find(row => row.local_id === "integration")!.evidence_ref = "unowned-passage";
   nextMatch.reply(invalid);
   const refused = await refresh;
   expect(refused.status()).toBe(422);
-  expect(await refused.json()).toMatchObject({ error: { code: "requirements_undetermined_source_invalid" } });
+  expect(await refused.json()).toMatchObject({ error: { code: "missing_source_citation" } });
   const retained = await json(api, "get", requirementsPath);
   expect(retained).toMatchObject({ status: "partial", revision: requirements.revision, unresolved: requirements.unresolved });
   expect(await json(api, "get", fitPath)).toMatchObject({ current: true, score: { score: 10, undetermined_requirements: requirements.unresolved } });

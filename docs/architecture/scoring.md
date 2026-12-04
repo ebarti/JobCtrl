@@ -30,94 +30,56 @@ sources. Code validates evidence categories, IDs, revisions and exact citations.
 An education alternative records the experience route without asserting a
 degree. General skills, an achievement, prose in an attachment or a language
 named in a Skills group cannot prove language proficiency. Personal traits,
-job conditions and detailed tenure analysis remain outside person fit.
+working arrangements and inferred tenure remain outside person fit. A
+source-stated experience threshold is part of the relevant evidence standard.
 
-A source-bound language determination precedes requirement extraction. A
-non-English posting is skipped; it is neither translated nor assigned zero fit.
-An unavailable or invalid determination preserves accepted state. Extraction
-retains source excerpts, source-bound notes, meaningful alternatives and source
-ambiguities without inventing importance weights, mandatory labels or a row for
-every task. An alternatives group represents one demand.
+New ordinary refreshes classify language and extract typed criteria in one call
+over the exact accepted complete posting. A non-English result skips assessment.
+An unclear language result records the unanswered classification. For English
+postings, the extraction binds employer priority, material alternatives and
+qualification conditions to selected verbatim passages. Each distinct criterion
+can cite several passages.
 
 ## Requirements catalog matching
 
-Requirements extracts the posting's typed demands, then compares the complete
-incoming batch with the complete retained current-generation catalog in one
-determination, including canonical meanings hidden by soft-deleted jobs.
-Ordinary refresh treats retained meanings and prior demand definitions as
-read-only candidates and accounts for every incoming occurrence as resolved
-or explicitly undetermined. Explicit consolidation reconsiders retained
-memberships and accepted occurrence bindings.
-Ordinary phases, audiences, checks and outcomes share one capability identity.
-Materially different expertise and independently demanded technologies remain
-distinct. Retrieval subsets, catalog paging and separate novelty calls provide
-no matching authority.
+New ordinary refreshes use `requirements-qualified-catalog-v1`. A versioned
+catalog definition describes the full candidate evidence standard. Each job
+owns its priority, extraction interpretation, source revision and quoted
+passages. Direct Education, Languages and credentials retain their job-local
+identity. A reusable Skills or Professional Experience standard can be shared
+across postings with different priorities.
 
-The result exhaustively accounts for capability members and binds every
-resolved occurrence to one combined source-established demand per job/capability. The capability's
-core definition is separate from this demand. Equivalent demands reuse an exact
-model-normalized signature; different genuine demands do not create extra skill
-identities or impose their conditions on other jobs. Original extraction and
-exact source evidence remain intact. Education and Languages remain job-local
-and absent from this catalog and achievement-wording authoring.
+The matcher first checks accepted mappings of the complete extracted standards.
+It validates their canonical heads and revisions before reuse. An identical
+posting at another vacancy can bind its own source to the same extraction and
+matching receipts. For each missing standard, semantic retrieval proposes current
+catalog candidates. One source-bound determination checks those candidates and
+the incoming batch. A proposed new standard or uncertain link requires a
+complete catalog comparison when the shortlist omitted any current definition.
+The full comparison supplies each versioned candidate once. A missing or
+incomplete index selects the complete catalog. A positive link must name a
+supplied current definition. Posting-local standards preserve clear criteria
+whose catalog equivalence remains uncertain. An unclear employer criterion
+carries its own reason and evidence in the unresolved list.
 
-Publication validates complete partitions, source citations, revision/epoch and
-all affected accepted snapshot/posting heads. An ordinary refresh publishes
-the selected Requirements snapshot and any new capability meanings with its
-scoped reconciliation receipt. A full consolidation can revise meanings and
-aliases, replace affected snapshots and advance the full-catalog certificate.
-Historical IDs retain exact revisions, and alias navigation does not make
-previous assessments current. A valid selected-job refresh can publish accepted
-demands and separately record explicitly undetermined items with source citations
-and receipts. Complete Requirements for the same posting are preserved if a
-later check finds ambiguity. Invalid, stale, refused or cancelled work preserves
-accepted state. Full-catalog repair remains atomic on uncertainty. Versioned
-admissions preserve the original model request during recovery. Ordinary reads
-perform no model work.
+Independent comparisons can proceed concurrently. Matching reservations bind
+each input in a batch to its provider receipt. Publication rechecks the
+destination posting, expected snapshot revision and competing catalog heads.
+When a peer has introduced a potentially equivalent definition, a proposed
+creation returns to comparison. The previous accepted job snapshot remains
+available after a refused or stale refresh. Reads perform no inference.
 
-Extraction's quote-selection model wire selects exact source IDs and unique verbatim quotes.
-Requirements derives their numeric character ranges from the frozen posting;
-missing, foreign or repeated quotes fail without fuzzy matching or another
-model call. The canonical/manual Span contract remains numeric. Raw selections
-stay identical to their immutable model receipt and cache entry; normalization
-is pure validation, and the service uses the canonical spans only after that
-verified boundary succeeds.
-
-Extraction identifies its semantic source by a fingerprint of the complete,
-exact posting text. Matching additionally binds the full incoming typed
-inventory and current catalog. Job IDs, posting revisions and observation times
-are publication identity, not additional semantic input. Identical semantic
-inputs may therefore reuse a verified Requirements receipt across postings;
-similar or normalized text cannot. Each destination still publishes its own
-occurrences under its actual posting/source IDs, revisions and hash. A separate
-`source_binding` records the content source and destination posting without
-rewriting the immutable model response or claiming another provider call.
-
-An exact-call lookup and any resulting call share one frozen execution
-descriptor: provider/model, effective reasoning effort and the digest of
-allowlisted nonsecret provider configuration. Prompt/schema versions, complete
-sources and context also participate in the fingerprint. Budget admission and
-credentials remain live at their owning boundaries. A missing feature-cache row
-can recover a succeeded gateway receipt only through the same exact identity,
-strict result/citation validation and publication guards. There is no blanket
-gateway result cache. An explicit forced refresh has its own durable action
-binding; retries of that same action may reuse its settled result.
-
-Single-job refresh encodes repeated whole source values and citation paths in
-request-local dictionaries. The owner restores and verifies the full source
-inventory, then checks every model-selected reuse ID against the assigned
-retained meaning and exact definition. Newly admitted searches freeze this
-transport choice before any target is processed.
-
-The complete serialized input must pass the gateway's structural payload limit
-and lane/spend admission. A byte bound does not prove token-context fit; the
-current gateway has no selected-model context-capacity metadata. Input/context
-or provider refusal preserves accepted state and never falls back to chunks.
-A concurrent catalog publication fences a stale result and requires a fresh
-whole-catalog determination, within the refresh's bounded work allowance.
-Catalog writes do not automatically schedule Fit reassessment. The feature
-[reference](../../workers/automation/src/jobctrl/features/requirements/README.md)
-owns the exact schema, cache and failure contracts.
+**Historical transports and manual repair.** Previously admitted operations
+retain their original extraction and catalog versions. The partition transports
+compared the full retained catalog, grouped broader capabilities separately from
+each job's normalized demand, and recorded the complete partition and citation
+bindings. Historical accepted definitions, scores and source revisions remain
+available under those IDs. Newly admitted manual consolidations receive the
+versioned qualification fields. A group that contains a qualified standard must
+preserve its conditions, alternatives and equivalent-experience route, and use
+the same complete definition for every job demand. An incompatible partition
+leaves the accepted catalog and job snapshots intact. New mapping entries require a current
+qualified match. See the [Requirements feature reference](../../workers/automation/src/jobctrl/features/requirements/README.md).
 
 Manual Fit work captures Requirements' public `catalog_snapshot(connection)`
 inside its source-read transaction. The snapshot contains the complete sorted
@@ -329,30 +291,29 @@ infer equivalent meaning from new text.
 
 ## Deterministic Score Resolution
 
-`features/fit/domain.py` implements `requirement-fit-v3-equal` over the accepted
-typed assessments. Every distinct canonical Skills/Professional Experience
-meaning and every distinct job-local Education/Languages demand contributes
-one item. Duplicate occurrences do not multiply a canonical item's contribution;
-an alternatives group is one demand.
+Fit publishes `requirement-fit-v4-priority`. The score binds the ordered set of
+distinct qualified requirements, their posting-specific priorities, unresolved
+items and the accepted assessment IDs. Citation IDs and extraction revisions
+remain in each posting’s evidence. Publication rechecks the accepted requirement
+snapshot, current Profile facts, assessment heads and expected score revision.
 
-Direct support earns `1.0`, strong support `0.85`, transferable support `0.6`,
-and missing or blocked support zero. For an assessed set of size `N > 0`:
+Direct and strong matches satisfy a core requirement. An expressly allowed
+alternative must actually satisfy the demand in the factual judgment. A
+transferable judgment with a remaining gap earns 0.6 credit. An unmet core
+yields `round(1 + 5 × core coverage)`, capped at 6. A completely met core yields
+`round(7 + 3 × preferred coverage)`, or 7 without preferences. Without identified
+core requirements Fit reports an observed coverage estimate on the 1–10 scale
+and an unestablished core. Rounding is half-up at the final score.
 
-```text
-qualification coverage = sum(evidence credits) / N
-score = clamp(1 + floor(9 * qualification coverage + 0.5), 1, 10)
-```
-
-For `N = 0`, no score is calculated. Persist formula version, assessed count
-and qualification coverage. There are no source importance weights, must-have
-multipliers, blocker caps or invented source priorities. Source notes do not
-affect arithmetic. A valid partial snapshot can publish provisional Fit over
-the resolved requirements with the undetermined count, reasons and evidence
-recorded separately. None of the undetermined items enter the arithmetic. Its
-score can be current for the source while remaining ineligible for wording,
-tailoring and application readiness. An invalid assessment preserves the
-previous score. Confidence, warnings and downstream eligibility remain separate. The live minimum-fit setting affects
-selection, not the calculation or source evidence.
+The stored range evaluates the bounds from missing priority assignments and
+unknown credits. For a fixed number of unspecified items assigned to core,
+assigning the lowest or highest credits provides the lower or upper bound.
+The calculation checks each possible core count and preserves unknowns with
+null earned credit. A completely undetermined set has no point score.
+`draft_decision` reads the saved effective score, range, eligibility and each
+requester's cutoff. Threshold changes require no model call. Current
+corrections collapse the effective numeric range and preserve the original
+computed one in the score and history.
 
 ## Generation, history and rollout
 
@@ -394,8 +355,9 @@ The Fit grid, detail and attention reads share the accepted-score currentness
 rule. Evidence is compared using the criteria recorded on the score. Demand
 comparison first checks the accepted normalized job demands and direct criteria.
 When consolidation changes the groups, Requirements compares the exact source
-snapshot used by the score with the accepted snapshot. A verified regrouping of
-the same extracted demands keeps the saved score current. Preparation and
+snapshot used by the score with the accepted snapshot. A regrouping that changes the
+scored items or qualification bindings leaves the old score in history until
+a replacement is calculated against the current groups. Preparation and
 application work also checks the grouped qualifications and posting source.
 
 ## Selected-cohort comparison stays outside scoring

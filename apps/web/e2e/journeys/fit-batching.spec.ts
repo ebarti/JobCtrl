@@ -3,7 +3,7 @@ import { test, expect, json, modelCall, action, terminal, completed } from "../h
 import { baseline, createBaseline, type Profile } from "./core-data.js";
 import { authoredQualificationBatchDecision, qualificationBatchDecision, qualificationKey, qualificationWireDecision, type QualificationBinding } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
-import { catalogMatching, modelSources, type CatalogContext } from "./requirements-data.js";
+import { catalogMatching, modelSources } from "./requirements-data.js";
 import { createScoredFit, groupedCoverageDecision, impactPartition, refreshPayload, startRefresh, type GroupedCoverageContext, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
 
 const definitions = [
@@ -289,6 +289,34 @@ test("a new Job initially batches historical and unseen qualifications after a f
   expect(app.external.calls).toHaveLength(beforeExact);
 });
 
+test("the uncapped scoring lane admits independent Fit actions concurrently", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
+  const jobs = [];
+  for (const demand of definitions) {
+    const posting = await captureReusePosting(api, "uncapped-score-" + demand.localId, demand.text);
+    await acceptReuseRequirements(api, app, posting, [demand], { [demand.localId]: { verdict: "new" } });
+    jobs.push(posting);
+  }
+  const runs = await Promise.all(jobs.map(job => action(api, "fit.assess", { job_id: job.job_id, ...assessBody })));
+  const held = await Promise.all(runs.map(() => modelCall(app, "fit.qualification-batch")));
+  const telemetry = await json<{ modelLanes: unknown }>(api, "get", "/v1/telemetry/pipeline");
+  expect(telemetry.modelLanes).toMatchObject({ lanes: expect.arrayContaining([
+    expect.objectContaining({ lane: "scoring", active: 2, capacity: null, unresolved: 0, availableCapacity: null }),
+  ]) });
+  const achievement = library.roles[0]!.achievements[0]!;
+  for (const call of held) {
+    call.reply(qualificationBatchDecision(call, () => ({ achievementIds: [achievement.achievement_id],
+      evidenceSourceIds: ["evidence:" + achievement.source_refs[0]!.source_id] })));
+  }
+  await Promise.all(runs.map(run => completed(api, run.runId)));
+  for (const job of jobs) expect(await json(api, "get", fitPath(job))).toMatchObject({ current: true, score: { revision: 1 } });
+  const receipts = await app.fitProviderReceipts();
+  expect(new Set(receipts.map(row => row.receiptId)).size).toBe(2);
+  expect(receipts.every(row => row.status === "succeeded" && row.costUsd === 0.0001 && row.ownerKey !== null)).toBe(true);
+});
+
 test("concurrent initial Job fits share one paid qualification and preserve historical evidence", async ({ api, app }) => {
   const seed = await createScoredFit(api, app, "historical-head-old");
   const oldHistory = await json(api, "get", `/v1/jobs/${seed.posting.job_id}/fit/history`);
@@ -472,12 +500,12 @@ for (const changedSource of ["Profile", "requirement binding"] as const) {
         reason: "Explicitly confirm this occurrence's qualified canonical meaning.",
       } });
       const correction = await modelCall(app, "requirements.match_catalog");
-      const context = correction.body["context"] as CatalogContext & { guidance: { binding_correction: { occurrence_id: string; requested_requirement_id: string; authority: string } } };
-      expect(context.guidance.binding_correction).toMatchObject({ occurrence_id: occurrence.occurrence_id, requested_requirement_id: occurrence.requirement_id });
-      expect(context.guidance.binding_correction.authority.trim()).not.toBe("");
-      const postingSource = context.posting_sources.find((row) => row.job_id === seed.posting.job_id)!;
-      expect(postingSource).toMatchObject({ revision: seed.posting.revision, source_hash: seed.posting.source_hash });
-      expect(modelSources(correction).some((row) => row.source_id === postingSource.source_id)).toBe(true);
+      const context = correction.body["context"] as {scope: string; incoming: {local_id: string; model_source_id: string}[];
+        candidates: {requirement_id: string}[]};
+      expect(context.scope).toBe("full_catalog");
+      expect(context.candidates.map(item => item.requirement_id)).toContain(occurrence.requirement_id);
+      const source = modelSources(correction).find(item => item.source_id === context.incoming[0]!.model_source_id)!;
+      expect(JSON.parse(source.text)).toMatchObject({posting_content_id: expect.any(String), posting_evidence: expect.any(Object)});
       expect(context.incoming).toHaveLength(1);
       correction.reply(catalogMatching(correction, { [context.incoming[0]!.local_id]: { verdict: "equivalent", requirementId: occurrence.requirement_id } }));
       const corrected = await correcting;

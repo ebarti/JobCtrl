@@ -43,14 +43,13 @@ labels it unavailable rather than displaying it as proof.
 
 Read [Candidate Profile](../user/candidate-profile.md) for candidate evidence
 ownership and [shared requirement meanings](../user/scoring-and-employer-analysis.md#shared-requirement-meanings)
-for the complete-catalog matching boundary. The complete incoming reusable batch
-and active catalog, including category, name and definition, enter one matching request.
-The model decides existing identity, genuine novelty or uncertainty; a retrieval
-miss or word overlap cannot establish a new meaning.
+for exact mapping reuse and candidate retrieval. A source-bound model compares
+qualified standards and accounts for allowed routes and conditions. Publishing
+a new definition requires checking the complete current catalog.
 
 ## Score Requirements Before Resolving The Number
 
-Fit assesses all four categories against permitted saved factual sources.
+Fit assesses the typed requirements against permitted saved factual sources.
 Skills can use structured Skills and factual roles/achievements; Professional
 Experience uses factual roles/achievements; Education uses Education records or
 an explicitly offered equivalent-experience alternative; Languages uses only
@@ -69,20 +68,12 @@ The useful unit is the row:
 | Blocked | The assessed demand has no support credit; downstream eligibility remains separate |
 | Not assessed | The decision record does not contain a usable classification |
 
-Versioned deterministic code then turns those rows into the saved score.
-`requirement-fit-v3-equal` gives each distinct canonical requirement and each
-distinct job-local demand one item, with direct/strong/transferable credits of
-`1`, `0.85` and `0.6`, and missing/blocked credit of `0`. Duplicate occurrences
-do not multiply points; an alternatives group is one demand. For `N > 0`, the
-score is `clamp(1 + floor(9 * sum(credits) / N + 0.5), 1, 10)`. For `N = 0`,
-there is no calculated score. There are no posting weights, must-have multiplier
-or blocker cap. The rounding rules, retained historical policy, and worked
-example live in the canonical
-[Scoring guide](../user/scoring-and-employer-analysis.md#how-the-score-is-calculated).
-
-This division matters: a model classifies structured evidence, while a named
-policy resolves the number. The persisted score is not a free-form model
-opinion.
+The saved score uses the employer’s cited priorities and the accepted evidence.
+Meeting every must-have starts the score at 7. Preferred matches can raise it
+to 10. When a must-have falls short, the maximum score is 6. JobCtrl records a
+range when evidence or priority is unclear. A range wholly above the search
+cutoff can still qualify for a draft. The scoring guide gives the arithmetic,
+rounding and examples. [How the score is calculated](../user/scoring-and-employer-analysis.md#how-the-score-is-calculated)
 
 ## Score, Confidence, And Eligibility Are Different
 

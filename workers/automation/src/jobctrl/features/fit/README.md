@@ -18,17 +18,13 @@ replay or resume; feature receipts return `contract_changed`, and the applicatio
 also fences durable action generations before returning a cached action result.
 No SQL schema string changes or automatic model calls accompany this change.
 
-Saved score currentness compares its original permitted factual inputs and the
-current accepted job demand items. It compares one normalized reusable demand
-per scored capability, plus the literal Education and Language criteria. Catalog
-head revisions, display names, posting revision counters and occurrence order
-do not independently invalidate the score. Explicit corrections to a bound
-qualification are recorded as changed support. The Requirements owner can verify
-a regrouping of the original extracted demands from accepted history. Its saved
-score stays current with the original breakdown. `qualifications_current`
-requires all accepted item identities, revisions and demand fingerprints to
-match the score's saved bindings for new preparation and application work.
-`requirements_current` checks the analyzed posting source.
+A score is current when the accepted posting source, distinct job demands,
+priority policy, exact requirement revisions and permitted evidence still
+match its recorded inputs. A catalog regroup or correction that changes an
+item's identity, revision or factual support leaves the prior score visible
+as historical. Reordering unchanged requirements preserves the distinct
+qualification set. `requirements_current` also checks the analyzed posting
+source before preparation or application work.
 
 The reusable catalog contains only `skill` and `professional_experience`.
 `education` and `language` are direct, job-local demands. Their namespaced IDs
@@ -48,16 +44,16 @@ with `unsupported_posting_language`; an explicit assessment is refused before
 qualification work.
 
 Fit accepts a current partial Requirements snapshot and assesses its resolved
-typed items. Those items use the same equal-item formula. With no resolved items,
+typed items. These items keep their explicit priorities and unresolved bounds. With no resolved items,
 the score is null. The saved score carries the exact `undetermined_requirements`
 from the accepted snapshot, with `summary.undetermined_count` in detailed and
 bulk results. The unresolved fingerprint in its source binding makes the score
 stale when the accepted analysis changes or resolves those rows. History retains
 the original provisional score and source provenance.
 
-A current provisional score can appear in the Jobs ranking. Its
-`selection.ready_for_materials` is false, per-job wording preparation is skipped,
-and Applications and Digest omit it from Fit-based selection. Catalog-wide
+A current provisional score can appear in the Jobs ranking. The Fit draft
+decision evaluates the range against the requesting cutoff. Per-job wording
+preparation still needs complete requirements. Catalog-wide
 wording work requires an exact demand from a complete accepted posting analysis,
 including when the same demand also occurs in partial snapshots.
 
@@ -227,7 +223,7 @@ requirement source and permitted factual inputs agree. Existing current
 qualifications are reused. One `fit.qualification-batch` call covers the
 remaining bindings. Publishing that batch rechecks all captured heads in one
 transaction. Each subsequent `assess_cohort_job` uses its pinned assessments
-and the existing equal-item formula.
+and the current versioned score policy.
 
 The cohort wire `fit-qualification-citation-refs-v1` also accepts an explicit
 reference to the complete supplied source or a numbered line in that source.
@@ -239,22 +235,16 @@ gateway fingerprint and immutable successful receipt before publication. A
 call without a successful receipt keeps its reservation. Permanent job removal
 clears affected cohort staging and prevents the operation from restarting.
 
-## Equal scores and user corrections
+## Priority-based scores and user corrections
 
-`domain.calculate_score` persists `requirement-fit-v3-equal`. Every distinct
-canonical requirement and every distinct direct demand contributes one item.
-Credits are direct = 1, strong = .85, transferable = .6, missing/blocked/
-not-assessed = 0. For N > 0:
-
-`score = clamp(1 + floor(9 * sum(credits) / N + .5), 1, 10)`
-
-N = 0 produces no score: `score`, `computed_score`, `fit_band` and confidence are
-null. Summary retains `assessed_count`, `supported_count`,
-`qualification_coverage` and typed factual `blocker_count`. `weighted_fit` is a
-compatibility alias for the same equal average. Contributions are
-`{ max_points: 1, awarded_points: credit }`. There is no must-have multiplier,
-source priority, tier/scope weight or blocker cap. Eligibility's compatibility
-object remains unknown with empty blocker/warning lists.
+`domain.calculate_score` persists `requirement-fit-v4-priority`. It counts each
+distinct demand once, with the priority and source references retained on the
+job's score rows. Missing or blocked support earns zero. An unassessed item has
+null earned points. The report includes observed coverage, the possible score
+range, known core status and per-priority counts. A current complete score can
+be evaluated against any requester's cutoff through `draft_decision`. The
+[scoring architecture](../../../../../../docs/architecture/scoring.md#deterministic-score-resolution)
+specifies the numeric policy and uncertainty bounds.
 
 Score corrections add immutable score versions and correction anchors while
 retaining the computed score and original report. A correction does not repair

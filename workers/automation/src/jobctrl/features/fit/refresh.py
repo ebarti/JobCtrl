@@ -13,7 +13,7 @@ from .contract import (CONTRACT_VERSION, assessment_fields, current_contract, cu
                        qualification_binding, qualification_key, require_contract, reusable, wording_demands)
 from .coverage import Coverage
 from .context_transport import CONTEXT_TRANSPORT_VERSION, TRANSPORT_INSTRUCTIONS, expand_context
-from .domain import FORMULA_VERSION, score_with_sources
+from .domain import FORMULA_VERSION, retain_applicable_correction, score_with_sources
 from .models import (CATALOG_IMPACT_INSTRUCTIONS, CatalogImpactDecision,
                      QUALIFICATION_INSTRUCTIONS, QUALIFICATION_PROMPT_VERSION, QUALIFICATION_SEMANTICS_VERSION)
 from .qualification import decide, now
@@ -305,7 +305,7 @@ class ManualRefresh:
         unavailable, jobs, selected = {}, [], {}
         for job_id in sorted(job_ids):
             score = read.latest_score(job_id)
-            if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION or (
+            if not current_contract(score) or (
                     score["source_binding"]["profile_id"] != profile_id):
                 unavailable[job_id] = "score_required"
                 continue
@@ -913,7 +913,7 @@ class ManualRefresh:
                 "refresh_operation_id": state["operation_id"]}
             previous = job["score"]
             binding = candidate["source_binding"]
-            if current_contract(previous) and all(previous["source_binding"].get(key) == binding.get(key) for key in (
+            if current_contract(previous) and previous.get("formula_version") == FORMULA_VERSION and all(previous["source_binding"].get(key) == binding.get(key) for key in (
                     "profile_id", "requirements_revision", "posting_revision",
                     "posting_hash", "assessment_ids", "requirements", "undetermined_fingerprint")):
                 # The same assessment identities need no score revision for an
@@ -921,15 +921,5 @@ class ManualRefresh:
                 if (previous["source_binding"].get("source_fingerprint") == binding.get("source_fingerprint")
                         or any(qualification_key(row) in withdrawals for row in assessments)):
                     continue
-            authority_keys = ("requirement_id", "requirement_revision", "determination_id", "category",
-                              "demand_fingerprint", "qualification_semantics_version", "qualification_prompt_version")
-            if (current_contract(previous) and previous.get("correction") is not None
-                    and previous["source_binding"].get("undetermined_fingerprint") == binding.get("undetermined_fingerprint")
-                    and [{key: row.get(key) for key in authority_keys} for row in previous["assessments"]]
-                    == [{key: row.get(key) for key in authority_keys} for row in assessments]):
-                # Rebinding an unchanged semantic receipt must not revoke an
-                # explicit score correction or invent a new human decision.
-                candidate.update({"score": previous["score"], "fit_band": previous["fit_band"],
-                                  "origin": "manual", "correction": previous["correction"]})
-            results.append(candidate)
+            results.append(retain_applicable_correction(previous, candidate))
         return results

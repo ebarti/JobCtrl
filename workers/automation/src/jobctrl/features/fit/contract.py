@@ -10,6 +10,22 @@ from .serialization import encoded
 CONTRACT_VERSION = "requirements-v2"
 REUSABLE_CATEGORIES = frozenset({"skill", "professional_experience"})
 DIRECT_CATEGORIES = frozenset({"education", "language", "credential"})
+QUALIFIER_FIELDS = ("qualification_fingerprint", "alternatives", "qualification_conditions", "accepts_equivalent_experience")
+
+
+def qualified_fields(requirement):
+    return {key: sorted(set(requirement[key])) if key in {"alternatives", "qualification_conditions"} else requirement[key]
+            for key in QUALIFIER_FIELDS if key in requirement}
+
+
+def factual_qualifiers(requirement):
+    fields = qualified_fields(requirement)
+    # A legacy, byte-identical reusable definition can be accepted by the
+    # catalog matcher only when the new extraction offers no extra routes.
+    # Preserve its original qualification identity for that empty scope.
+    if requirement.get("category") in REUSABLE_CATEGORIES and not any(fields.values()):
+        return {}
+    return fields
 
 
 def initial_qualification_owner(operation_id: str) -> str:
@@ -26,7 +42,8 @@ def require_contract(value):
 
 
 def reusable(value):
-    return current_contract(value) and value.get("category") in REUSABLE_CATEGORIES
+    return (current_contract(value) and value.get("category") in REUSABLE_CATEGORIES
+            and value.get("catalog_link_status") != "unresolved")
 
 
 def wording_demands(catalog):
@@ -71,7 +88,7 @@ def current_qualification(value):
 
 def require_demand(value):
     require_contract(value)
-    if reusable(value) and (not isinstance(value.get("demand_fingerprint"), str) or not value["demand_fingerprint"]
+    if value.get("category") in REUSABLE_CATEGORIES and (not isinstance(value.get("demand_fingerprint"), str) or not value["demand_fingerprint"]
                             or not isinstance(value.get("capability_definition"), str)
                             or not value.get("normalization_version")):
         raise AppError("requirements_consolidation_required",
@@ -83,6 +100,8 @@ def assessment_fields(requirement):
     return {key: requirement[key] for key in (
         "category", "name", "occurrence_ids", "source_note", "original", "capability_definition",
         "definition", "demand_fingerprint", "demand_provenance", "normalization_version",
+        "priority", "priority_evidence_refs", "priority_occurrences", "catalog_link_status", *QUALIFIER_FIELDS,
+        "qualification", "alternative", "subjects", "language", "proficiency", "credential", "conditions",
     ) if key in requirement} | {
         "text": requirement.get("text", requirement.get("name", requirement["definition"])),
         "posting_provenance": {key: requirement.get(key) for key in (
