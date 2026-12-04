@@ -24,6 +24,11 @@ from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
 from jobctrl.network.http_client import DEFAULT_RETRY_AFTER_SECONDS
 
 
+def _linkedin_backoff(base):
+    ceiling = min(120, 2 * base)
+    return random.uniform(ceiling / 2, ceiling)
+
+
 class DiscoveryRepository:
     def __init__(self, database, events, settings, *, boards):
         self.database, self.events, self.settings = database, events, settings
@@ -1058,7 +1063,7 @@ class DiscoveryRepository:
                     observations["lastRequest"] = {"requestedAt": requested_at, "phase": phase, "httpStatus": status}
         if status == 429:
             started = datetime.fromisoformat(run["created_at"])
-            counts = {key: observations[key] for key in ("listing", "detail", "other", "assessment") if key in observations}
+            counts = {key: observations[key] for key in ("listing", "detail", "other", "assessment", "saved_posting") if key in observations}
             return self._record_rate_limit(conn, run, {
                 "board": board, "phase": phase, "httpStatus": status, **owner, **timing, "responses": counts,
                 "elapsedMs": max(0, round((received - started).total_seconds() * 1000)),
@@ -1129,6 +1134,28 @@ class DiscoveryRepository:
             self._save_board_responses(conn, run, "linkedin", observations)
             return throttle["retryAtEpochSeconds"] if throttle else None
 
+    def saved_posting_host_wait(self, conn, deadline, count):
+        clock = time.time()
+        measured = deadline is not None and deadline > clock
+        requested = deadline if measured else clock + _linkedin_backoff(4 * 2 ** min(8, count))
+        effective = conn.execute(
+            "INSERT INTO discovery_provider_cooldowns AS c(board,retry_at) VALUES('linkedin',?) "
+            "ON CONFLICT(board) DO UPDATE SET retry_at=GREATEST(c.retry_at,c.next_request_at,excluded.retry_at), "
+            "retry_advertised=CASE WHEN c.retry_at >= GREATEST(c.next_request_at,excluded.retry_at) "
+            "THEN c.retry_advertised ELSE 0 END RETURNING retry_at", (requested,),
+        ).fetchone()[0]
+        return {"retryAtEpochSeconds": effective, "hostRetryAtEpochSeconds": deadline,
+                "retryDelaySource": "local_host" if measured else "estimated"}
+
+    def saved_posting_response(self, conn, run, posting, response, delay, count):
+        observations = self._board_responses(conn, run["run_id"], "linkedin")
+        throttle = self._observe_board_response(conn, run, observations, "linkedin", "saved_posting", response.status,
+            response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested,
+            {"jobId": posting["job_id"], "postingRevision": posting["posting_revision"]},
+            previous_turn={"retryAttempt": count} if count else None)
+        self._save_board_responses(conn, run, "linkedin", observations)
+        return throttle
+
     def provider_response(self, lease, board, unit_id, phase, status, received, delay, interval, requested, receipt_key):
         """Commit source pacing and cumulative response counts before the SDK consumes the response."""
         with self.database.transaction() as conn:
@@ -1188,13 +1215,12 @@ class DiscoveryRepository:
         if advertised > 0:
             wait = advertised
         elif board == "linkedin":
-            ceiling = min(120, 2 * base)
-            wait = random.uniform(ceiling / 2, ceiling)
+            wait = _linkedin_backoff(base)
         else:
             wait = min(900, base)
         # An unadvertised posting-page throttle also carries the browser's
         # conservative host fallback. Persist the later deadline for both guards.
-        browser_floor = DEFAULT_RETRY_AFTER_SECONDS if observation["phase"] == "assessment" and not advertised else 0
+        browser_floor = DEFAULT_RETRY_AFTER_SECONDS if observation["phase"] in {"assessment", "saved_posting"} and not advertised else 0
         retry_at = received_at + max(1, wait, browser_floor)
         chosen = conn.execute(
             "INSERT INTO discovery_provider_cooldowns AS c(board,retry_at,consecutive_limits,retry_advertised) VALUES(?,?,?,?) "
@@ -1208,7 +1234,7 @@ class DiscoveryRepository:
         throttle = {"retryAtEpochSeconds": chosen["retry_at"], "retryAttempt": count, "limitedAtEpochSeconds": received_at,
                     "retryDelaySource": "provider" if chosen["retry_advertised"] else "estimated"}
         self.events.append(conn, "DiscoverySourceRateLimited", {**observation, **throttle}, feature="discovery",
-                           aggregate_id=run["run_id"], level="warn", stage="enrich" if observation["phase"] == "assessment" else "board_search")
+                           aggregate_id=run["run_id"], level="warn", stage="enrich" if observation["phase"] in {"assessment", "saved_posting"} else "board_search")
         return throttle
 
     def defer_transient(self, lease, unit, recorded, board, delay, *, advertised):

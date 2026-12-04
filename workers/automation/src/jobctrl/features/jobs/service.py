@@ -34,6 +34,7 @@ class PostingRepository(Protocol):
     def set_visibility(self, job_ids, action, **options): ...
     def create_delete_selection(self, job_ids=None, filters=None): ...
     def analysis(self, job_id, *, connection=None): ...
+    def current_analysis_bindings(self, postings, *, connection): ...
     def analysis_operation(self, operation_id, input_fingerprint, *, connection=None): ...
     def bind_analysis_operation(self, operation_id, input_fingerprint, posting, analysis): ...
     def save_analysis(self, posting, result, *, cancelled=None): ...
@@ -220,8 +221,8 @@ class JobsService:
         except ValueError:
             raise AppError("invalid_posting", "The posting fields are invalid.") from None
 
-    def read_capture_receipt(self, receipt_key: str, expected_fingerprint=None) -> dict | None:
-        return self.repository.capture_receipt(receipt_key, expected_fingerprint=expected_fingerprint)
+    def read_capture_receipt(self, receipt_key: str, expected_fingerprint=None, *, connection=None) -> dict | None:
+        return self.repository.capture_receipt(receipt_key, expected_fingerprint=expected_fingerprint, connection=connection)
 
     def list_job_snapshots(
         self, since=None, *, include_inactive=False, include_hidden=False, include_deleted=False, connection=None
@@ -491,6 +492,9 @@ class JobsService:
 
     def get_analysis(self, job_id, connection=None):
         return self.repository.analysis(job_id, connection=connection)
+
+    def current_analysis_bindings(self, postings, *, connection):
+        return self.repository.current_analysis_bindings(postings, connection=connection)
 
     async def analyze(
         self, job_id, *, expected_revision=None, models=None, force=False, cancelled=None, operation_id=None

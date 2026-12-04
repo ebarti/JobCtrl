@@ -161,18 +161,17 @@ exact requested IDs, revisions and demand fingerprints once each. Each row must 
 requirement; no requirement can prove a candidate fact or substitute for another
 row's meaning. All rows pass schema, evidence and immutable gateway-receipt
 validation before the new assessments publish together in one transaction.
-The response schema for a fresh request offers only the exact saved achievement
-IDs from its Profile snapshot and limits citations to the offered identifiers
-for each source role. Cohort whole-source and line selections use bounded
-references to the same inventory. When the literal choices would exceed
-provider schema limits, the request offers bounded positions in the complete
-ordered inventory. If the achievements would still exceed the schema budget,
-the request also uses bounded positions in its exact ordered achievement list.
-The receipt retains the original result and exact mappings back to canonical
-sources and achievements. Every selected achievement still needs its
+New qualification requests use bounded one-based positions for citations in
+the complete source inventory. The same source order governs direct citations
+and cohort whole-source or line references. This wire has passed native
+Codex validation for source inventories whose literal citation schemas were
+rejected. The response schema offers the exact saved achievement IDs. If those
+IDs exceed the schema budget, they also use positions in the ordered achievement
+list. Receipts retain the raw response and fingerprints of the mappings back to
+canonical sources and achievements. Every selected achievement still needs its
 own cited evidence, and Fit validates each demand's exact source, allowed
-evidence and verbatim quotations. A saved operation retains its original
-response schema as part of its request identity.
+evidence and verbatim quotations. Previously admitted operations retain their
+original request schema and custody, including the earlier literal citation wire.
 Standalone durable `fit.assess` records its qualification response schema at
 admission. Earlier unpinned actions with a gateway receipt recover the original
 schema only from the exact digest for that action's receipt owner. A mismatch

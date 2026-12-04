@@ -7,6 +7,7 @@ type Posting = { job_id: string; revision: number; source_hash: string };
 export interface FitPreparationInput {
   job: Posting;
   currentRequirements?: { status: string; revision: number } | null | undefined;
+  currentRoleAnalysis?: { posting_revision: number; source_hash: string } | null | undefined;
   latestRunId?: string | null | undefined;
 }
 export interface FitPreparationReason { state: "failed" | "cancelled" | "historical" | "skipped" | "progress"; label: string; detail: string; runId: string | null }
@@ -19,7 +20,7 @@ const fitRecipes = new Set(["run", "discover", "search", "assess", "score", "tai
 const active = (run: PreparationRun) => ["pending", "queued", "running"].includes(run.status);
 
 function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPreparationReason | null {
-  const { job, currentRequirements } = input;
+  const { job, currentRequirements, currentRoleAnalysis } = input;
   const ongoing = candidates.filter(({ run }) => active(run));
   const owned = ongoing.filter(({ searchAssessment }) => searchAssessment?.postingRevision === job.revision &&
     searchAssessment.sourceHash === job.source_hash);
@@ -67,6 +68,12 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
     if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) {
       if (earlierRevision(revision)) earlierPosting = true;
       continue;
+    }
+    if (stage === "role_analysis" && !active(run)
+      && currentRoleAnalysis?.posting_revision === job.revision && currentRoleAnalysis.source_hash === job.source_hash) {
+      return { state: "historical", label: "Role analysis saved · Fit not assessed",
+        detail: "The current posting has an accepted role analysis. The linked preparation run stopped before saving a Fit score.",
+        runId: run.runId };
     }
     if (step.status === "cancelled") {
       return { state: "cancelled", label: label + " cancelled",

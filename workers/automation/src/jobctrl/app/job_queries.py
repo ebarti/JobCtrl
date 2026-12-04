@@ -165,6 +165,7 @@ class JobListQuery(Value):
 class JobQueryRow(Value):
     job: dict[str, Any]
     fit: dict[str, Any] | None
+    current_role_analysis: dict[str, Any] | None
     preparation: dict[str, Any] | None
     compensation: dict[str, Any] | None
     application: dict[str, Any] | None
@@ -440,7 +441,9 @@ class JobQueries:
             ids = [row["job_id"] for row in selected]
             jobs = self.jobs.get_job_snapshots(ids, connection=connection, include_deleted=True)
             data = self._bulk(ids, connection, postings=jobs)
+            analysis = self.jobs.current_analysis_bindings(jobs, connection=connection)
             rows = [JobQueryRow(job=jobs[row["job_id"]], fit=data["fit"].get(row["job_id"]),
+                current_role_analysis=analysis.get(row["job_id"]),
                 preparation=data["preparation"].get(row["job_id"]), compensation=data["compensation"].get(row["job_id"]),
                 application=data["applications"].get(row["job_id"]), resume=data["resumes"].get(row["job_id"]),
                 scalars=row["scalars"], revisions=row["revisions"]) for row in selected]

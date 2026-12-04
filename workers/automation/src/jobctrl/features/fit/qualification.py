@@ -31,7 +31,8 @@ from .sources import (
 )
 
 ASSESS_ACHIEVEMENT_WIRE = "fit-assess-achievement-selection-v1"
-ASSESS_QUALIFICATION_WIRE = "fit-assess-citation-selection-v1"
+ASSESS_LITERAL_CITATION_WIRE = "fit-assess-citation-selection-v1"
+ASSESS_QUALIFICATION_WIRE = "fit-assess-citation-indices-v1"
 
 
 def now() -> str:
@@ -135,7 +136,7 @@ class Qualification:
 
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
                            initial_assessment=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
-                           cancelled=lambda: False):
+                           use_citation_indices=False, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         hashes = {}
@@ -176,7 +177,8 @@ class Qualification:
                 with self.model.share_receipt(keys(missing)) as work:
                     try:
                         candidates = await self.candidates(profile_snapshot, missing,
-                            restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids)
+                            restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
+                            use_citation_indices=use_citation_indices)
                     except AppError as failure:
                         if work is not None:
                             work.reject(failure.code)
@@ -188,7 +190,8 @@ class Qualification:
         return [current[qualification_key(row)] for row in requirements], reused
 
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
-                         cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True):
+                         cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
+                         use_citation_indices=False):
         """Prepare one complete source-bound batch; the caller owns atomic publication."""
         if not requirements:
             return []
@@ -231,7 +234,7 @@ class Qualification:
         source_refs = context.get("cohort_citation_sources") if bounded_citations else None
         achievement_ids = inventory if restrict_achievement_ids else None
         response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs)
-        indexed = bounded_citations and not _literal_schema_fits(response_schema)
+        indexed = bounded_citations and (use_citation_indices or not _literal_schema_fits(response_schema))
         indexed_achievements = False
         if indexed:
             schema = IndexedCohortQualificationBatch if cohort else IndexedQualificationBatch

@@ -484,7 +484,8 @@ class PreparationService:
             prepare_expression = request["recipe"] not in {"search", "assess"} and request["resume_mode"] != "baseline"
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
-                    "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True, "_restrict_citation_ids": True}
+                    "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True, "_restrict_citation_ids": True,
+                    "_use_citation_indices": True}
         if stage == "wording":
             gate = self._resume_fit_gate(job_id, request, prior)
             if "skip" in gate:
@@ -619,13 +620,15 @@ class PreparationService:
             # A retained step keeps the response schema of its original paid call.
             restrict_achievement_ids = inputs.pop("_restrict_achievement_ids", False)
             restrict_citation_ids = inputs.pop("_restrict_citation_ids", False)
+            use_citation_indices = inputs.pop("_use_citation_indices", False)
             if cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
                     expected_revision=inputs["expected_revision"], operation_id=op, cancelled=cancelled)
             else:
                 value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled,
                                                   restrict_achievement_ids=restrict_achievement_ids,
-                                                  restrict_citation_ids=restrict_citation_ids)
+                                                  restrict_citation_ids=restrict_citation_ids,
+                                                  use_citation_indices=use_citation_indices)
             summary = {"revision": value["score"]["revision"], "score": value["score"]["score"],
                        "coverageFailureCode": value.get("coverage_failure_code")}
             if count := value["score"]["summary"].get("undetermined_count"):

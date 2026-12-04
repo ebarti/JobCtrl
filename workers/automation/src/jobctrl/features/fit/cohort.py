@@ -128,7 +128,7 @@ class InitialCohortService:
                          "requirements": list(requirements.values()), "current_heads": current_heads,
                          "prior_heads": prior_heads, "reused_assessment_ids": reused, "missing_keys": missing,
                          "published_jobs": {}, "qualification_transport_version": "fit-permission-scopes-v1",
-                         "restrict_achievement_ids": True, "restrict_citation_ids": True}
+                         "restrict_achievement_ids": True, "restrict_citation_ids": True, "use_citation_indices": True}
             state = self.store.start_initial_cohort(state)
         self._check_cancelled(cancelled)
         self.store.validate_initial_cohort(state)
@@ -138,7 +138,8 @@ class InitialCohortService:
             heartbeat({"phase": "initial_cohort_qualification", "jobCount": len(job_ids), "missingCount": len(rows)})
             candidates = await self.qualification.candidates(snapshot, rows, model=CohortModel(self, operation_id, cancelled),
                 cohort_operation_id=operation_id, restrict_achievement_ids=state.get("restrict_achievement_ids", False),
-                restrict_citation_ids=state.get("restrict_citation_ids", False))
+                restrict_citation_ids=state.get("restrict_citation_ids", False),
+                use_citation_indices=state.get("use_citation_indices", False))
             self._check_cancelled(cancelled)
             state = self.store.publish_initial_cohort(operation_id, candidates, fact_sources(state["profile"]), cancelled=cancelled)
         return {"contract_version": CONTRACT_VERSION, "cohort_version": COHORT_VERSION, "operation_id": operation_id,

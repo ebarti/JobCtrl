@@ -303,23 +303,42 @@ def codex_turn_error(*, model: str, operation: str, error: object | None, turn_s
                      reported_error: object | None = None) -> ProviderCallError:
     """Convert the exact terminal turn and its error notification to safe metadata."""
 
-    message_code = _known_message_code(getattr(error, "message", None))
-    additional_details = getattr(error, "additional_details", None)
-    additional_detail_code = _known_message_code(additional_details)
     codex_code, http_status = _codex_error_info(getattr(error, "codex_error_info", None))
     notice_code, notice_http_status = _codex_error_info(getattr(reported_error, "codex_error_info", None))
-    upstream = max((_codex_upstream(getattr(source, key, None))
-                    for source in (error, reported_error) for key in ("message", "additional_details")), key=len)
+    if codex_code in {None, "other"}:
+        if notice_code not in {None, "other"}:
+            codex_code = notice_code
+    elif notice_code != codex_code:
+        # A specific terminal code takes precedence over a different notice.
+        reported_error = None
+        notice_http_status = None
+    message_code = (_known_message_code(getattr(error, "message", None))
+                    or _known_message_code(getattr(reported_error, "message", None)))
+    additional_details = getattr(error, "additional_details", None)
+    notice_details = getattr(reported_error, "additional_details", None)
+    additional_detail_code = _known_message_code(additional_details) or _known_message_code(notice_details)
+    upstream = {}
+    terminal_http_status = None
+    for index, source in enumerate((error, reported_error)):
+        for key in ("message", "additional_details"):
+            details = _codex_upstream(getattr(source, key, None))
+            if any(field in upstream and field in details and upstream[field] != details[field]
+                   for field in ("http_status", "upstream_error_type", "upstream_error_code")):
+                continue
+            # Keep complementary fields from the same turn, with terminal
+            # evidence ahead of its earlier notice when both supply a field.
+            upstream = {**details, **upstream}
+        if index == 0:
+            terminal_http_status = upstream.get("http_status")
     upstream_http_status = upstream.pop("http_status", None)
-    http_status = http_status or notice_http_status or upstream_http_status
+    http_status = http_status or terminal_http_status or notice_http_status or upstream_http_status
     if http_status is not None and http_status >= 400:
         upstream["upstream_outcome"] = "http_rejection" if http_status < 500 else "http_error"
-    elif codex_code in _CODEX_TRANSPORT_CODES or notice_code in _CODEX_TRANSPORT_CODES:
+    elif codex_code in _CODEX_TRANSPORT_CODES:
         upstream.setdefault("upstream_outcome", "transport_loss")
-    if message_code == "invalid_structured_output":
+    if "invalid_structured_output" in {message_code, additional_detail_code}:
         upstream.setdefault("validation_layer", "output_schema_response")
-    relevant_notice = notice_code if codex_code in {None, "other"} else None
-    code = message_code or additional_detail_code or upstream.get("upstream_error_code") or relevant_notice or codex_code or "turn_failed"
+    code = message_code or additional_detail_code or upstream.get("upstream_error_code") or codex_code or "turn_failed"
     retryable = bool(
         http_status == 429 or (http_status is not None and http_status >= 500) or codex_code in _CODEX_RETRYABLE_CODES
     )
@@ -334,7 +353,7 @@ def codex_turn_error(*, model: str, operation: str, error: object | None, turn_s
             retryable=retryable,
             message_code=message_code,
             additional_detail_code=additional_detail_code,
-            additional_details_present=additional_details is not None,
+            additional_details_present=additional_details is not None or notice_details is not None,
             codex_error_code=codex_code,
             http_status=http_status,
             turn_status=turn_status,
