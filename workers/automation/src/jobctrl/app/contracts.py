@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,8 @@ class ActionContext:
     cancelled: Callable[[], bool] = lambda: False
     heartbeat: Callable[[dict | None], None] = lambda details=None: None
     user_cancelled: Callable[[], bool] | None = None
+    source_activity: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
+    source_transport: Callable[[Callable[[], bool]], AbstractContextManager[bool]] | None = None
 
 
 ActionHandler = Callable[[ActionContext, dict], Awaitable[Any]]
