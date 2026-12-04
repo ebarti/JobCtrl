@@ -188,20 +188,26 @@ class ResumesService:
     def _snapshot(self, profile_id="default", connection=None):
         return dto(self.profile.snapshot(profile_id, connection=connection))
 
-    def preparation_profile_pin(self):
+    def preparation_profile_pin(self, *, early_wording=False):
         snapshot = self._snapshot()
+        inputs = composition_inputs(snapshot)
+        expected = digest(inputs)
+        if early_wording:
+            expected = {"full": expected, "without_approved": digest({**inputs, "approved_variants": []}),
+                        "approval_ids": [row["approval_id"] for row in inputs["approved_variants"]]}
         return {"expected_profile_revision": snapshot["profile_revision"],
-                "_expected_profile_inputs": digest(composition_inputs(snapshot))}
+                "_expected_profile_inputs": expected}
 
-    @staticmethod
-    def _fixed_choices(snapshot):
+    def _fixed_choices(self, snapshot, score):
         _, choices = variants_for(snapshot)
-        return bool(choices) and all(len(variants) == 1 for variants in choices.values())
+        alternatives = {ident for ident, variants in choices.items() if len(variants) > 1}
+        return bool(choices) and alternatives.isdisjoint(self.fit.wording_achievement_ids(score))
 
-    def has_fixed_wording_choices(self):
+    def has_fixed_wording_choices(self, job_id, fit_revision):
         try:
-            return self._fixed_choices(self._snapshot())
-        except (NotFoundError, ResumeError):
+            score = self._assert_fixed_fit({"job_id": job_id, "fit_revision": fit_revision}, None)
+            return self._fixed_choices(self._snapshot(score["source_binding"]["profile_id"]), score)
+        except (AppError, ResumeError):
             return False
 
     def _assert_fixed_fit(self, binding, connection, requirements=None):
@@ -214,36 +220,56 @@ class ResumesService:
         if requirements is not None and any(
                 requirements[key] != score["source_binding"][key] for key in ("posting_revision", "posting_hash")):
             raise ResumeError("requirements_source_changed")
+        return score
 
     def _document_profile_current(self, revision, latest, connection):
         previous = composition_inputs(revision["profile_snapshot"])
         current_inputs = composition_inputs(latest)
         if previous == current_inputs:
             return True
-        fixed = revision.get("fixed_wording_coverage")
-        if not fixed or {**current_inputs, "approved_variants": previous["approved_variants"]} != previous:
+        if {**current_inputs, "approved_variants": previous["approved_variants"]} != previous:
             return False
+        fixed = revision.get("fixed_wording_coverage")
+        if fixed:
+            job_id = fixed["job_id"]
+        else:
+            requirements = revision.get("requirements_snapshot")
+            if (revision["mode"] != "tailored" or revision.get("contract_version") != "requirements-v2"
+                    or not requirements or not revision.get("fit_snapshot")):
+                return False
+            job_id = requirements.get("job_id")
+            if not job_id:
+                return False
         # A newly approved option changes the document only if exact current
         # wording authority selects it. Preserve bytes when selection agrees.
         try:
-            _, coverage = self._coverage(fixed["job_id"], latest, connection=connection)
+            _, coverage = self._coverage(job_id, latest, connection=connection)
             recomposed = compose(latest, coverage)
         except (AppError, ResumeError):
             return False
         return (recomposed["selected_variants"] == revision["selected_variants"]
                 and recomposed["document"] == revision["document"])
 
-    def _fence_revision(self, revision, connection):
-        fixed = revision.get("fixed_wording_coverage")
-        if not fixed:
-            self._fence(revision["profile_snapshot"], revision["requirements_snapshot"], revision["fit_snapshot"], connection)
-            return
+    def _fence_revision(self, revision, connection, *, publish_fixed=False):
         snapshot = self._snapshot(revision["profile_snapshot"]["profile_id"], connection)
-        if not self._document_profile_current(revision, snapshot, connection):
+        if not publish_fixed and not self._document_profile_current(revision, snapshot, connection):
             raise ResumeError("profile_revision_conflict")
         requirements = revision["requirements_snapshot"]
-        self.requirements.assert_current(requirements, connection=connection)
-        self._assert_fixed_fit(fixed, connection, requirements)
+        fixed = revision.get("fixed_wording_coverage")
+        if requirements is not None or fixed:
+            self.requirements.assert_current(requirements, connection=connection)
+        if fixed:
+            score = self._assert_fixed_fit(fixed, connection, requirements)
+            if publish_fixed:
+                previous = composition_inputs(revision["profile_snapshot"])
+                if {**composition_inputs(snapshot), "approved_variants": previous["approved_variants"]} != previous:
+                    raise ResumeError("profile_revision_conflict")
+                if not self._fixed_choices(snapshot, score):
+                    raise ResumeError("approved_wording_choices_changed")
+                if not self._document_profile_current(revision, snapshot, connection):
+                    raise ResumeError("profile_revision_conflict")
+        elif revision["fit_snapshot"] is not None:
+            self.fit.assert_current(revision["fit_snapshot"], connection=connection)
 
     @staticmethod
     def _operation(operation_id, payload):
@@ -273,15 +299,6 @@ class ResumesService:
         coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection))
         return requirements, coverage
 
-    def _fence(self, snapshot, requirements, coverage, connection):
-        latest = self._snapshot(snapshot["profile_id"], connection)
-        if composition_inputs(snapshot) != composition_inputs(latest):
-            raise ResumeError("profile_revision_conflict")
-        if requirements is not None:
-            self.requirements.assert_current(requirements, connection=connection)
-        if coverage is not None:
-            self.fit.assert_current(coverage, connection=connection)
-
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
                 resume_id=None, expected_version=None, theme=None, operation_id=None, cancelled=lambda: False,
                 template_id=None, template_version=None, _expected_profile_inputs=None, _fixed_fit_revision=None):
@@ -306,20 +323,34 @@ class ResumesService:
         elif mode == "baseline":
             mode = "baseline_copy"
         snapshot = self._snapshot(profile_id)
+        profile_inputs = composition_inputs(snapshot)
         if _expected_profile_inputs is None:
             current_profile = snapshot["profile_revision"] == expected_profile_revision
+        elif isinstance(_expected_profile_inputs, dict):
+            current_profile = digest(profile_inputs) == _expected_profile_inputs["full"]
         else:
-            current_profile = digest(composition_inputs(snapshot)) == _expected_profile_inputs
-        if not current_profile:
-            raise ResumeError("profile_revision_conflict")
+            current_profile = digest(profile_inputs) == _expected_profile_inputs
         fixed = None
         if _fixed_fit_revision is not None:
-            if mode != "tailored" or not self._fixed_choices(snapshot):
+            if mode != "tailored":
                 raise ResumeError("approved_wording_choices_changed")
             fixed = {"job_id": job_id, "fit_revision": _fixed_fit_revision, "status": "pending"}
+        editorial_race = (fixed is not None and isinstance(_expected_profile_inputs, dict) and not current_profile
+                          and digest({**profile_inputs, "approved_variants": []}) == _expected_profile_inputs["without_approved"])
+        if not current_profile and not editorial_race:
+            raise ResumeError("profile_revision_conflict")
         requirements, coverage = (None, None) if mode == "baseline_copy" else self._coverage(job_id, snapshot)
         if fixed:
-            self._assert_fixed_fit(fixed, None, requirements)
+            score = self._assert_fixed_fit(fixed, None, requirements)
+            if not self._fixed_choices(snapshot, score):
+                raise ResumeError("approved_wording_choices_changed")
+        if not current_profile:
+            # A disjoint addition can preserve the frozen selection. Existing
+            # approvals must still bind the same text, revision and evidence.
+            approval_ids = set(_expected_profile_inputs.get("approval_ids", ()))
+            previously_approved = [row for row in profile_inputs["approved_variants"] if row["approval_id"] in approval_ids]
+            if digest({**profile_inputs, "approved_variants": previously_approved}) != _expected_profile_inputs["full"]:
+                raise ResumeError("profile_revision_conflict")
         try:
             prepared = compose(snapshot, coverage or {}, mode=mode, cancelled=cancelled)
         except ResumeError as exc:
@@ -342,7 +373,7 @@ class ResumesService:
         def fence(conn):
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
-            self._fence_revision(revision, conn)
+            self._fence_revision(revision, conn, publish_fixed=bool(fixed and resume_id is None))
         if resume_id is None:
             state = {"resume_id": str(uuid4()), "job_id": job_id, "profile_id": profile_id, "version": 1,
                      "created_at": now(), "updated_at": now(), "current_revision": revision["revision_id"],
@@ -371,6 +402,22 @@ class ResumesService:
                            "reason": "resume_tailoring_disabled" if prepared["mode"] == "baseline_copy" else None,
                            "findings": []}, "review_attempts": [], "edit_draft": None}
 
+    def _profile_for_edit(self, revision, profile_id, connection):
+        pinned = revision["profile_snapshot"]
+        if pinned["profile_id"] != profile_id:
+            raise ResumeError("profile_revision_conflict")
+        snapshot = self._snapshot(profile_id, connection)
+        changed = composition_inputs(pinned) != composition_inputs(snapshot)
+        if (revision["mode"] == "tailored" and revision.get("contract_version") == "requirements-v2"
+                and not revision.get("fixed_wording_coverage")):
+            if changed and (revision.get("edit_draft") or {}).get("user_authored"):
+                # Pending text is a proposed change, not the approved parent used for the source fence.
+                revision = {**revision, "document": assemble(pinned, revision["selected_variants"])}
+            self._fence_revision(revision, connection)
+        elif changed:
+            raise ResumeError("profile_revision_conflict")
+        return snapshot
+
     def edit(self, resume_id, *, expected_version, document, selected_variants=None, theme=None,
              plate_document=None):
         if not isinstance(document, dict) or len(canonical(document).encode()) > 2_000_000:
@@ -381,9 +428,7 @@ class ResumesService:
 
         def mutate(state, conn):
             previous = current(state)
-            snapshot = previous["profile_snapshot"]
-            if composition_inputs(snapshot) != composition_inputs(self._snapshot(state["profile_id"], conn)):
-                raise ResumeError("profile_revision_conflict")
+            snapshot = self._profile_for_edit(previous, state["profile_id"], conn)
             selections = deepcopy(selected_variants if selected_variants is not None else previous["selected_variants"])
             check = mechanical_check(snapshot, document, selections)
             fixed = previous.get("fixed_wording_coverage")
@@ -418,10 +463,10 @@ class ResumesService:
 
         def mutate(state, conn):
             previous = current(state)
-            snapshot = self._snapshot(state["profile_id"], conn)
-            if composition_inputs(previous["profile_snapshot"]) != composition_inputs(snapshot):
-                raise ResumeError("profile_revision_conflict")
+            snapshot = self._profile_for_edit(previous, state["profile_id"], conn)
             baseline = assemble(snapshot, previous["selected_variants"])
+            if mechanical_check(snapshot, baseline, previous["selected_variants"])["status"] != "valid":
+                raise ResumeError("resume_requires_approved_wording")
             edited = deepcopy(previous["document"])
             baseline_roles = baseline.get("experience", [])
             edited_roles = edited.get("experience", [])
@@ -457,6 +502,9 @@ class ResumesService:
                 state["job_id"], snapshot, conn)
             # User-chosen edited wording is retained; no optimizer silently replaces it.
             document = assemble(snapshot, selections)
+            check = mechanical_check(snapshot, document, selections)
+            if check["status"] != "valid":
+                raise ResumeError("resume_requires_approved_wording")
             if coverage is None:
                 manifest = {"status": "not_assessed", "reason": "resume_tailoring_disabled", "requirements": [],
                             "selected_relations": [], "objective": None}
@@ -467,7 +515,7 @@ class ResumesService:
                 manifest = coverage_manifest(snapshot, coverage, selections)
             revision = self._revision(snapshot, {"mode": previous["mode"], "document": document,
                                       "selected_variants": selections, "coverage_manifest": manifest,
-                                      "mechanical": mechanical_check(snapshot, document, selections)},
+                                      "mechanical": check},
                                       requirements, coverage, previous["theme"], template=previous.get("template"))
             revision["number"] = len(state["revisions"]) + 1
             revision["edit_draft"] = deepcopy(previous["edit_draft"])

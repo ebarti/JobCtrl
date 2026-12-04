@@ -507,6 +507,110 @@ test.describe("approval after the Fit checkpoint", () => {
     expect(app.external.calls.filter((call) => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
   });
 
+  for (const [boundary, when] of [["compose-inputs-frozen", "after early PDF inputs freeze"],
+    ["compose-before-publication", "at early PDF publication"]] as const) {
+    test(`approval ${when} reorders wording without replacing Fit`, async ({ api, app }) => {
+      const { profile, library } = await createBaseline(api);
+      const achievement = library.roles[0]!.achievements[0]!;
+      const authored = await json<Library>(api, "post", "/v1/profile/wording", {
+        expectedProfileVersion: profile.profileVersion, achievementId: achievement.achievement_id,
+        sourceRefs: achievement.source_refs, text: "Documented workflow recovery for the service I implemented.",
+      });
+      const alternate = authored.variants.find((variant) => variant.status === "pending")!;
+      const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+      const posting = { job_key: "approval-at-early-publication", url: "https://www.indeed.com/viewjob?jk=approval-at-early-publication",
+        title: "Synthetic Recovery Engineer", company: "Synthetic Recovery Company", location: "Madrid",
+        description: "Maintain durable workflow recovery." };
+      await app.armCohortBoundaryPause(boundary);
+      (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+      await servePostingAssessment(app, authored, posting);
+      await app.waitForCohortBoundaryPause(boundary);
+      const { jobs } = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
+      const fitPath = `/v1/jobs/${jobs[0]!.job_id}/fit`;
+      const resumesPath = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
+      let fit: FitState;
+      try {
+        fit = await json<FitState>(api, "get", fitPath);
+        expect(fit.current).toBe(true);
+        expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
+        await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(alternate.variant_id)}/decision`, {
+          expectedProfileVersion: authored.profileVersion, expectedVariantRevision: alternate.revision, exactText: alternate.text, decision: "approve",
+        });
+      } finally {
+        await app.resumeCohortBoundary();
+      }
+      const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+      expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
+      const decision = groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+        action: "reuse_approved", status: "covered", reusableVariantId: alternate.variant_id });
+      coverage.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === alternate.variant_id
+        ? row : { ...row, status: "not_covered" }) });
+      expect((await completed(api, search.runId)).result).toMatchObject({ preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+      const { resumes } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
+      expect(resumes).toHaveLength(1);
+      expect(current(resumes[0]!)).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
+        renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
+      expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+      expect((await json<FitState>(api, "get", fitPath)).score).toEqual(fit.score);
+      expect(await app.fitProviderReceipts()).toHaveLength(1);
+    });
+  }
+
+  test("unrelated approval after early PDF inputs freeze preserves the early PDF", async ({ api, app }) => {
+    const { profile, library } = await createBaseline(api);
+    const recovery = library.roles[0]!.achievements[0]!;
+    const unrelated = library.roles[0]!.achievements[1]!;
+    const authored = await json<Library>(api, "post", "/v1/profile/wording", {
+      expectedProfileVersion: profile.profileVersion, achievementId: unrelated.achievement_id,
+      sourceRefs: unrelated.source_refs, text: "Documented who reviews operational changes.",
+    });
+    const alternate = authored.variants.find((variant) => variant.status === "pending")!;
+    const posting = { job_key: "unrelated-frozen-approval", url: "https://www.indeed.com/viewjob?jk=unrelated-frozen-approval",
+      title: "Synthetic Recovery Engineer", company: "Synthetic Recovery Company", location: "Madrid",
+      description: "Maintain durable workflow recovery." };
+    const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
+    await app.armCohortBoundaryPause("compose-inputs-frozen");
+    (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+    await servePostingAssessment(app, authored, posting, { qualificationAchievement: recovery });
+    await app.waitForCohortBoundaryPause("compose-inputs-frozen");
+    const { jobs } = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
+    const fitPath = `/v1/jobs/${jobs[0]!.job_id}/fit`;
+    const resumesPath = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
+    const fit = await json<FitState>(api, "get", fitPath);
+    try {
+      expect(fit.current).toBe(true);
+      const saved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(alternate.variant_id)}/decision`, {
+        expectedProfileVersion: authored.profileVersion, expectedVariantRevision: alternate.revision, exactText: alternate.text, decision: "approve",
+      });
+      expect(saved.variants.find((row) => row.variant_id === alternate.variant_id)).toMatchObject({ status: "approved" });
+    } finally {
+      await app.resumeCohortBoundary();
+    }
+    await expect.poll(async () => {
+      const run = await json<{ steps: { stage: string; status: string; errorCode: string | null }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
+      return run.steps.find((step) => step.stage === "compose")?.errorCode ?? run.steps.find((step) => step.stage === "render")?.status;
+    }).toBe("succeeded");
+    const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+    expect((coverage.body["context"] as GroupedCoverageContext).binding.achievement_id).toBe(recovery.achievement_id);
+    const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
+    const early = current(draft!);
+    expect(early).toMatchObject({ fixed_wording_coverage: { status: "pending" },
+      selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: unrelated.baseline_variant_id })]),
+      renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
+    const pdfPath = `/v1/resumes/${draft!.resume_id}/export?format=pdf&artifact_id=${early.renders[0]!.artifact_id}`;
+    const pdf = await api.get(pdfPath);
+    expect(pdf.ok()).toBe(true);
+    const original = await pdf.body();
+    coverage.reply(groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${recovery.source_refs[0]!.source_id}`,
+      action: "reuse_approved", status: "covered", reusableVariantId: recovery.baseline_variant_id }));
+    expect((await completed(api, search.runId)).result).toMatchObject({ preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+    expect(current(await readDraft(api, draft!.resume_id))).toMatchObject({ revision_id: early.revision_id,
+      selected_variants: early.selected_variants, renders: early.renders, fixed_wording_coverage: { status: "checked" } });
+    expect(await (await api.get(pdfPath)).body()).toEqual(original);
+    expect((await json<FitState>(api, "get", fitPath)).score).toEqual(fit.score);
+    expect(await app.fitProviderReceipts()).toHaveLength(1);
+  });
+
   for (const stage of ["wording", "compose"] as const) {
     test(`changed posting blocks Search ${stage} despite equivalent current Fit`, async ({ api, app }) => {
       const { profile, library } = await createBaseline(api);
@@ -595,6 +699,72 @@ for (const mode of ["below threshold", "baseline copy", "assessment only"] as co
     expect(app.external.calls.filter((call) => /^(fit\.wording|profile\.wording|resumes\.)/.test(String(call.body["operation"])))).toHaveLength(0);
   });
 }
+
+test("an unrelated approved alternative leaves the early Search PDF available", async ({ api, app }) => {
+  const { profile, library } = await createBaseline(api);
+  const [recovery, ownership] = library.roles[0]!.achievements;
+  const authored = await json<Library>(api, "post", "/v1/profile/wording", {
+    expectedProfileVersion: profile.profileVersion, achievementId: ownership!.achievement_id,
+    sourceRefs: ownership!.source_refs, text: "Documented who reviews operational changes.",
+  });
+  const pending = authored.variants.find((variant) => variant.status === "pending")!;
+  const approved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(pending.variant_id)}/decision`, {
+    expectedProfileVersion: authored.profileVersion, expectedVariantRevision: pending.revision, exactText: pending.text, decision: "approve",
+  });
+  expect(approved.variants.find((row) => row.variant_id === pending.variant_id)).toMatchObject({ status: "approved", approval_id: expect.any(String) });
+  const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true, newJobLimit: 2 });
+  const first = { job_key: "alternate-unrelated", url: "https://www.indeed.com/viewjob?jk=alternate-unrelated",
+    title: "Synthetic Recovery Engineer", company: "Synthetic Company", location: "Madrid", description: "Maintain durable workflow recovery." };
+  const second = { ...first, job_key: "alternate-relevant", url: "https://www.indeed.com/viewjob?jk=alternate-relevant",
+    title: "Synthetic Change Engineer", description: "Document change review ownership." };
+  const resumeFor = async (url: string) => {
+    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+    const job = jobs.find((row) => row.url === url)!;
+    return (await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job.job_id}`)).resumes;
+  };
+  const worker = assessments(app);
+  (await boardPage(app)).respond(indeedPage({ jobs: [first], cursor: "alternate-relevant", complete: false }));
+  const next = await boardPage(app);
+  await servePostingAssessment(worker, approved, first, { qualificationAchievement: recovery! });
+  const firstCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
+  expect((firstCoverage.body["context"] as GroupedCoverageContext).binding.achievement_id).toBe(recovery!.achievement_id);
+  const [early] = await resumeFor(first.url);
+  expect(early).toBeDefined();
+  const earlyRevision = current(early!);
+  expect(earlyRevision).toMatchObject({ fixed_wording_coverage: { status: "pending" },
+    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: ownership!.baseline_variant_id })]),
+    renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
+  });
+  const artifact = earlyRevision.renders[0]!.artifact_id;
+  const exportEarly = () => api.get(`/v1/resumes/${early!.resume_id}/export?format=pdf&artifact_id=${artifact}`);
+  const pdf = await exportEarly();
+  expect(pdf.ok()).toBe(true);
+  const bytes = await pdf.body();
+  firstCoverage.reply(groupedCoverageDecision(firstCoverage, { evidenceSourceId: `evidence:${recovery!.source_refs[0]!.source_id}`,
+    status: "covered", action: "reuse_approved", reusableVariantId: recovery!.baseline_variant_id }));
+
+  next.respond(indeedPage({ jobs: [second], cursor: null, complete: true }));
+  await servePostingAssessment(worker, approved, second, { qualificationAchievement: ownership! });
+  const secondCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
+  const binding = (secondCoverage.body["context"] as GroupedCoverageContext).binding;
+  expect(binding.approved_variants.map((row) => row.variant_id).sort()).toEqual([ownership!.baseline_variant_id, pending.variant_id].sort());
+  expect(await resumeFor(second.url)).toHaveLength(0);
+  const decision = groupedCoverageDecision(secondCoverage, { evidenceSourceId: `evidence:${ownership!.source_refs[0]!.source_id}`,
+    status: "covered", action: "reuse_approved", reusableVariantId: pending.variant_id });
+  secondCoverage.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === pending.variant_id
+    ? row : { ...row, status: "not_covered" }) });
+
+  expect((await completed(api, search.runId)).result).toMatchObject({ preparation: { assessedJobs: 2, readyResumes: 2, failedJobs: 0 } });
+  const [checked] = await resumeFor(first.url);
+  expect(current(checked!)).toMatchObject({ revision_id: earlyRevision.revision_id, renders: earlyRevision.renders,
+    fixed_wording_coverage: { status: "checked" }, selected_variants: earlyRevision.selected_variants });
+  expect(await (await exportEarly()).body()).toEqual(bytes);
+  const [tailored] = await resumeFor(second.url);
+  expect(current(tailored!)).toMatchObject({ renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
+    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]) });
+  expect(current(tailored!).fixed_wording_coverage).toBeUndefined();
+  expect(await app.fitProviderReceipts()).toHaveLength(2);
+});
 
 test("two search drafts stay current when the later job adds pending wording", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api);
@@ -1635,6 +1805,52 @@ test("a posting transport throttle or another host's 429 cannot pause LinkedIn a
   })));
   expect(await sourceThrottles(api, runId)).toEqual([]);
   expect(postingChecks(app)).toHaveLength(2);
+});
+
+test("a parked Search posting leaves supplemental wording available with one assessment permit", async ({ api, app }) => {
+  test.setTimeout(60_000);
+  const { library } = await createBaseline(api);
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 2 });
+  const replacement = await app.restartWorker();
+  expect(replacement.current).not.toBe(replacement.previous);
+
+  const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin", "indeed"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2, prepareResumes: true });
+  (await app.external.next({ match: call => call.path.includes("/linkedin/jobs-guest/jobs/api/seeMoreJobPostings") })).raw(linkedinCard(1246));
+  const linkedIn = () => app.external.next({ match: call => call.path.startsWith("/jobstreaming/linkedin/jobs/view/")
+    || call.path === "/posting-page" && String(call.body["url"]).includes("linkedin.com/") });
+  let first = await linkedIn();
+  if (first.path !== "/posting-page") {
+    first.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery.</p></div>');
+    first = await linkedIn();
+  }
+  throttlePosting(first, "120");
+  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "enrich")?.status).toBe("pending");
+  const parked = (await sourceThrottles(api, runId)).find(event => event.phase === "assessment");
+  const posting = { job_key: "parked-wording-peer", url: "https://www.indeed.com/viewjob?jk=parked-wording-peer", title: "Synthetic Recovery Engineer",
+    company: "Synthetic Search Company", location: "Madrid", description: "Maintain durable workflow recovery." };
+  (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
+  const second = await app.external.next({ match: call => call.path === "/posting-page" && call.body["url"] === posting.url });
+  await servePostingAssessment(assessments(app), library, posting, { pageRequest: second });
+  replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
+  const authoring = await modelCall(app, "profile.wording_authoring");
+  const achievement = library.roles[0]!.achievements[0]!;
+  const text = "Documented the recovery process for the durable workflow service I implemented.";
+  authoring.reply({ support: "supported", text, rationale: "Use the recorded workflow achievement.",
+    citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
+
+  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "wording")?.status).toBe("succeeded");
+  expect(Date.now()).toBeLessThan(parked!.retryAtEpochSeconds * 1000);
+  await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
+  expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
+  expect((await assessmentRun(api, runId)).steps).toEqual(expect.arrayContaining([
+    expect.objectContaining({ jobId: parked!.jobId, stage: "enrich", status: "cancelled" }),
+    expect.objectContaining({ stage: "render", status: "succeeded" }),
+    expect.objectContaining({ stage: "wording", status: "succeeded" }),
+  ]));
+  expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toContainEqual(expect.objectContaining({ text, status: "pending" }));
+  expect(await app.wordingCoverageReceipts()).toHaveLength(1);
 });
 
 test("search reports a saved job's refused person fit separately from successful source acquisition", async ({ api, app, page }) => {

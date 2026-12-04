@@ -56,14 +56,14 @@ test("Fit constrains achievement selections to the saved Profile inventory and p
   const validCall = await modelCall(app, "fit.qualification-batch");
   const schema = validCall.body["response_schema"] as {
     $defs: {
-      IndexedQualification: { properties: { achievement_ids: { items: { enum: string[] } } } };
+      SlottedIndexedQualification: { properties: { achievement_ids: { items: { enum: string[] } } } };
       RequirementCitation: { properties: { source_id: { type: "integer"; minimum: number; maximum: number } } };
       EvidenceCitation: { properties: { source_id: { type: "integer"; minimum: number; maximum: number } } };
     };
   };
   const acceptedAchievement = seed.library.roles[0]!.achievements[0]!;
   const offered = seed.library.roles.flatMap((role) => role.achievements.map((row) => row.achievement_id)).sort();
-  expect(schema.$defs.IndexedQualification.properties.achievement_ids.items.enum).toEqual(offered);
+  expect(schema.$defs.SlottedIndexedQualification.properties.achievement_ids.items.enum).toEqual(offered);
   const sources = modelSources(validCall).map((row) => row.source_id);
   expect(validCall.body["context"]).toMatchObject({ qualification_citation_version: "fit-qualification-citation-indices-v1",
     qualification_citation_source_ids: sources });
@@ -424,13 +424,13 @@ for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement"
     if (defect === "schema") Object.assign(response.requirements[1]!, { kind: "unoffered-support-kind" });
     if (defect === "incomplete") response.requirements.pop();
     if (defect === "duplicate") response.requirements[1] = structuredClone(first);
-    if (defect === "foreign requirement") response.requirements[1]!.requirement_id = "unrequested-canonical-requirement";
+    if (defect === "foreign requirement") Object.assign(response.requirements[1]!, { requirement_id: "unrequested-canonical-requirement" });
     if (defect === "foreign achievement") response.requirements[1]!.achievement_ids = ["unrequested-achievement"];
     if (defect === "uncited achievement") response.requirements[1]!.achievement_ids = [seed.library.roles[1]!.achievements[0]!.achievement_id];
     if (defect === "foreign requirement citation") response.requirements[1]!.requirement_citations[0]!.source_id += "-unoffered";
     if (defect === "cross-row citation") response.requirements[1]!.requirement_citations = structuredClone(first.requirement_citations);
     if (defect === "non-verbatim evidence") response.requirements[1]!.evidence[0]!.quote = "This factual quote never occurred in any supplied source.";
-    if (defect === "stale revision") response.requirements[1]!.requirement_revision = "999";
+    if (defect === "stale revision") Object.assign(response.requirements[1]!, { requirement_revision: "999" });
     batch.reply(response);
     const expectedCode = { schema: "model_schema_violation", incomplete: "fit_qualification_partition_invalid", duplicate: "fit_qualification_partition_invalid", "foreign requirement": "fit_qualification_partition_invalid", "foreign achievement": "model_schema_violation", "uncited achievement": "fit_achievement_binding_invalid", "foreign requirement citation": "model_schema_violation", "cross-row citation": "fit_foreign_source_id", "non-verbatim evidence": "fit_non_verbatim_quote", "stale revision": "fit_qualification_partition_invalid" }[defect];
     expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: expectedCode });

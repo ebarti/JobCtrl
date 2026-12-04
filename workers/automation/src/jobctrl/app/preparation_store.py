@@ -130,7 +130,7 @@ class PreparationStore:
             ).fetchone()
             return json.loads(row[0]) if row else None
 
-    def has_runnable_search_fit(self, now_epoch):
+    def has_runnable_search_fit(self):
         with self.database.connect() as conn:
             return conn.execute(
                 "SELECT 1 FROM preparation_search_jobs h "
@@ -141,12 +141,11 @@ class PreparationStore:
                 "WHERE h.status='pending' AND child.status IN ('queued','running') AND child.cancellation_requested=0 "
                 "AND parent.status IN ('queued','running') AND parent.cancellation_requested=0 "
                 "AND (fit.status IS NULL OR fit.status IN ('pending','running') AND fit.input_json::jsonb->>'skip' IS NULL) "
-                "AND (enrich.status IS NULL OR enrich.status NOT IN ('pending','running') OR "
-                "GREATEST((enrich.result_json::jsonb->>'retryAtEpochSeconds')::double precision, "
-                "(enrich.result_json::jsonb->>'chromeWaitUntil')::double precision, 0)<=?) "
+                "AND (enrich.status IS DISTINCT FROM 'pending' OR "
+                "enrich.result_json::jsonb->>'reason' IS DISTINCT FROM 'linkedin_rate_limited') "
                 "AND NOT EXISTS (SELECT 1 FROM preparation_steps prior WHERE prior.run_id=h.search_id AND prior.job_id=h.job_id "
                 "AND prior.stage IN ('enrich','role_analysis','requirements') AND prior.status IN ('failed','blocked','cancelled')) "
-                "LIMIT 1", (now_epoch,),
+                "LIMIT 1",
             ).fetchone() is not None
 
     def _event(self, conn, run_id, status, *, job_id=None, stage=None):
@@ -299,6 +298,20 @@ class PreparationStore:
                 self.record_cohort_attempts(self._normalization_attempts(saved), "running", None, conn)
             self._event(conn, run_id, "running", job_id=job_id or None, stage=stage)
             return saved
+
+
+    def defer_early_compose(self, run_id, job_id, inputs):
+        """Reorder an initial compose rejected before publishing its document or operation receipt."""
+        with self.database.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE preparation_steps SET status='pending',input_json=NULL,result_json=?,updated_at=? "
+                "WHERE run_id=? AND job_id=? AND stage='compose' AND status='running' "
+                "AND input_json=? AND result_json IS NULL",
+                (_json({"wordingFirst": True}), now(), run_id, job_id, _json(inputs)),
+            ).rowcount
+            if changed:
+                self._event(conn, run_id, "pending", job_id=job_id, stage="compose")
+            return bool(changed)
 
 
     def finish_step(self, run_id, job_id, stage, status, *, result=None, error_code=None, connection=None):
