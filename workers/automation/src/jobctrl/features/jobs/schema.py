@@ -119,3 +119,82 @@ UPDATE jobs_jobs SET revision=revision+1,updated_at=to_char(statement_timestamp(
 WHERE job_id IN (SELECT job_id FROM jobs_detail_recovery);
 DROP TABLE jobs_detail_recovery;
 """
+
+# Restore a LinkedIn detail only when every newer version is an exact listing
+# observation that lost detail authority without changing substantive evidence.
+# Run on application startup after any workspace import has copied its rows.
+RECOVER_PROVIDER_DETAILS = """
+CREATE TEMP TABLE jobs_provider_detail_recovery AS
+SELECT j.job_id, j.revision AS superseded_revision, j.revision + 1 AS next_revision,
+       detail.revision AS detail_revision, origin.observation_id,
+       detail.source_id, detail.source_hash, detail.observed_at, detail.data_json
+FROM jobs_jobs j
+JOIN jobs_postings head ON head.job_id=j.job_id AND head.revision=j.revision
+JOIN LATERAL (
+    SELECT p.*,p.data_json::jsonb AS snapshot
+    FROM jobs_postings p
+    WHERE p.job_id=j.job_id AND p.revision<j.revision
+      AND p.data_json::jsonb->>'content_state'='provider_detail'
+    ORDER BY p.revision DESC LIMIT 1
+) detail ON true
+JOIN LATERAL (
+    SELECT o.observation_id
+    FROM jobs_observations o
+    WHERE o.job_id=j.job_id AND o.posting_revision=detail.revision
+      AND o.source_id=detail.source_id AND o.observed_at=detail.observed_at
+      AND o.source_native_id=detail.snapshot->>'source_native_id'
+      AND o.observed_url=detail.snapshot->>'url'
+      AND o.run_id IS NOT NULL AND o.receipt_key LIKE 'jobstreaming:%'
+      AND o.provenance_json::jsonb->>'sourceKind'='provider_detail'
+      AND o.provenance_json::jsonb->>'detailMethod'=detail.snapshot#>>'{provenance,detailMethod}'
+    ORDER BY o.insertion_order LIMIT 1
+) origin ON true
+WHERE j.deleted_at IS NULL
+  AND detail.source_id='jobstreaming:linkedin'
+  AND head.data_json::jsonb->>'content_state'='listing_only'
+  AND detail.snapshot->>'source_native_id'<>''
+  AND detail.snapshot->>'description'<>''
+  AND detail.snapshot->>'full_description'=detail.snapshot->>'description'
+  AND detail.snapshot#>>'{provenance,authority}'='provider'
+  AND detail.snapshot#>>'{provenance,provider}'='jobstreaming'
+  AND detail.snapshot#>>'{provenance,sourceKind}'='provider_detail'
+  AND detail.snapshot#>>'{provenance,detailMethod}' IN ('jobstreaming.fetch_job_detail','paired_chrome.posting_capture')
+  AND detail.snapshot#>>'{provenance,sourceUrl}'=detail.snapshot->>'url'
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs_quarantine q WHERE q.job_id=j.job_id AND q.state='pending'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM jobs_postings p
+    WHERE p.job_id=j.job_id AND p.revision>detail.revision
+      AND (
+        p.source_id<>detail.source_id
+        OR p.data_json::jsonb->>'content_state' IS DISTINCT FROM 'listing_only'
+        OR p.data_json::jsonb->>'full_description' IS DISTINCT FROM ''
+        OR (p.data_json::jsonb - ARRAY['content_state','full_description','observed_at','provenance','source_hash'])
+          IS DISTINCT FROM (detail.snapshot - ARRAY['content_state','full_description','observed_at','provenance','source_hash'])
+        OR NOT EXISTS (
+            SELECT 1 FROM jobs_observations o
+            WHERE o.job_id=p.job_id AND o.posting_revision=p.revision
+              AND o.source_id=p.source_id AND o.observed_at=p.observed_at
+              AND o.source_native_id=detail.snapshot->>'source_native_id'
+              AND o.observed_url=detail.snapshot->>'url'
+              AND o.run_id IS NOT NULL AND o.receipt_key LIKE 'jobstreaming:%'
+              AND o.provenance_json::jsonb->>'authority'='provider'
+              AND o.provenance_json::jsonb->>'sourceKind'='search_result'
+        )
+      )
+  );
+INSERT INTO jobs_postings(job_id,revision,source_id,source_hash,observed_at,data_json)
+SELECT job_id,next_revision,source_id,source_hash,observed_at,data_json FROM jobs_provider_detail_recovery;
+UPDATE jobs_jobs j SET revision=r.next_revision,
+    updated_at=to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+FROM jobs_provider_detail_recovery r WHERE j.job_id=r.job_id AND j.revision=r.superseded_revision;
+INSERT INTO app_events(event_type,feature,aggregate_id,occurred_at,payload_json)
+SELECT 'JobPostingDetailRecovered','jobs',job_id,
+       to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+       jsonb_build_object('jobId',job_id,'revision',next_revision,'detailRevision',detail_revision,
+                          'observedListingRevision',superseded_revision,'detailObservationId',observation_id)::text
+FROM jobs_provider_detail_recovery;
+DROP TABLE jobs_provider_detail_recovery;
+"""

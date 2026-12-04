@@ -13,6 +13,13 @@ function offeredAchievements(call: ExternalCall) {
   return schema.$defs.QualificationDecision.properties.achievement_ids.items.enum;
 }
 
+function offeredRequirementSources(call: ExternalCall) {
+  const schema = call.body["response_schema"] as {
+    $defs: { RequirementCitation?: { properties: { source_id: { enum: string[] } } } };
+  };
+  return schema.$defs.RequirementCitation?.properties.source_id.enum;
+}
+
 test("standalone Fit upgrades with an already settled qualification and retains accepted scores", async ({ api, app }) => {
   test.setTimeout(105_000);
   const { library } = await createBaseline(api);
@@ -50,6 +57,7 @@ test("standalone Fit upgrades with an already settled qualification and retains 
   const interrupted = await pending.start();
   const predecessorCall = await modelCall(app, "fit.qualification-batch");
   expect(offeredAchievements(predecessorCall)).toBeUndefined();
+  expect(offeredRequirementSources(predecessorCall)).toBeUndefined();
   predecessorCall.reply(qualify(predecessorCall));
   const receiptId = await app.waitForModelReceiptPause();
   const providerReceipts = await app.fitProviderReceipts();
@@ -80,7 +88,9 @@ test("standalone Fit upgrades with an already settled qualification and retains 
   const currentCall = await modelCall(app, "fit.qualification-batch");
   expect(offeredAchievements(currentCall))
     .toEqual(library.roles.flatMap((role) => role.achievements.map((row) => row.achievement_id)).sort());
-  currentCall.reply(qualify(currentCall));
+  const currentDecision = qualify(currentCall);
+  expect(offeredRequirementSources(currentCall)).toEqual(currentDecision.requirements.map((row) => row.requirement_citations[0]!.source_id).sort());
+  currentCall.reply(currentDecision);
   const freshReceiptId = await app.waitForModelReceiptPause();
   const beforeRestart = await app.fitProviderReceipts();
   const callsBeforeRestart = app.external.calls.length;

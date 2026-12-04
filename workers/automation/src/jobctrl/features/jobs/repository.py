@@ -14,6 +14,7 @@ from jobctrl.features.jobs.domain.postings import canonical_posting, digest, ide
 EXTERNAL_POSTING_FIELD_LIMIT = 256
 EXTERNAL_POSTING_SEARCH_FIELDS = ("title", "company", "location", "source_id")
 _PENDING_QUARANTINE = "EXISTS(SELECT 1 FROM jobs_quarantine q WHERE q.job_id=j.job_id AND q.state='pending')"
+_CONTENT_AUTHORITY = {"listing_only": 0, "provider_detail": 1, "accepted_detail": 2}
 
 
 class PostgresJobsRepository:
@@ -227,8 +228,8 @@ class PostgresJobsRepository:
                 )
             if previous and (
                 existing_only
-                or discovery_observation and previous["content_state"] == "accepted_detail"
-                and incoming["content_state"] != "accepted_detail"
+                or discovery_observation
+                and _CONTENT_AUTHORITY[previous["content_state"]] > _CONTENT_AUTHORITY[incoming["content_state"]]
                 or previous["description"] and not incoming["description"]
             ):
                 # Record the observation without replacing the accepted posting.

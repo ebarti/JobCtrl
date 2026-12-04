@@ -97,8 +97,9 @@ def _outcome_from_result(
     usage = getattr(result, "usage", None)
     input_tokens, output_tokens = _usage_from(usage)
     _record_observed_usage(usage, record_usage, record_usage_details)
-    if _status_value(result) != "completed":
-        raise codex_turn_error(model=model, operation=operation, error=getattr(result, "error", None))
+    status = _status_value(result)
+    if status != "completed":
+        raise codex_turn_error(model=model, operation=operation, error=getattr(result, "error", None), turn_status=status)
     final_response = getattr(result, "final_response", None)
     if not isinstance(final_response, str) or not final_response:
         raise codex_protocol_error(
@@ -148,6 +149,7 @@ async def run_codex_turn(
     handle = await turn_method(prompt, **run_kwargs)
     stream = handle.stream()
     completed_turn: object | None = None
+    reported_error: object | None = None
     items: list[object] = []
     usage: object | None = None
     latest_counts: tuple[int | None, int | None] | None = None
@@ -170,9 +172,15 @@ async def run_codex_turn(
                     for index, value in enumerate(latest_counts):
                         if value is not None:
                             last_observed[index] = latest_counts
-            turn = getattr(payload, "turn", None)
-            if turn is not None and getattr(turn, "id", None) == getattr(handle, "id", None):
-                completed_turn = turn
+            method = getattr(event, "method", None)
+            if getattr(payload, "thread_id", None) != handle.thread_id:
+                continue
+            if (method == "error" and event_turn_id == handle.id and getattr(payload, "will_retry", None) is False):
+                reported_error = getattr(payload, "error", None)
+            if method == "turn/completed":
+                turn = getattr(payload, "turn", None)
+                if getattr(turn, "id", None) == handle.id:
+                    completed_turn = turn
     except BaseException as exc:
         stream_error = exc
         if isinstance(exc, asyncio.CancelledError) and before_turn is not None:
@@ -231,11 +239,14 @@ async def run_codex_turn(
             code="turn_completed_missing",
             retryable=True,
         )
-    if _status_value(completed_turn) != "completed":
+    status = _status_value(completed_turn)
+    if status != "completed":
         raise codex_turn_error(
             model=model,
             operation=operation,
             error=getattr(completed_turn, "error", None),
+            turn_status=status,
+            reported_error=reported_error,
         )
     final_response = _final_response(items)
     if not final_response:

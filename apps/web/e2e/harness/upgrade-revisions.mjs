@@ -25,4 +25,5 @@ export const upgradeRevisions = Object.freeze([
   "e54f15b0b1e517c07e202bad5e909dcbd8ebbaae",
   requirementsRetryPredecessor,
   standaloneFitReceiptPredecessor,
+  "e23c0c3ca2d1c6d473a44b54c367ddc16343cbee",
 ]);

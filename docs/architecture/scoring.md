@@ -162,9 +162,17 @@ requirement; no requirement can prove a candidate fact or substitute for another
 row's meaning. All rows pass schema, evidence and immutable gateway-receipt
 validation before the new assessments publish together in one transaction.
 The response schema for a fresh request offers only the exact saved achievement
-IDs from its Profile snapshot. Every selected ID still needs a cited source
-owned by that achievement and permitted for its demand. A saved operation's
-original schema remains part of its request identity.
+IDs from its Profile snapshot and limits citations to the offered identifiers
+for each source role. Cohort whole-source and line selections use bounded
+references to the same inventory. When the literal choices would exceed
+provider schema limits, the request offers bounded positions in the complete
+ordered inventory. If the achievements would still exceed the schema budget,
+the request also uses bounded positions in its exact ordered achievement list.
+The receipt retains the original result and exact mappings back to canonical
+sources and achievements. Every selected achievement still needs its
+own cited evidence, and Fit validates each demand's exact source, allowed
+evidence and verbatim quotations. A saved operation retains its original
+response schema as part of its request identity.
 Standalone durable `fit.assess` records its qualification response schema at
 admission. Earlier unpinned actions with a gateway receipt recover the original
 schema only from the exact digest for that action's receipt owner. A mismatch

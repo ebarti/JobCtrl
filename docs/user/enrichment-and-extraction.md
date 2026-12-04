@@ -57,7 +57,9 @@ When a search rediscovers a saved job, JobCtrl records the new observation and
 keeps the accepted full posting. A search card can contain description text
 without establishing a new accepted detail capture. For older jobs demoted by
 search ingestion, the upgrade restores the original accepted detail as a new
-revision and keeps the complete history.
+revision and keeps the complete history. An exact restored posting keeps its
+accepted Requirements and language decision current in the Jobs table and job
+details. Changed posting content needs a fresh check for the new source.
 
 Downstream role analysis and requirement extraction can reuse a verified model
 result when their complete source text, context and execution settings are
@@ -175,6 +177,11 @@ and exhausted retries remain stopped. Recovery preserves saved scores and
 approved materials and never starts Apply. If a source still requires manual
 capture or authenticated access, retries cannot substitute for that access;
 the stage's failure or block remains visible.
+
+A later Discovery listing can add source history while the saved job keeps its
+full posting detail. Workspace upgrades also restore retained LinkedIn detail
+when a later listing had replaced the detail classification for the same
+unchanged posting. The Jobs history keeps both observations and the recovery.
 
 Application-target discovery has its own explicit outcome and retry policy:
 

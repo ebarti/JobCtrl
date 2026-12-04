@@ -6,6 +6,7 @@ data, so callers must never persist or export them directly.
 """
 
 from __future__ import annotations
+import json
 import re
 from dataclasses import dataclass
 
@@ -17,11 +18,18 @@ _MESSAGE_CODES = {
     "schema validation failed": "schema_validation_failed",
     "structured output validation failed": "schema_validation_failed",
 }
-_CODEX_RETRYABLE_CODES = frozenset({"server_overloaded", "internal_server_error"})
+_CODEX_RETRYABLE_CODES = frozenset({"server_overloaded", "internal_server_error", "rate_limit_exceeded"})
 _CODEX_ERROR_INFO_CODES = {
     "contextWindowExceeded": "context_window_exceeded",
     "sessionBudgetExceeded": "session_budget_exceeded",
     "usageLimitExceeded": "usage_limit_exceeded",
+    "rateLimitExceeded": "rate_limit_exceeded",
+    "flexUnavailable": "flex_unavailable",
+    "modelNotFound": "model_not_found",
+    "policyCapacityUnavailable": "policy_capacity_unavailable",
+    "bioPolicy": "bio_policy",
+    "misalignmentPolicyViolation": "misalignment_policy_violation",
+    "tooManyDenials": "too_many_denials",
     "serverOverloaded": "server_overloaded",
     "cyberPolicy": "cyber_policy",
     "internalServerError": "internal_server_error",
@@ -42,6 +50,31 @@ _RETRYABLE_EXCEPTION_TYPES = frozenset({"TimeoutError", "ConnectionError", "OSEr
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _TRACE_ID = re.compile(r"[a-f0-9]{32}")
 _SPAN_ID = re.compile(r"[a-f0-9]{16}")
+# The pinned Codex app-server may wrap an upstream HTTP body in this wire
+# format. No HTTP body, URL, free-form message or request metadata survives.
+_CODEX_HTTP_ERROR = re.compile(r"unexpected status ([45][0-9]{2})(?: [A-Za-z -]{1,48})?:[ \t\r\n]*")
+_UPSTREAM_ERROR_CODES = frozenset({
+    "invalid_json_schema", "invalid_prompt", "context_length_exceeded", "rate_limit_exceeded",
+    "insufficient_quota", "model_not_found", "server_error", "invalid_api_key", "unsupported_value",
+})
+_UPSTREAM_ERROR_TYPES = frozenset({"invalid_request_error", "rate_limit_error", "server_error", "authentication_error"})
+_OUTPUT_SCHEMA_PARAMETERS = frozenset({
+    "text.format", "text.format.schema", "response_format", "response_format.schema", "response_format.json_schema.schema",
+})
+_CODEX_STREAM_MESSAGES = {
+    "stream disconnected before completion: idle timeout waiting for SSE": ("transport_loss", "sse_idle_timeout"),
+    "stream disconnected before completion: stream closed before response.completed": ("transport_loss", "stream_closed"),
+    "stream disconnected before completion: Incomplete response returned, reason: content_filter": ("response_incomplete", "content_filter"),
+    "Incomplete response returned, reason: max_output_tokens": ("response_incomplete", "max_output_tokens"),
+}
+_CODEX_TRANSPORT_CODES = frozenset({"response_stream_disconnected", "response_stream_connection_failed", "http_connection_failed"})
+_CODEX_DIAGNOSTIC_VALUES = {
+    "turn_status": frozenset({"failed", "interrupted"}),
+    "upstream_outcome": frozenset({"http_rejection", "http_error", "error_response", "transport_loss", "response_incomplete"}),
+    "upstream_error_type": _UPSTREAM_ERROR_TYPES,
+    "upstream_error_code": _UPSTREAM_ERROR_CODES | {code for _, code in _CODEX_STREAM_MESSAGES.values()},
+    "validation_layer": frozenset({"output_schema_request", "output_schema_response"}),
+}
 
 
 def _known_message_code(value: object) -> str | None:
@@ -95,6 +128,58 @@ def _codex_error_info(error_info: object) -> tuple[str | None, int | None]:
     return variant, None
 
 
+def _codex_upstream(value: object) -> dict:
+    if not isinstance(value, str) or len(value) > 16_384:
+        return {}
+    text = value.strip()
+    stream = _CODEX_STREAM_MESSAGES.get(text)
+    if stream is not None:
+        return {"upstream_outcome": stream[0], "upstream_error_code": stream[1]}
+    reply = _CODEX_HTTP_ERROR.match(text)
+    status = int(reply[1]) if reply else None
+    body = text[reply.end():] if reply else text
+    details = {}
+    if status is not None:
+        details.update(http_status=status, upstream_outcome="http_rejection" if status < 500 else "http_error")
+    embedded = reply is None and not body.startswith("{")
+    if embedded:
+        start = body.find("{")
+        if start < 0:
+            return details
+        body = body[start:]
+    if not body.startswith("{"):
+        return details
+    try:
+        raw, end = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return details
+    tail = body[end:].lstrip()
+    if tail and not embedded and not (
+        reply and tail.startswith((", url: ", ", cf-ray: ", ", request id: ", ", auth error: ", ", auth error code: "))
+    ):
+        return details
+    error = raw.get("error") if isinstance(raw, dict) else None
+    if not isinstance(error, dict):
+        return details
+    kind, code, param = (error.get(key) for key in ("type", "code", "param"))
+    known_type = isinstance(kind, str) and kind in _UPSTREAM_ERROR_TYPES
+    known_code = isinstance(code, str) and code in _UPSTREAM_ERROR_CODES
+    # Some terminal SDK messages wrap the upstream object without a stable
+    # prefix or status. Require both exact tags and keep HTTP status unknown.
+    if embedded and not (known_type and known_code):
+        return details
+    if known_type:
+        details["upstream_error_type"] = kind
+    if known_code:
+        details["upstream_error_code"] = code
+    if (isinstance(param, str) and param in _OUTPUT_SCHEMA_PARAMETERS
+            and (code == "invalid_json_schema" or kind == "invalid_request_error")):
+        details["validation_layer"] = "output_schema_request"
+    if details:
+        details.setdefault("upstream_outcome", "error_response")
+    return details
+
+
 @dataclass
 class ProviderFailureEnvelope:
     """Bounded metadata that can safely cross audit and telemetry boundaries."""
@@ -114,6 +199,11 @@ class ProviderFailureEnvelope:
     trace_id: str | None = None
     span_id: str | None = None
     post_terminal_failure: bool = False
+    turn_status: str | None = None
+    upstream_outcome: str | None = None
+    upstream_error_type: str | None = None
+    upstream_error_code: str | None = None
+    validation_layer: str | None = None
 
     def __post_init__(self) -> None:
         # Provider/model values are configuration-derived but still cross an
@@ -159,9 +249,14 @@ class ProviderFailureEnvelope:
         ):
             if value is not None:
                 result[key] = value
+        result.update(self.codex_diagnostics())
         if self.post_terminal_failure:
             result["post_terminal_failure"] = True
         return result
+
+    def codex_diagnostics(self) -> dict[str, str]:
+        return {key: value for key, allowed in _CODEX_DIAGNOSTIC_VALUES.items()
+                if isinstance(value := getattr(self, key), str) and value in allowed}
 
     def telemetry_attributes(self) -> dict[str, str | bool | int]:
         attributes: dict[str, str | bool | int] = {
@@ -182,6 +277,7 @@ class ProviderFailureEnvelope:
             attributes["jobctrl.llm.failure.provider_code"] = self.codex_error_code
         if self.http_status is not None:
             attributes["jobctrl.llm.failure.http_status"] = self.http_status
+        attributes.update({f"jobctrl.llm.failure.{key}": value for key, value in self.codex_diagnostics().items()})
         if self.post_terminal_failure:
             attributes["jobctrl.llm.failure.post_terminal_failure"] = True
         return attributes
@@ -203,14 +299,27 @@ class ProviderCallError(RuntimeError):
         self.envelope.attach_trace(trace_id=trace_id, span_id=span_id)
 
 
-def codex_turn_error(*, model: str, operation: str, error: object | None) -> ProviderCallError:
-    """Convert a failed Codex ``Turn`` into the safe application envelope."""
+def codex_turn_error(*, model: str, operation: str, error: object | None, turn_status: str,
+                     reported_error: object | None = None) -> ProviderCallError:
+    """Convert the exact terminal turn and its error notification to safe metadata."""
 
     message_code = _known_message_code(getattr(error, "message", None))
     additional_details = getattr(error, "additional_details", None)
     additional_detail_code = _known_message_code(additional_details)
     codex_code, http_status = _codex_error_info(getattr(error, "codex_error_info", None))
-    code = message_code or additional_detail_code or codex_code or "turn_failed"
+    notice_code, notice_http_status = _codex_error_info(getattr(reported_error, "codex_error_info", None))
+    upstream = max((_codex_upstream(getattr(source, key, None))
+                    for source in (error, reported_error) for key in ("message", "additional_details")), key=len)
+    upstream_http_status = upstream.pop("http_status", None)
+    http_status = http_status or notice_http_status or upstream_http_status
+    if http_status is not None and http_status >= 400:
+        upstream["upstream_outcome"] = "http_rejection" if http_status < 500 else "http_error"
+    elif codex_code in _CODEX_TRANSPORT_CODES or notice_code in _CODEX_TRANSPORT_CODES:
+        upstream.setdefault("upstream_outcome", "transport_loss")
+    if message_code == "invalid_structured_output":
+        upstream.setdefault("validation_layer", "output_schema_response")
+    relevant_notice = notice_code if codex_code in {None, "other"} else None
+    code = message_code or additional_detail_code or upstream.get("upstream_error_code") or relevant_notice or codex_code or "turn_failed"
     retryable = bool(
         http_status == 429 or (http_status is not None and http_status >= 500) or codex_code in _CODEX_RETRYABLE_CODES
     )
@@ -228,6 +337,8 @@ def codex_turn_error(*, model: str, operation: str, error: object | None) -> Pro
             additional_details_present=additional_details is not None,
             codex_error_code=codex_code,
             http_status=http_status,
+            turn_status=turn_status,
+            **upstream,
         )
     )
 

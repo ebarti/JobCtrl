@@ -121,6 +121,20 @@ model-supplied keyword labels. They also record `evidence_route` and
 can prove candidate facts. Review-required, pending, rejected and deferred sources
 remain available for inspection without becoming qualification authority.
 
+New admissions pin citation choices independently of achievement IDs. The
+provider schema offers separate closed inventories for requirement citations and
+candidate evidence, including cohort references to whole sources or lines. The
+request still carries the literal sources. If the literal schema would exceed
+provider limits, the provider selects bounded one-based positions in the
+complete ordered source inventory. If the achievement choices still exceed
+the schema budget, they use positions in the complete ordered achievement
+list. The binder restores the original IDs before validation and records the
+inventories and the raw and expanded result fingerprints.
+Fit checks the selected requirement
+against its own row, checks evidence permissions and validates the exact quote
+or selected line. Previously admitted requests keep their original wire and
+published assessment authority remains reusable.
+
 | Demand | Permitted factual sources | Recorded route |
 | --- | --- | --- |
 | Skills | Structured Profile Skills and factual roles/achievements | `wording_support: section` or `achievement` |

@@ -231,6 +231,13 @@ class PreparationStore:
                 "errorCode": row["error_code"], "updatedAt": row["updated_at"]}
 
 
+    def step_operation_ids(self, run_id, stage, job_ids, connection):
+        rows = connection.execute(
+            "SELECT input_json::jsonb->>'_operation_id' AS operation_id FROM preparation_steps "
+            "WHERE run_id=? AND stage=? AND job_id=ANY(?::text[])", (run_id, stage, sorted(job_ids)),
+        )
+        return {row["operation_id"] for row in rows if row["operation_id"]}
+
     def prepare_step(self, run_id, job_id, stage, inputs):
         """Freeze pending inputs without reporting execution or replacing replay pins."""
         with self.database.transaction() as conn:

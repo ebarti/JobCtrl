@@ -500,7 +500,9 @@ To repeat the pre-dispatch refusal and managed refresh checks, set
 The runner uses the native credential journey's disposable PostgreSQL fixture,
 reuses an owned fixture login through the public credential route, and runs
 the pinned Codex SDK against an owned app-server executable over stdio. It
-expects no generation request in either case.
+expects no generation request in either account case. The offline terminal
+diagnostics cases check schema rejection, lost streams and removal of private
+fields using the same SDK transport with a local fixture.
 
 On the authenticated retry, Codex `gpt-6.2-sol` High returned a full selection
 in 703.161 seconds. The sole gateway receipt reported 227,694 input tokens and

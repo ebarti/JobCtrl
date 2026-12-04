@@ -27,8 +27,11 @@ absent. An unavailable account stops before dispatch. The explicit credential
 verification action remains available to reuse a supported Codex CLI login.
 When the provider adapter supplies a sanitized failure, the local gateway log
 records the receipt ID, error category and code, HTTP status when available,
-and whether provider execution started. The log excludes raw exception text
-and does not resolve uncertain accounting.
+and whether provider execution started. Codex terminal diagnostics can also
+record the exact turn status and allowlisted upstream error type, code and
+output-schema validation layer. A bound upstream refusal and a lost stream
+have distinct diagnostics when the provider supplies that evidence. The log
+excludes raw exception text and leaves uncertain accounting unresolved.
 Consult `app/model.py` and [settings](../user/configuration.md) for current
 availability and policy; controlled-provider tests do not prove actual provider
 billing or semantic accuracy.
