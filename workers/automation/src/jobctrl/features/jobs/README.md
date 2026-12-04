@@ -30,39 +30,34 @@ its host slot before the action settles. Other concurrent captures can finish.
 - `capture`, `ingest`, `capture_external`, `refresh`, `check_availability` and
   `analyze` share this feature's canonical writer. Discovery and extension
   adapters can provide same-transaction admission and acknowledgement ports.
+- `assessment_admissible(posting)` and `assert_assessment_admissible(job_id, connection=None)`
+  require complete current source text, eligible availability and a resolved
+  vacancy without pending content quarantine. Automatic assessment and draft
+  publication share this Jobs-owned guard.
+- `possibly_known_listings(postings)` checks the listing index in one query when
+  a search exhausts its new-job allowance. Positive candidates still go through
+  the ordinary identity and complete-source checks.
 - `read_capture_receipt` returns the original immutable accepted revision,
   including its observation provenance. It cannot silently return a newer
   posting. A receipt reused for different input conflicts.
 - `application_admissibility` exposes pending content quarantine, source
   revision/hash, availability and enrichment readiness without private SQL.
 
-Exact normalized URLs and provider identifiers establish identity. An Ashby
-posting or application URL binds to its employer and requisition UUID. A
-requisition takes precedence over the full-content fallback, so distinct Ashby
-openings can reuse the same description. Exact full content can identify an
-opening when the source provides no requisition. Equal title and employer
-trigger selective provider detail acquisition. An unfamiliar refresh redirect needs
-source-bound identity evidence. An unknown/different redirect preserves the last
-accepted posting.
+Jobs keeps listing locators apart from verified employer openings. The source URL
+and board-scoped native identifier can recognize the original listing. A
+cross-source link requires an observed application link, independently fetched
+ATS destination, or an explicit employer-source verification. The unique alias
+scopes an Ashby UUID or Greenhouse internal job ID to the issuer and its board.
+The workspace transaction associates all sightings before downstream admission.
+The first verified member represents the vacancy. Historical Jobs retain their
+own revisions, observations and application files. The representative and
+outstanding source conflict are exposed on each current snapshot.
 
-An explicit Greenhouse attachment binds the exact provider board/post record
-to the operator-selected posting revision. The Jobs writer records its verified
-internal job identity separately from single-owner locator keys. Existing jobs
-can then share a vacancy while retaining their accepted revisions. An incoming
-official posting with one verified owner can add a source observation without
-replacing the accepted posting. A distinct internal job ID or multiple viable
-owners prevents automatic association. Plain text, requisition text and listing
-URLs on other sites cannot establish this relationship.
-Only a saved primary Greenhouse locator or an exact verified source can own a
-Greenhouse URL key. A cross-origin canonical claim remains a historical source
-field, including on workspaces upgraded from older captures.
-
-An explicit Ashby attachment uses the same revision-fenced action. It checks
-the exact public overview route, its declared `JobPosting` UUID and rendered
-application link. Verified sources group on the Ashby board and UUID and
-retain the source evidence, accepted posting revision and existing job IDs.
-This grouping is independent of the intake URL keys and starts only from the
-operator's supplied employer link.
+Each new observation retains its exact incoming posting. An up-to-date complete
+employer source has precedence over a syndicated copy. Conflicting complete
+copies of equal authority retain the accepted head and the competing observation.
+A later authoritative employer capture or revision-guarded description edit
+can resolve the conflict. Unknown URL parameters retain their original bytes.
 
 Discovery records a lower-authority listing or provider observation without
 replacing the saved posting detail. This includes summaries with nonempty
@@ -81,6 +76,12 @@ structural failures preserve accepted content. Availability checks retain descri
 their own current evidence; an access wall, incomplete capture or identity loss
 stays unknown. Repeating the same availability state still records a fresh
 observation without manufacturing a new content version.
+
+The advisory neighbors read scans visible, unquarantined, accepted current
+descriptions in one database snapshot. It uses a workspace-local vector index
+separate from Requirements and returns versioned job references. Hidden and
+deleted postings leave the candidate inventory immediately on the next read.
+A missing on-device embedding produces an explicit unavailable status.
 
 ## HTTP and durable entry points
 
