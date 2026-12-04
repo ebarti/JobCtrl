@@ -914,17 +914,26 @@ previousSearchTest.describe("checkpointed search composition", () => {
   }
 });
 
-previousSearchTest("a refused search wording assessment preserves Fit and retries unfinished draft work", async ({ api, app }) => {
+previousSearchTest("a refused search wording quotation preserves Fit and retries unfinished draft work", async ({ api, app, page }) => {
   const { library } = await createBaseline(api);
   const search = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
   await acquireSearchDraft(app, library);
   const refused = await modelCall(app, "fit.wording-coverage-grouped");
-  refused.reply({});
+  const achievement = library.roles[0]!.achievements[0]!;
+  const decision = groupedCoverageDecision(refused, {
+    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+    status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id,
+  });
+  decision.relations[0]!.citations[0]!.quote = "This wording quote never appears in the supplied source.";
+  refused.reply(decision);
   const result = (await completed(api, search.runId)).result as { newJobIds: string[] };
   const [job] = result.newJobIds;
   expect(result).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 1,
-    failures: [{ jobId: job, stage: "wording", code: expect.any(String) }],
+    failures: [{ jobId: job, stage: "wording", code: "fit_non_verbatim_quote" }],
   } });
+  await page.goto(`/runs/${search.runId}`);
+  await expect(page.getByText("fit non verbatim quote", { exact: true })).toBeVisible();
+  await expect(page.getByText("Retry to assess the remaining requirements", { exact: false })).toHaveCount(0);
   const first = await json<FitState>(api, "get", `/v1/jobs/${job}/fit`);
   expect(first).toMatchObject({ current: true, score: { score: 10 } });
   const oldDraft = current((await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job}`)).resumes[0]!);
@@ -932,7 +941,6 @@ previousSearchTest("a refused search wording assessment preserves Fit and retrie
   const calls = app.external.calls.length;
   const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
   const coverage = await modelCall(app, "fit.wording-coverage-grouped");
-  const achievement = library.roles[0]!.achievements[0]!;
   coverage.reply(groupedCoverageDecision(coverage, {
     evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
     status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id,
