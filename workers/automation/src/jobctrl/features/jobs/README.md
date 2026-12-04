@@ -57,6 +57,13 @@ Only a saved primary Greenhouse locator or an exact verified source can own a
 Greenhouse URL key. A cross-origin canonical claim remains a historical source
 field, including on workspaces upgraded from older captures.
 
+An explicit Ashby attachment uses the same revision-fenced action. It checks
+the exact public overview route, its declared `JobPosting` UUID and rendered
+application link. Verified sources group on the Ashby board and UUID and
+retain the source evidence, accepted posting revision and existing job IDs.
+This grouping is independent of the intake URL keys and starts only from the
+operator's supplied employer link.
+
 Discovery records a lower-authority listing or provider observation without
 replacing the saved posting detail. This includes summaries with nonempty
 text. During upgrade, Jobs can recover the exact retained LinkedIn provider

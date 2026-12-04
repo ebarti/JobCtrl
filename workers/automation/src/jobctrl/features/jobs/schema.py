@@ -18,6 +18,23 @@ CREATE INDEX jobs_greenhouse_vacancy ON jobs_greenhouse_sources(internal_job_id,
 CREATE INDEX jobs_greenhouse_post ON jobs_greenhouse_sources(board, post_id);
 """
 
+ASHBY_SOURCES = """
+CREATE TABLE jobs_ashby_sources (
+    job_id TEXT NOT NULL REFERENCES jobs_jobs(job_id) ON DELETE CASCADE,
+    posting_revision INTEGER NOT NULL,
+    board TEXT NOT NULL,
+    post_id UUID NOT NULL,
+    url TEXT NOT NULL,
+    record_url TEXT NOT NULL,
+    application_url TEXT NOT NULL,
+    evidence_hash TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (job_id, board, post_id),
+    FOREIGN KEY (job_id, posting_revision) REFERENCES jobs_postings(job_id, revision) ON DELETE CASCADE
+);
+CREATE INDEX jobs_ashby_opening ON jobs_ashby_sources(board, post_id, job_id);
+"""
+
 SCHEMA = """
 CREATE TABLE jobs_jobs (
     job_id TEXT PRIMARY KEY,

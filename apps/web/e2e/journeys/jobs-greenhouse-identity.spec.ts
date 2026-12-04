@@ -28,7 +28,7 @@ test("verified Greenhouse employer postings preserve both saved histories and gr
     await page.goto(`/jobs/${jobId}`);
     await page.getByText("Posting, availability and requirement details", { exact: true }).click();
     await page.getByText("Employer posting sources", { exact: true }).click();
-    await page.getByRole("textbox", { name: "Greenhouse posting URL" }).fill(boardUrl(board, post));
+    await page.getByRole("textbox", { name: "Employer posting URL" }).fill(boardUrl(board, post));
     await page.getByRole("button", { name: "Verify and link", exact: true }).click();
     sendRecord(await providerCall(), board, post, 19301);
     await expect(page.getByRole("link", { name: `${board} · post ${post}` })).toHaveAttribute("href", boardUrl(board, post));
