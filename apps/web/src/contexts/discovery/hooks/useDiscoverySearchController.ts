@@ -48,7 +48,7 @@ const RunListSchema = z.object({ ok: z.literal(true), runs: z.array(z.object({
 }).passthrough()), activeCooldowns: z.array(BoardCooldown).optional() });
 const ResultSchema = z.object({ failures: z.array(SourceFailureSchema).optional(), status: z.string().optional(), acquisitionStatus: z.string().optional(),
   preparationAvailable: z.boolean().optional(), preparation: z.object({ status: z.string(), assessedJobs: z.number().int().nonnegative(), failedJobs: z.number().int().nonnegative(),
-    skippedJobs: z.number().int().nonnegative().optional(), skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })).optional(),
+    readyResumes: z.number().int().nonnegative().optional(), skippedJobs: z.number().int().nonnegative().optional(), skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })).optional(),
     failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })) }).optional(),
   newJobs: z.number().int().nonnegative().optional(), observedJobs: z.number().int().nonnegative().optional() }).passthrough();
 const ScopeBusySchema = z.object({ error: z.object({ code: z.literal("action_scope_busy") }) });
@@ -56,7 +56,7 @@ const ContinuationRefusalSchema = z.object({ error: z.object({
   code: z.enum(["discovery_retry_too_early", "discovery_resume_unavailable", "invalid_discovery_resume"]),
   details: z.object({ retryAfterSeconds: z.number().nonnegative().optional() }).optional(),
 }) });
-type DiscoveryStartPayload = { queries?: string[]; locations?: { location: string; remote: boolean }[]; expectedProfileVersion?: number };
+type DiscoveryStartPayload = { prepareResumes?: boolean; queries?: string[]; locations?: { location: string; remote: boolean }[]; expectedProfileVersion?: number };
 type DiscoverySearchPayload = DiscoveryStartPayload | { resumeFromRunId: string };
 type SearchAction = z.infer<typeof SearchActionSchema>;
 type Workspace = Awaited<ReturnType<typeof requestWorkspace>>;
@@ -97,7 +97,7 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
   readonly workspaceIdentity?: string | undefined;
   readonly savedPreferences?: boolean;
 } = {}) {
-  const tenant = useTenantId(); const { http, session } = usePorts(); const client = useQueryClient();
+  const tenant = useTenantId(); const { http, session, requestIdentity } = usePorts(); const client = useQueryClient();
   const memory = useSearchMemory((state) => state.sessions.get(session)?.get(tenant));
   const recovery = useDiscoveryActionRecovery("discovery.search", { paused: Boolean(memory?.busy) });
   const recoveryRef = useRef(recovery); recoveryRef.current = recovery;
@@ -155,7 +155,7 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
   }, [client, recovery.record?.requestId, recovery.status?.runId, recovery.status?.status, recovery.statusError, session, tenant]);
 
   const start = useMutation({ mutationKey: [...discoveryKeys.searchActions(tenant), "start"],
-    mutationFn: async (body: DiscoverySearchPayload) => {
+    mutationFn: async (submitted: DiscoverySearchPayload) => {
       if (memoryFor(session, tenant)?.busy) throw new Error("A search request is already being sent.");
       updateMemory(session, tenant, (previous) => ({ ...previous, busy: true }));
       setStartMessage(null);
@@ -163,22 +163,28 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
       try {
         const fresh = await client.fetchQuery({ queryKey: discoveryKeys.searchActions(tenant), queryFn: () => readSearchActions(http), staleTime: 0 });
         const earlier = recoveryRef.current;
-        const continuing = "resumeFromRunId" in body;
+        const continuing = "resumeFromRunId" in submitted;
         const expectedDatabase = earlier.record?.databaseInstanceId ?? (continuing ? actions.data?.workspace.databaseInstanceId : workspaceIdentity);
         if ((savedPreferences || continuing) && (!expectedDatabase || fresh.workspace.databaseInstanceId !== expectedDatabase)) {
           throw new Error("The saved search criteria belong to a different workspace. Reload and review them before starting.");
         }
-        if (continuing && !earlier.record && fresh.latest?.runId !== body.resumeFromRunId) {
+        if (continuing && !earlier.record && fresh.latest?.runId !== submitted.resumeFromRunId) {
           throw new Error("A newer search result is available. Review it before continuing.");
         }
         const earlierRun = earlier.status?.runId;
         if (fresh.active.some((run) => run.runId !== earlierRun || !["pending", "start_failed"].includes(run.status))) {
           throw new Error("A search is already active. Follow its progress before starting another.");
         }
-        const payload = JSON.stringify(body);
         const previous = memoryFor(session, tenant)?.pending;
+        let body = submitted;
+        if (earlier.record && !previous?.body && "prepareResumes" in body) {
+          const { prepareResumes: _option, ...legacyBody } = body;
+          if (await requestIdentity.fingerprint(JSON.stringify(legacyBody)) === earlier.record.fingerprint) body = legacyBody;
+        }
+        const payload = JSON.stringify(body);
         if (previous && earlier.record?.requestId === previous.requestId && previous.payload !== payload) throw new Error("Retry the exact earlier search inputs first.");
-        const identity = await earlier.begin(body, continuing ? undefined : body.expectedProfileVersion, expectedDatabase);
+        const profilePin = "resumeFromRunId" in body ? undefined : body.expectedProfileVersion;
+        const identity = await earlier.begin(body, profilePin, expectedDatabase);
         attemptRequest.current = identity.requestId;
         const request: PendingSearch = { ...identity, payload, body: structuredClone(body), uncertain: false };
         updateMemory(session, tenant, (current) => ({ ...current, pending: request }));
@@ -288,6 +294,7 @@ export function useDiscoverySearchController({ disabledReason, profileVersion, w
       const previous = recovery.record;
       const revision = previous?.sourceRevision ?? profileVersion;
       const body = pending?.body ?? {
+        prepareResumes: true,
         ...((savedPreferences || previous?.sourceRevision) ? { queries: [], locations: [], ...(revision ? { expectedProfileVersion: revision } : {}) } : {}),
         ...overrides,
       };

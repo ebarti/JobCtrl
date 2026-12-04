@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { jsPDF } from "jspdf";
 import { test, expect, json } from "../harness/fixtures.js";
-import { acceptBaseline, baseline, composeBaseline, createBaseline, createPosting, current, getResume, type Resume } from "./core-data.js";
+import { acceptBaseline, baseline, composeBaseline, createBaseline, createPosting, current, getResume, type Profile, type Resume } from "./core-data.js";
 
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
@@ -26,19 +26,59 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
   const accepted = await acceptBaseline(api, job.job_id, profile.profileVersion);
   const response = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);
   expect(response.status()).toBe(200);
-  for (const [name, bytes] of [["profile", profileBytes], ["accepted", await response.body()]] as const) {
+  const pasteFromPreview = process.env.JOBCTRL_E2E_PREVIEW_CLIPBOARD === "1";
+  async function expectSelectableText(name: string, bytes: Buffer, authoredText: string) {
     await testInfo.attach(name, { body: bytes, contentType: "application/pdf" });
-    const pasteFromPreview = process.env.JOBCTRL_E2E_PREVIEW_CLIPBOARD === "1";
     const result = await app.inspectPdf(bytes, { selectWithPdfKit: true, pasteFromPreview });
     const texts = [result.text];
     if (process.platform === "darwin") texts.push(result.pdfKitSelection!);
     if (pasteFromPreview) texts.push(result.previewPaste!);
     for (const text of texts) {
       const normalized = text.normalize("NFC").replace(/\s+/gu, " ");
-      expect(normalized, name).toContain(paragraph);
+      expect(normalized, name).toContain(authoredText);
       expect(normalized, name).toContain("Synthetic Candidate");
     }
   }
+  await expectSelectableText("profile", profileBytes, paragraph);
+  await expectSelectableText("accepted", await response.body(), paragraph);
+
+  // Deliberately exceed a printable row so Chromium wraps inside this one
+  // authored token. No part of the authored identifier contains whitespace.
+  const compound = [
+    "configuration", "observability", "incident", "handover", "recovery", "monitoring",
+    "readiness", "qualification", "reconciliation", "verification", "documentation",
+  ].join("-");
+  const bullet = `Reviewed the ${compound} checklist before release.`;
+  const [firstRole, ...rest] = baseline.resume.experience_entries;
+  await json<Profile>(api, "patch", "/v1/profile", {
+    expectedProfileVersion: profile.profileVersion,
+    profile: {
+      ...baseline,
+      resume: {
+        ...baseline.resume,
+        experience_entries: [{ ...firstRole!, bullets: [bullet] }, ...rest],
+      },
+    },
+  });
+  await page.reload();
+  const wrappedBullet = editor.locator(".resume-bullets li").filter({ hasText: bullet });
+  await expect(wrappedBullet).toBeVisible();
+  expect(await wrappedBullet.evaluate((element, word) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.textContent?.indexOf(word) ?? -1;
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + word.length);
+      return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+    }
+    return 0;
+  }, compound)).toBeGreaterThan(1);
+  const wrappedDownload = page.waitForEvent("download");
+  await editor.getByRole("button", { name: "Export PDF", exact: true }).click();
+  const wrappedBytes = await readFile((await (await wrappedDownload).path())!);
+  await expectSelectableText("profile-wrapped-compound", wrappedBytes, bullet);
 });
 
 test("the exported PDF audit binds ordered Unicode source text and refuses faulty prints without replacing the accepted file", async ({

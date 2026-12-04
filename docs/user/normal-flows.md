@@ -157,9 +157,10 @@ table context. A pending save or known blocker is explained beside the launch.
 Merely opening or saving preferences launches nothing.
 Discovery has no dry-run mode.
 
-Search remains active while newly saved jobs receive source-bound initial
-person-fit assessment. The resulting Jobs table can sort and filter recorded
-fit. A failed assessment stays visible for its job and does not prevent other
+Search remains active while newly saved jobs receive Fit assessment and eligible
+jobs receive a draft PDF using approved wording. The Jobs table can sort and
+filter recorded Fit. Open a job’s **Resume** tab and select **Open PDF preview**
+to review or download the exact draft. A failed assessment stays visible for its job and does not prevent other
 jobs from being assessed; source failures remain separate. Search does not
 generate resumes or prepare Profile wording. Existing saved jobs can be selected
 for the explicit `assess` preparation recipe without acquiring more jobs.

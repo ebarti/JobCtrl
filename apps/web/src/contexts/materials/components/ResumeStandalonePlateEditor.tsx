@@ -20,27 +20,16 @@ type ResumeHtmlState =
   | { readonly status: "idle"; readonly html: null; readonly message: null }
   | { readonly status: "loading"; readonly html: null; readonly message: null }
   | { readonly status: "ready"; readonly html: string; readonly message: null }
-  | { readonly status: "template-required" | "legacy" | "missing" | "error"; readonly html: null; readonly message: string };
+  | { readonly status: "legacy" | "missing" | "error"; readonly html: null; readonly message: string };
 
 
 function ResumeHtmlUnavailable({
   message,
   status,
-  onChooseTemplate,
 }: {
   readonly message: string;
   readonly status: Exclude<ResumeHtmlState["status"], "idle" | "loading" | "ready">;
-  readonly onChooseTemplate: (() => void) | undefined;
 }): JSX.Element {
-  if (status === "template-required") {
-    return (
-      <div className="resume-html-unavailable" role="status">
-        <b>Choose a template to preview your resume</b>
-        <span>{message}</span>
-        {onChooseTemplate ? <Button type="button" size="sm" variant="outline" onClick={onChooseTemplate}>Choose a template</Button> : null}
-      </div>
-    );
-  }
   const title =
     status === "legacy"
       ? "This resume was rendered before the HTML/CSS renderer."
@@ -150,11 +139,7 @@ function useResumeHtmlState(
         if (!active) return;
         const message = error instanceof Error ? error.message : "HTML preview request failed.";
         const statusCode = error instanceof JobCtrlApiError ? error.status : null;
-        const body = error instanceof JobCtrlApiError ? error.responseBody : null;
-        const problem = body && typeof body === "object" && "error" in body ? body.error : null;
-        const code = problem && typeof problem === "object" && "code" in problem ? problem.code : null;
-        const status = statusCode === 422 && code === "legacy_resume_template_requires_selection" ? "template-required"
-          : statusCode === 415 ? "legacy" : statusCode === 404 ? "missing" : "error";
+        const status = statusCode === 415 ? "legacy" : statusCode === 404 ? "missing" : "error";
         setHtmlState({ status, html: null, message });
       });
     return () => { active = false; };
@@ -176,7 +161,6 @@ export function ResumeStandalonePlateEditor({
   workspaceControls,
   savedPlateValue,
   initialDraftValue,
-  onChooseTemplate,
   onDirtyChange,
   onPlateValueChange,
   onSemanticTextChange,
@@ -193,7 +177,6 @@ export function ResumeStandalonePlateEditor({
   readonly workspaceControls?: ReactNode;
   readonly savedPlateValue?: Value | null;
   readonly initialDraftValue?: Value | null;
-  readonly onChooseTemplate?: () => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
   readonly onPlateValueChange?: (value: Value) => void;
   readonly onSemanticTextChange?: (changes: readonly ResumePlateSemanticTextChange[]) => void;
@@ -303,7 +286,7 @@ export function ResumeStandalonePlateEditor({
     setResetVersion((currentVersion) => currentVersion + 1);
   }, [initialPlateValue, onPlateValueChange, onSemanticTextChange]);
 
-  const unavailable = htmlState.status === "template-required" || htmlState.status === "legacy" || htmlState.status === "missing" || htmlState.status === "error" ? htmlState : null;
+  const unavailable = htmlState.status === "legacy" || htmlState.status === "missing" || htmlState.status === "error" ? htmlState : null;
 
   return (
     <section className={`resume-plate-editor ${className ?? ""}`.trim()} aria-label={title} style={previewStyle}>
@@ -376,7 +359,7 @@ export function ResumeStandalonePlateEditor({
             />
           </div>
         ) : unavailable ? (
-          <ResumeHtmlUnavailable message={unavailable.message} status={unavailable.status} onChooseTemplate={onChooseTemplate} />
+          <ResumeHtmlUnavailable message={unavailable.message} status={unavailable.status} />
         ) : htmlState.status === "loading" ? (
           <Empty title="Loading baseline resume HTML." />
         ) : (

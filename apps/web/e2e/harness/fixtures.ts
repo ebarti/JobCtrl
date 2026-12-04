@@ -137,7 +137,6 @@ type Fixtures = {
     response: Response,
     expected:
       | { method: "GET" | "POST"; status: 409; code: string }
-      | { method: "GET"; status: 422; code: "legacy_resume_template_requires_selection" }
       | { method: "PATCH"; status: 400; code: "invalid_discovery_schedule" }
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
       | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
@@ -183,9 +182,6 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       } else if (expected.status === 400) {
         expect(url.pathname).toBe("/v1/discovery/settings");
         expect(url.search).toBe("");
-      } else if (expected.status === 422) {
-        expect(url.pathname).toBe("/v1/profile/preview.html");
-        expect([...url.searchParams.entries()]).toEqual([["v", "0"]]);
       } else {
         expect(expected.status).toBe(409);
         if (expected.code === "workspace_changed") {

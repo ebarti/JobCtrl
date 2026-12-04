@@ -93,8 +93,15 @@ class PreparationStore:
             previous = connection.execute("SELECT 1 FROM preparation_steps WHERE run_id=? AND job_id=? AND status IN ('failed','cancelled')",
                                           (row["search_id"],row["job_id"])).fetchone()
             if not previous:
-                self.finish_step(row["search_id"],row["job_id"],"fit","cancelled" if status == "cancelled" or error_code=="search_cancelled" else "failed",
-                                 error_code=error_code,connection=connection)
+                search, job = row["search_id"], row["job_id"]
+                request = self.request(search, connection=connection)
+                stages = ("fit", "compose", "render") if request.get("prepare_search_drafts") else ("fit",)
+                for stage in stages:
+                    step = self.step(search, job, stage, connection=connection)
+                    if not step or step["status"] not in {"succeeded", "skipped", "warning"}:
+                        self.finish_step(search, job, stage, "cancelled" if status == "cancelled" or error_code == "search_cancelled" else "failed",
+                                         error_code=error_code, connection=connection)
+                        break
 
     def failed_handoffs(self, run_id, connection):
         return {row[0] for row in connection.execute(
@@ -297,6 +304,7 @@ class PreparationStore:
         return {"runId": run_id, "status": row["status"], "recipe": request["recipe"],
                 **({"executionPolicy": request["execution_policy"]} if "execution_policy" in request else {}),
                 **({"targetRoute": request["target_route"]} if "target_route" in request else {}),
+                **({"prepareSearchDrafts": True} if request.get("prepare_search_drafts") else {}),
                 "scope": request["scope"], "cohortFrozen": row["targets_json"] is not None,
                 "parentRunId": row["parent_run_id"], "jobIds": job_ids,
                 **({"retryableJobIds": failed_handoffs, "pendingSearchAssessments": [
@@ -326,7 +334,8 @@ class PreparationStore:
                 "SELECT run_id,status,parent_run_id,created_at,updated_at,targets_json,"
                 "request_json::jsonb->>'recipe' recipe,request_json::jsonb->>'scope' scope,"
                 "(request_json::jsonb->'execution_policy')::text execution_policy,"
-                "request_json::jsonb->>'target_route' target_route "
+                "request_json::jsonb->>'target_route' target_route,"
+                "request_json::jsonb->'prepare_search_drafts' = 'true'::jsonb prepare_search_drafts "
                 "FROM preparation_runs WHERE (?::text IS NULL OR run_id=?) ORDER BY created_at DESC,run_id DESC LIMIT ?",
                 (run_id, run_id, limit),
             ).fetchall()
@@ -343,6 +352,7 @@ class PreparationStore:
         return [{"runId": row["run_id"], "status": row["status"], "recipe": row["recipe"], "scope": row["scope"],
                  **({"executionPolicy": json.loads(row["execution_policy"])} if row["execution_policy"] else {}),
                  **({"targetRoute": row["target_route"]} if row["target_route"] else {}),
+                 **({"prepareSearchDrafts": True} if row["prepare_search_drafts"] else {}),
                  "cohortFrozen": row["targets_json"] is not None, "parentRunId": row["parent_run_id"],
                  "jobIds": json.loads(row["targets_json"]) if row["targets_json"] else [],
                  "createdAt": row["created_at"], "updatedAt": row["updated_at"], "steps": grouped[row["run_id"]]}
@@ -448,10 +458,14 @@ class PreparationStore:
                 return
             selection = "WHERE run_id=? AND job_id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) AND "
             parameters = run_id, now(), parent, _json(job_ids)
+            # A render refusal can advance the draft's version. Rebind the
+            # current compatible draft on an explicit search retry.
+            draft_stages = "AND stage NOT IN ('compose','render') " if request.get("prepare_search_drafts") else ""
             conn.execute(
                 "INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) "
                 "SELECT ?,job_id,stage,status,input_json,result_json,error_code,? FROM preparation_steps "
-                + selection + "status IN ('succeeded','skipped','warning') ORDER BY storage_order ON CONFLICT DO NOTHING", parameters,
+                + selection + "status IN ('succeeded','skipped','warning') " + draft_stages
+                + "ORDER BY storage_order ON CONFLICT DO NOTHING", parameters,
             )
             if request.get("execution_policy", {}).get("version") == "search-jobs-v1" or request.get("search_retry"):
                 # A new search retry only inherits completed work. Unfinished
