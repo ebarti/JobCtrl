@@ -15,7 +15,7 @@ from jobctrl.network.fetch_failures import PublicFetchFailureKind
 from jobctrl.network.ports import PolitenessOutcome
 from jobctrl.semantic import Citation, DeterminationFailure, Source, validate_citations
 from jobctrl.features.jobs.domain.capture import DetailPage
-from jobctrl.features.jobs.domain.analysis import RefreshIdentity
+from jobctrl.features.jobs.domain.openings import opening_locator
 from jobctrl.features.jobs.domain.ashby import AshbyPost, VerifiedAshbyPost
 from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost
 from jobctrl.features.jobs.domain.page_interpretation import (
@@ -367,6 +367,11 @@ class SourceBoundPostingAcquirer:
             "provenance": {
                 "authority": "source_bound_model",
                 "sourceKind": "captured_page",
+                "observedEmployerRedirect": bool(not captured and normalize_url(page.final_url) != normalize_url(url)
+                    and opening_locator(page.final_url)),
+                "observedApplicationLink": bool(not captured and extraction.application_url.value
+                    and normalize_url(page.final_url) == normalize_url(url)
+                    and extraction.application_url.value in visible_posting_links(page)),
                 "extractionTier": "llm_assisted",
                 "sourceUrls": origins,
                 "sources": [s.model_dump() for s in sources],
@@ -384,7 +389,7 @@ class SourceBoundPostingAcquirer:
         page = await self._fetch_page(posting["url"])
         if cancelled and cancelled():
             raise AppError("action_cancelled", "Posting verification was cancelled.", 409)
-        aliases = {normalize_url(url) for url in (posting["url"], posting.get("canonical_url")) if url}
+        aliases = {normalize_url(posting["url"])}
         retained = normalize_url(page.final_url or page.url) in aliases
         metadata = {
             "requested_url": posting["url"],
@@ -439,73 +444,9 @@ class SourceBoundPostingAcquirer:
         }
 
     async def verify_refresh_identity(self, previous, candidate, *, import_calls=None):
-        aliases = {normalize_url(url) for url in (previous["url"], previous.get("canonical_url")) if url}
-        observed = normalize_url(candidate.get("canonical_url") or candidate["url"])
-        if observed in aliases:
+        # resolve_url has already bound the requested listing to its sighting. A
+        # changed final destination needs an independently verified employer record.
+        if normalize_url(candidate["canonical_url"]) == normalize_url(candidate["url"]):
             return candidate
-        if all(
-            previous.get(key) and previous[key] == candidate.get(key) for key in ("title", "company", "description")
-        ):
-            candidate["provenance"]["refreshIdentity"] = {
-                "method": "exact_full_content",
-                "previousSourceHash": previous["source_hash"],
-            }
-            return candidate
-        sources = [
-            Source(
-                source_id="previous_posting_identity",
-                text=json.dumps(
-                    {
-                        key: previous.get(key)
-                        for key in ("job_id", "title", "company", "url", "canonical_url", "source_native_id")
-                    },
-                    ensure_ascii=False,
-                ),
-            ),
-            Source(source_id="previous_posting_description", text=previous["description"]),
-            Source(
-                source_id="current_posting_identity",
-                text=json.dumps(
-                    {
-                        key: candidate.get(key)
-                        for key in ("title", "company", "url", "canonical_url", "source_native_id")
-                    },
-                    ensure_ascii=False,
-                ),
-            ),
-            *[Source.model_validate(source) for source in candidate.get("provenance", {}).get("sources", [])],
-        ]
-        result, receipt = await self._determine(
-            operation="jobs.refresh_identity",
-            import_calls=import_calls,
-            schema=RefreshIdentity,
-            sources=sources,
-            context={"previousRevision": previous["revision"], "previousSourceHash": previous["source_hash"]},
-            prompt_version="posting-refresh-identity-v1",
-            instructions=(
-                "Determine whether the newly captured redirect destination is the exact same saved posting. "
-                "Cite both previous and current captured identity evidence. Equal role/employer names or overlapping prose alone "
-                "cannot prove identity. Require an explicit stable posting identifier, an established canonical locator or clear "
-                "source evidence binding the redirect to that posting. Different specific posting IDs establish different_posting; "
-                "lost identity, generic redirects or insufficient evidence require unknown. Never guess or create a new equivalence "
-                "from title tokens. The previous description is historical and cannot establish current availability."
-            ),
-        )
-        cited = {citation.source_id for citation in result.citations}
-        if not cited.intersection(
-            {"previous_posting_identity", "previous_posting_description"}
-        ) or not cited.intersection(
-            {source.source_id for source in sources if not source.source_id.startswith("previous_posting_")}
-        ):
-            raise AppError(
-                "refresh_identity_binding_invalid", "The refresh identity is not bound to both source versions.", 409
-            )
-        if result.verdict != "same_posting":
-            raise AppError(
-                "posting_refresh_identity_unverified",
-                "The redirect did not establish the same saved posting; the accepted source is retained.",
-                409,
-                {"verdict": result.verdict, "receiptId": receipt.get("receipt_id")},
-            )
-        candidate["provenance"]["refreshIdentity"] = {"value": result.model_dump(), "provenance": receipt}
-        return candidate
+        raise AppError("posting_refresh_identity_unverified",
+                       "The redirect did not establish the same employer posting. The accepted source is retained.", 409)

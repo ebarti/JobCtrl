@@ -22,9 +22,12 @@ const job = z.object({ job_id: z.string(), revision: z.number(), source_id: z.st
   hidden: z.boolean(), deleted: z.boolean(), state_revision: z.number() }).passthrough();
 const feature = z.object({ enabled: z.boolean(), available: z.boolean() }).passthrough();
 const fit = z.object({ current: z.boolean(), stale_reasons: z.array(z.string()).optional(),
+  requirements_current: z.boolean().optional(), qualifications_current: z.boolean().optional(),
   current_requirements: z.object({ status: z.string(), revision: z.number().int().positive() }).nullable().optional(),
   score: z.object({ score: z.number().nullable(), contract_version: z.string().optional(), formula_version: z.string().optional(),
-    summary: z.object({ undetermined_count: z.number().int().nonnegative().optional() }).passthrough().optional(),
+    score_range: z.object({ low: z.number().nullable(), high: z.number().nullable() }).optional(),
+    correction: z.object({ corrected_score: z.number() }).nullable().optional(),
+    summary: z.object({ unknown_count: z.number().int().nonnegative().optional(), undetermined_count: z.number().int().nonnegative().optional() }).passthrough().optional(),
     eligibility: z.object({ status: z.string() }).passthrough() }).passthrough().nullable() }).passthrough();
 const preparation = z.object({ stage: z.string().nullable(), state: z.string().nullable(), run_id: z.string().nullable().optional() }).passthrough();
 const compensation = z.object({ summary: z.object({
