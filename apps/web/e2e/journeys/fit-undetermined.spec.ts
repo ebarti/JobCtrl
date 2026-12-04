@@ -1,7 +1,7 @@
 import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { catalogContext, catalogMatching, citationSelections, EXTRACTION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION,
+import { catalogContext, catalogMatching, modelCitationSelections, EXTRACTION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION,
   typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 
@@ -19,7 +19,7 @@ function partialComparison(call: ExternalCall) {
   const member = value.member_slots[incoming.model_source_id]!;
   const pending = value.occurrence_slots[occurrence.source_id]!;
   if (member.kind !== "unresolved" || pending.kind !== "unresolved") throw new Error("Expected an authored unresolved decision");
-  member.citations = citationSelections(call, [
+  member.citations = modelCitationSelections(call, [
     { sourceId: incoming.model_source_id, valuePath: ["spans", 0, "quote"] }, { sourceId: context.catalog_inventory_source_id },
   ]);
   pending.reason = unclearReason;
@@ -107,7 +107,7 @@ test("Fit scores supported requirements and shows separately undetermined postin
   const memberSource = context.incoming.find((row) => row.local_id === "integration")!.model_source_id;
   const slot = invalid.member_slots[memberSource]!;
   if (slot.kind !== "unresolved") throw new Error("Expected an authored unresolved decision");
-  slot.citations = citationSelections(nextMatch, [
+  slot.citations = modelCitationSelections(nextMatch, [
     { sourceId: memberSource, valuePath: ["local_id"] }, { sourceId: context.catalog_inventory_source_id },
   ]);
   nextMatch.reply(invalid);

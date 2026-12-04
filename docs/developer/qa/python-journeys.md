@@ -151,12 +151,12 @@ reconciliation receipt and Fit score. They also verify that ambiguous, foreign
 and uncited choices preserve the accepted catalog, and that restarting a worker
 with an unsettled comparison keeps the original run and provider call.
 The [payload boundary case](../../../apps/web/e2e/journeys/requirements.spec.ts)
-sends a complete synthetic catalog whose original source documents exceed
-1 MiB and admits 100 distinct incoming definitions with their complete source
-notes. It also checks that additional original posting text can exceed the same
-gateway limit after packing. Its latest-attempt reads cover both preserved acceptance and a
-first-time refusal with no accepted snapshot. The accepted PDF stays readable. Offering an
-incoming ID as a retained capability fails the strict structured schema.
+sends a complete synthetic catalog with 100 distinct incoming definitions and
+201 retained definitions. The packed request exceeds one MiB and reaches the
+controlled provider boundary. A refusal preserves the accepted requirements and
+PDF. A successful response for a fresh job publishes all 100 requirements.
+Offering an incoming ID as a retained capability fails the strict structured
+schema.
 
 Additional cases refuse missing or foreign normalization members, qualification
 rows and citations without partial authority; skip an unsupported-language job;

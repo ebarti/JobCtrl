@@ -35,7 +35,8 @@ class Coverage:
         self.qualification = qualification
 
     async def refresh(self, profile_snapshot, requirements_snapshot, requirements: list[dict], *,
-                      prepare_wording=True, cancelled=lambda: False, operation=None) -> dict:
+                      prepare_wording=True, cancelled=lambda: False, operation=None,
+                      assessed_receipts: frozenset[str] = frozenset()) -> dict:
         if requirements_snapshot.get("status") == "partial":
             self._check_cancelled(cancelled, operation)
             return {"status": "skipped", "reason": "requirements_partial", **self._result([], operation)}
@@ -96,7 +97,9 @@ class Coverage:
                 profile, entries, approved, facts, profile_snapshot, requirements_snapshot, cancelled, operation,
                 maintained=heads,
             )
-            reused += reused_count
+            previous_assessments = sum(row.get("determination_id") in assessed_receipts for row in relations.values())
+            assessed += previous_assessments
+            reused += reused_count - previous_assessments
             current_groups.append((achievement_id, entries, approved, relations, heads))
 
         # Restore every unchanged exact relation before finding gaps. A binding
@@ -107,11 +110,11 @@ class Coverage:
                 heads=heads, profile_snapshot=profile_snapshot, requirements_snapshot=requirements_snapshot,
                 achievement_id=achievement_id, expected_fingerprint=group_fingerprints[achievement_id],
                 cancelled=cancelled, operation=operation)
-            if rebound:
-                reused_groups += 1
-                continue
-            if current_mapping(entries, approved, relations, heads):
-                reused_groups += 1
+            if rebound or current_mapping(entries, approved, relations, heads):
+                assessed_here = (any(row.get("determination_id") in assessed_receipts for row in relations.values())
+                                 or any((head.get("selection_provenance") or {}).get("receipt_id") in assessed_receipts for head in heads))
+                assessed_groups += int(assessed_here)
+                reused_groups += int(not assessed_here)
                 continue
             retained_ids, retained = self._retained_requests(profile, inventory[achievement_id], entries)
             missing = {relation_key(requirement, variant)
@@ -169,7 +172,6 @@ class Coverage:
                 self._check_cancelled(cancelled, operation)
                 if operation is not None:
                     operation.checkpoint(group_key, record)
-                assessed_groups += 1
             else:
                 result = GroupedCoverageDecision.model_validate(record["decision"])
                 provenance = record["provenance"]
@@ -179,7 +181,6 @@ class Coverage:
                                      missing, relations, set(), None, owned_ids=owned_ids,
                                      expected={(qualification_key(row), row["variant_id"])
                                                for row in record["requested_relations"]})
-                reused_groups += 1
             accepted_record = self.store.publish_wording_group_decision(
                 record, profile_snapshot, requirements_snapshot, [assessment for _, assessment in entries],
                 cancelled=cancelled,
@@ -192,6 +193,9 @@ class Coverage:
                                      missing, relations, set(), None, owned_ids=owned_ids,
                                      expected={(qualification_key(row), row["variant_id"])
                                                for row in record["requested_relations"]})
+            assessed_here = inferred or provenance["receipt_id"] in assessed_receipts
+            assessed_groups += int(assessed_here)
+            reused_groups += int(not assessed_here)
             requirement_index = {qualification_key(requirement): (requirement, assessment)
                                  for requirement, assessment in entries}
             variant_index = {row["variant_id"]: row for row in approved}
@@ -204,8 +208,8 @@ class Coverage:
                 relation = coverage_record(decision, profile=profile, requirement=requirement, assessment=assessment,
                     variant=variant, facts=group_facts, provenance=provenance, variant_fingerprint=variant_fingerprint(variant))
                 self.store.publish_coverage(relation, profile_snapshot, requirements_snapshot, assessment, cancelled=cancelled)
-                assessed += int(inferred)
-                reused += int(not inferred)
+                assessed += int(assessed_here)
+                reused += int(not assessed_here)
             publish_selection(self, result=result, record=record, profile=profile,
                 profile_snapshot=profile_snapshot, requirements_snapshot=requirements_snapshot,
                 achievement_id=achievement_id, entries=entries, variants=approved, heads=heads,

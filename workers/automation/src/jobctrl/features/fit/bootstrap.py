@@ -4,7 +4,7 @@ from pydantic import ValidationError
 
 from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.errors import AppError
-from jobctrl.app.model_capacity import wait_for_model_capacity
+from jobctrl.app.model_capacity import retry_with_fresh_model_inputs, wait_for_model_capacity
 
 from .http import AssessInput, CorrectInput, CoverageInput, RefreshInput, routes
 from .schema import REFRESH_SCHEMA, SCHEMA
@@ -49,7 +49,20 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
         values = dict(payload)
         job_id = values.pop("job_id")
         arguments = CoverageInput.model_validate(values).model_dump()
-        return await service.refresh_coverage(job_id, **arguments, cancelled=context.cancelled)
+
+        def waiting(reason):
+            with runtime.database.transaction() as connection:
+                runtime.events.append(connection, "FitCoverageWaitingForCapacity", {"jobId": job_id, "reason": reason},
+                                      feature="fit", aggregate_id=context.run_id, stage="wording_coverage")
+
+        async def refresh_current():
+            receipts = runtime.model.receipts_for_action(context.run_id, "fit.wording-coverage-grouped")
+            return await service.refresh_coverage(job_id, **arguments, cancelled=context.cancelled, assessed_receipts=receipts)
+
+        # Equivalent coverage shares an achievement's maintained wordings across jobs.
+        async with runtime.model.coordinate_work([f"fit.coverage:{arguments['profile_id']}"], context.cancelled,
+                                                 require_model_owner=False):
+            return await retry_with_fresh_model_inputs("scoring", refresh_current, context.cancelled, on_wait=waiting)
 
     async def refresh(context, payload):
         arguments = RefreshInput.model_validate(payload).model_dump()

@@ -10,12 +10,12 @@ from pydantic import Field, StrictInt, StrictStr
 from .domain import Citation, QualifiedMeaning, RequirementError, Value, _nonblank, fingerprint, validate_citations
 from .normalization_citations import CitationSelection, bind_citation_selections
 from .cohort_transport import COHORT_PROMPT_VERSION, REFRESH_CATALOG_PROMPT_VERSION, expand_group_references
-from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
+from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION, bind_source_citation_paths
 from .normalization_demand_choices import (
-    CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices,
+    CITED_OCCURRENCE_INSTRUCTION, CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, DEMAND_REFERENCE_INSTRUCTION, DEMAND_REUSE_INSTRUCTION, DEMAND_SLOT_INSTRUCTION, expand_demand_choices, retained_demand_choices,
 )
 from .normalization_partitions import (
-    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPTS, JOB_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
+    BOUND_CAPABILITY_REUSE_PROMPTS, JOB_PARTIAL_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPTS, JOB_REFRESH_PROMPTS, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bind_capability_reuse, bind_job_refresh_members, bind_partition_selection, expand_source_slots,
 )
 from .normalization_partitions_v4 import bind_partition_selection as bind_partition_selection_v4
 
@@ -159,12 +159,18 @@ def bind_normalization_slots(value, *, context, sources, prompt_version=NORMALIZ
     allow_undetermined = prompt_version in JOB_PARTIAL_REFRESH_PROMPTS
     if prompt_version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
         selection = value.model_dump()
+        scoped_reuse = prompt_version == JOB_PARTIAL_REFRESH_PROMPT
+        if scoped_reuse and context.get("retained_demand_choices") != retained_demand_choices(context):
+            raise RequirementError("catalog_snapshot_invalid")
+        if prompt_version in SOURCE_PATH_REFRESH_PROMPTS:
+            bind_source_citation_paths(selection, context["citation_segments"])
         if prompt_version in JOB_REFRESH_PROMPTS:
             partition_context = bind_job_refresh_members(selection, context)
         if prompt_version in SOURCE_SLOT_PROMPTS:
             expand_source_slots(selection, partition_context)
         expanded = expand_demand_choices(selection, partition_context, sources,
-            cited_occurrences=prompt_version in CITED_OCCURRENCE_PROMPTS, allow_undetermined=allow_undetermined)
+            cited_occurrences=prompt_version in CITED_OCCURRENCE_PROMPTS, allow_undetermined=allow_undetermined,
+            scoped_reuse=scoped_reuse)
         if prompt_version in BOUND_CAPABILITY_REUSE_PROMPTS:
             bind_capability_reuse(expanded, partition_context, sources)
         intermediate, partition_binding = bind_partition_selection(value, context=partition_context,
@@ -452,3 +458,19 @@ the posting supplies the action and object of the work and the ambiguity does no
 Use unresolved only for an independently sought qualification when credible readings of the actual posting would
 require materially different candidate evidence and the full supplied posting cannot distinguish them. Account for
 every original occurrence, including any combined ones, and cite the source spans that support the decision."""
+
+JOB_SOURCE_PATH_INSTRUCTION = JOB_DEMAND_SCOPE_INSTRUCTION.replace(
+    "Every citation selects one supplied {source_id, segment_id} pair. Never invent IDs, evidence, offsets or a combined quotation.",
+    "Every citation selects a source_id and a path_id offered by that source. Never invent IDs, evidence, offsets or a combined quotation.",
+)
+
+JOB_SCOPED_DEMAND_INSTRUCTION = JOB_SOURCE_PATH_INSTRUCTION.replace(DEMAND_REUSE_INSTRUCTION, """
+For each normalized demand, follow its cited incoming occurrence to its assigned capability group.
+Choose keep only when that occurrence's exact previously accepted demand applies to every assigned occurrence.
+Choose select only when the capability group itself chooses reuse. In context.retained_demand_choices, use the
+map for that capability group's retained_source_id. Each map key is an offered prior_demand_index and its value
+is the source ID of a saved demand. Read that exact saved demand first. Return its offered integer index only if
+the complete definition applies to every incoming occurrence, including all material constraints and alternatives.
+A newly authored capability, an empty map, or no equivalent saved definition calls for author and the full
+posting-supported definition. A related demand under another capability is never an eligible selection.
+""")

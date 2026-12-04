@@ -4,7 +4,8 @@ import { expect, type ExternalCall } from "../harness/fixtures.js";
 export type ModelSource = { source_id: string; text: string };
 const V10_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
 const V11_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined";
-export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v12-demand-scope";
+const V12_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v12-demand-scope";
+export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v13-source-passages";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
@@ -20,9 +21,13 @@ const V15_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V16_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v16-historical-postings";
 const V17_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v17-job-refresh";
 const V18_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v18-job-refresh-undetermined";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v19-job-refresh-demand-scope";
+const V19_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v19-job-refresh-demand-scope";
+const V20_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v20-job-refresh-source-passages";
+const V21_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v21-job-refresh-source-paths";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse";
 const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, V17_NORMALIZATION_PROMPT_VERSION,
-  V18_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+  V18_NORMALIZATION_PROMPT_VERSION, V19_NORMALIZATION_PROMPT_VERSION, V20_NORMALIZATION_PROMPT_VERSION,
+  V21_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
   V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, ...SOURCE_SLOT_PROMPTS];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
@@ -78,8 +83,21 @@ export function typedExtraction(
   },
 ) {
   const source = modelSources(call)[0]!;
+  const passages = (call.body["context"] as { posting_evidence_passages?: Record<string, { start: number; end: number }> })
+    .posting_evidence_passages;
   const quotes: { evidence_id: string; source_id: string; quote: string }[] = [];
+  let firstPassage: string | undefined;
   const refs = (quote: string) => {
+    if (passages) {
+      const location = source.text.indexOf(quote);
+      expect(location, "The authored fixture evidence appears in the supplied posting").toBeGreaterThanOrEqual(0);
+      const start = Array.from(source.text.slice(0, location)).length;
+      const end = start + Array.from(quote).length;
+      const ids = Object.entries(passages).filter(([, span]) => span.start < end && span.end > start).map(([id]) => id);
+      expect(ids.length).toBeGreaterThanOrEqual(1);
+      firstPassage ??= ids[0]!;
+      return ids;
+    }
     let selected = quotes.find((row) => row.quote === quote);
     if (!selected) {
       selected = { evidence_id: `quote-${quotes.length + 1}`, source_id: source.source_id, quote };
@@ -114,15 +132,17 @@ export function typedExtraction(
     credential: row.credential, conditions: row.conditions ?? null, source_note: null, evidence_refs: refs(row.text),
   }));
   const unresolved = undetermined.map(({ text, question, reason }) => ({ question, reason, evidence_refs: refs(text) }));
-  const languageRefs = quotes.length ? [quotes[0]!.evidence_id] : refs(source.text);
+  const languageRefs = passages ? [firstPassage ?? Object.keys(passages)[0]!] :
+    quotes.length ? [quotes[0]!.evidence_id] : refs(source.text);
   return {
     status,
     language: { classification, reason: "Explicit source-bound language determination for this synthetic posting.", evidence_refs: languageRefs },
-    quotes,
+    ...(passages ? {} : { quotes }),
     requirements: reusable,
     education: directEducation,
     languages: directLanguages,
-    ...([V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
+    ...([V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, V12_EXTRACTION_PROMPT_VERSION,
+      EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
       ? { credentials: directCredentials } : {}),
     unresolved,
   };
@@ -157,6 +177,7 @@ export type CatalogContext = {
     snapshot_revision: number | null; base_snapshot_revision: number; prior_demand_source_id?: string | null; correction_determination_id: string | null;
     previous_occurrence_id: string | null; resolution_determination_ids: string[] }[];
   accepted_demands: { definition?: string; group_member_ids: string[]; source_id: string; demand_fingerprint: string; normalization_version: string }[];
+  retained_demand_choices?: Record<string, Record<string, string>>;
   accepted_occurrence_counts: Record<string, number>;
   posting_sources: { job_id: string; revision: number; source_hash: string; source_id: string }[];
   citation_segments: Record<string, Record<string, CitationSegment | string>>;
@@ -171,6 +192,7 @@ export type CatalogContext = {
 };
 
 export type CitationSelection = { source_id: string; segment_id: string };
+type ModelCitation = CitationSelection | { source_id: string; path_id: number };
 type CitationReference = { sourceId: string; valuePath?: (string | number)[] };
 
 const citationCatalogs = new WeakMap<ExternalCall, {
@@ -213,6 +235,24 @@ export function citationSelections(call: ExternalCall, references: CitationRefer
     expect(offered, "Select one explicitly provided source field reference").toHaveLength(1);
     expect(sourceIds.has(sourceId)).toBe(true);
     return { source_id: sourceId, segment_id: offered[0]![0] };
+  });
+}
+
+export function modelCitationSelections(call: ExternalCall, references: CitationReference[]): ModelCitation[] {
+  const selections = citationSelections(call, references);
+  if (![V21_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"])))
+    return selections;
+  const context = call.body["context"] as {
+    citation_segments: Record<string, [number, number]>;
+    catalog_tables: { segment_layouts: number[][] };
+  };
+  const { segments } = offeredCitations(call);
+  return selections.map(({ source_id, segment_id }) => {
+    const position = Object.keys(segments[source_id]!).indexOf(segment_id);
+    const layout = context.citation_segments[source_id]![0];
+    const path_id = context.catalog_tables.segment_layouts[layout]![position];
+    expect(path_id).toBeDefined();
+    return { source_id, path_id: path_id! };
   });
 }
 
@@ -373,14 +413,15 @@ export type CorrectionWitness = { member_id: string; represented_by_member_id: s
   reason: string; citations: CitationSelection[] };
 export type BoundCorrectionWitness = NormalizationCorrection<ReturnType<typeof citeSources>[number]>;
 export type MemberRootSlot = { kind: "group"; category: "skill" | "professional_experience"; name: string;
-  definition: string; reuse_requirement_id: string | null; reason: string; citations: CitationSelection[] };
-export type OccurrenceRootSlot = { kind: "group"; definition: string; reuse_demand_fingerprint: string | null; citations: CitationSelection[] };
+  definition: string; reuse_requirement_id: string | null; reason: string; citations: ModelCitation[] };
+export type OccurrenceRootSlot = { kind: "group"; definition: string; reuse_demand_fingerprint: string | null; citations: ModelCitation[] };
 export type DemandChoiceSlot = (
-  | { kind: "keep"; citations: CitationSelection[] }
-  | { kind: "select"; prior_demand_source_id: string; citations: CitationSelection[] }
-  | { kind: "author"; definition: string; citations: CitationSelection[] }
+  | { kind: "keep"; citations: ModelCitation[] }
+  | { kind: "select"; prior_demand_source_id: string; citations: ModelCitation[] }
+  | { kind: "select"; prior_demand_index: number; citations: ModelCitation[] }
+  | { kind: "author"; definition: string; citations: ModelCitation[] }
 ) & { reuse_demand_fingerprint?: never };
-type UnresolvedSlot = { kind: "unresolved"; reason: string; citations: CitationSelection[] };
+type UnresolvedSlot = { kind: "unresolved"; reason: string; citations: ModelCitation[] };
 type CapabilitySlot = MemberRootSlot
   | ({ kind: "author" } & Omit<MemberRootSlot, "kind" | "reuse_requirement_id">)
   | ({ kind: "reuse"; retained_source_id?: string } & Pick<MemberRootSlot, "reason" | "citations">);
@@ -421,7 +462,7 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
   expect(handles.capabilities).toHaveLength(scoped ? incomingMembers.size : context.members.length);
   expect(handles.demands).toHaveLength(context.occurrences.length);
   const chosen = scoped ? capabilities.filter(group => group.memberIds.some(id => incomingMembers.has(id))) : capabilities;
-  const authored = normalizationResponse(call, chosen, demands, (references) => citationSelections(call, references));
+  const authored = normalizationResponse(call, chosen, demands, (references) => modelCitationSelections(call, references));
   const sourceSlots = SOURCE_SLOT_PROMPTS.includes(prompt);
   const memberKeys = new Map(context.members.map(row => [row.member_id, row.source_id]));
   const occurrenceKeys = new Map(context.occurrences.map(row => [row.occurrence_id, row.source_id]));
@@ -461,9 +502,18 @@ function normalizationSlots(call: ExternalCall, capabilities: CapabilityChoice[]
       const occurrences = new Set(demand.bindings.flatMap(binding => binding.occurrence_ids));
       const prior = new Set(context.occurrences.filter(row => occurrences.has(row.occurrence_id) && row.prior_demand_source_id)
         .map(row => row.prior_demand_source_id));
-      demand_groups[groupId] = prior.size === 1 && prior.has(previous.source_id)
-        ? { kind: "keep", citations: demand.citations }
-        : { kind: "select", prior_demand_source_id: previous.source_id, citations: demand.citations };
+      if (prior.size === 1 && prior.has(previous.source_id)) {
+        demand_groups[groupId] = { kind: "keep", citations: demand.citations };
+      } else if (context.retained_demand_choices) {
+        const owner = chosen.find(row => row.groupId === demand.group_id)?.reuseRequirementId;
+        expect(owner, "The selected demand needs a retained capability").toBeTruthy();
+        const options = context.retained_demand_choices[memberKeys.get(owner!)!] ?? {};
+        const choice = Object.entries(options).find(([, sourceId]) => sourceId === previous.source_id);
+        expect(choice, "The demand is offered for its assigned capability").toBeDefined();
+        demand_groups[groupId] = { kind: "select", prior_demand_index: Number(choice![0]), citations: demand.citations };
+      } else {
+        demand_groups[groupId] = { kind: "select", prior_demand_source_id: previous.source_id, citations: demand.citations };
+      }
     }
     for (const occurrenceId of demand.bindings.flatMap((binding) => binding.occurrence_ids))
       occurrence_slots[sourceSlots ? occurrenceKeys.get(occurrenceId)! : occurrenceId] = CITED_OCCURRENCE_PROMPTS.includes(prompt) ? { kind: "cited" } : { kind: "assigned", demand_group_id: groupId };
@@ -647,12 +697,12 @@ function matchingSlots(call: ExternalCall, choices: Record<string, CatalogChoice
     result.status = "needs_review";
     for (const row of uncertain) {
       result.member_slots[sourceSlots ? row.model_source_id : row.member_id] = { kind: "unresolved",
-        reason: "Explicit uncertain source-bound choice; preserve accepted state.", citations: citationSelections(call, [
+        reason: "Explicit uncertain source-bound choice; preserve accepted state.", citations: modelCitationSelections(call, [
           { sourceId: row.model_source_id, valuePath: ["definition"] }, { sourceId: context.catalog_inventory_source_id },
         ]) };
       for (const occurrence of context.occurrences.filter((item) => item.member_id === row.member_id))
         result.occurrence_slots[sourceSlots ? occurrence.source_id : occurrence.occurrence_id] = { kind: "unresolved",
-          reason: "The explicitly unresolved capability leaves this source demand unresolved.", citations: citationSelections(call, [
+          reason: "The explicitly unresolved capability leaves this source demand unresolved.", citations: modelCitationSelections(call, [
             { sourceId: occurrence.source_id, valuePath: ["original", "spans", 0, "quote"] }, { sourceId: context.catalog_inventory_source_id },
           ]) };
     }
