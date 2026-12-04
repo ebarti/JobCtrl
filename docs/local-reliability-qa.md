@@ -25,6 +25,9 @@ once, starts real Python HTTP and worker processes with real PostgreSQL and DBOS
 creates fresh owned workspaces. Focus with a normal Playwright filter, for
 example `corepack pnpm e2e -- --grep 'approved baseline'`. There are zero test
 retries. Hosted source CI runs the same suite across ten Playwright shards with two workers per shard.
+Set `JOBCTRL_E2E_PARENT_DIR` to an absolute, private local directory to keep
+the synthetic database, evidence, and candidate snapshot there. Use a short
+path on macOS so the PostgreSQL Unix socket fits within the OS limit.
 The run reports build, journey and total elapsed time; the hosted job
 also measures dependency preparation. See the exact scenario and coverage
 ledger in [Python application journeys](developer/qa/python-journeys.md). For
