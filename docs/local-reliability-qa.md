@@ -29,6 +29,9 @@ journey in a dedicated job. It distributes the remaining individual journeys
 across eighteen Playwright shards using `--fully-parallel`. Every job allows
 two workers and has a 720-second suite deadline. The capacity job and all
 shards must pass.
+Set `JOBCTRL_E2E_PARENT_DIR` to an absolute, private local directory to keep
+the synthetic database, evidence, and candidate snapshot there. Use a short
+path on macOS so the PostgreSQL Unix socket fits within the OS limit.
 The run reports build, journey and total elapsed time; the hosted job
 also measures dependency preparation. See the exact scenario and coverage
 ledger in [Python application journeys](developer/qa/python-journeys.md). For
