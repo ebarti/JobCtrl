@@ -1314,7 +1314,8 @@ class PreparationService:
                     if stage == "wording":
                         await self._finish_fixed_wording_failure(previous, code, draft=(inputs or {}).get("_fixed_draft"))
                     current = self.checkpoints.step(context.run_id, job_id, stage)
-                    if stage == "compose" and code == "wording_choice_required" and self.wording_drafts.record(context.run_id, job_id, inputs, previous):
+                    if stage == "compose" and code == "wording_choice_required" and self.wording_drafts.record(
+                            context.run_id, job_id, inputs, previous, achievement_ids=(getattr(error, "details", None) or {}).get("achievement_ids")):
                         blocked = True
                         continue
                     if not current or current["status"] != "failed":

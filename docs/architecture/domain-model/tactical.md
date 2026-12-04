@@ -14,9 +14,9 @@ the integrated implementation has already been verified.
 - Fit binds source-bound model judgments to recorded requirement and Profile
   revisions. Person qualification and document wording coverage are separate:
   a missing approved wording does not reduce factual fit.
-- Resumes selects exactly one approved wording per achievement and retains the
-  complete approved baseline, including all roles and achievements. It records
-  chosen IDs and a requirement coverage manifest. See
+- Resumes retains all roles and sections. Baseline copies include all achievements.
+  Tailored revisions select achievements from job-specific evidence and record
+  included and omitted IDs, exact approved wording and requirement coverage. See
   [tailoring](../tailoring.md).
 - Source-bound semantic decisions require strict model outputs, citations,
   provenance and spend/lane preflight. Format checks, identity checks and

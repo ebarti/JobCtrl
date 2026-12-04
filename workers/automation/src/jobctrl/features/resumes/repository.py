@@ -144,13 +144,21 @@ class PostgresResumeRepository:
         return conn.execute("SELECT EXISTS(SELECT 1 FROM app_feature_schemas WHERE name='applications')").fetchone()[0]
 
     def dependent_drafts(self, conn, profile_id, achievement_id, approval_id):
-        return list(conn.execute(
-            "SELECT resume_id,job_id FROM resumes_documents WHERE state_json::jsonb->>'profile_id'=? "
-            "AND resumes_selected_achievements(state_json::jsonb) @> ARRAY[?::text] "
-            "AND (resumes_selected_approvals(state_json::jsonb)->>(?::text) IS DISTINCT FROM ? OR EXISTS ("
-            "SELECT 1 FROM resumes_wording_refresh q WHERE q.resume_id=resumes_documents.resume_id "
-            "AND q.status IN ('pending','rendering','conflict','failed'))) ORDER BY resume_id",
-            (profile_id, achievement_id, achievement_id, approval_id)))
+        # Existing selected bullets follow their approved wording. A new achievement, or a
+        # changed candidate previously judged by the selector, can also affect tailored drafts.
+        return list(conn.execute("""
+            SELECT d.resume_id,d.job_id FROM resumes_documents d
+            CROSS JOIN LATERAL jsonb_array_elements(d.state_json::jsonb->'revisions') AS rev
+            WHERE d.state_json::jsonb->>'profile_id'=? AND rev->>'revision_id'=d.state_json::jsonb->>'current_revision'
+            AND (resumes_selected_achievements(d.state_json::jsonb) @> ARRAY[?::text] AND (
+                    resumes_selected_approvals(d.state_json::jsonb)->>(?::text) IS DISTINCT FROM ?
+                    OR EXISTS (SELECT 1 FROM resumes_wording_refresh q WHERE q.resume_id=d.resume_id
+                               AND q.status IN ('pending','rendering','conflict','failed')))
+                 OR rev->>'mode'='tailored' AND NOT resumes_selected_achievements(d.state_json::jsonb) @> ARRAY[?::text]
+                    AND (rev->'achievement_selection'->>'provenance' IS NOT NULL
+                         OR NOT COALESCE(rev->'achievement_selection'->'omitted_achievement_ids', '[]'::jsonb)
+                                @> jsonb_build_array(?::text)))
+            ORDER BY d.resume_id""", (profile_id, achievement_id, achievement_id, approval_id, achievement_id, achievement_id)))
 
     def refresh_request(self, resume_id, connection=None):
         if not self.refresh_available:
