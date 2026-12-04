@@ -349,6 +349,12 @@ For a newer saved revision, the event belongs to the retry and records the
 current revision without an intake receipt key. Cancelling the retry stops its
 outstanding children and preserves completed stages.
 
+After Search registers a current PDF from fixed approved wording, any
+supplemental wording check can remain pending while runnable saved jobs still
+need factual Fit. It resumes under the same assessment action and the existing
+worker and model limits. Cancelling the action preserves the registered PDF
+and settles its pending coverage status.
+
 `GET /v1/preparation/runs/{runId}/jobs/{jobId}/fit-reassessment` reports
 eligibility for an explicit saved-job reassessment. For an eligible job it
 returns `eligible: true`, `runId`, `jobId`, `receiptId` and the reviewed source

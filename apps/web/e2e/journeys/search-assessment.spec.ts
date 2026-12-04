@@ -229,6 +229,66 @@ async function acquireSearchDraft(app: ApplicationStack, library: Library, kind:
 const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
   queries: ["Synthetic recovery engineer"], locations: ["Madrid"] };
 
+test("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }) => {
+  test.setTimeout(60_000);
+  const { library } = await createBaseline(api);
+  const text = ["Implement durable workflow recovery.", "Maintain the service recovery documentation.",
+    "Record the steps to recover a workflow.", "Build workflows that tolerate process interruption."];
+  const postings = text.map((description, index) => ({ job_key: `wording-yield-${index}`, url: `https://www.indeed.com/viewjob?jk=wording-yield-${index}`,
+    title: `Synthetic Recovery Engineer ${index + 1}`, company: "Synthetic Search Company", description, location: "Madrid" }));
+  const search = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true, newJobLimit: postings.length, resultsPerSite: postings.length });
+  (await boardPage(app)).respond(indeedPage({ jobs: postings, cursor: null, complete: true }));
+  const nextPosting = () => app.external.next({ match: call => call.path === "/posting-page", timeout: 8_000 });
+  const occupied = await Promise.all([nextPosting(), nextPosting(), nextPosting()]);
+  const wordingCalls = () => app.external.calls.filter(call => call.body["operation"] === "fit.wording-coverage-grouped");
+  const model = externalStream(app, call => call.path === "/model" && call.body["operation"] !== "fit.wording-coverage-grouped");
+  const serve = async (call: ExternalCall) => {
+    const posting = postings.find(row => row.url === call.body["url"])!;
+    await servePostingAssessment(model, library, posting, { pageRequest: call, beforeQualification: async () => {
+      expect(wordingCalls()).toHaveLength(0);
+    } });
+  };
+  await expect.poll(async () => (await assessmentRun(api, search.runId)).jobIds.length).toBe(postings.length);
+  await serve(occupied[0]!);
+  const saved = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+  const firstJob = saved.jobs.find(row => row.url === occupied[0]!.body["url"])!;
+  const drafts = () => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${firstJob.job_id}`);
+  await expect.poll(async () => (await drafts()).resumes.flatMap(row => current(row).renders).length).toBe(1);
+  const firstDraft = (await drafts()).resumes[0]!;
+  const artifact = current(firstDraft).renders[0]!.artifact_id;
+  const earlyPdf = await api.get(`/v1/resumes/${firstDraft.resume_id}/export?format=pdf&artifact_id=${artifact}`);
+  expect(earlyPdf.ok()).toBe(true);
+  const earlyBytes = await earlyPdf.body();
+  expect(await app.fitProviderReceipts()).toHaveLength(1);
+
+  // The fourth posting cannot start until a worker permit is freed.
+  const fourth = await nextPosting();
+  expect(wordingCalls()).toHaveLength(0);
+  const pendingUrls = [...occupied.slice(1), fourth].map(call => call.body["url"]).sort();
+  const worker = await app.restartWorker();
+  expect(worker.current).not.toBe(worker.previous);
+  const resumed = await Promise.all([nextPosting(), nextPosting(), nextPosting()]);
+  expect(resumed.map(call => call.body["url"]).sort()).toEqual(pendingUrls);
+  for (const call of resumed) await serve(call);
+
+  const wording = await modelCall(app, "fit.wording-coverage-grouped");
+  const binding = (wording.body["context"] as GroupedCoverageContext).binding;
+  expect(binding.requirements).toHaveLength(postings.length);
+  replyWordingGroup(wording, library);
+  const authoring = await modelCall(app, "profile.wording_authoring");
+  const achievement = library.roles[0]!.achievements[0]!;
+  authoring.reply({ support: "supported", text: "Documented the recovery process for the durable workflow service I implemented.",
+    rationale: "Only the recorded recovery work is expressed.", citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: postings.length,
+    preparation: { assessedJobs: postings.length, readyResumes: postings.length, failedJobs: 0, wordingProposals: 1, wordingIssues: 0 } });
+  expect(wordingCalls()).toHaveLength(1);
+  expect(app.external.calls.filter(call => call.body["operation"] === "profile.wording_authoring")).toHaveLength(1);
+  expect(await app.fitProviderReceipts()).toHaveLength(postings.length);
+  const finalPdf = await api.get(`/v1/resumes/${firstDraft.resume_id}/export?format=pdf&artifact_id=${artifact}`);
+  expect(finalPdf.ok()).toBe(true);
+  expect(await finalPdf.body()).toEqual(earlyBytes);
+});
+
 test("individual wording approval during coverage preserves the early PDF until exact document inputs change", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api);
   const achievement = library.roles[0]!.achievements[0]!;

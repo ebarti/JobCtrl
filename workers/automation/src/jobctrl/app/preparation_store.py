@@ -120,6 +120,35 @@ class PreparationStore:
             (run_id,),
         )]
 
+    def supplemental_wording(self, child_run_id, *, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT w.input_json FROM preparation_search_jobs h JOIN preparation_steps w "
+                "ON w.run_id=h.search_id AND w.job_id=h.job_id AND w.stage='wording' "
+                "WHERE h.action_run_id=? AND h.status='pending' AND w.status IN ('pending','running') "
+                "AND w.result_json::jsonb->>'supplementalAfterRender'='true'", (child_run_id,),
+            ).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def has_runnable_search_fit(self, now_epoch):
+        with self.database.connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM preparation_search_jobs h "
+                "JOIN app_action_runs child ON child.run_id=h.action_run_id "
+                "JOIN app_action_runs parent ON parent.run_id=h.search_id "
+                "LEFT JOIN preparation_steps fit ON fit.run_id=h.search_id AND fit.job_id=h.job_id AND fit.stage='fit' "
+                "LEFT JOIN preparation_steps enrich ON enrich.run_id=h.search_id AND enrich.job_id=h.job_id AND enrich.stage='enrich' "
+                "WHERE h.status='pending' AND child.status IN ('queued','running') AND child.cancellation_requested=0 "
+                "AND parent.status IN ('queued','running') AND parent.cancellation_requested=0 "
+                "AND (fit.status IS NULL OR fit.status IN ('pending','running') AND fit.input_json::jsonb->>'skip' IS NULL) "
+                "AND (enrich.status IS NULL OR enrich.status NOT IN ('pending','running') OR "
+                "GREATEST((enrich.result_json::jsonb->>'retryAtEpochSeconds')::double precision, "
+                "(enrich.result_json::jsonb->>'chromeWaitUntil')::double precision, 0)<=?) "
+                "AND NOT EXISTS (SELECT 1 FROM preparation_steps prior WHERE prior.run_id=h.search_id AND prior.job_id=h.job_id "
+                "AND prior.stage IN ('enrich','role_analysis','requirements') AND prior.status IN ('failed','blocked','cancelled')) "
+                "LIMIT 1", (now_epoch,),
+            ).fetchone() is not None
+
     def _event(self, conn, run_id, status, *, job_id=None, stage=None):
         payload = {"runId": run_id, "status": status}
         if job_id is not None:
@@ -238,12 +267,12 @@ class PreparationStore:
         )
         return {row["operation_id"] for row in rows if row["operation_id"]}
 
-    def prepare_step(self, run_id, job_id, stage, inputs):
+    def prepare_step(self, run_id, job_id, stage, inputs, *, result=None):
         """Freeze pending inputs without reporting execution or replacing replay pins."""
         with self.database.transaction() as conn:
             changed = conn.execute(
                 "INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                (run_id, job_id, stage, "pending", _json(inputs), None, None, now()),
+                (run_id, job_id, stage, "pending", _json(inputs), _json(result) if result is not None else None, None, now()),
             ).rowcount
             if changed:
                 self._event(conn, run_id, "pending", job_id=job_id or None, stage=stage)

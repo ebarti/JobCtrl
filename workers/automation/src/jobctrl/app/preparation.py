@@ -52,6 +52,11 @@ class PostingCooldown(Exception):
         self.observed_at = observed_at
 
 
+class SupplementalWordingWait(Exception):
+    def __init__(self, wake_at):
+        self.wake_at = wake_at
+
+
 def _operation(run_id: str, job_id: str, stage: str) -> str:
     return "prep:" + hashlib.sha256(f"{run_id}\0{job_id}\0{stage}".encode()).hexdigest()
 
@@ -112,6 +117,16 @@ class PreparationService:
 
     def bind_action_admitter(self, admit):
         self.action_admitter = admit
+
+    def is_supplemental_wording(self, child_run_id):
+        return self.checkpoints.supplemental_wording(child_run_id) is not None
+
+    async def wait_for_supplemental_wording(self, child_run_id, stopping):
+        # Only the supplemental leader polls, inside a preemptible worker step.
+        # The pending stage itself remains durable across worker replacement.
+        while (not stopping() and not self.run_reader(child_run_id)["cancellationRequested"]
+               and self.checkpoints.has_runnable_search_fit(time.time())):
+            await asyncio.sleep(2)
 
     def bind_run_reader(self, reader: RunReader):
         self.run_reader = reader
@@ -1070,6 +1085,26 @@ class PreparationService:
             draft = {key: composed[key] for key in ("resume_id", "revision_id")}
         await asyncio.to_thread(self.resumes.settle_fixed_wording_coverage, **draft, failure_code=code)
 
+    def _yield_supplemental_wording(self, run_id, job_id, step, inputs, previous):
+        clock = time.time()
+        if step is None:
+            draft = inputs.get("_fixed_draft")
+            render = previous.get("render")
+            if not (draft and render and self._ready_search_render(render)):
+                return
+            artifact = render["result"] or {}
+            if (not artifact.get("artifact_id") or any(artifact.get(key) != value for key, value in draft.items())
+                    or self._current_fixed_draft(job_id, inputs["expected_score_revision"]) != draft):
+                return
+            self.checkpoints.prepare_step(run_id, job_id, "wording", inputs, result={"supplementalAfterRender": True})
+            # Resume on the original child, using the bounded supplemental permit.
+            raise SupplementalWordingWait(clock)
+        if (step["status"] == "pending" and (step["result"] or {}).get("supplementalAfterRender")
+                and self.checkpoints.has_runnable_search_fit(clock)):
+            # A new handoff can arrive while the ready supplemental step is
+            # acquiring its shared permits. Return them before retrying.
+            raise SupplementalWordingWait(clock + 2)
+
     async def _run_job(self, context, job_id, request, *, stages=None):
         stages = STAGES[request["recipe"]] if stages is None else stages
         try:
@@ -1112,6 +1147,8 @@ class PreparationService:
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "skipped", result=inputs)
                     else:
                         inputs.setdefault("_operation_id", _operation(context.run_id, job_id, stage))
+                        if stage == "wording" and request.get("_durable_posting_retry"):
+                            self._yield_supplemental_wording(context.run_id, job_id, step, inputs, previous)
                         inputs = self.checkpoints.start_step(context.run_id, job_id, stage, inputs)
                         context.heartbeat({"jobId": job_id, "stage": stage})
                         scoped = request.get("_acquired_posting") is not None or request.get("search_retry")
@@ -1125,6 +1162,8 @@ class PreparationService:
                         status = "warning" if warning else "succeeded"
                         self.checkpoints.finish_step(context.run_id, job_id, stage, status, result=result)
                     previous[stage] = self.checkpoints.step(context.run_id, job_id, stage)
+                except SupplementalWordingWait:
+                    raise
                 except PostingCooldown as wait:
                     if self._user_cancelled(context):
                         self.checkpoints.finish_step(context.run_id, job_id, stage, "cancelled", error_code="action_cancelled")
@@ -1365,6 +1404,9 @@ class PreparationService:
                 if chrome is not None and observed_at is not None:
                     outcome = chrome.assessment(context.run_id, payload, observed_at)
                     if outcome and "wakeAt" in outcome:
+                        if result.get("chromeWaitUntil") != outcome["wakeAt"]:
+                            self.checkpoints.finish_step(search, job, "enrich", "pending",
+                                result={**result, "chromeWaitUntil": outcome["wakeAt"]})
                         return {"done": False, "wakeAt": outcome["wakeAt"]}
                     if outcome:
                         request.update(_chrome_posting_capture=outcome, _chrome_observed_at=observed_at,
@@ -1376,6 +1418,8 @@ class PreparationService:
                 failed = await self._run_job(parent, job, request, stages=self._search_job_stages(request)) or failed
         except PostingCooldown as wait:
             return {"done": False, "wakeAt": min(wait.retry_at, time.time() + 3600)}
+        except SupplementalWordingWait as wait:
+            return {"done": False, "wakeAt": wait.wake_at}
         except asyncio.CancelledError:
             if self._user_cancelled(parent):
                 raise AppError("search_cancelled", "The search was stopped.", 409) from None
@@ -1385,6 +1429,16 @@ class PreparationService:
         return {"done": True, "result": {"searchId": search, "jobId": job}}
 
     def finalize_discovered(self, run_id, status, error_code, connection):
+        if status != "succeeded":
+            wording = self.checkpoints.supplemental_wording(run_id, connection=connection)
+            if wording:
+                code = "action_cancelled" if status == "cancelled" or error_code == "search_cancelled" else error_code
+                try:
+                    self.resumes.settle_fixed_wording_coverage(**wording["_fixed_draft"],
+                        failure_code=code or "preparation_stage_failed", connection=connection)
+                except ResumeError as error:
+                    if error.code != "resume_not_found":
+                        raise
         self.checkpoints.finish_handoff(run_id, status, error_code, connection)
         if self.discovery is not None and self.discovery.chrome_capture is not None:
             self.discovery.chrome_capture.close_run(connection, run_id)

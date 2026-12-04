@@ -27,6 +27,7 @@ class WorkerBinding:
     stopping: Callable[[], bool]
     action_slots: asyncio.Semaphore
     assessment_slots: asyncio.Semaphore
+    supplemental_wording_slot: asyncio.Semaphore
 
 
 binding = WorkerBinding()
@@ -54,8 +55,14 @@ async def run_action(run_id: str):
 
 @DBOS.step(name="jobctrl.assessment.turn.v1", preemptible=True)
 async def assessment_step(run_id: str):
-    async with binding.assessment_slots, binding.action_slots:
-        return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, assessment=True, stopping=binding.stopping)
+    preparation = binding.application.services["preparation"]
+    supplemental = preparation.is_supplemental_wording(run_id)
+    wording_capacity = binding.supplemental_wording_slot if supplemental else nullcontext()
+    async with wording_capacity:
+        if supplemental:
+            await preparation.wait_for_supplemental_wording(run_id, binding.stopping)
+        async with binding.assessment_slots, binding.action_slots:
+            return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, assessment=True, stopping=binding.stopping)
 
 
 @DBOS.workflow(name=ASSESSMENT_WORKFLOW)
