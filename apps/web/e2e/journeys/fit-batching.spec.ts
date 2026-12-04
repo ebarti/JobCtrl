@@ -326,29 +326,41 @@ test("concurrent initial Job fits share one paid qualification and preserve hist
   expect(app.external.calls.slice(before).map((call) => call.body["operation"])).toEqual(["fit.qualification-batch"]);
 });
 
-test("overlapping wording checks can publish the same accepted coverage receipt", async ({ api, app }) => {
-  const seed = await createScoredFit(api, app, "overlapping-wording");
+test("overlapping wording checks across two jobs share one accepted coverage receipt", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 } });
-  const path = `/v1/jobs/${seed.posting.job_id}/fit/coverage`;
-  const body = { prepare_wording: false };
-  const first = api.post(path + "/refresh", { data: body });
+  const requirement = definitions[0]!;
+  const original = await captureReusePosting(api, "overlapping-wording", requirement.text);
+  const { snapshot } = await acceptReuseRequirements(api, app, original, [requirement], { recovery: { verdict: "new" } });
+  const other = await captureReusePosting(api, "overlapping-wording-other-job", `${requirement.text}\nA separate posting.`);
+  await acceptReuseRequirements(api, app, other, [requirement], {
+    recovery: { verdict: "equivalent", requirementId: snapshot.requirements[0]!.requirement_id },
+  });
+  const achievement = library.roles[0]!.achievements[0]!;
+  const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
+  const before = app.external.calls.length;
+  const first = await action(api, "fit.assess", { job_id: original.job_id, ...assessBody, prepare_coverage: true });
+  const qualification = await modelCall(app, "fit.qualification-batch");
+  qualification.reply(qualificationBatchDecision(qualification, () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [evidenceSourceId] })));
   const firstCall = await modelCall(app, "fit.wording-coverage-grouped");
-  const second = api.post(path + "/refresh", { data: body });
-  const secondCall = await modelCall(app, "fit.wording-coverage-grouped");
-  expect(secondCall.body).toEqual(firstCall.body);
-  const evidenceSourceId = `evidence:${seed.library.roles[0]!.achievements[0]!.source_refs[0]!.source_id}`;
+  const second = await action(api, "fit.assess", { job_id: other.job_id, ...assessBody, prepare_coverage: true });
+  await expect.poll(async () => (await json<Fit>(api, "get", fitPath(other))).score?.revision).toBe(1);
   const { approved_variants: variants } = (firstCall.body["context"] as GroupedCoverageContext).binding;
   const answer = { evidenceSourceId, status: "covered", action: "reuse_approved", reusableVariantId: variants[0]!.variant_id } as const;
   firstCall.reply(groupedCoverageDecision(firstCall, answer));
-  const accepted = await first;
-  expect(accepted.status(), await accepted.text()).toBe(200);
-  const before = await json<{ coverage: { relations: { relation_id: string }[] } }>(api, "get", path);
-  expect(before.coverage.relations.length).toBeGreaterThan(0);
-  secondCall.reply(groupedCoverageDecision(secondCall, answer));
-  const replayed = await second;
-  expect(replayed.status(), await replayed.text()).toBe(200);
-  expect(await json(api, "get", path)).toEqual(before);
+  const [assessed, reused] = await Promise.all([completed(api, first.runId), completed(api, second.runId)]);
+  expect(assessed.result).toMatchObject({ coverage_preparation: { assessed_groups: 1, reused_groups: 0 } });
+  expect(reused.result).toMatchObject({ coverage_preparation: { assessed_groups: 0, reused_groups: 1 } });
+  const receipts = await app.wordingCoverageReceipts();
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatchObject({ status: "succeeded", ownerKey: expect.stringContaining(first.runId) });
+  for (const job of [original, other]) {
+    expect(await json(api, "get", `${fitPath(job)}/coverage`)).toMatchObject({ coverage: { relations: [
+      expect.objectContaining({ covered: true, determination_id: receipts[0]!.receiptId }),
+    ] } });
+  }
+  expect(app.external.calls.slice(before).map((call) => call.body["operation"])).toEqual(["fit.qualification-batch", "fit.wording-coverage-grouped"]);
 });
 
 test("durable wording coverage waits for scoring capacity and cancels without spending", async ({ api, app }) => {

@@ -14,10 +14,12 @@ const documentSchema = z.object({ personal: z.object({ full_name: z.string(), ad
   certifications: z.array(z.object({ id: z.string(), name: z.string(), issuer: z.string(), status: z.string(), validity: z.string() })).optional() }).passthrough();
 const review = z.object({ status: z.enum(["pending", "running", "pass", "findings", "timeout", "failed", "not_applicable"]),
   findings: z.array(z.object({ detail: z.string() }).passthrough()), failure_code: z.string().nullable().optional() }).passthrough();
+const coverageManifest = z.object({ status: z.string().optional(), requirements: z.array(z.unknown()).optional() }).passthrough();
 const revision = z.object({
   revision_id: z.string(), number: z.number(), profile_revision: z.number(), mode: z.enum(["tailored", "baseline_copy"]),
   document: documentSchema, selected_variants: z.array(z.object({ achievement_id: z.string(), variant_id: z.string(), revision: z.number(), text: z.string() }).passthrough()),
-  coverage_manifest: z.object({ status: z.string().optional(), requirements: z.array(z.unknown()).optional() }).passthrough(),
+  coverage_manifest: coverageManifest,
+  fixed_wording_coverage: z.object({ status: z.enum(["pending", "checked", "failed", "stale", "not_recorded"]), manifest: coverageManifest.optional() }).optional(),
   mechanical: z.object({ status: z.enum(["valid", "invalid"]), failures: z.array(z.string()) }).passthrough(), review,
   renders: z.array(z.object({ layout_conflicts: z.array(z.unknown()).optional() }).passthrough()),
   render_attempts: z.array(z.object({ status: z.string(), failure_code: z.string().optional() }).passthrough()),

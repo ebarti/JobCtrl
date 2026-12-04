@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_custody import model_child_scope
@@ -124,21 +125,14 @@ class Coverage:
             record = self.store.wording_group_decision(group_key)
             if record is None and operation is not None:
                 record = operation.checkpoint_value(group_key)
-            inferred = record is None
-            if inferred:
-                if expected_score_revision is not None:
-                    with self.store.read_snapshot() as read:
-                        requirements_snapshot.assert_score_current(read)
-                requested_relations = [self._relation_binding(requirement, variant, assessment)
-                                       for requirement, assessment in entries for variant in approved
-                                       if relation_key(requirement, variant) in missing]
-                # The achievement identifies the group even if its sources
-                # change. The gateway still fences the exact request digest.
-                group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
-                with model_child_scope(model_owner, group_owner):
-                    result, provenance = await decide(
-                        self.model, operation="fit.wording-coverage-grouped", schema=GroupedCoverageDecision,
-                        instructions=GROUPED_COVERAGE_INSTRUCTIONS, sources=sources,
+            async with AsyncExitStack() as stack:
+                if record is None:
+                    requested_relations = [self._relation_binding(requirement, variant, assessment)
+                                           for requirement, assessment in entries for variant in approved
+                                           if relation_key(requirement, variant) in missing]
+                    request = dict(
+                        operation="fit.wording-coverage-grouped", instructions=GROUPED_COVERAGE_INSTRUCTIONS,
+                        sources=sources, response_schema=GroupedCoverageDecision.model_json_schema(),
                         context={
                             "binding": {"profile_id": profile["profile_id"], "achievement_id": achievement_id,
                                         "achievement_source_refs": inventory[achievement_id].get("source_refs", []),
@@ -158,35 +152,55 @@ class Coverage:
                             "retained_requests": retained,
                         }, prompt_version=WORDING_PROMPT_VERSION,
                     )
-                self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
-                                     missing, relations, retained_ids, outstanding, owned_ids=owned_ids)
-                record = {
-                    "contract_version": CONTRACT_VERSION,
-                    "group_key": group_key, "profile_id": profile["profile_id"], "achievement_id": achievement_id,
-                    "requirements": bindings, "source_fingerprint": fingerprint(sources),
-                    "current_wordings": wording_selection_inputs(heads),
-                    "requested_relations": requested_relations,
-                    "approved_variant_fingerprints": [{"variant_id": row["variant_id"], "revision": row["revision"],
-                                                      "fingerprint": variant_fingerprint(row)} for row in approved],
-                    "decision": result.model_dump(), "provenance": provenance, "created_at": now(),
-                }
-                self._check_cancelled(cancelled, operation)
-                if operation is not None:
-                    operation.checkpoint(group_key, record)
-            else:
-                result = GroupedCoverageDecision.model_validate(record["decision"])
-                provenance = record["provenance"]
-                # A later user review suppresses authoring below without
-                # reopening an already retained semantic determination.
-                self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
-                                     missing, relations, set(), None, owned_ids=owned_ids,
-                                     expected={(qualification_key(row), row["variant_id"])
-                                               for row in record["requested_relations"]})
-            accepted_record = self.store.publish_wording_group_decision(
-                record, profile_snapshot, requirements_snapshot, [assessment for _, assessment in entries],
-                expected_wordings=group_fingerprints[achievement_id] if isinstance(requirements_snapshot, JobCoverageSources) else None,
-                cancelled=cancelled,
-            )
+                    if operation is None:
+                        request["execution"] = self.model.freeze_execution()
+                        digest = self.model.fingerprint(lane="scoring", **request)
+                        await stack.enter_async_context(self.model.coordinate_work(
+                            [f"fit.wording-coverage-grouped:{digest}"], cancelled, require_model_owner=False,
+                        ))
+                        # The peer may have published while this job was waiting.
+                        # Reuse only the accepted group from the identical gateway request.
+                        accepted = self.store.wording_group_decision(group_key)
+                        if accepted is not None and accepted["provenance"]["input_fingerprint"] == digest:
+                            record = accepted
+                inferred = record is None
+                if inferred:
+                    if expected_score_revision is not None:
+                        with self.store.read_snapshot() as read:
+                            requirements_snapshot.assert_score_current(read)
+                    # Preserve the existing owner and its recovery digest.
+                    group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
+                    with model_child_scope(model_owner, group_owner):
+                        result, provenance = await decide(self.model, schema=GroupedCoverageDecision, **request)
+                    self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
+                                         missing, relations, retained_ids, outstanding, owned_ids=owned_ids)
+                    record = {
+                        "contract_version": CONTRACT_VERSION,
+                        "group_key": group_key, "profile_id": profile["profile_id"], "achievement_id": achievement_id,
+                        "requirements": bindings, "source_fingerprint": fingerprint(sources),
+                        "current_wordings": wording_selection_inputs(heads),
+                        "requested_relations": requested_relations,
+                        "approved_variant_fingerprints": [{"variant_id": row["variant_id"], "revision": row["revision"],
+                                                          "fingerprint": variant_fingerprint(row)} for row in approved],
+                        "decision": result.model_dump(), "provenance": provenance, "created_at": now(),
+                    }
+                    self._check_cancelled(cancelled, operation)
+                    if operation is not None:
+                        operation.checkpoint(group_key, record)
+                else:
+                    result = GroupedCoverageDecision.model_validate(record["decision"])
+                    provenance = record["provenance"]
+                    # A later user review suppresses authoring below without
+                    # reopening an already retained semantic determination.
+                    self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
+                                         missing, relations, set(), None, owned_ids=owned_ids,
+                                         expected={(qualification_key(row), row["variant_id"])
+                                                   for row in record["requested_relations"]})
+                accepted_record = self.store.publish_wording_group_decision(
+                    record, profile_snapshot, requirements_snapshot, [assessment for _, assessment in entries],
+                    expected_wordings=group_fingerprints[achievement_id] if isinstance(requirements_snapshot, JobCoverageSources) else None,
+                    cancelled=cancelled,
+                )
             if accepted_record != record:
                 record = accepted_record
                 result = GroupedCoverageDecision.model_validate(record["decision"])
