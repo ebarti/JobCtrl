@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from html import escape
 from typing import Protocol
 
 from jobctrl.app.errors import AppError
@@ -296,7 +297,8 @@ class JobsService:
         )
 
     async def capture_external(
-        self, payload: dict, *, cancelled=None, guard=None, receipt_fingerprint=None, on_accepted=None, import_calls=None
+        self, payload: dict, *, cancelled=None, guard=None, receipt_fingerprint=None, on_accepted=None, import_calls=None,
+        expected_description=None,
     ) -> dict:
         if not isinstance(payload, dict):
             raise AppError("invalid_posting", "The capture must be a JSON object.")
@@ -318,6 +320,8 @@ class JobsService:
             expected = existing["revision"]
         try:
             posting = await self.acquire_posting(payload, cancelled=cancelled, import_calls=import_calls)
+            if expected_description is not None and posting["description"] != expected_description:
+                raise AppError("chrome_posting_description_mismatch", "The parser could not bind the exact captured LinkedIn description.", 409)
             if existing is not None:
                 posting = await self.acquirer.verify_refresh_identity(existing, posting, import_calls=import_calls)
             if cancelled and cancelled():
@@ -328,6 +332,7 @@ class JobsService:
                     job_id=existing["job_id"] if existing else None,
                     expected_revision=expected,
                     reason="low_confidence_extraction",
+                    guard=guard,
                 )
                 raise AppError(
                     "posting_quarantined",
@@ -359,7 +364,7 @@ class JobsService:
 
     async def refresh(
         self, job_id: str, *, expected_revision=None, expected_source_hash=None, receipt_key=None, cancelled=None, guard=None,
-        observe_navigation=None, before_acquire=None,
+        observe_navigation=None, before_acquire=None, chrome_capture=None,
     ) -> dict:
         receipt_fingerprint = digest({"operation": "refresh", "job_id": job_id, "expected_revision": expected_revision})
         if receipt_key:
@@ -378,19 +383,28 @@ class JobsService:
             self.assert_posting_current(job_id, current["revision"], expected_source_hash)
             if cancelled and cancelled():
                 raise AppError("action_cancelled", "Capture was cancelled.", 409)
+        payload = {
+            "url": current["url"],
+            "source_id": current["source_id"],
+            "source_native_id": current.get("source_native_id") or "",
+            "expectedRevision": current["revision"],
+            "receipt_key": receipt_key,
+        }
+        if chrome_capture is not None:
+            payload.update(
+                html="<pre>" + escape(chrome_capture["postingText"]) + "</pre>",
+                finalUrl=chrome_capture["capturedUrl"],
+                capturedAt=chrome_capture["receivedAt"],
+                provenance={"sourceKind": "paired_chrome_posting_capture", "taskId": chrome_capture["taskId"]},
+            )
         token = navigation_observer.set(observe_navigation)
         try:
             return await self.capture_external(
-                {
-                    "url": current["url"],
-                    "source_id": current["source_id"],
-                    "source_native_id": current.get("source_native_id") or "",
-                    "expectedRevision": current["revision"],
-                    "receipt_key": receipt_key,
-                },
+                payload,
                 cancelled=cancelled,
                 guard=guard,
                 receipt_fingerprint=receipt_fingerprint,
+                expected_description=chrome_capture["description"] if chrome_capture is not None else None,
             )
         finally:
             navigation_observer.reset(token)

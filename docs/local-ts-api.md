@@ -210,6 +210,30 @@ when a search has finished acquiring jobs and is waiting to check its postings.
 The worker counts time spent offline
 toward that same deadline. The same run automatically
 resumes pending acquisition unless cancelled or its job limit is already met.
+Paired extensions can call `POST /v1/extension/posting-capture/claim` with
+`{installationId}` and the loopback capability token. It returns
+`{ok:true,databaseInstanceId,task}`. A claimable task contains UUIDs
+`taskId` and `leaseId`, the owned public LinkedIn posting `url`, and an
+ISO 8601 UTC `expiresAt`. An idle installation receives `task:null`.
+The first authenticated claim selects the installation until the pairing token
+is rotated. Subsequent claims can include the same
+`Expected-Database-Instance-Id` header. An active search with a saved detail
+receipt or a search-owned assessment authorizes the task. The shared cooldown and
+request interval govern when it can be claimed.
+
+`POST /v1/extension/posting-capture/complete` takes
+`{installationId,taskId,leaseId,outcome}` with the same capability token and
+the `Expected-Database-Instance-Id` header from the claim. The `captured`
+outcome also supplies `capturedUrl` and `description`. A saved-posting
+assessment additionally requires `postingText` with the exact visible
+job details, up to 32,000 characters. It must include the submitted
+description verbatim and visible context such as the job title. The Jobs parser
+interprets that evidence and verifies the exact saved revision before publishing
+the refreshed posting. The `unavailable` outcome resumes the native retry.
+A successful response is `{ok:true}`. Repeating the exact completion
+acknowledges the same receipt. A stale workspace, posting, action, installation,
+or lease cannot publish content.
+
 The run list also explains rate limits from historical records that stored this
 code with a generic message.
 Historical action receipts and already-published events retain their original fields.

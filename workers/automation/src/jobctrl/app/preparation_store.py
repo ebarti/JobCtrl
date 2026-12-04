@@ -75,11 +75,12 @@ class PreparationStore:
                                                            payload["source_hash"],action_run_id))
         self._event(connection, payload["search_id"], "pending", job_id=payload["job_id"])
 
-    def owns_handoff(self, action_run_id, payload):
-        with self.database.connect() as conn:
+    def owns_handoff(self, action_run_id, payload, *, connection=None, pending_only=False):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             return conn.execute("SELECT 1 FROM preparation_search_jobs WHERE action_run_id=? AND search_id=? AND job_id=? "
-                                "AND posting_revision=? AND source_hash=?", (action_run_id,payload["search_id"],payload["job_id"],
-                                                                             payload["posting_revision"],payload["source_hash"])).fetchone() is not None
+                                "AND posting_revision=? AND source_hash=?" + (" AND status='pending'" if pending_only else ""),
+                                (action_run_id, payload["search_id"], payload["job_id"],
+                                 payload["posting_revision"], payload["source_hash"])).fetchone() is not None
 
     def finish_handoff(self, run_id, status, error_code, connection):
         row = connection.execute("UPDATE preparation_search_jobs SET status=? WHERE action_run_id=? RETURNING search_id,job_id",

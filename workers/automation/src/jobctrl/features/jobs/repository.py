@@ -716,8 +716,10 @@ class PostgresJobsRepository:
             )
         return attempt_id
 
-    def quarantine(self, data, *, job_id=None, expected_revision=None, reason):
+    def quarantine(self, data, *, job_id=None, expected_revision=None, reason, guard=None):
         with self.database.transaction() as conn:
+            if guard:
+                guard(conn)
             ident = str(uuid4())
             conn.execute(
                 "INSERT INTO jobs_quarantine VALUES(?,?,?,?,?,?,?,?)",

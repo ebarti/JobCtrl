@@ -15,6 +15,7 @@ from jobctrl.features.discovery.posting_rules import EMPTY_POSTING_RULE_POLICY, 
 
 
 LINKEDIN_REQUEST_INTERVAL_SECONDS = 4.0
+LINKEDIN_CHROME_DETAIL_METHOD = "paired_chrome.posting_capture"
 LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS = 16.0
 BOARD_RATE_LIMIT_CODE = "discovery_provider_rate_limited"
 BOARD_RATE_LIMIT_MESSAGE = "The board rate-limited this search. Wait before running another search on this board."
@@ -24,7 +25,8 @@ def with_provider_detail(posting, description):
     """Attach the exact description returned for the requested provider posting."""
     return {**posting, "description": description, "full_description": description,
             "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
-                           "detailMethod": "jobstreaming.fetch_job_detail", "sourceUrl": posting["url"]}}
+                           "detailMethod": (LINKEDIN_CHROME_DETAIL_METHOD if posting["provenance"].get("chromePostingCapture")
+                                            else "jobstreaming.fetch_job_detail"), "sourceUrl": posting["url"]}}
 
 
 def retry_after_seconds(value, received_at):
