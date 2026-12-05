@@ -23,9 +23,9 @@ for (const scopes of ["identical", "different"] as const) {
     await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0,
       laneConcurrency: { ...settings.laneConcurrency, requirements: 4 } });
 
-    async function sighting(query: string) {
+    async function sighting(query: string, resultsPerSite: number) {
       const run = await action(api, "discovery.search", { queries: [query], locations: ["Madrid"], boards: ["indeed"],
-        newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes: false });
+        newJobLimit: 1, resultsPerSite, hoursOld: 0, prepareResumes: false });
       const source = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
       source.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
       return run.runId;
@@ -44,9 +44,11 @@ for (const scopes of ["identical", "different"] as const) {
 
     const firstQuery = "Synthetic Workflow Engineer";
     const secondQuery = scopes === "identical" ? firstQuery : "Synthetic Reliability Engineer";
-    const first = await sighting(firstQuery);
+    const first = await sighting(firstQuery, 1);
     const firstRole = await roleCall(firstQuery);
-    const second = await sighting(secondQuery);
+    // The Search requests have separate admissions while the identical-role case
+    // keeps every input to the model determination the same.
+    const second = await sighting(secondQuery, 2);
     await expect.poll(() => requirementsStep(first)).toMatchObject({ status: "running", result: { expectedRevision: 0 } });
     await expect.poll(() => requirementsStep(second)).toMatchObject({ status: "running", result: { expectedRevision: 0 } });
     const jobId = (await requirementsStep(first))!.jobId;

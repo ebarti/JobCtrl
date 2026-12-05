@@ -443,6 +443,8 @@ current Requirements snapshot. Each Search retains its own role receipt and
 accepted manual corrections keep their criteria authority.
 An explicit retry of a settled role failure gives the extraction its own durable
 attempt identity and retains normal admission and shared-key checks.
+If catalog matching fails after that extraction settles, a catalog-only retry
+uses the recorded extraction request and receipt, including its original model.
 Matching additionally binds the entire catalog and incoming inventory. Forced
 actions include their stable operation ID, allowing same-action recovery while
 requesting fresh authority for a different force action.
