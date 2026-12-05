@@ -109,3 +109,13 @@ CREATE INDEX fit_direct_assessment_reuse ON fit_assessments
     (profile_id, source_fingerprint, insertion_order DESC)
     WHERE origin='model' AND assessment_json::jsonb->>'qualification_fingerprint' IS NOT NULL;
 """
+
+QUALIFICATION_REPAIR_SCHEMA = """
+CREATE TABLE fit_qualification_repairs (
+    operation_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    rejected_json TEXT NOT NULL
+);
+"""

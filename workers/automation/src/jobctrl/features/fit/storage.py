@@ -521,6 +521,22 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             return row[0] if row else None
         return self._read(load, connection)
 
+    def qualification_repair(self, operation_id, input_fingerprint):
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT input_fingerprint,receipt_id,rejected_json FROM fit_qualification_repairs WHERE operation_id=?",
+                (operation_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["input_fingerprint"] != input_fingerprint:
+            raise ConflictError("Fit inputs changed before evidence recovery.")
+        return {"receipt_id": row["receipt_id"], "refused": json.loads(row["rejected_json"])}
+
+    def save_qualification_repair(self, connection, operation_id, job_id, input_fingerprint, receipt_id, refused):
+        connection.execute("INSERT INTO fit_qualification_repairs VALUES (?,?,?,?,?)",
+                           (operation_id, job_id, input_fingerprint, receipt_id, encoded(refused)))
+
     def operation(self, operation_id, input_fingerprint, connection=None):
         if operation_id is None:
             return None
@@ -559,7 +575,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
         if connection is None:
             with self._database.transaction() as conn:
                 return self.delete_job_data(job_id, conn)
-        for table in ("fit_assess_admissions", "fit_operation_receipts", "fit_correction_anchors", "fit_score_versions"):
+        for table in ("fit_assess_admissions", "fit_operation_receipts", "fit_qualification_repairs", "fit_correction_anchors", "fit_score_versions"):
             connection.execute(f"DELETE FROM {table} WHERE job_id=?", (job_id,))
         cohorts = connection.execute("SELECT operation_id,state_json FROM fit_initial_cohort_operations")
         cohorts = [ident for ident, state in cohorts
