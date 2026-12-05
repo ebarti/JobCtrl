@@ -238,10 +238,11 @@ previousSearchTest(existingPage ? "a paired Chrome existing-page assessment rece
   retry.respond({ finalUrl: postingUrl, statusCode: 429, html: "", navigation: {
     requestedAt: new Date(retry.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter: existingPage ? "35" : "6",
   } });
-  const jobs = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
+  const jobs = await json<{ jobs: { job_id: string; revision: number; company: string; source_hash: string }[] }>(api, "get", "/v1/jobs");
   expect(jobs.jobs).toHaveLength(1);
   const saved = jobs.jobs[0]!;
   expect(saved.revision).toBe(1);
+  expect(saved.company).toBe("Synthetic Board Company");
   await expect.poll(async () => (await json<{ events: { payload: { phase: string; jobId: string; postingRevision: number } }[] }>(api, "get",
     `/v1/events?aggregateId=${started.runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload))
     .toContainEqual(expect.objectContaining({ phase: "assessment", jobId: saved.job_id, postingRevision: saved.revision }));
@@ -257,11 +258,11 @@ previousSearchTest(existingPage ? "a paired Chrome existing-page assessment rece
     await authorizeDispatch(api, boundHeaders, lease);
   }
   const title = "Synthetic Systems Engineer";
-  const employer = "Synthetic Board Company";
+  const employer = existingPage ? saved.company : "Synthetic Current Company";
   const parsed = await withPackagedChromePostingReader(playwright.chromium, testInfo, inspect => inspect({
     url: task.url, jobId: "917611",
     documentTitle: `${missingTitle ? "Ambiguous" : title} | ${employer} | LinkedIn`,
-    markup: `<main>${signedInPostingHeader(title, employer)}
+    markup: `<main>${signedInPostingHeader(title, employer, title, existingPage ? "" : employer)}
       <div><div><h2>About the job</h2></div><div><p>${description}</p></div><p>Unrelated sibling text.</p></div>
       <div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></main>`,
   }));
@@ -283,7 +284,7 @@ previousSearchTest(existingPage ? "a paired Chrome existing-page assessment rece
     expect((await terminal(api, started.runId)).status).toBe("cancelled");
     return;
   }
-  const postingText = `${title}\n\n${description}`;
+  const postingText = `${existingPage ? title : `${title}\n${employer}`}\n\n${description}`;
   expect(parsed.postingText).toBe(postingText);
 
   const interpretation = await modelCall(app, "page_interpretation");
@@ -298,7 +299,7 @@ previousSearchTest(existingPage ? "a paired Chrome existing-page assessment rece
   const cited = (value: string) => ({ value, citations: citeSources(extraction, ["rendered_page"]), rationale: "The visible posting text supplies this field." });
   const absent = { value: "", citations: [], rationale: "The posting text does not show this field." };
   extraction.reply({
-    title: cited(title), employer: absent, location: absent, salary: absent, application_url: absent,
+    title: cited(title), employer: existingPage ? absent : cited(employer), location: absent, salary: absent, application_url: absent,
     description: { source_id: "rendered_page", first_line_id: lines.at(-1)!.line_id, last_line_id: lines.at(-1)!.line_id,
       value: null, citations: [], rationale: "The final line contains the exact job description." },
     source_origins: [],
@@ -310,12 +311,16 @@ previousSearchTest(existingPage ? "a paired Chrome existing-page assessment rece
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
   const finalJobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
   expect(finalJobs.jobs.map(job => job.job_id)).toEqual([saved.job_id]);
-  expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({ revision: 2, full_description: description,
+  const refreshed = await json(api, "get", `/v1/jobs/${saved.job_id}`);
+  expect(refreshed).toMatchObject({ revision: 2, company: employer, full_description: description,
     provenance: { captureProvenance: { sourceKind: "paired_chrome_posting_capture", taskId: task.taskId } } });
   if (existingPage) {
     const limit = (await throttles(api, started.runId)).find(event => event.phase === "assessment")!;
     expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
-    expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({ provenance: { captureProvenance: { captureMode: "existing_page" } } });
+    expect(refreshed).toMatchObject({ provenance: {
+      captureProvenance: { captureMode: "existing_page" },
+      retainedFields: { company: { postingRevision: saved.revision, sourceHash: saved.source_hash } },
+    } });
   }
   expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
 });

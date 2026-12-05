@@ -22,7 +22,7 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
         <aside><h2>About the job</h2><p>Unrelated side panel.</p></aside>`;
       const signedInReport = await inspect(signedIn);
       expect(signedInReport).toEqual({ outcome: "captured", capturedUrl: postingUrl,
-        description: expect.stringContaining(description), postingText: expect.stringContaining(`${title}\n\n${description}`) });
+        description: expect.stringContaining(description), postingText: expect.stringContaining(`${title}\n${company}\n\n${description}`) });
       expect(JSON.stringify(signedInReport)).toContain(requirement);
       expect(JSON.stringify(signedInReport)).not.toMatch(/unrelated|recommendation/i);
       const detailOnly = { outcome: "captured", capturedUrl: postingUrl, description: expect.stringContaining(description) };

@@ -17,9 +17,10 @@ type PostingDocument = {
   historyUrl?: string;
 };
 
-export function signedInPostingHeader(title: string, company: string, titleHtml = title) {
-  return `<div><div><a href="/company/synthetic-board/life/" aria-label="Company, ${company}."><span aria-hidden="true"></span></a>
-    <a href="/company/synthetic-board/life/">${company}</a></div>
+export function signedInPostingHeader(title: string, company: string, titleHtml = title, visibleCompany = company) {
+  return `<div><div><a href="/company/synthetic-board/life/" aria-label="Company, ${company}.">
+    <span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></a>
+    <a href="/company/synthetic-board/life/">${visibleCompany}</a></div>
     <div><p>${titleHtml}</p></div><div></div><p>Synthetic posting metadata.</p><div></div></div>`;
 }
 

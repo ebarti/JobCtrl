@@ -101,16 +101,16 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
     document.querySelector<HTMLElement>(".description__text .show-more-less-html__markup");
   let text = visiblePostingText(description);
   const legacyDescription = Boolean(text);
-  let signedInTitle: string | undefined;
+  let signedInHeading: string | undefined;
   if (!text) {
     description = readSignedInPostingDescription();
     text = visiblePostingText(description);
-    if (description && text) signedInTitle = readSignedInPostingTitle(description, posting.jobId);
+    if (description && text) signedInHeading = readSignedInPostingHeading(description, posting.jobId);
   }
   if (!description || !text) return { outcome: "loading" };
   if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
   const postingText = legacyDescription ? readPostingPanel(description, text, posting.jobId)
-    : signedInTitle ? boundedPostingText(signedInTitle, text) : undefined;
+    : signedInHeading ? boundedPostingText(signedInHeading, text) : undefined;
   return {
     outcome: "captured", capturedUrl: posting.url, description: text,
     ...(postingText ? { postingText } : {}),
@@ -143,7 +143,7 @@ function readSignedInPostingDescription(): HTMLElement | null {
   return Array.from(prose).some(isVisiblePostingElement) ? description : null;
 }
 
-function readSignedInPostingTitle(description: HTMLElement, jobId: string): string | undefined {
+function readSignedInPostingHeading(description: HTMLElement, jobId: string): string | undefined {
   const main = description.closest("main, [role='main']");
   const group = description.parentElement;
   const titleParts = document.title.trim().split(" | ");
@@ -152,30 +152,34 @@ function readSignedInPostingTitle(description: HTMLElement, jobId: string): stri
   const expectedTitle = titleParts.join(" | ").trim();
   if (!employer || !expectedTitle) return undefined;
 
-  const titles = Array.from(main.querySelectorAll<HTMLParagraphElement>("p")).filter(title => {
+  const headings = Array.from(main.querySelectorAll<HTMLParagraphElement>("p")).flatMap(title => {
+    const titleText = visiblePostingText(title);
     if (title.textContent?.trim() !== expectedTitle || title.closest(OUTSIDE_POSTING) ||
         !(title.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING) ||
-        visiblePostingText(title) !== expectedTitle || hasConcealedPostingText(title)) return false;
+        titleText !== expectedTitle || hasConcealedPostingText(title)) return [];
     const titleWrapper = title.parentElement;
     const card = titleWrapper?.parentElement;
     const company = titleWrapper?.previousElementSibling;
     if (!(titleWrapper instanceof HTMLDivElement) || titleWrapper.childElementCount !== 1 ||
         !(card instanceof HTMLDivElement) || card.contains(group) || card.querySelector("h2") ||
-        !(company instanceof HTMLDivElement)) return false;
+        !(company instanceof HTMLDivElement)) return [];
 
     // The title lives next to the named company links in the primary header
     // card. A card linking to another job cannot corroborate this posting.
     const jobLinks = Array.from(card.querySelectorAll<HTMLAnchorElement>("a[href]"))
       .map(link => linkedinPosting(link.href)).filter(posting => posting !== null);
-    if (jobLinks.some(posting => posting.jobId !== jobId)) return false;
-    return Array.from(company.querySelectorAll<HTMLAnchorElement>("a[href]")).some(link => {
+    if (jobLinks.some(posting => posting.jobId !== jobId)) return [];
+    const companyLinks = Array.from(company.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(link => {
       if (!URL.canParse(link.href)) return false;
       const url = new URL(link.href);
       return url.origin === location.origin && url.pathname.startsWith("/company/") && isVisiblePostingElement(link) &&
-        (visiblePostingText(link) === employer || link.getAttribute("aria-label") === `Company, ${employer}.`);
+        !hasConcealedPostingText(link);
     });
+    const visibleCompany = companyLinks.map(visiblePostingText).find(text => text === employer);
+    if (visibleCompany) return [`${titleText}\n${visibleCompany}`];
+    return companyLinks.some(link => link.getAttribute("aria-label") === `Company, ${employer}.`) ? [titleText] : [];
   });
-  return titles.length === 1 ? visiblePostingText(titles[0]!) : undefined;
+  return headings.length === 1 ? headings[0] : undefined;
 }
 
 function hasConcealedPostingText(element: HTMLElement): boolean {
