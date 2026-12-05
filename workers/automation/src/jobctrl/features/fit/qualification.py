@@ -6,12 +6,12 @@ import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import partial
 from typing import get_args
 
 from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError, ConflictError
+from jobctrl.app.model_custody import model_call_scope
 from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment, fit_quote_refusal
 from jobctrl.semantic.schema import literal_schema_fits
 
@@ -32,7 +32,7 @@ from .cohort_citations import (
 )
 from .sources import (
     achievement_inventory, achievements, dto, evidence_category, evidence_refs,
-    fact_sources, fingerprint, permitted_facts, permits_equivalent_experience, qualification_fingerprint, requirement_source,
+    fact_fingerprint, fact_sources, fingerprint, permitted_facts, permits_equivalent_experience, qualification_fingerprint, requirement_source,
     semantic_sources, source_id, uncited_language_withdrawal, validate_citations,
 )
 
@@ -40,12 +40,22 @@ ASSESS_ACHIEVEMENT_WIRE = "fit-assess-achievement-selection-v1"
 ASSESS_LITERAL_CITATION_WIRE = "fit-assess-citation-selection-v1"
 ASSESS_QUALIFICATION_WIRE = "fit-assess-citation-indices-v1"
 ASSESS_REQUIREMENT_SLOT_WIRE = "fit-assess-requirement-indices-v1"
+EVIDENCE_CATEGORY_REFUSAL = "fit_evidence_category_invalid"
+QUOTE_REFUSAL = "fit_non_verbatim_quote"
+CATEGORY_REPAIR_INSTRUCTIONS = """
+This is a fresh assessment of only the unresolved rows listed in context.requirements. The earlier
+receipt was refused for the recorded evidence validation errors. Read each row's permission scope
+before choosing a verdict. The inventory includes only facts permitted for at least one requested row
+and user scoring guidance. A fact supplied for one row remains forbidden for any row whose scope excludes it.
+Select an allowed exact quotation, or report missing or not_assessed according to the available evidence.
+The prior receipt and refusal codes do not establish candidate facts or preserve an earlier verdict.
+"""
 
 
 @dataclass(frozen=True)
 class QualificationBatch:
     accepted: list[dict]
-    rejected_quotes: set[str]
+    refused: dict[str, str]
     receipt_id: str | None = None
 
 
@@ -134,7 +144,7 @@ class Qualification:
     async def resolve_many(self, profile_snapshot, requirements: list[dict], requirements_snapshot: dict, *, force=False,
                            initial_assessment=False, reassess_stale=False, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
                            use_citation_indices=False, use_requirement_indices=False, reassessment=False,
-                           retained_withdrawals=None, cancelled=lambda: False):
+                           retained_withdrawals=None, category_repair_owner=None, cancelled=lambda: False):
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         retained_withdrawals = retained_withdrawals or {}
@@ -176,6 +186,10 @@ class Qualification:
         def verify_admission(connection, _receipt_id):
             self.store.assert_initial_reassessment(profile_snapshot, requirements_snapshot, connection)
 
+        def verify_repair_admission(connection, _receipt_id):
+            with self.store.read_snapshot(connection) as read:
+                read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=True)
+
         current, missing, prior_heads = pending()
         async with self.model.coordinate_work(keys(missing), cancelled) as locked:
             if locked:
@@ -198,36 +212,78 @@ class Qualification:
                         else:
                             rebound.append(self._rebind_direct(requirement, peer))
                 reused += len(rebound)
-                shared_keys = keys(to_assess)
-                assert_reassessment_scope(shared_keys)
-                with self.model.share_receipt(shared_keys) as work:
-                    try:
-                        batch = await self.candidates(profile_snapshot, to_assess,
-                            restrict_achievement_ids=restrict_achievement_ids, restrict_citation_ids=restrict_citation_ids,
-                            use_citation_indices=use_citation_indices, use_requirement_indices=use_requirement_indices,
-                            on_admitted=verify_admission if reassessment else None, isolate_invalid_quotes=True)
-                    except AppError as failure:
-                        if work is not None:
-                            work.reject(failure.code)
-                        raise
-                    candidates = [*batch.accepted, *rebound]
-                    publish_heads = {key: head for key, head in prior_heads.items() if key not in batch.rejected_quotes}
-                    settle_refusal = None
-                    if batch.rejected_quotes and work is not None:
-                        refused = keys(row for row in to_assess if qualification_key(row) in batch.rejected_quotes)
-                        settle_refusal = partial(work.finish_partial_qualification, rejected_keys=refused, receipt_id=batch.receipt_id)
-                    try:
-                        published = self.store.publish_assessments(candidates, facts, profile_snapshot, requirements_snapshot,
-                            dict.fromkeys(publish_heads), expected_prior_assessment_ids=publish_heads,
-                            initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
-                            full_profile=reassessment, cancelled=cancelled, on_published=settle_refusal)
-                    except ConflictError as failure:
-                        if work is not None:
-                            work.reject(failure.code)
-                        raise
-                    if batch.rejected_quotes:
-                        raise fit_quote_refusal(batch.receipt_id, rejected_count=len(batch.rejected_quotes))
-                current.update({qualification_key(row): row for row in published})
+                assert_reassessment_scope(keys(to_assess))
+                repair = None
+                repair_fingerprint = None
+                if category_repair_owner:
+                    repair_fingerprint = fingerprint({
+                        "profile": fact_fingerprint(profile, facts), "requirements": hashes,
+                        "requirements_revision": requirements_snapshot["revision"],
+                        "posting_revision": requirements_snapshot["posting_revision"],
+                        "posting_hash": requirements_snapshot["posting_hash"],
+                    })
+                    repair = self.store.qualification_repair(category_repair_owner, repair_fingerprint)
+                candidate_options = {
+                    "restrict_achievement_ids": restrict_achievement_ids, "restrict_citation_ids": restrict_citation_ids,
+                    "use_citation_indices": use_citation_indices, "use_requirement_indices": use_requirement_indices,
+                }
+
+                async def qualify(rows, rebound, heads, repair=None):
+                    binding_keys = dict(zip((qualification_key(row) for row in rows), keys(rows), strict=True))
+                    with self.model.share_receipt(binding_keys.values()) as work:
+                        try:
+                            on_admitted = verify_repair_admission if repair is not None else verify_admission if reassessment else None
+                            batch = await self.candidates(profile_snapshot, rows, **candidate_options, on_admitted=on_admitted,
+                                isolate_invalid_quotes=repair is None,
+                                isolate_invalid_categories=category_repair_owner is not None and repair is None,
+                                category_repair=repair)
+                        except AppError as failure:
+                            if work is not None:
+                                work.reject(failure.code)
+                            raise
+                        publish_heads = {key: head for key, head in heads.items() if key not in batch.refused}
+
+                        def settle_refusal(connection):
+                            if work is not None:
+                                work.finish_partial_qualification(connection,
+                                    {binding_keys[key]: code for key, code in batch.refused.items()}, batch.receipt_id)
+                            if EVIDENCE_CATEGORY_REFUSAL in batch.refused.values():
+                                self.store.save_qualification_repair(connection, category_repair_owner,
+                                    requirements_snapshot["job_id"], repair_fingerprint, batch.receipt_id, batch.refused)
+
+                        try:
+                            published = self.store.publish_assessments([*batch.accepted, *rebound], facts,
+                                profile_snapshot, requirements_snapshot, dict.fromkeys(publish_heads),
+                                expected_prior_assessment_ids=publish_heads,
+                                initial_job_id=requirements_snapshot["job_id"] if initial_assessment else None,
+                                full_profile=reassessment, cancelled=cancelled,
+                                on_published=settle_refusal if batch.refused else None)
+                        except ConflictError as failure:
+                            if work is not None:
+                                work.reject(failure.code)
+                            raise
+                        if batch.refused:
+                            if work is not None:
+                                work.retain_partial_refusal()
+                            if EVIDENCE_CATEGORY_REFUSAL not in batch.refused.values():
+                                raise fit_quote_refusal(batch.receipt_id, rejected_count=len(batch.refused))
+                    current.update({qualification_key(row): row for row in published})
+                    return batch
+
+                if repair is None:
+                    first = await qualify(to_assess, rebound, prior_heads)
+                    if EVIDENCE_CATEGORY_REFUSAL in first.refused.values():
+                        repair = {"receipt_id": first.receipt_id, "refused": first.refused}
+                if repair is not None:
+                    unresolved = [row for row in to_assess if qualification_key(row) not in current]
+                    unresolved_keys = {qualification_key(row) for row in unresolved}
+                    if not unresolved_keys.issubset(repair["refused"]):
+                        raise ConflictError("The unresolved Fit evidence changed before its recovery.")
+                    # No repaired call can replace live/uncertain custody. A separate durable
+                    # child owner can reclaim only the settled refusals of its narrowed request.
+                    with model_call_scope(f"{category_repair_owner}:evidence-category-repair", allow_settled_replacement=True):
+                        await qualify(unresolved, [row for row in rebound if qualification_key(row) not in current],
+                            {key: head for key, head in prior_heads.items() if key not in current}, repair)
         return [current[qualification_key(row)] for row in requirements], reused
 
     @staticmethod
@@ -296,10 +352,10 @@ class Qualification:
     async def candidates(self, profile_snapshot, requirements: list[dict], *, model=None, request_policy=None,
                          cohort_operation_id=None, restrict_achievement_ids: bool | None = True, restrict_citation_ids=True,
                          use_citation_indices=False, use_requirement_indices=False, on_admitted=None,
-                         isolate_invalid_quotes=False) -> QualificationBatch:
+                         isolate_invalid_quotes=False, isolate_invalid_categories=False, category_repair=None) -> QualificationBatch:
         """Prepare one complete source-bound batch; the caller owns atomic publication."""
         if not requirements:
-            return QualificationBatch([], set())
+            return QualificationBatch([], {})
         for row in requirements:
             require_demand(row)
         index = {qualification_key(row): row for row in requirements}
@@ -308,6 +364,18 @@ class Qualification:
         profile = dto(profile_snapshot)
         facts = fact_sources(profile)
         own_sources, sources, inventory, context = self._batch_sources(requirements, profile, facts)
+        if category_repair is not None:
+            permitted = {ident for row in context["requirements"] for ident in row["permitted_evidence_ids"]}
+            sources = [source for source in sources if source["source_id"] in permitted
+                       or source["source_id"].startswith("requirement:") or source.get("kind") == "user_scoring_guidance"]
+            inventory = {ident: row for ident, row in inventory.items()
+                         if any("evidence:" + source_id(ref) in permitted for ref in row.get("source_refs", []))}
+            context["achievements"] = [row for row in context["achievements"] if row["achievement_id"] in inventory]
+            context["qualification_repair"] = {
+                "prior_receipt_id": category_repair["receipt_id"],
+                "failures": [{"source_id": row["source_id"], "code": category_repair["refused"][key]}
+                             for key, row in zip(index, context["requirements"], strict=True)],
+            }
         authority_model = model or self.model
         retired = current_fit_reassessment()
         execution = self._verify_retired_request(retired, sources, inventory, context) if retired is not None else None
@@ -354,6 +422,8 @@ class Qualification:
                     source_refs=source_refs, indexed=True, indexed_achievements=True, requirement_count=requirement_count)
             if not literal_schema_fits(response_schema):
                 raise AppError("fit_citation_index_invalid", "The qualification selection exceeds the supported schema budget.", 422)
+        if category_repair is not None:
+            instructions += CATEGORY_REPAIR_INSTRUCTIONS
         context, transport_binding = encode_context(context, sources)
         request = {"operation": "fit.qualification-batch", "instructions": instructions,
                    "sources": sources, "context": context, "response_schema": response_schema,
@@ -386,20 +456,21 @@ class Qualification:
         returned = [qualification_key(row.model_dump()) for row in result.requirements]
         if len(returned) != len(set(returned)) or set(returned) != set(index):
             raise AppError("fit_qualification_partition_invalid", "The Fit response must assess every requested requirement exactly once.", 422)
-        decisions, rejected = {}, set()
+        decisions, refused = {}, {}
         for key, row in zip(returned, result.requirements, strict=True):
             try:
                 self.validate(row, index[key], facts, inventory, own_sources[key], requirement_source_id="requirement:" + key)
             except AppError as error:
-                if not isolate_invalid_quotes or error.code != "fit_non_verbatim_quote":
+                if not (isolate_invalid_quotes and error.code == QUOTE_REFUSAL
+                        or isolate_invalid_categories and error.code == EVIDENCE_CATEGORY_REFUSAL):
                     raise
-                rejected.add(key)
+                refused[key] = error.code
             else:
                 decisions[key] = row
         accepted = [self._record(profile, qualification_fingerprint(profile, requirement, facts), facts, requirement,
                                  decisions[key], {**provenance, **citation_bindings.get(key, {})})
                     for key, requirement in index.items() if key in decisions]
-        return QualificationBatch(accepted, rejected, provenance["receipt_id"])
+        return QualificationBatch(accepted, refused, provenance["receipt_id"])
 
     @staticmethod
     def _recover_assess_request(model, legacy, schema, inventory):
@@ -489,7 +560,7 @@ class Qualification:
         if category == "education" and refs and result.evidence_route is None:
             raise AppError("fit_evidence_route_invalid", "Education evidence must record the assessed degree or explicit equivalent-experience route.", 422)
         if any(ref["source_id"] not in permitted for ref in refs) or len(refs) != len(result.evidence):
-            raise AppError("fit_evidence_category_invalid", "The qualification cited a source outside this requirement's permitted evidence category.", 422)
+            raise AppError(EVIDENCE_CATEGORY_REFUSAL, "The qualification cited a source outside this requirement's permitted evidence category.", 422)
         if (supported and not refs
                 or result.kind == "matched" and result.strength is None
                 or result.kind != "matched" and result.strength is not None):
@@ -517,4 +588,4 @@ class Qualification:
         if result.kind == "blocked" and not result.evidence:
             raise AppError("fit_blocker_evidence_missing", "A typed factual mismatch requires cited permitted evidence.", 422)
         if not (requirement_quotes_valid and evidence_quotes_valid):
-            raise AppError("fit_non_verbatim_quote", "The model evidence does not match its exact source.", 422)
+            raise AppError(QUOTE_REFUSAL, "The model evidence does not match its exact source.", 422)

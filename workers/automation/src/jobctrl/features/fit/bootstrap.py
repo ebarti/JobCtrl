@@ -10,7 +10,7 @@ from .http import AssessInput, CorrectInput, CoverageInput, RefreshInput, routes
 from .qualification import (
     ASSESS_ACHIEVEMENT_WIRE, ASSESS_LITERAL_CITATION_WIRE, ASSESS_QUALIFICATION_WIRE, ASSESS_REQUIREMENT_SLOT_WIRE,
 )
-from .schema import ASSESS_ADMISSION_SCHEMA, DIRECT_REUSE_INDEX, REFRESH_SCHEMA, SCHEMA
+from .schema import ASSESS_ADMISSION_SCHEMA, DIRECT_REUSE_INDEX, QUALIFICATION_REPAIR_SCHEMA, REFRESH_SCHEMA, SCHEMA
 from .service import FitService
 from .storage import FitStore
 from .association_storage import SCHEMA as ASSOCIATION_SCHEMA
@@ -24,6 +24,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
     runtime.database.initialize_feature("fit", SCHEMA)
     runtime.database.initialize_feature("fit_direct_reuse_index_v1", DIRECT_REUSE_INDEX)
     runtime.database.initialize_feature("fit_assess_admissions", ASSESS_ADMISSION_SCHEMA)
+    runtime.database.initialize_feature("fit_qualification_repair_v1", QUALIFICATION_REPAIR_SCHEMA)
     runtime.database.initialize_feature("fit_refresh", REFRESH_SCHEMA)
     runtime.database.initialize_feature("fit_associations", ASSOCIATION_SCHEMA)
     runtime.database.initialize_feature("fit_current_wordings", CURRENT_WORDING_SCHEMA)
