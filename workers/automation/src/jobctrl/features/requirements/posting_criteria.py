@@ -12,6 +12,7 @@ from .domain import (CredentialDemand, Education, ExtractedRequirement, Extracti
 
 
 PRIORITY_EXTRACTION_VERSION = "requirements-v2-extract-v14-qualified-priorities"
+SEARCH_ROLE_EXTRACTION_VERSION = "requirements-v2-extract-v15-search-role"
 # A dense posting is split into at most 256 groups, plus pieces of long groups.
 PassageRefs = Annotated[list[StrictStr], Field(min_length=1, max_length=320)]
 Qualifier = Annotated[StrictStr, Field(min_length=1, max_length=2000)]
@@ -135,7 +136,9 @@ def complete_posting_text(posting):
 
 
 def extracted_from_complete_posting(snapshot):
-    return (snapshot.get("extraction_provenance") or {}).get("prompt_version") == PRIORITY_EXTRACTION_VERSION
+    return (snapshot.get("extraction_provenance") or {}).get("prompt_version") in {
+        PRIORITY_EXTRACTION_VERSION, SEARCH_ROLE_EXTRACTION_VERSION,
+    }
 
 
 def quote_destination(posting):

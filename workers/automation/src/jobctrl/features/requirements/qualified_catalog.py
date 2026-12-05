@@ -342,25 +342,33 @@ class QualifiedCatalogService:
         return decisions, diagnostics
 
     async def _qualified_extraction(self, extraction, *, posting, expected_revision, extraction_receipt,
-                                    source_binding, operation_id, cancelled, heartbeat, force):
+                                    source_binding, operation_id, cancelled, heartbeat, force, publication_guard=None):
         rows = [self._proposed_occurrence(item, posting, extraction_receipt, source_binding, operation_id)
                 for item in extraction.requirements]
         fields = self._extraction_fields(extraction, posting, extraction_receipt, source_binding)
         previous = self.store.current_snapshot(posting["job_id"])
         self._preserve_complete_snapshot(previous, fields["status"], posting["source_hash"])
         if not rows:
+            def assert_publication(job_id, revision, source_hash, *, connection):
+                self.jobs.assert_posting_current(job_id, revision, source_hash, connection=connection)
+                if publication_guard is not None:
+                    publication_guard(connection)
+
             return self.store.publish_empty_snapshot(posting=posting, expected_revision=expected_revision, fields=fields,
                 extraction_receipt=extraction_receipt, attempt_id=operation_id, cancelled=cancelled,
-                posting_guard=self.jobs.assert_posting_current)
+                posting_guard=assert_publication)
         return await self._qualified_rows(rows, fields, posting=posting, expected_revision=expected_revision,
-            extraction_receipt=extraction_receipt, operation_id=operation_id, cancelled=cancelled, heartbeat=heartbeat, force=force)
+            extraction_receipt=extraction_receipt, operation_id=operation_id, cancelled=cancelled, heartbeat=heartbeat, force=force,
+            publication_guard=publication_guard)
 
     async def _qualified_rows(self, rows, fields, *, posting, expected_revision, extraction_receipt, operation_id,
-                              cancelled, heartbeat, force, correction_snapshot=None, required_target=None):
+                              cancelled, heartbeat, force, correction_snapshot=None, required_target=None, publication_guard=None):
         keys = [mapping_key(row) for row in rows]
         claims = ["requirements.mapping:" + key for key in keys]
         async with self.model.coordinate_work(claims, cancelled):
             with self.store.read_session() as connection:
+                if publication_guard is not None:
+                    publication_guard(connection)
                 if correction_snapshot is not None:
                     self.assert_current(correction_snapshot, connection=connection)
                 epoch, heads = self.store.catalog_snapshot(connection)
@@ -389,6 +397,8 @@ class QualifiedCatalogService:
                 with self.store.database.transaction() as connection:
                     self._check_cancel(cancelled)
                     self.jobs.assert_posting_current(posting["job_id"], posting["revision"], posting["source_hash"], connection=connection)
+                    if publication_guard is not None:
+                        publication_guard(connection)
                     current = self.store.current_snapshot(posting["job_id"], connection)
                     if (current["revision"] if current else 0) != expected_revision:
                         raise ConflictError("The accepted requirement snapshot changed.")
