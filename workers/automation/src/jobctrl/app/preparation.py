@@ -1209,7 +1209,7 @@ class PreparationService:
             # acquiring its shared permits. Return them before retrying.
             raise SupplementalWordingWait(clock + 2)
 
-    def _repin_initial_compose(self, run_id, job_id, inputs):
+    def _repin_initial_compose(self, run_id, job_id, inputs, stored_inputs):
         # A committed effect, a document edit or a saved-file reuse keeps its original operation.
         if not inputs or inputs.get("expected_profile_revision") is None or inputs.get("resume_id"):
             return False
@@ -1220,10 +1220,11 @@ class PreparationService:
         if (latest["expected_profile_revision"] <= inputs["expected_profile_revision"]
                 or latest["_expected_profile_inputs"] == inputs.get("_expected_profile_inputs")):
             return False
-        # A genuinely different source may need a new judgment. The selection cache
-        # still joins any previously settled decision for identical evidence.
-        operation = _operation(run_id, job_id, f"compose:{binding['revision']}:{latest['_expected_profile_inputs']}")
-        return self.checkpoints.repin_initial_compose(run_id, job_id, inputs, {**inputs, **latest, "_operation_id": operation})
+        # Retain this Search operation's paid-call identity across source changes.
+        previous = stored_inputs or inputs
+        def committed(conn):
+            return self.resumes.committed_search_draft({"input": previous}, None, binding, conn) is not None
+        return self.checkpoints.repin_initial_compose(run_id, job_id, previous, committed=committed)
 
     async def _run_job(self, context, job_id, request, *, stages=None):
         stages = STAGES[request["recipe"]] if stages is None else stages
@@ -1267,7 +1268,7 @@ class PreparationService:
                         await self._finish_fixed_wording_failure(previous, "upstream_stage_failed")
                     self.checkpoints.finish_step(context.run_id, job_id, stage, "blocked", error_code="upstream_stage_failed")
                     continue
-                inputs = None
+                inputs = original_draft_inputs = None
                 try:
                     inputs = step["input"] if step and step["input"] is not None else self._inputs(job_id, stage, request, previous)
                     self._assert_search_binding(job_id, inputs)
@@ -1280,11 +1281,16 @@ class PreparationService:
                         if request.get("_shared_delivery"):
                             effective_revision = (previous["fit"]["result"] or {}).get("revision")
                             operation_stage = f"{stage}:{effective_revision}"
-                        inputs.setdefault("_operation_id", _operation(context.run_id, job_id, operation_stage))
+                        # Only an initial composition proved to have no committed document can
+                        # reopen the source decision. Its original payment owner survives replay.
+                        stage_result = (step or {}).get("result") or {}
+                        initial_operation = stage_result.get("initialComposeOperationId")
+                        if initial_operation and {"resume_id", "reuse_resume_id", "refresh_presentation"}.intersection(inputs):
+                            raise ConflictError("Another resume was prepared before this initial draft resumed.")
+                        inputs.setdefault("_operation_id", initial_operation or _operation(context.run_id, job_id, operation_stage))
                         if stage == "wording" and request.get("_durable_posting_retry"):
                             self._yield_supplemental_wording(context.run_id, job_id, step, inputs, previous)
                         inputs = self.checkpoints.start_step(context.run_id, job_id, stage, inputs)
-                        original_draft_inputs = None
                         if request.get("prepare_search_drafts") and stage in {"compose", "render"}:
                             # Older in-flight searches may have pinned only the numeric decision. Recover the
                             # remaining provenance from this search's accepted stages, never today's source.
@@ -1295,11 +1301,11 @@ class PreparationService:
                                 original_draft_inputs = inputs
                                 inputs = {**inputs, "_draft_fit_binding": binding}
                         context.heartbeat({"jobId": job_id, "stage": stage})
-                        scoped = request.get("_acquired_posting") is not None or request.get("search_retry")
+                        scoped = (request.get("_acquired_posting") is not None or request.get("search_retry")
+                                  or request.get("_shared_delivery") and stage == "compose")
                         custody = (model_call_scope(_operation(context.run_id, job_id, stage),
                                                     allow_settled_replacement=bool(request.get("search_retry")))
                                    if scoped else nullcontext())
-                        stage_result = (step or {}).get("result") or {}
                         supplemental = stage_result if stage == "wording" and stage_result.get("supplementalAfterRender") else None
                         with custody, self._capacity_wait(context, job_id, stage):
                             result = await self._execute_stage(context, job_id, stage, inputs, request, supplemental_wording=supplemental,
@@ -1340,7 +1346,8 @@ class PreparationService:
                     code = _error_code(error)
                     if (stage == "compose" and code in {"profile_revision_conflict", "resume_selection_coverage_changed"}
                             and request.get("_shared_delivery")
-                            and not request.get("_committed_draft") and self._repin_initial_compose(context.run_id, job_id, inputs)):
+                            and not request.get("_committed_draft")
+                            and self._repin_initial_compose(context.run_id, job_id, inputs, original_draft_inputs)):
                         raise AppError("search_draft_profile_advanced", "Resume preparation will use the updated Profile.", 409) from None
                     if (stage == "compose" and code == "approved_wording_choices_changed"
                             and (inputs or {}).get("_fixed_fit_revision") is not None

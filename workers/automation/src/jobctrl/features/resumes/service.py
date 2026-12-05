@@ -499,7 +499,7 @@ class ResumesService:
         coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection, fixed_variants=fixed_variants))
         return requirements, coverage
 
-    def _composition_sources(self, job_id, snapshot, mode, binding, cancelled, *, operation_id, owner_guard=None):
+    def _composition_sources(self, job_id, snapshot, mode, binding, cancelled, *, operation_id, owner_guard=None, initial_draft=False):
         if mode == "baseline_copy":
             return None, None, None
         if mode != "tailored":
@@ -534,7 +534,7 @@ class ResumesService:
                 self._draft_fit(binding, job_id, conn)
             if owner_guard:
                 owner_guard(conn)
-        relevance = selection.select(self, snapshot, requirements, coverage, cancelled=cancelled, operation_id=operation_id, guard=guard)
+        relevance = selection.select(self, snapshot, requirements, coverage, cancelled=cancelled, operation_id=operation_id, guard=guard, initial_draft=initial_draft)
         return requirements, coverage, relevance
 
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
@@ -601,10 +601,19 @@ class ResumesService:
             if resume_id is not None and self.repository.get(resume_id, connection=conn)["version"] != expected_version:
                 raise ResumeError("resume_version_conflict")
         requirements, coverage, relevance = self._composition_sources(job_id, snapshot, mode, binding, cancelled,
-                                                                    operation_id=operation_id, owner_guard=owner_guard)
+                                                                    operation_id=operation_id, owner_guard=owner_guard,
+                                                                    initial_draft=bool(binding and resume_id is None))
         try:
             prepared = compose(snapshot, coverage or {}, mode=mode, selection=relevance, cancelled=cancelled)
         except ResumeError as exc:
+            if binding and exc.code in {"wording_choice_required", "wording_approval_required"}:
+                # A choice can arrive after selection starts, before assembly sees
+                # its original snapshot. Only the achievements reporting a missing
+                # approval can turn this wait into a changed-source retry.
+                missing = set((exc.details or {}).get("achievement_ids", ()))
+                latest = self._snapshot(profile_id)
+                if selection.wording_inputs(snapshot, missing) != selection.wording_inputs(latest, missing):
+                    raise ResumeError("profile_revision_conflict") from None
             if exc.code in {"composition_resource_limit", "resume_action_cancelled"}:
                 recorded = self.repository.record_composition_failure(
                     job_id=job_id, profile_id=profile_id, code=exc.code, details=exc.details,
