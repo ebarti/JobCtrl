@@ -443,8 +443,10 @@ When LinkedIn rate-limits a known posting detail or a search-owned posting
 check, a connected, paired Chrome extension can capture that exact posting on
 the existing retry turn. It can read a matching page that is already loaded
 in the paired profile during the cooldown without navigating or reloading it.
-If a fresh page is needed, Chrome opens it after the saved cooldown. The
-readable details return to the same search or assessment. For an assessment,
+If a fresh page is needed, JobCtrl gives the paired Chrome extension a turn
+after the shared cooldown and request spacing allow navigation. Chrome gets
+its claim window when it can take the turn, even if other captures were already
+queued. The readable details return to the same search or assessment. For an assessment,
 JobCtrl checks the captured details against the saved posting revision before
 updating it. If Chrome is offline or reports the posting unavailable, the
 normal retry continues under the shared pacing rules. If Chrome observes

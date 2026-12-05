@@ -23,9 +23,57 @@ DISPATCH_SECONDS = 1
 
 def close_chrome_capture_tasks(conn, run_id):
     conn.execute(
-        "UPDATE extension_browser_tasks SET state='failed' WHERE run_id=? AND source_id=? AND state IN ('pending','leased','dispatched')",
+        "UPDATE extension_browser_tasks SET state='failed' WHERE run_id=? AND source_id=? AND state IN ('queued','pending','leased','dispatched')",
         (run_id, SOURCE),
     )
+
+
+def paired_installation(conn, clock, *, open_page=False):
+    return conn.execute(
+        "SELECT installation_id FROM extension_installation WHERE id=1 AND version=ANY(?) AND last_seen>?",
+        ([OPEN_PAGE_PROTOCOL] if open_page else [PROTOCOL, OPEN_PAGE_PROTOCOL], clock - PRESENCE_SECONDS),
+    ).fetchone()
+
+
+def active_capture(conn, installation_id, clock):
+    return conn.execute(
+        """SELECT state,request_json::jsonb->>'existingPage' AS existing_page
+           FROM extension_browser_tasks WHERE source_id=? AND installation_id=?
+           AND state IN ('leased','dispatched') AND lease_deadline>?""",
+        (SOURCE, installation_id, clock),
+    ).fetchone()
+
+
+def navigation_turn(conn, clock, available_at):
+    """Offer the first usable navigation turn before another source request starts."""
+    installation = paired_installation(conn, clock)
+    if not installation:
+        return None, False
+    installation_id = installation["installation_id"]
+    active = active_capture(conn, installation_id, clock)
+    if active and active["state"] == "leased" and active["existing_page"] != "true":
+        return None, True
+    task = conn.execute(
+        """SELECT b.* FROM extension_browser_tasks b JOIN app_action_runs a ON a.run_id=b.run_id
+           AND a.workflow_id=b.workflow_id AND a.status='running' AND a.cancellation_requested=0
+           WHERE b.source_id=? AND b.installation_id=?
+           AND (b.state='queued' OR (b.state='pending' AND b.deadline>?))
+           AND b.request_json::jsonb->>'existingPage' IS DISTINCT FROM 'true'
+           ORDER BY b.created_at,b.task_id LIMIT 1""",
+        (SOURCE, installation_id, clock),
+    ).fetchone()
+    if not task:
+        return None, False
+    if active or available_at > clock:
+        if task["state"] == "pending":
+            conn.execute("UPDATE extension_browser_tasks SET state='queued',deadline=0 WHERE task_id=?", (task["task_id"],))
+        return None, True
+    if task["state"] == "queued":
+        task = conn.execute(
+            "UPDATE extension_browser_tasks SET state='pending',deadline=? WHERE task_id=? RETURNING *",
+            (clock + CLAIM_SECONDS, task["task_id"]),
+        ).fetchone()
+    return task, True
 
 
 class ChromeCapturePending(Exception):
@@ -151,21 +199,17 @@ class ChromePostingCapture:
         if row is None:
             if not create:
                 return None
-            installation = conn.execute(
-                "SELECT installation_id FROM extension_installation WHERE id=1 AND version=ANY(?) AND last_seen>?",
-                ([OPEN_PAGE_PROTOCOL] if open_page else [PROTOCOL, OPEN_PAGE_PROTOCOL], clock - PRESENCE_SECONDS),
-            ).fetchone()
+            installation = paired_installation(conn, clock, open_page=open_page)
             if not installation:
                 return None
-            deadline = clock + CLAIM_SECONDS
-            conn.execute(
+            deadline = clock + CLAIM_SECONDS if open_page else 0
+            row = conn.execute(
                 """INSERT INTO extension_browser_tasks
                    (task_id,run_id,workflow_id,temporal_run_id,source_id,request_json,state,created_at,deadline,timeout_ms,installation_id)
-                   VALUES(?,?,?,?,?,?,'pending',?,?,?,?) ON CONFLICT(task_id) DO NOTHING""",
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
                 (task_id, run_id, action["workflow_id"], action["temporal_run_id"] or "", SOURCE, json.dumps(request),
-                 clock, deadline, CAPTURE_SECONDS * 1000, installation["installation_id"]),
-            )
-            return {"wakeAt": min(deadline, clock + 2)}
+                 "pending" if open_page else "queued", clock, deadline, CAPTURE_SECONDS * 1000, installation["installation_id"]),
+            ).fetchone()
         if row["source_id"] != SOURCE or json.loads(row["request_json"]) != request:
             raise ConflictError("The Chrome capture no longer belongs to this posting receipt.")
         if row["state"] == "succeeded":
@@ -173,6 +217,15 @@ class ChromePostingCapture:
                     **({"captureMode": "existing_page"} if open_page else {})}
         if row["state"] == "failed":
             return None
+        if not open_page and row["state"] in {"queued", "pending"}:
+            installation = paired_installation(conn, clock)
+            if not installation or installation["installation_id"] != row["installation_id"]:
+                conn.execute("UPDATE extension_browser_tasks SET state='failed' WHERE task_id=?", (task_id,))
+                return None
+            self.repository.chrome_navigation_turn(conn, clock)
+            row = conn.execute("SELECT * FROM extension_browser_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row["state"] == "queued":
+                return {"wakeAt": clock + 2}
         deadline = row["lease_deadline"] if row["state"] in {"leased", "dispatched"} else row["deadline"]
         if deadline > clock:
             return {"wakeAt": min(deadline, clock + 2)}
@@ -208,31 +261,25 @@ class ChromePostingCapture:
             ).fetchone()
             if installed is None:
                 return None
-            if conn.execute(
-                "SELECT 1 FROM extension_browser_tasks WHERE source_id=? AND installation_id=? "
-                "AND state IN ('leased','dispatched') AND lease_deadline>?",
-                (SOURCE, installation_id, clock),
-            ).fetchone():
+            if active_capture(conn, installation_id, clock):
                 return None
-            row = conn.execute(
-                "SELECT * FROM extension_browser_tasks WHERE source_id=? AND installation_id=? AND state='pending' AND deadline>? "
-                "AND (? OR request_json::jsonb->>'existingPage' IS DISTINCT FROM 'true') "
-                "ORDER BY (request_json::jsonb->>'existingPage'='true') DESC NULLS LAST,created_at,task_id LIMIT 1",
-                (SOURCE, installation_id, clock, open_page),
-            ).fetchone()
-            if row is None:
-                return None
-            if not (request := self._current(conn, row, clock)):
+            while True:
+                row, _ = self.repository.chrome_navigation_turn(conn, clock)
+                if row is None and open_page:
+                    row = conn.execute(
+                        """SELECT * FROM extension_browser_tasks WHERE source_id=? AND installation_id=?
+                           AND state='pending' AND deadline>? AND request_json::jsonb->>'existingPage'='true'
+                           ORDER BY created_at,task_id LIMIT 1""",
+                        (SOURCE, installation_id, clock),
+                    ).fetchone()
+                if row is None:
+                    return None
+                if request := self._current(conn, row, clock):
+                    break
                 conn.execute("UPDATE extension_browser_tasks SET state='failed' WHERE task_id=? AND state='pending'",
                              (row["task_id"],))
-                return None
             if row["deadline"] <= time.time():
                 return None
-            if not request.get("existingPage"):
-                gate = self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS,
-                                                             connection=conn, reserve=False)
-                if gate["cooldown"] or gate["pace"]:
-                    return None
             lease_id = str(uuid4())
             expires = time.time() + CAPTURE_SECONDS
             conn.execute("UPDATE extension_browser_tasks SET state='leased',lease_id=?,lease_deadline=? WHERE task_id=?",
@@ -266,7 +313,7 @@ class ChromePostingCapture:
             # Hold the pacing slot through the last permitted start plus
             # the ordinary minimum interval between navigation starts.
             gate = self.repository.reserve_board_request(
-                None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS + DISPATCH_SECONDS, connection=conn,
+                None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS + DISPATCH_SECONDS, connection=conn, chrome_dispatch=True,
             )
             if gate["cooldown"] or gate["pace"]:
                 raise ConflictError("LinkedIn is cooling down or waiting for the next request slot.")

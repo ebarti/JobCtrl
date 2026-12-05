@@ -240,8 +240,11 @@ ISO 8601 UTC `expiresAt`. An idle installation receives `task:null`.
 The first authenticated claim selects the installation until the pairing token
 is rotated. Subsequent claims can include the same
 `Expected-Database-Instance-Id` header. An active search with a saved detail
-receipt or a search-owned assessment authorizes the task. Claim checks shared
-pacing and returns a lease for staging.
+receipt or a search-owned assessment authorizes the task. Navigation tasks
+queue for the paired installation. The oldest task gets a bounded claim window
+once the installation is free and the shared source gate allows it. An eligible
+navigation takes priority over an existing-page read and native requests wait
+for that claim and dispatch opportunity. Claim returns a lease for staging.
 
 Immediately before opening the posting, the extension calls
 `POST /v1/extension/posting-capture/dispatch` with
