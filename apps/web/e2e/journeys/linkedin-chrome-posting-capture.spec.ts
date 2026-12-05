@@ -380,3 +380,57 @@ previousSearchTest("a paired Chrome dispatch is refused when another posting ren
   await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
   expect((await terminal(api, started.runId)).status).toBe("cancelled");
 });
+
+previousSearchTest("a paired Chrome poll claims each due navigation despite queued reads and native contention", async ({ api, app }) => {
+  await createBaseline(api);
+  const { headers, installationId, claim } = await pairChrome(api, true);
+  const { databaseInstanceId } = await claim();
+  const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
+  const peer = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url: "https://www.linkedin.com/jobs/view/917613", title: "Synthetic peer posting", company: "Synthetic Board Company",
+    description: "Maintain the peer posting fixture.",
+  });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
+  const listing = await app.external.next();
+  listing.raw(linkedinCard(917611) + linkedinCard(917612).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+  const firstNative = await app.external.next({ match: call => call.path === "/posting-page" });
+  const secondNative = await app.external.next({ match: call => call.path === "/posting-page" });
+  const throttleTime = Date.now();
+  for (const call of [firstNative, secondNative]) {
+    call.respond({ finalUrl: String(call.body["url"]), statusCode: 429, html: "", navigation: {
+      requestedAt: new Date(call.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter: "18",
+    } });
+  }
+  await expect.poll(async () => (await throttles(api, started.runId)).filter(event => event.phase === "assessment")).toHaveLength(2);
+  const cutoff = Math.max(...(await throttles(api, started.runId)).map(event => event.retryAtEpochSeconds));
+  await app.upgradeSource();
+  const waitUntil = (at: number) => new Promise(resolve => setTimeout(resolve, Math.max(0, at - Date.now())));
+  await waitUntil(throttleTime + 30_000);
+  const first = (await claim()).task;
+  expect(first).not.toBeNull();
+  expect(first!.mode).toBeUndefined();
+  expect(Date.now() / 1000).toBeGreaterThanOrEqual(cutoff);
+  const firstLease = { installationId, taskId: first!.taskId, leaseId: first!.leaseId };
+  await authorizeDispatch(api, boundHeaders, firstLease);
+
+  // Use only the extension's 30-second polling cadence. While another
+  // navigation holds the browser, the queued posting has had no claim window.
+  await waitUntil(throttleTime + 56_000);
+  const peerRefresh = await api.post(`/v1/jobs/${peer.job_id}/refresh`, { data: { expectedRevision: peer.revision } });
+  expect(peerRefresh.status()).toBe(409);
+  expect(await peerRefresh.json()).toMatchObject({ error: { code: "posting_check_deferred_source_rate_limited" } });
+  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(2);
+  expect(await (await api.post(completeRoute, { headers: boundHeaders,
+    data: { ...firstLease, outcome: "unavailable" } })).json()).toEqual({ ok: true });
+
+  await waitUntil(throttleTime + 60_000);
+  const second = (await claim()).task;
+  expect(second).not.toBeNull();
+  expect(second!.mode).toBeUndefined();
+  expect(new Set([first!.url, second!.url])).toEqual(new Set([firstNative.body["url"], secondNative.body["url"]]));
+  await authorizeDispatch(api, boundHeaders, { installationId, taskId: second!.taskId, leaseId: second!.leaseId });
+  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(2);
+  await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
+  expect((await terminal(api, started.runId)).status).toBe("cancelled");
+});
