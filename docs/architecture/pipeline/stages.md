@@ -13,13 +13,15 @@ job must remain usable without Discovery or Companies. New admissions and
 source checkpoints must respect run ownership, limits, cancellation, retry and
 provenance; a duplicate retry must not invent a second job.
 
-In the complete application, composition binds the existing `discovery.search`
-action to Preparation's `search` recipe. Acquisition and per-job initial
-assessment share the public run identity. The source owner can finish acquisition
-while the action remains active through enrichment, role analysis, requirements
-and Fit. Search settles enrichment, role analysis and requirements for the entire
-frozen cohort before starting any Fit assessment: a later member's mandatory
-catalog consolidation may revise an earlier member's demand. Pending Fit inputs
+In the complete application, `discovery.search` drives the Preparation search
+recipe. As each complete posting arrives from any board, Requirements reads
+its title, description and the role terms used in the search. The
+extraction call returns a cited relevance verdict. For a relevant role the same
+response supplies its requirements. A confirmed mismatch frees its place in
+the active search and skips catalog matching, Fit and résumé preparation.
+Separate searches retain their own verdicts. The acquisition can finish while
+scoring and résumé preparation continue. Earlier frozen cohort runs consolidate
+their catalog before Fit. Pending Fit inputs
 then pin each job's final requirement and posting versions. Only accepted
 normalization operations from this same cohort may advance its earlier
 requirement checkpoint; unrelated source changes remain conflicts. Replays keep

@@ -26,6 +26,7 @@ class RequirementModel(Protocol):
     def coordinate_work(self, keys, cancelled): ...
     def share_receipt(self, keys): ...
     def receipt(self, receipt_id: str) -> dict: ...
+    def retained_search_role_request(self, attempt_id: str) -> dict: ...
     async def determine(
         self, *, kind: str, schema: type[BaseModel], prompt_version: str,
         instruction: str, sources: list[dict], context: dict, entity_id: str | None,
@@ -35,7 +36,7 @@ class RequirementModel(Protocol):
         catalog_guard: Callable | None = None,
         retained_request: dict | None = None, pin_request: Callable | None = None,
         refused_receipt_id: str | None = None, pin_refusal: Callable[[str], None] | None = None,
-        frozen_execution: Any = None, admission_guard: Callable | None = None,
+        frozen_execution: Any = None, admission_guard: Callable | None = None, remember_search_role_request: bool = False,
     ) -> tuple[Any, dict]: ...
 
 

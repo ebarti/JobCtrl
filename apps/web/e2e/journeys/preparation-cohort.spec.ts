@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogMatching, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -71,16 +71,7 @@ test.describe("accepted posting and run history migration", () => {
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    const extraction = await modelCall(app, "requirements.extract");
-    expect(modelSources(extraction)[0]!.text).toBe(detail.description);
-    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: detail.description }] }));
-    const matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, {
-      capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
-    }));
-    expect((await completed(api, next.runId)).result).toMatchObject({
-      newJobs: 0, observedJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 },
-    });
+    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
     expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
@@ -88,13 +79,7 @@ test.describe("accepted posting and run history migration", () => {
       expect.objectContaining({ run_id: before.runId, posting_revision: detail.revision }),
       expect.objectContaining({ run_id: next.runId, posting_revision: detail.revision }),
     ]));
-    const history = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
-    expect(history.versions).toHaveLength(2);
-    expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
-    expect(history.versions[1]).toEqual(fit.score);
-    expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
-      "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
-    ]);
+    expect(app.external.calls.slice(callsBeforeImport).map((call) => call.path)).toEqual(["/jobstreaming/indeed"]);
   });
 });
 
@@ -174,7 +159,7 @@ test.describe("requirements refusal receipts across a source upgrade", () => {
       if (ordinal === 1) {
         respondProducer(await modelCall(app, "jobs.role_analysis"), [source]);
         const extract = await modelCall(app, "requirements.extract");
-        const selection = typedExtraction(extract, { status: "needs_review" });
+        const selection = authoredTypedExtraction(extract, { status: "needs_review" });
         extract.reply({ ...selection, unresolved: [{ question: "Which specification applies?",
           reason: "The posting refers to an absent appendix.", evidence_refs: selection.language.evidence_refs }] });
       }
@@ -209,7 +194,7 @@ test("a refused extraction and cancellation settle only the corresponding Requir
   const rejectedJob = await captureReusePosting(api, "refused-extraction", COMMON_DEMAND);
   const rejected = await refreshJob(api, rejectedJob);
   const extraction = await modelCall(app, "requirements.extract");
-  const decision = typedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
+  const decision = authoredTypedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
   decision.requirements[0]!.evidence_refs = ["not-in-the-quote-inventory"];
   extraction.reply(decision);
   expect(await terminal(api, rejected.runId)).toMatchObject({ status: "failed", errorCode: "foreign_or_duplicate_evidence_id" });

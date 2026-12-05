@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
-import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline, createPosting, current, type Library, type Profile, type Resume } from "./core-data.js";
-import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { createScoredFit, groupedCoverageDecision, type FitState, type GroupedCoverageContext } from "./fit-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { admitPreviousSearch, previousSearchTest, servePostingAssessment, serveQualification, serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
@@ -43,7 +41,7 @@ test("Jobs Start search delivers an approved PDF before an explicit wording chec
   const { runId } = await admitted.json() as { runId: string };
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
-  listing.raw(linkedinCard(1937));
+  listing.raw(linkedinLocatedCard(1937, "Madrid", "Synthetic delivery owner"));
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1937");
   detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
@@ -74,7 +72,7 @@ test("Jobs Start search delivers an approved PDF before an explicit wording chec
   expect(earlyExport.status()).toBe(200);
   const earlyBytes = await earlyExport.body();
   await expect(page.getByRole("region", { name: "Job search progress" }).getByText("1 résumé ready", { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Synthetic Systems Engineer", exact: true }).click();
+  await page.getByRole("link", { name: "Synthetic delivery owner", exact: true }).click();
   await page.getByRole("tab", { name: "Resume", exact: true }).click();
   await expect(page.getByText("Wording coverage pending", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Open PDF preview", exact: true })).toHaveAttribute("href", `/artifacts/${earlyArtifact}`);
@@ -1092,7 +1090,6 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   expect(result).toMatchObject({
     status: "completed", newJobs: 1, observedJobs: 2,
     jobIds: expect.arrayContaining([saved.job_id]),
-    roleTargetObservations: { match: 2 },
     preparation: { status: "succeeded", assessedJobs: 2 },
   });
   expect(result.newJobIds).toHaveLength(1);
@@ -1151,18 +1148,15 @@ test("search assesses the exact saved LinkedIn detail after a later posting is t
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
   listing.raw(linkedinLocatedCard(1234, "", "Synthetic position A") + linkedinLocatedCard(1235, "", "Synthetic position B"));
-  await serveTitleBatch(app, "ambiguous");
   const firstDetail = await app.external.next();
   expect(firstDetail.path).toBe("/jobstreaming/linkedin/jobs/view/1234");
   const description = "Maintain durable workflow recovery.";
   firstDetail.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
-  const firstReview = await modelCall(roleTargetStream(app), "discovery.role_target_match");
   const secondDetail = await app.external.next({ match: (call) => call.path === "/jobstreaming/linkedin/jobs/view/1235" });
   expect(secondDetail.path).toBe("/jobstreaming/linkedin/jobs/view/1235");
   secondDetail.raw("Private synthetic response", { status: 429, headers: { "Retry-After": "601" } });
   await expect.poll(async () => (await json<{ events: unknown[] }>(api, "get",
     `/v1/events?aggregateId=${started.runId}&type=DiscoverySourceRateLimited`)).events.length).toBe(1);
-  replyRoleTarget(firstReview, "match");
   await serveSearchAssessment(app, library, description);
 
   const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
@@ -1217,21 +1211,17 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   expect(listingParams.get("location")).toBe("Madrid");
   expect(listingParams.get("f_WT")).toBe("2");
   listing.raw(linkedinLocatedCard(1237, "", "Synthetic position A") + linkedinLocatedCard(1238, "", "Synthetic position B") + '<div class="base-search-card"></div>'.repeat(8));
-  await serveTitleBatch(app, "ambiguous");
   const detail = await app.external.next();
   const detailStart = performance.now();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1237");
   expect(detailStart - listingStart).toBeGreaterThan(3500);
   detail.raw('<div class="show-more-less-html__markup"><p>This role is fully remote from Madrid, Spain. Maintain durable workflow recovery.</p></div>');
-  const firstReview = await modelCall(roleTargetStream(app), "discovery.role_target_match");
   const secondDetail = await app.external.next({ timeout: 12_000, match: (call) => call.path === "/jobstreaming/linkedin/jobs/view/1238" });
   expect(performance.now() - detailStart).toBeGreaterThan(3500);
-  secondDetail.raw('<div class="show-more-less-html__markup"><p>Review supplier contracts.</p></div>');
   expect(app.external.calls.filter((call) => call.path.includes("/seeMoreJobPostings/search"))).toHaveLength(1);
-  expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(1);
-  replyRoleTarget(firstReview, "match");
+  expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(0);
+  secondDetail.raw("<main>No description on this posting.</main>");
   const scoring = serveSearchAssessment(assessments(app), library, "This role is fully remote from Madrid, Spain. Maintain durable workflow recovery.");
-  await serveRoleTarget(roleTargetStream(app), "mismatch");
   const continuation = await app.external.next({ match: (call) => call.path.includes("/seeMoreJobPostings/search") });
   expect(new URL(continuation.path, "http://localhost").searchParams.get("start")).toBe("10");
   expect(performance.now() - detailStart).toBeGreaterThan(3500);
@@ -1245,7 +1235,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   expect(resumed.path).toBe(continuation.path);
   resumed.raw(linkedinLocatedCard(1237, "", "Synthetic position A"));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1,
-    roleTargetObservations: { match: 1, mismatch: 1 },
+    detailUnavailable: { posting_description_missing: 1 },
     failures: [], preparation: { assessedJobs: 1 } });
   const plan = await json<{ accepted: { queries: unknown[]; provenance: unknown } }>(api, "get", "/v1/discovery/target-search");
   expect(plan.accepted).toMatchObject({ profileRevision: profile.profileVersion, provenance: null,

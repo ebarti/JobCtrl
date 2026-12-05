@@ -2,7 +2,7 @@ import { action, completed, expect, json, modelCall, test } from "../harness/fix
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, qualifiedCatalogMatching } from "./requirements-data.js";
 
 test.use({ sourceRevision: "be1085c42a6b477eb632fc7b9677341d7eeb6bd2" });
 
@@ -22,7 +22,7 @@ test("Search recovers a refused priority heading from its original posting recei
   };
   const prior = await search("Synthetic auditor");
   const extract = await modelCall(app, "requirements.extract");
-  const choice = typedExtraction(extract, { requirements: [{ text: duty, localId: "audits",
+  const choice = authoredTypedExtraction(extract, { requirements: [{ text: duty, localId: "audits",
     priority: "must_have", priorityText: heading }] });
   const item = choice.requirements[0]!;
   const priorityRefs = item.priority_evidence_refs!;

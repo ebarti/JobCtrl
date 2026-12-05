@@ -1,5 +1,5 @@
 import { expect, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { citeSources, modelSources, typedExtraction } from "./requirements-data.js";
+import { citeSources, extractionBody, modelSources, typedExtraction } from "./requirements-data.js";
 
 export const COMMON_DEMAND = "Maintain durable workflow recovery.";
 export type CohortPosting = { job_key: string; url: string; title: string; company: string; description: string; location: string; applicationUrl?: string; unsupported?: boolean; demand?: string; foreignExtractionSource?: boolean };
@@ -66,8 +66,9 @@ export function respondProducer(call: ExternalCall, postings: CohortPosting[]) {
         ? typedExtraction(call, { classification: "non_english", status: "unsupported_language" })
         : typedExtraction(call, { requirements: [{ localId: "r1", text: row.demand ?? COMMON_DEMAND }] });
       if (row.foreignExtractionSource) {
-        if (selection.quotes) selection.quotes[0]!.source_id = "foreign-unowned-source";
-        else selection.language.evidence_refs = ["foreign-unowned-passage"];
+        const extracted = extractionBody(selection);
+        if (extracted.quotes) extracted.quotes[0]!.source_id = "foreign-unowned-source";
+        else extracted.language.evidence_refs = ["foreign-unowned-passage"];
       }
       call.reply(selection);
       break;

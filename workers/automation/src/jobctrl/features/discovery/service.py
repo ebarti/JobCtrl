@@ -9,7 +9,7 @@ from contextlib import nullcontext, suppress
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import retry_model_admission_outside_coordination, wait_for_model_capacity
-from jobctrl.features.discovery.domain import LINKEDIN_CHROME_DETAIL_METHOD, LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
+from jobctrl.features.discovery.domain import LINKEDIN_CHROME_DETAIL_METHOD, LINKEDIN_REQUEST_INTERVAL_SECONDS, REQUIREMENTS_ROLE_POLICY, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_role_plan, search_units, validate_settings, with_provider_detail
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules
 from jobctrl.features.discovery.qualification import (
     EXPLICIT_WORK_LOCATION_POLICY,
@@ -354,6 +354,29 @@ class DiscoveryService:
             and self.repository.acquired_posting_revision(run_id, posting["job_id"], posting["revision"], posting["source_id"])
         )
 
+    def requirements_role_targets(self, run_id, job_id, *, connection=None):
+        request = self.repository.run_request(run_id, connection=connection)
+        if not request or request.get("roleAdmissionPolicy") != REQUIREMENTS_ROLE_POLICY:
+            return None
+        source = self.repository.observed_source(run_id, job_id, connection=connection)
+        if not source:
+            raise AppError("discovery_run_job_missing", "This job does not belong to that search.", 404)
+        return search_role_plan(request)
+
+    def record_requirements_role_verdict(self, run_id, job_id, revision, source_hash, decision, connection):
+        return self.repository.record_requirements_role_verdict(run_id, job_id, revision, source_hash, decision, connection)
+
+    def requirements_role_verdict(self, run_id, job_id, revision, connection=None):
+        return self.repository.requirements_role_verdict(run_id, job_id, revision, connection)
+
+    def enroll_requirements_role_retry(self, run_id, job_id, revision, source_hash, prior_revision, prior_hash, connection):
+        return self.repository.enroll_requirements_role_retry(
+            run_id, job_id, revision, source_hash, prior_revision, prior_hash, connection,
+        )
+
+    def finalize_requirements_role(self, run_id, job_id, revision, source_hash, status, code, connection):
+        return self.repository.finalize_requirements_role(run_id, job_id, revision, source_hash, status, code, connection)
+
     async def review_role_target(self, run_id, job_id, *, expected_revision=None, read_only=False):
         request = self.repository.run_request(run_id)
         source = self.repository.observed_source(run_id, job_id)
@@ -362,15 +385,20 @@ class DiscoveryService:
         settings = request["settings"]
         title_screen = source == "jobstreaming:linkedin" and request.get("linkedinTitlePolicy") == TITLE_SCREEN_POLICY
         policy = ROLE_TARGET_POLICY if title_screen else request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
-        plan = search_qualification_plan(settings, policy)
-        if not plan:
-            raise AppError("discovery_role_targets_missing", "This search had no frozen role or work-location criteria.", 409)
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
         if posting["vacancy_id"] != posting["job_id"]:
             posting = self.jobs.get_posting_snapshot(posting["vacancy_id"])
             job_id = posting["job_id"]
+        if request.get("roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY:
+            plan = search_role_plan(request)
+            binding = role_binding(run_id, posting, plan["planId"], REQUIREMENTS_ROLE_POLICY)
+            decision = self.requirements_role_verdict(run_id, job_id, posting["revision"])
+            return {**binding, "decision": decision, **({} if decision else {"reason": "role_assessed_with_requirements"})}
+        plan = search_qualification_plan(settings, policy)
+        if not plan:
+            raise AppError("discovery_role_targets_missing", "This search had no frozen role or work-location criteria.", 409)
         def current(connection=None):
             self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=connection)
 
@@ -499,11 +527,12 @@ class DiscoveryService:
                 "sourceFetchPolicy": SOURCE_FETCH_POLICY,
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
-                **({"linkedinTitlePolicy": TITLE_SCREEN_POLICY} if "linkedin" in settings["boards"] else {}),
+                "roleAdmissionPolicy": REQUIREMENTS_ROLE_POLICY,
                 **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY, "roleEvidencePolicy": ROLE_EVIDENCE_PASSAGES}
                    if role_policy else {}),
             }
-        if (request.get("linkedinTitlePolicy") not in {None, TITLE_SCREEN_POLICY}
+        if (request.get("roleAdmissionPolicy") not in {None, REQUIREMENTS_ROLE_POLICY}
+                or request.get("linkedinTitlePolicy") not in {None, TITLE_SCREEN_POLICY}
                 or request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES}
                 or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}
                 or request.get("roleEvidencePolicy") not in {None, ROLE_EVIDENCE_PASSAGES}):
@@ -516,6 +545,7 @@ class DiscoveryService:
             source_fetch_policy=request.get("sourceFetchPolicy"),
         )
         execution_settings = {**request["settings"], "_criteriaAsOf": request.get("criteriaAsOf"),
+                              "_roleAdmissionPolicy": request.get("roleAdmissionPolicy"),
                               "_roleTargetPolicy": request.get("roleTargetPolicy"), "_roleCallCustody": request.get("roleCallCustody"),
                               "_roleEvidencePolicy": request.get("roleEvidencePolicy"), "_linkedinTitlePolicy": request.get("linkedinTitlePolicy"),
                               "_durableRoleChecks": durable, "_assessmentHandoff": handoff}
@@ -530,6 +560,7 @@ class DiscoveryService:
             units = [unit for unit in units if unit["unit_id"] in request["resumeUnits"]]
             execution_settings["_resumeUnits"] = request["resumeUnits"]
         if (not saved and "resumeFromRunId" not in request and request.get("roleTargetPolicy")
+                and request.get("roleAdmissionPolicy") != REQUIREMENTS_ROLE_POLICY
                 and any(not request.get("linkedinTitlePolicy") or u["sites"] != ["linkedin"] for u in units)):
             # Check accounting before reading a board when admission may need
             # a source-bound role or work-location determination.
@@ -570,7 +601,13 @@ class DiscoveryService:
                              if failure.get("code") in {"rate_limited", "discovery_provider_rate_limited"} for board in unit["sites"]}
             ready = [unit for unit in units if states.get(unit["unit_id"], {}).get("status") not in
                      {"completed", "budget_exhausted", "failed", "deferred"} and not failed_boards.intersection(unit["sites"])]
-            remaining = self.repository.budget_remaining(lease, request["settings"]["newJobLimit"])
+            limit = request["settings"]["newJobLimit"]
+            if request.get("roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY:
+                remaining, waiting = self.repository.requirements_budget_state(lease, limit)
+                if waiting:
+                    return {"done": False, "wakeAt": time.time() + 2.0}
+            else:
+                remaining = self.repository.budget_remaining(lease, limit)
             if ready and remaining:
                 early, chrome_wake = self.chrome_capture.open_detail_state(run_id) if self.chrome_capture else (None, None)
                 if early:
@@ -641,25 +678,20 @@ class DiscoveryService:
                         if error.code == "action_cancelled":
                             raise
                         self.repository.record_board_failure(lease, unit, error)
-                states = self.repository.unit_states(run_id)
-            outcome = self.repository.finalize_bounded_units(lease, request["settings"]["newJobLimit"])
-            failures = [state["result"]["failure"] for state in states.values() if state["result"].get("failure")]
-            represented = {board for failure in failures for board in failure.get("boards", [])}
-            failures.extend(item for item in outcome["failures"] if item["sourceId"].removeprefix("jobstreaming:") not in represented)
-            status = "failed" if failures and outcome["fulfilledUnitCount"] == 0 else "partial" if failures else "completed"
-            result = {**self.repository.run_summary(run_id), **self.repository.run_job_ids(run_id),
-                      "ok": not failures, "status": status, "failures": failures, "postings": self.repository.posting_counts(run_id)}
-            settled = self.repository.settle(
-                lease, status, result, failure_code="source_family_failed" if failures else None
-            )
-            if settled == "cancelled":
+            outcome = self.repository.finish_acquisition(lease, limit, expected_full=not remaining)
+            if outcome.get("waitForRequirements"):
+                return {"done": False, "wakeAt": time.time() + 2.0}
+            if outcome.get("refill"):
+                return {"done": False, "wakeAt": 0.0}
+            result = outcome["result"]
+            if outcome["settled"] == "cancelled":
                 raise AppError("action_cancelled", "Discovery was cancelled.", 409)
-            if settled == "failed":
+            if outcome["settled"] == "failed":
                 raise AppError(
                     "discovery_sources_failed",
                     "The selected sources did not complete; accepted saved jobs are retained.",
                     502,
-                    {"runId": run_id, "failures": failures},
+                    {"runId": run_id, "failures": result["failures"]},
                 )
             return {"done": True, "result": {**result, "preparationAvailable": False} if handoff is None else result}
         except asyncio.CancelledError:
@@ -795,7 +827,10 @@ class DiscoveryService:
         rule_policy = settings.get("postingRulePolicy")
         has_rules = rule_policy and rule_policy["rules"]
         policy = settings.get("_roleTargetPolicy")
-        if posting["source_id"] == "jobstreaming:linkedin" and settings.get("_linkedinTitlePolicy") == TITLE_SCREEN_POLICY:
+        requirements_role = settings.get("_roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY
+        if requirements_role:
+            policy = None
+        elif posting["source_id"] == "jobstreaming:linkedin" and settings.get("_linkedinTitlePolicy") == TITLE_SCREEN_POLICY:
             policy = None
             if not excluded and settings.get("targetPlan"):
                 if title_decision is None:
@@ -918,4 +953,5 @@ class DiscoveryService:
             limit=limit,
             cancelled=context.cancelled,
             handoff=settings.get("_assessmentHandoff"),
+            requirements_role_pending=requirements_role and settings.get("_assessmentHandoff") is not None,
         )
