@@ -1,0 +1,89 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type BrowserType, type TestInfo } from "@playwright/test";
+import { build } from "vite";
+import type { PostingCapturePageResponse } from "../../../extension/src/posting-capture-protocol.js";
+
+const extensionRoot = fileURLToPath(new URL("../../../extension/", import.meta.url));
+
+type PostingDocument = {
+  url: string;
+  jobId: string;
+  markup: string;
+  documentTitle?: string;
+  status?: number;
+  historyUrl?: string;
+};
+
+export function signedInPostingHeader(title: string, company: string, titleHtml = title, visibleCompany = company) {
+  return `<div><div><a href="/company/synthetic-board/life/" aria-label="Company, ${company}.">
+    <span aria-hidden="true" style="display:inline-block;width:16px;height:16px"></span></a>
+    <a href="/company/synthetic-board/life/">${visibleCompany}</a></div>
+    <div><p>${titleHtml}</p></div><div></div><p>Synthetic posting metadata.</p><div></div></div>`;
+}
+
+export async function withPackagedChromePostingReader<T>(
+  chromium: BrowserType,
+  testInfo: TestInfo,
+  use: (inspect: (fixture: PostingDocument) => Promise<PostingCapturePageResponse>) => Promise<T>,
+): Promise<T> {
+  const installedPath = process.env["JOBCTRL_E2E_EXTENSION_DIST"];
+  const extensionPath = installedPath ?? testInfo.outputPath("extension");
+  if (!installedPath) {
+    await build({
+      root: extensionRoot, configFile: resolve(extensionRoot, "vite.config.ts"),
+      build: { outDir: extensionPath },
+    });
+  }
+  // Fulfill synthetic documents in Chromium and deny all unhandled network traffic.
+  const proxy = createServer((_request, response) => response.writeHead(403).end());
+  proxy.on("connect", (_request, socket) => socket.destroy());
+  await new Promise<void>((listening, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", listening);
+  });
+  try {
+    const browser = await chromium.launchPersistentContext(testInfo.outputPath("extension-profile"), {
+      channel: "chromium", headless: true,
+      proxy: { server: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, bypass: "<-loopback>" },
+      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    });
+    try {
+      const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent("serviceworker");
+      const page = await browser.newPage();
+      return await use(async ({ url, jobId, markup, status = 200, historyUrl, documentTitle = "Synthetic posting" }) => {
+        await page.route(url, route => route.fulfill({
+          status, contentType: "text/html",
+          body: `<!doctype html><meta charset="utf-8"><title>${documentTitle}</title>${markup}`,
+        }), { times: 1 });
+        await page.goto(url);
+        if (historyUrl) await page.evaluate(location => history.replaceState(null, "", location), historyUrl);
+        await page.bringToFront();
+        let report: PostingCapturePageResponse | undefined;
+        await expect.poll(async () => {
+          report = await worker.evaluate(async expectedJobId => {
+            const { chrome } = globalThis as unknown as {
+              chrome: { tabs: {
+                query(options: object): Promise<{ id: number }[]>;
+                sendMessage(tabId: number, message: object, options: object): Promise<PostingCapturePageResponse>;
+              } };
+            };
+            const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+            if (!tab) throw new Error("No active synthetic posting tab.");
+            return chrome.tabs.sendMessage(tab.id,
+              { type: "jobctrl.linkedin.capturePosting", jobId: expectedJobId }, { frameId: 0 }).catch(() => undefined);
+          }, jobId);
+          return report;
+        }).toBeDefined();
+        return report!;
+      });
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    proxy.closeAllConnections();
+    await new Promise<void>((closed, reject) => proxy.close(error => error ? reject(error) : closed()));
+  }
+}

@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from jobctrl.app.errors import ConflictError
 from jobctrl.network.linkedin import linkedin_posting_id
-from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS
+from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, fingerprint
 from jobctrl.features.discovery.retry_turns import due_retry
 
 SOURCE = "jobctrl:linkedin-posting-capture"
@@ -328,29 +328,36 @@ class ChromePostingCapture:
         with self.database.transaction() as conn:
             clock = time.time()
             row = self._lease(conn, installation_id, task_id, lease_id)
+            task_request = json.loads(row["request_json"])
+            recorded = result
+            if result["outcome"] == "captured":
+                if linkedin_posting_id(result["capturedUrl"]) != linkedin_posting_id(task_request["url"]):
+                    raise ConflictError("Chrome returned a different LinkedIn posting.")
+                if "assessment" in task_request and "postingText" not in result:
+                    # The exact description can settle an acquisition retry. An assessment
+                    # still needs verified surrounding context, so release this lease.
+                    recorded = {"outcome": "unavailable", "reason": "posting_context_missing",
+                                "reportFingerprint": fingerprint(result)}
             if row["state"] in {"succeeded", "failed"} and row["result_json"]:
                 prior = json.loads(row["result_json"])
                 prior.pop("receivedAt", None)
-                if prior == result:
+                if prior == recorded:
                     return
-            open_page = json.loads(row["request_json"]).get("existingPage", False)
+            open_page = task_request.get("existingPage", False)
             allowed = {"captured", "unavailable"} if open_page else {"unavailable"}
             if row["state"] != "dispatched" and not (row["state"] == "leased" and result["outcome"] in allowed):
                 raise ConflictError("This lease does not authorize the reported outcome.")
             request = self._current(conn, row, clock)
             if request is None:
                 raise ConflictError("The LinkedIn retry no longer owns this posting.")
-            if result["outcome"] == "captured":
-                if linkedin_posting_id(result["capturedUrl"]) != linkedin_posting_id(request["url"]):
-                    raise ConflictError("Chrome returned a different LinkedIn posting.")
-                if "assessment" in request:
-                    pane = result.get("postingText") or ""
-                    if not pane or pane == result["description"] or result["description"] not in pane:
-                        raise ConflictError("Chrome did not return the exact posting details needed for this assessment.")
-            state = "succeeded" if result["outcome"] == "captured" else "failed"
+            if recorded["outcome"] == "captured" and "assessment" in request:
+                pane = result["postingText"]
+                if pane == result["description"] or result["description"] not in pane:
+                    raise ConflictError("Chrome did not return the exact posting details needed for this assessment.")
+            state = "succeeded" if recorded["outcome"] == "captured" else "failed"
             changed = conn.execute(
                 "UPDATE extension_browser_tasks SET state=?,result_json=? WHERE task_id=? AND state IN ('leased','dispatched') AND lease_deadline>?",
-                (state, json.dumps({**result, "receivedAt": datetime.fromtimestamp(clock, tz=timezone.utc).isoformat()}),
+                (state, json.dumps({**recorded, "receivedAt": datetime.fromtimestamp(clock, tz=timezone.utc).isoformat()}),
                  task_id, time.time()),
             ).rowcount
             if not changed:
