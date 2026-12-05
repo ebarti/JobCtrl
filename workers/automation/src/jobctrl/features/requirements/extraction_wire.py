@@ -8,7 +8,8 @@ from pydantic import Field, StrictStr
 from .domain import (BoundQuote, CredentialDemand, EXTRACTION_INSTRUCTION, ExtractionFields, ExtractionSelection,
                      RequirementError, SelectedRequirement)
 
-from .posting_criteria import PRIORITY_EXTRACTION_VERSION, PostingCriteriaSelection
+from .posting_criteria import PRIORITY_EXTRACTION_VERSION, SEARCH_ROLE_EXTRACTION_VERSION, PostingCriteriaSelection
+from .search_role_extraction import SEARCH_ROLE_INSTRUCTION, SearchPostingSelection
 
 
 LEGACY_EXTRACTION_VERSION = "requirements-v2-extract-v5-content-bound"
@@ -175,6 +176,13 @@ QUALIFIED_EXTRACTION_INSTRUCTION = SOURCE_PASSAGE_INSTRUCTION.replace(
 
 
 def extraction_wire(version):
+    if version == SEARCH_ROLE_EXTRACTION_VERSION:
+        extraction_rules = QUALIFIED_EXTRACTION_INSTRUCTION.replace(
+            "Return the single-posting schema with one local_id", "Use one local_id in extraction",
+        ).replace(
+            "Return only the supplied strict single-posting JSON schema, including", "For a match, extraction includes",
+        )
+        return SearchPostingSelection, SEARCH_ROLE_INSTRUCTION + "\n" + extraction_rules
     if version == PRIORITY_EXTRACTION_VERSION:
         return PostingCriteriaSelection, QUALIFIED_EXTRACTION_INSTRUCTION
     if version == PARTIAL_EXTRACTION_VERSION:

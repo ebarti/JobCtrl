@@ -45,6 +45,7 @@ class RequirementModelAdapter:
         self, *, kind, schema, prompt_version, instruction, sources, context,
         entity_id, validate, budget=None, publication_posting=None, source_binding=None, catalog_guard=None,
         retained_request=None, pin_request=None, refused_receipt_id=None, pin_refusal=None, frozen_execution=None,
+        admission_guard=None,
     ):
         arguments = dict(
             operation=kind,
@@ -141,6 +142,8 @@ class RequirementModelAdapter:
             budget.check_reservation(input_fingerprint)
 
         def admitted(connection, _receipt_id):
+            if admission_guard is not None:
+                admission_guard(connection)
             if budget is not None:
                 budget.consume(input_fingerprint, connection)
 
