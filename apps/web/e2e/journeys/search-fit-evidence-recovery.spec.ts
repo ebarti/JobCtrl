@@ -6,13 +6,20 @@ import { qualificationBatchDecision, qualificationBindings } from "./qualificati
 import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
 
 const skill = { localId: "workflow", text: "Demonstrate durable workflow recovery.", category: "skill" } as const;
+const experience = { localId: "ownership", text: "Establish review ownership for operational changes.", category: "professional_experience" } as const;
 const language = { text: "Use English at professional working proficiency.", language: "English", proficiency: "Professional working proficiency" };
 const education = { text: "Hold an engineering degree.", qualification: "Engineering degree", subjects: ["Engineering"] };
 
 test.use({ modelReceiptDebugger: true });
 
-for (const refusedAgain of [false, true]) {
-  test(`Search ${refusedAgain ? "stops after one refused" : "qualifies and renders after a narrowed"} Fit evidence-category repair`, async ({ api, app }) => {
+for (const [mode, title] of [
+  ["category", "qualifies and renders after a narrowed Fit evidence-category repair"],
+  ["refused", "stops after one refused Fit evidence-category repair"],
+  ["uncited", "repairs an existing Fit achievement selected without its own citation"],
+] as const) {
+  test(`Search ${title}`, async ({ api, app }) => {
+    const refusedAgain = mode === "refused";
+    const uncitedAchievement = mode === "uncited";
     const authored = structuredClone(baseline);
     authored.resume.language_entries = [{ id: "english", language: language.language, proficiency: language.proficiency }];
     // The same word appears in Skills, which remains ineligible as Language evidence.
@@ -20,6 +27,8 @@ for (const refusedAgain of [false, true]) {
     const { library } = await createBaseline(api, authored);
     const achievement = library.roles[0]!.achievements[0]!;
     const achievementSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
+    const ownership = library.roles[0]!.achievements[1]!;
+    const ownershipSourceId = `evidence:${ownership.source_refs[0]!.source_id}`;
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
     const { sources } = await json<{ sources: { source_id: string; path?: string[] }[] }>(api, "get", "/v1/profile/sources");
@@ -27,10 +36,11 @@ for (const refusedAgain of [false, true]) {
     const skillId = source("skill_categories");
     const languageId = source("language_entries");
     const educationId = source("education_entries");
+    const reusable = uncitedAchievement ? [skill, experience] : [skill];
     const posting = {
       job_key: "synthetic-fit-category", url: "https://www.indeed.com/viewjob?jk=synthetic-fit-category",
       title: "Synthetic Engineer", company: "Synthetic Company", location: "Madrid",
-      description: [skill.text, language.text, ...(refusedAgain ? [education.text] : [])].join("\n"),
+      description: [...reusable.map(row => row.text), language.text, ...(refusedAgain ? [education.text] : [])].join("\n"),
     };
     const run = await action(api, "discovery.search", {
       boards: ["indeed"], queries: ["Synthetic Engineer"], locations: ["Madrid"], newJobLimit: 1, hoursOld: 0,
@@ -39,9 +49,9 @@ for (const refusedAgain of [false, true]) {
     const board = await app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
     board.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
     const extraction = await modelCall(app, "requirements.extract");
-    extraction.reply(typedExtraction(extraction, { requirements: [skill], languages: [language], education: refusedAgain ? [education] : [] }));
+    extraction.reply(typedExtraction(extraction, { requirements: reusable, languages: [language], education: refusedAgain ? [education] : [] }));
     const matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, { workflow: { verdict: "new" } }));
+    matching.reply(catalogMatching(matching, Object.fromEntries(reusable.map(row => [row.localId, { verdict: "new" as const }]))));
     const initial = await modelCall(app, "fit.qualification-batch");
     const initialBindings = qualificationBindings(initial);
     const savedSkill = initialBindings.find(row => row.category === "skill")!;
@@ -49,23 +59,39 @@ for (const refusedAgain of [false, true]) {
     expect(savedSkill.permitted_evidence_ids).toContain(achievementSourceId);
     expect(savedLanguage.permitted_evidence_ids).toEqual([languageId]);
     expect(modelSources(initial).map(row => row.source_id)).toContain(skillId);
-    initial.reply(qualificationBatchDecision(initial, row => row.category === "skill"
-      ? { evidenceSourceIds: [achievementSourceId], achievementIds: [achievement.achievement_id] }
-      : { evidenceSourceIds: [skillId], evidenceRoute: row.category === "education" ? "education" : null }));
+    initial.reply(qualificationBatchDecision(initial, row => {
+      if (row.category === "skill") return { evidenceSourceIds: [achievementSourceId], achievementIds: [achievement.achievement_id] };
+      if (row.category === "professional_experience") {
+        expect(row.permitted_evidence_ids).toEqual(expect.arrayContaining([achievementSourceId, ownershipSourceId]));
+        // Both the ID and the quoted fact are individually offered. The fact belongs to a different achievement.
+        return { kind: "transferable", evidenceSourceIds: [achievementSourceId], achievementIds: [ownership.achievement_id] };
+      }
+      return { evidenceSourceIds: [uncitedAchievement ? languageId : skillId], evidenceRoute: row.category === "education" ? "education" : null };
+    }));
 
     const retry = await modelCall(app, "fit.qualification-batch");
     const retried = qualificationBindings(retry);
-    expect(retried).toEqual(initialBindings.filter(row => row.category !== "skill").map((row, index) => ({
-      ...row, requirement_index: index + 1,
-    })));
+    const rejected = initialBindings.filter(row => uncitedAchievement ? row.category === "professional_experience" : row.category !== "skill");
+    expect(retried).toEqual(rejected.map((row, index) => ({ ...row, requirement_index: index + 1 })));
     const initialReceipt = (await app.fitProviderReceipts()).find(row => row.status === "succeeded")!;
     expect(initialReceipt).toMatchObject({ costUsd: 0.0001, ownerKey: expect.any(String) });
-    expect((retry.body["context"] as Record<string, unknown>)["qualification_repair"]).toEqual({
+    const retryContext = retry.body["context"] as { qualification_repair: unknown; qualification_achievement_version?: string;
+      achievements: { achievement_id: string; evidence_citation_indices?: number[] }[] };
+    expect(retryContext.qualification_repair).toEqual({
       prior_receipt_id: initialReceipt.receiptId,
-      failures: retried.map(row => ({ source_id: row.source_id, code: "fit_evidence_category_invalid" })),
+      failures: retried.map(row => ({ source_id: row.source_id,
+        code: uncitedAchievement ? "fit_achievement_binding_invalid" : "fit_evidence_category_invalid" })),
     });
-    expect(modelSources(retry).map(row => row.source_id)).not.toContain(skillId);
-    expect(modelSources(retry).map(row => row.source_id)).toContain(languageId);
+    const retrySourceIds = modelSources(retry).map(row => row.source_id);
+    expect(retrySourceIds).not.toContain(skillId);
+    if (uncitedAchievement) {
+      expect(retrySourceIds).not.toContain(languageId);
+      expect(retryContext.qualification_achievement_version).toBe("fit-qualification-achievement-indices-v1");
+      const offeredOwnership = retryContext.achievements.find(row => row.achievement_id === ownership.achievement_id)!;
+      expect(offeredOwnership.evidence_citation_indices?.map(index => retrySourceIds[index - 1])).toEqual([ownershipSourceId]);
+    } else {
+      expect(retrySourceIds).toContain(languageId);
+    }
     expect(retry.body["provider"]).toBe(initial.body["provider"]);
     expect(retry.body["model"]).toBe(initial.body["model"]);
     expect(retry.body["lane"]).toBe("scoring");
@@ -77,12 +103,11 @@ for (const refusedAgain of [false, true]) {
     expect(acceptedSkill).toMatchObject({ determination_id: initialReceipt.receiptId, kind: "matched" });
     expect(await readFit()).toMatchObject({ score: null });
 
-    if (!refusedAgain) await app.armModelReceiptPause();
-    retry.reply(qualificationBatchDecision(retry, row => ({
-      evidenceRoute: row.category === "education" ? "education" : null,
-      evidenceSourceIds: [refusedAgain ? educationId : languageId],
-    })));
-    if (!refusedAgain) {
+    if (mode === "category") await app.armModelReceiptPause();
+    retry.reply(qualificationBatchDecision(retry, row => uncitedAchievement
+      ? { achievementIds: [ownership.achievement_id], evidenceSourceIds: [ownershipSourceId] }
+      : { evidenceRoute: row.category === "education" ? "education" : null, evidenceSourceIds: [refusedAgain ? educationId : languageId] }));
+    if (mode === "category") {
       const paid = await app.waitForModelReceiptPause();
       expect(await app.fitProviderReceipts()).toContainEqual(expect.objectContaining({ receiptId: paid, status: "succeeded" }));
       expect(await readFit()).toMatchObject({ score: null });
@@ -95,7 +120,7 @@ for (const refusedAgain of [false, true]) {
     expect(receipts).toContainEqual(initialReceipt);
     const repairReceipt = receipts.find(row => row.receiptId !== initialReceipt.receiptId)!;
     expect(repairReceipt).toMatchObject({ status: "succeeded", costUsd: 0.0001,
-      ownerKey: `${initialReceipt.ownerKey}:evidence-category-repair` });
+      ownerKey: `${initialReceipt.ownerKey}:evidence-${uncitedAchievement ? "achievement" : "category"}-repair` });
     expect(repairReceipt.inputFingerprint).not.toBe(initialReceipt.inputFingerprint);
     const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job}`);
     if (refusedAgain) {
@@ -109,8 +134,12 @@ for (const refusedAgain of [false, true]) {
     expect(await readFit()).toMatchObject({ current: true, score: { revision: 1, assessments: expect.arrayContaining([
       expect.objectContaining({ requirement_id: savedSkill.requirement_id, assessment_id: acceptedSkill.assessment_id,
         determination_id: initialReceipt.receiptId }),
-      expect.objectContaining({ requirement_id: savedLanguage.requirement_id, kind: "matched", determination_id: repairReceipt.receiptId,
+      expect.objectContaining({ requirement_id: savedLanguage.requirement_id, kind: "matched",
+        determination_id: uncitedAchievement ? initialReceipt.receiptId : repairReceipt.receiptId,
         evidence_refs: [expect.objectContaining({ source_id: languageId.slice("evidence:".length) })] }),
+      ...(uncitedAchievement ? [expect.objectContaining({ requirement_id: rejected[0]!.requirement_id, kind: "matched",
+        determination_id: repairReceipt.receiptId, achievement_ids: [ownership.achievement_id],
+        evidence_refs: [expect.objectContaining({ source_id: ownershipSourceId.slice("evidence:".length) })] })] : []),
     ]) } });
     expect(resumes).toHaveLength(1);
     const resume = resumes[0]!;

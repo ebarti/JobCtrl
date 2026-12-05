@@ -106,10 +106,11 @@ state explicit. **Wording gap details** retains every requirement's exact status
 and proposal state; **Recorded wording relations** retains the saved identities
 when relations exist. This presentation does not change qualification or the
 saved score. During a multi-job assessment, a completed job is identified
-separately while assessment of the selected jobs remains active. If Search
-receives evidence from an ineligible Profile section, it keeps the verified
-requirements and makes one new model request for the unresolved requirements.
-A score becomes current after every resolved requirement passes validation.
+separately while assessment of the selected jobs remains active. Search can
+make one new model request when it receives evidence from an ineligible Profile
+section or an achievement without its own citation. It retains verified
+assessments and requests only unresolved requirements. A score becomes current
+after every resolved requirement passes validation.
 
 Saving facts, reviewing sources, editing requirements or approving wording does
 not launch a reassessment or regenerate a resume. Choose **Update affected
