@@ -151,7 +151,8 @@ test("Jobs Start search delivers an approved PDF before an explicit wording chec
   expect(pdfText).not.toContain(alternative);
 });
 
-test("search selects approved current wording and retries a failed PDF without repeating model work", async ({ api, app }) => {
+const renderRetryTest = test.extend({cohortBoundaryDebugger: true});
+renderRetryTest("search selects approved current wording and retries a failed PDF without repeating model work", async ({ api, app, page }) => {
   const { profile, library } = await createBaseline(api, { ...baseline, experience: {
     target_role: "Synthetic systems engineer", target_locations: "Madrid",
   } });
@@ -190,8 +191,21 @@ test("search selects approved current wording and retries a failed PDF without r
   expect(draft.coverage_manifest.requirements).toHaveLength(1);
   const calls = app.external.calls.length;
   await app.restoreRendering();
+  await app.armCohortBoundaryPause("compose-inputs-frozen");
   const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
+  await app.waitForCohortBoundaryPause("compose-inputs-frozen");
+  const progress = page.getByRole("region", {name: "Job search progress", exact: true});
+  try {
+    await page.goto("/jobs");
+    await expect(progress.getByText("1 résumé retrying", {exact: true})).toBeVisible();
+    await expect(progress.getByText("1 résumé stopped", {exact: true})).toHaveCount(0);
+    expect(await json(api, "get", "/v1/preparation/runs/" + search.runId + "?view=search-progress"))
+      .toMatchObject({currentPreparation: {failedJobs: 0, failures: []}, resumeProgress: {[job!]: "retrying"}});
+  } finally {
+    await app.resumeCohortBoundary();
+  }
   await completed(api, retry.runId);
+  await expect(progress.getByText("1 résumé ready", {exact: true})).toBeVisible();
   const run = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${retry.runId}`);
   expect(run.steps).toContainEqual(expect.objectContaining({ stage: "render", status: "succeeded", result: expect.objectContaining({
     resume_id: draftsBefore.resumes[0]!.resume_id, artifact_id: expect.any(String),

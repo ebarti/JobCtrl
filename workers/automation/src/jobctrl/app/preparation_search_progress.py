@@ -32,8 +32,8 @@ def search_progress(service, search):
             owners = list({row["search_id"] for row in rows})
             wordings = {(row["run_id"], row["job_id"]): row
                         for row in conn.execute(
-                            "SELECT run_id,job_id,status,resume_id,revision_id,artifact_id FROM preparation_wording_waits "
-                            "WHERE run_id=ANY(?::text[]) AND job_id=ANY(?::text[]) AND status IN ('waiting','queued','succeeded')", (owners, sorted(failed)))}
+                            "SELECT * FROM preparation_wording_waits "
+                            "WHERE run_id=ANY(?::text[]) AND job_id=ANY(?::text[]) AND status<>'inspect'", (owners, sorted(failed)))}
         resolved = {}
         resume_progress = {}
         for row in rows:
@@ -48,7 +48,7 @@ def search_progress(service, search):
             if not wording and not active_retry and (row["search_id"] == search or row["status"] not in ("succeeded", "failed")):
                 continue
             try:
-                replacement = _current_steps(service, row, artifact, conn, active_retry=active_retry)
+                replacement = _current_steps(service, row, artifact, conn, active_retry=active_retry, wording=wording)
             except ResumeError:
                 continue
             except AppError as error:
@@ -65,7 +65,10 @@ def search_progress(service, search):
                     resume_progress[job] = "retrying"
         if not resolved:
             return run
-        steps = [s for s in run["steps"] if s["stage"] not in resolved.get(s["jobId"], {})]
+        # A retry starts Compose before it has a new Render checkpoint. The old downstream
+        # Render failure belongs to the previous composition, which this retry replaces.
+        steps = [s for s in run["steps"] if s["stage"] not in resolved.get(s["jobId"], {})
+                 and not (s["stage"] == "render" and resume_progress.get(s["jobId"]) == "retrying")]
         steps.extend(step for stages in resolved.values() for step in stages.values())
         summary = service._search_result({**run, "steps": steps}, {"status": "completed"})["preparation"]
         summary["belowCutoff"] = sum(s["stage"] == "compose" and (s.get("result") or {}).get("skip") == "below_fit_threshold" for s in steps)
@@ -82,10 +85,26 @@ def search_progress(service, search):
                 "resumeProgress": {job: state for job, state in resume_progress.items() if job not in stopped_jobs}}
 
 
-def _current_steps(service, row, artifact, conn, *, active_retry):
+def _current_steps(service, row, artifact, conn, *, active_retry, wording):
     job, owner = row["job_id"], row["search_id"]
     service.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=row["posting_revision"],
                                           posting_hash=row["source_hash"], connection=conn)
+    if wording and wording["status"] != "succeeded":
+        compose = service.checkpoints.step(owner, job, "compose", connection=conn)
+        if compose and compose.get("errorCode") == "wording_choice_required":
+            # Use the continuation's own authority, which accepts a newer qualifying Fit
+            # and checks that this job can still receive its first draft.
+            reason = wording["reason"]
+            if wording["status"] in ("waiting", "queued"):
+                try:
+                    service.wording_drafts.current_binding(wording, conn)
+                except (ResumeError, AppError) as error:
+                    if isinstance(error, AppError) and error.status_code not in (404, 409):
+                        raise
+                    reason = error.code
+            progress = {stage: step for stage in ("requirements", "fit", "render")
+                        if (step := service.checkpoints.step(owner, job, stage, connection=conn))}
+            return {**progress, "compose": {**compose, "errorCode": reason or compose["errorCode"]}}
     fit_step = service.checkpoints.step(owner, job, "fit", connection=conn) or {}
     if fit_step.get("status") == "skipped" and (fit_step.get("result") or {}).get("skip") == "off_target_role":
         service.search_roles.verify_skip(job, fit_step["result"], conn)

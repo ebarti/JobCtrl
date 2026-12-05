@@ -367,9 +367,11 @@ export function usePreparationCommands() {
 }
 
 export const preparationInvalidation: FeatureEventHandler = {
-  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated", "ResumeRendered", "ResumeEdited", "FitCorrected", "FitRequirementCorrected", "ProfileWordingUpdated", "JobSourceObserved", "ActionCompleted"] as const,
+  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated", "ResumeRendered", "ResumeEdited", "FitCorrected", "FitRequirementCorrected", "ProfileWordingUpdated", "JobSourceObserved", "ResumeComposed",
+    "ApplicationSubmitted", "ApplicationOutcomeRecorded", "ApplicationOutcomeCorrected", "ActionCompleted", "ActionFailed"] as const,
   handle(event, invalidate) {
-    if (event.eventType === "ActionCompleted") {
+    // Cancelled actions also finish with ActionFailed, after the continuation status is committed.
+    if (event.eventType === "ActionCompleted" || event.eventType === "ActionFailed") {
       if (event.feature === "preparation") invalidate(preparationKeys.searchProgress(event.tenantId));
       return;
     }
