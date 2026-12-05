@@ -1,4 +1,4 @@
-import { resumeSelectionPredecessor } from "../harness/upgrade-revisions.mjs";
+import { resumeSelectionPredecessor, resumeWordingIdPredecessor } from "../harness/upgrade-revisions.mjs";
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, composeBaseline, createBaseline, current, getResume, type Library, type Resume } from "./core-data.js";
@@ -164,6 +164,9 @@ test("overlapping Fit evidence prints the chosen example and keeps the separate 
     .toEqual([workflow!.achievement_id, otherRecovery.achievement_id].sort());
   expect(call.body["context"]).toMatchObject({ resolved_requirements: [{ requirement_id: ownershipId }] });
   expect(call.body.response_schema).toMatchObject({$defs: {Decision: {properties: {requirement_id: {enum: [recoveryId, ownershipId]}}}}});
+  expect(call.body.response_schema).toMatchObject({$defs: {Evidence: {properties: {variant_id: {
+    enum: context.achievements.flatMap(achievement => achievement.wordings.map(wording => wording.variant_id)),
+  }}}}});
   const reply = selectionReply(call, { [recoveryId]: workflow });
   reply.decisions.push(contextAcknowledgement(call, ownershipId));
   call.reply(reply);
@@ -233,6 +236,89 @@ test.describe("retained resume selection receipt", () => {
     }
     expect(app.external.calls.filter(row => row.body.operation === selectionOperation)).toHaveLength(1);
   });
+});
+
+test.describe("retained Search wording citations", () => {
+  test.use({ sourceRevision: resumeWordingIdPredecessor });
+
+  const incompleteId = (id: string) => id.slice(0, -18) + id.slice(-7);
+
+  test("selected-job retry recovers an incomplete paid wording ID without another model call", async ({api, app}) => {
+    const {library} = await createBaseline(api);
+    const chosen = library.roles[0]!.achievements[0]!;
+    const approved = library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!;
+    const search = await action(api, "discovery.search", {boards: ["indeed"], queries: ["Synthetic engineer"],
+      locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true});
+    const posting = {job_key: "retained-wording", title: "Synthetic engineer", company: "Synthetic Company",
+      description: "Maintain recoverable workflow services.", location: "Madrid"};
+    (await app.external.next({match: row => row.path === "/jobstreaming/indeed"}))
+      .respond(indeedPage({jobs: [posting], complete: true, cursor: null}));
+    await serveSearchAssessment(app, library, posting.description, {achievementCount: 2});
+    const paid = await modelCall(app, selectionOperation);
+    expect(paid.body.prompt_version).toBe("job-relevance-selection-v2");
+    const requirement = (paid.body.context as SelectionContext).requirements[0]!.requirement_id;
+    const answer = selectionReply(paid, {[requirement]: chosen});
+    answer.decisions[0]!.evidence[0]!.variant_id = incompleteId(approved.variant_id);
+    paid.reply(answer);
+    const outcome = await completed(api, search.runId);
+    expect(outcome.result).toMatchObject({preparation: {readyResumes: 0, failures: [
+      expect.objectContaining({stage: "compose", code: "resume_selection_invalid"}),
+    ]}});
+    const job = (outcome.result as {newJobIds: string[]}).newJobIds[0]!;
+    const modelCount = app.external.calls.filter(row => row.path === "/model").length;
+
+    await app.upgradeSource();
+    const retry = await action(api, "preparation.retry", {run_id: search.runId, job_ids: [job]});
+    await completed(api, retry.runId);
+    const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + job);
+    expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(modelCount);
+    expect(app.external.calls.filter(row => row.body.operation === selectionOperation)).toHaveLength(1);
+    expect(resumes).toHaveLength(1);
+    const revision = current(resumes[0]!);
+    expect(revision).toMatchObject({achievement_selection: {
+      selected_achievement_ids: [chosen.achievement_id], provenance: {receipt_id: expect.any(String), prompt_version: paid.body.prompt_version},
+      requirements: [{requirement_id: requirement, citations: {evidence: [{
+        achievement_id: chosen.achievement_id, variant_id: approved.variant_id, quote: approved.text,
+      }]}, citation_bindings: [{method: "unique_full_approved_wording_v1", achievement_id: chosen.achievement_id,
+        returned_variant_id: incompleteId(approved.variant_id), variant_id: approved.variant_id, revision: approved.revision, approval_id: approved.approval_id}]}],
+    }, selected_variants: [{variant_id: approved.variant_id, approval_id: approved.approval_id}]});
+    expect(revision.renders).toHaveLength(1);
+    const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf");
+    expect(pdf.ok()).toBe(true);
+    expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/gu, " ")).toContain(approved.text);
+  });
+
+  for (const fault of ["ambiguous full wording", "another achievement's ID", "partial quote"] as const) {
+    test("a paid wording citation with " + fault + " cannot replace the accepted PDF on replay", async ({api, app}) => {
+      const authored = structuredClone(baseline);
+      const bullets = authored.resume.experience_entries[0]!.bullets;
+      if (fault === "ambiguous full wording") bullets[1] = bullets[0]!;
+      const {library, profile} = await createBaseline(api, authored);
+      const [chosen, other] = library.roles[0]!.achievements;
+      const job = await jobWithRequirements(api, app, "preserve-wording", ["Document workflow recovery."]);
+      const previous = await acceptBaseline(api, job.jobId, profile.profileVersion);
+      const exportPath = "/v1/resumes/" + previous.resume_id + "/export?format=pdf&accepted=true";
+      const before = await api.get(exportPath);
+      expect(before.ok()).toBe(true);
+      const compose = () => api.post("/v1/resumes", {data: {job_id: job.jobId, mode: "tailored", operation_id: "same-compose",
+        expected_profile_revision: profile.profileVersion, resume_id: previous.resume_id, expected_version: previous.version}});
+      const first = compose();
+      const call = await modelCall(app, selectionOperation);
+      const reply = selectionReply(call, {[job.requirements[0]!.requirement_id]: chosen!});
+      const evidence = reply.decisions[0]!.evidence[0]!;
+      evidence.variant_id = fault === "another achievement's ID" ? other!.baseline_variant_id : incompleteId(evidence.variant_id);
+      if (fault === "partial quote") evidence.quote = evidence.quote.slice(0, -1);
+      call.reply(reply);
+      expect((await (await first).json()).error.code).toBe("resume_selection_invalid");
+      await app.upgradeSource();
+      expect((await (await compose()).json()).error.code).toBe("resume_selection_invalid");
+      expect(app.external.calls.filter(row => row.body.operation === selectionOperation)).toHaveLength(1);
+      const after = await getResume(api, previous.resume_id);
+      expect(after.revisions).toEqual(previous.revisions);
+      expect(after.accepted_revision_id).toBe(previous.accepted_revision_id);
+      expect(await (await api.get(exportPath)).body()).toEqual(await before.body());
+    });
+  }
 });
 
 async function searchDraft(api: APIRequestContext, app: ApplicationStack, library: Library) {
