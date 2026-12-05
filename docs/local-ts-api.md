@@ -324,19 +324,12 @@ for cutoff, checkpoint and restart behavior.
 
 `GET /v1/discovery/runs/{run_id}/jobs/{job_id}/role-target` reads the current
 saved job's judgment against that run's frozen role or work-location criteria.
-A missing decision is `null`. `POST` on the same route takes
-`expectedPostingRevision` and can assess a saved job from an earlier run that
-recorded the relevant criteria. The response identifies the posting revision,
-source hash, plan and verdict. New LinkedIn searches distinguish an exact
-authored title match, a judgment made in a title batch, and a role check that
-needed the description. A literal match needs no model receipt. Model judgments
-are tied to the sources offered for that judgment. During intake a new title for
-the same opening can produce a separate role decision. That observation can
-supply the saved revision’s decision only if the underlying evidence matches. Review
-preserves the job, its original admission and its Fit score. Foreign run membership, absent frozen targets and
-stale writes are refused. Repeating a POST for the same revision returns its
-recorded decision or failure. An in-flight or interrupted role call returns
-`discovery_role_call_unsettled` and its outcome needs review.
+A missing decision is `null`. For searches using `requirements-role-v1`,
+both GET and POST read the verdict recorded by Requirements for that run, job
+and posting revision. Before a verdict is available the reason is
+`role_assessed_with_requirements`. POST requires `expectedPostingRevision`.
+Neither route initiates another model call for these searches.
+Runs admitted under earlier policies retain their original role-review behavior.
 
 In the complete product, `discovery.search` stays active through initial Fit
 assessment. The Jobs launch passes `prepareResumes: true`, which also composes

@@ -1,37 +1,24 @@
-import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
+import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget, roleTargetStream } from "./discovery-role-scope-data.js";
-import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 
-for (const detailInFlight of [false, true]) {
-  test(`stop during role review ${detailInFlight ? "retains no jobs after an in-flight detail" : "prevents a paced detail from starting"}`, async ({ api, app }) => {
-    const { profile } = await createBaseline(api, { ...baseline, experience: {
-      target_role: "Synthetic infrastructure engineer", target_locations: "Madrid",
-    } });
-    const saved = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
-    await json(api, "patch", "/v1/discovery/settings", { expectedRevision: saved.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 3 });
-    const { runId } = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
-    const listing = await app.external.next();
-    listing.raw(linkedinCard(1280) + linkedinCard(1281) + linkedinCard(1282));
-    await serveTitleBatch(app, "ambiguous");
-    const firstDetail = await app.external.next();
-    expect(firstDetail.path).toBe("/jobstreaming/linkedin/jobs/view/1280");
-    const detailBody = '<div class="show-more-less-html__markup"><p>Build reliable synthetic systems.</p></div>';
-    firstDetail.raw(detailBody);
-    const heldReview = await modelCall(roleTargetStream(app), "discovery.role_target_match");
-    const secondDetail = { match: (call: ExternalCall) => call.path === "/jobstreaming/linkedin/jobs/view/1281" };
-    const heldDetail = detailInFlight ? await app.external.next(secondDetail) : null;
-    await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
-    if (heldDetail) heldDetail.raw(detailBody);
-    else await expect(app.external.next({ ...secondDetail, timeout: 6_000 })).rejects.toThrow("No external request arrived");
-    replyRoleTarget(heldReview, "match");
-    expect((await terminal(api, runId)).status).toBe("cancelled");
-    expect((await json<{ jobs: unknown[] }>(api, "get", "/v1/jobs")).jobs).toEqual([]);
-    expect(app.external.calls.filter((call) => call.path.includes("/jobs/view/"))).toHaveLength(detailInFlight ? 2 : 1);
-    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(1);
-  });
-}
+test("stopping while LinkedIn is fetching a description saves no job or role decision", async ({ api, app }) => {
+  const { profile } = await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic infrastructure engineer", target_locations: "Madrid",
+  } });
+  const { runId } = await action(api, "discovery.search", { queries: [], locations: [], boards: ["linkedin"], hoursOld: 0,
+    newJobLimit: 3, expectedProfileVersion: profile.profileVersion });
+  const listing = await app.external.next();
+  listing.raw(linkedinCard(1280) + linkedinCard(1281));
+  const held = await app.external.next();
+  expect(held.path).toBe("/jobstreaming/linkedin/jobs/view/1280");
+  await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
+  if (!held.closed) held.raw('<div class="show-more-less-html__markup"><p>Build reliable synthetic systems.</p></div>');
+  expect((await terminal(api, runId)).status).toBe("cancelled");
+  expect((await json<{ jobs: unknown[] }>(api, "get", "/v1/jobs")).jobs).toEqual([]);
+  expect(app.external.calls.filter(call => call.path.includes("/jobs/view/"))).toHaveLength(1);
+  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(0);
+});
 
 test.describe("LinkedIn posting eligibility", () => {
   test.use({ features: "profile,jobs,discovery" });

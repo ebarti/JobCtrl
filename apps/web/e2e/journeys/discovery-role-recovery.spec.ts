@@ -97,13 +97,14 @@ for (const changed of ["effort", "configuration"] as const) {
   });
 }
 
-test("a durable saved role search waits for an unrelated historical review to release the discovery lane", async ({ api, app }) => {
+previousRoleCustody("current Indeed discovery proceeds while an older search reviews its saved posting", async ({ api, app }) => {
   test.setTimeout(80_000);
   const controls = await setup(api);
   const first = await action(api, "discovery.search", controls);
   await board(app, "holder");
   await serveRoleTarget(app, "match");
   await completed(api, first.runId);
+  await app.upgradeSource();
   const { jobs } = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
   const saved = jobs[0]!;
   const changed = await json<{ revision: number }>(api, "post", "/v1/jobs/capture", {
@@ -120,21 +121,13 @@ test("a durable saved role search waits for an unrelated historical review to re
     expect((await concurrent.json()).error.code).toBe("discovery_role_call_unsettled");
     const search = await action(api, "discovery.search", controls);
     await board(app, "waiting");
-    const query = new URLSearchParams({ aggregateId: search.runId, type: "DiscoveryRoleTargetWaiting" });
-    await expect.poll(async () => {
-      const { events } = await json<{ events: { payload: { reason: string } }[] }>(api, "get", `/v1/events?${query}`);
-      if (events.some((event) => event.payload.reason === "model_lane_busy")) return "waiting";
-      const { runs } = await json<{ runs: { runId: string; status: string }[] }>(api, "get", "/v1/discovery/runs");
-      return runs.find((run) => run.runId === search.runId)?.status;
-    }, { timeout: 6000 }).toBe("waiting");
-    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
+    expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 1, observedJobs: 1, failures: [] });
+    expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
     reply(held);
     expect((await review).ok()).toBe(true);
-    await serveRoleTarget(app, "match");
-    expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 1, observedJobs: 1, failures: [] });
     // The same historical request resolves its own paid result.
     expect((await api.post(path, { data })).ok()).toBe(true);
-    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(3);
+    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
     const revised = await json<{ revision: number }>(api, "post", "/v1/jobs/capture", {
       ...listing("holder"), source_id: "manual", captureId: "refused-role-source",
       description: "A third synthetic posting revision for explicit review.", expectedRevision: changed.revision,
@@ -148,7 +141,7 @@ test("a durable saved role search waits for an unrelated historical review to re
     expect(replayed.status()).toBe(previous.status());
     expect((await replayed.json()).error.code).toBe((await previous.json()).error.code);
     expect((await json<{ decision: unknown }>(api, "get", path)).decision).toBeNull();
-    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(4);
+    expect(app.external.calls.filter((call) => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(3);
   } finally {
     if (!held.closed) held.disconnect();
     await review.catch(() => {});

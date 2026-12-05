@@ -29,13 +29,7 @@ async function serveDetail(app: ApplicationStack, id: number, text: string) {
   call.raw(description(text));
 }
 
-async function decideRole(app: ApplicationStack, descriptionText: string, verdict: "match" | "mismatch") {
-  const call = await app.external.next({ match: (request) => request.body?.["operation"] === "discovery.role_target_match" });
-  expect(modelSources(call).find((source) => source.source_id === "posting:description")?.text).toContain(descriptionText);
-  replyRoleTarget(call, verdict);
-}
-
-test("overlapping LinkedIn locations reuse an excluded posting's successful detail after worker replacement", async ({ api, app, page }) => {
+test("overlapping LinkedIn locations reuse saved details and recover an incomplete posting after worker replacement", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api, { ...baseline, experience: {
     target_role: "Synthetic infrastructure engineer", target_locations: "Madrid\nValencia",
   } });
@@ -47,9 +41,7 @@ test("overlapping LinkedIn locations reuse an excluded posting's successful deta
   const repeated = 7861, initiallyEmpty = 7862;
   const both = linkedinCard(repeated) + linkedinCard(initiallyEmpty);
   (await listingFor(app, "Madrid")).raw(both);
-  await serveTitleBatch(app, "ambiguous");
   await serveDetail(app, repeated, "Review supplier contracts.");
-  await decideRole(app, "Review supplier contracts.", "mismatch");
   await serveDetail(app, initiallyEmpty, "");
 
   (await listingFor(app, "Valencia")).raw("Busy", { status: 429, headers: { "Retry-After": "8" } });
@@ -61,27 +53,26 @@ test("overlapping LinkedIn locations reuse an excluded posting's successful deta
 
   (await listingFor(app, "Valencia")).raw(both);
   await serveDetail(app, initiallyEmpty, "Reconcile supplier invoices.");
-  await decideRole(app, "Reconcile supplier invoices.", "mismatch");
-  expect((await completed(api, original.runId)).result).toMatchObject({ newJobs: 0, failures: [],
-    postings: { received: 4, excluded: 4, pending: 0 },
-    roleTargetObservations: { mismatch: 3, posting_description_missing: 1 } });
+  expect((await completed(api, original.runId)).result).toMatchObject({ newJobs: 2, failures: [],
+    postings: { received: 4, saved: 2, duplicate: 1, excluded: 1, pending: 0 },
+    detailUnavailable: { posting_description_missing: 1 } });
   expect((await app.discoveryCheckpoint(original.runId)).receiptKeys).toHaveLength(4);
   expect(app.external.calls.filter((call) => call.path.includes("/jobs/view/")).map((call) => call.path))
     .toEqual([detailPath(repeated), detailPath(initiallyEmpty), detailPath(initiallyEmpty)]);
 
   const fresh = await action(api, "discovery.search", { ...controls, locations: ["Madrid"] });
   (await listingFor(app, "Madrid")).raw(linkedinCard(repeated));
-  await serveDetail(app, repeated, "Design durable workflow software.");
-  await decideRole(app, "Design durable workflow software.", "match");
-  expect((await completed(api, fresh.runId)).result).toMatchObject({ newJobs: 1, failures: [], roleTargetObservations: { match: 1 } });
-  const { jobs } = await json<{ jobs: { description: string }[] }>(api, "get", "/v1/jobs");
-  expect(jobs).toHaveLength(1);
-  expect(jobs[0]!.description).toContain("Design durable workflow software.");
-  expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.title_screen")).toHaveLength(1);
+  expect((await completed(api, fresh.runId)).result).toMatchObject({ newJobs: 0, failures: [], postings: { duplicate: 1 } });
+  const { jobs } = await json<{ jobs: { full_description: string }[] }>(api, "get", "/v1/jobs");
+  expect(jobs.map(job => job.full_description).sort()).toEqual(["Reconcile supplier invoices.", "Review supplier contracts."]);
+  expect(app.external.calls.filter(call => call.path.includes("/jobs/view/"))).toHaveLength(3);
+  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(0);
 });
 
+const legacySearch = test.extend({ sourceRevision: "8df7ec6af62c1d9f9e316af885334bac45e3e5ae" });
+
 for (const initialVerdict of ["match", "mismatch"] as const) {
-  test(`an ambiguous LinkedIn title can change after an initial ${initialVerdict} and replay its exact paid review`, async ({ api, app }) => {
+  legacySearch(`an upgraded search with an ambiguous LinkedIn title can change after an initial ${initialVerdict} and replay its exact paid review`, async ({ api, app }) => {
     const target = "Systems engineer";
     const { profile } = await createBaseline(api, { ...baseline, experience: {
       target_role: target, target_locations: "Madrid\nValencia\nSeville",
@@ -114,7 +105,7 @@ for (const initialVerdict of ["match", "mismatch"] as const) {
     await expect.poll(async () => (await json<{ events: unknown[] }>(api, "get",
       `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.length).toBe(1);
     await changeRoleReviewEffort(api, app);
-    await app.restartWorker();
+    await app.upgradeSource();
     (await listingFor(app, "Seville")).raw(card(second));
     const matches = initialVerdict === "match" ? 1 : 2;
     expect((await completed(api, runId)).result).toMatchObject({ newJobs: 2, failures: [],
@@ -133,25 +124,18 @@ for (const initialVerdict of ["match", "mismatch"] as const) {
     expect(receipts[2]!.receiptId).toBe(receipts[1]!.receiptId);
     expect(current.decision.provenance.receipt_id).toBe(receipts.find(row => row.verdict === "match")!.receiptId);
     if (initialVerdict === "match") {
-      // A new search can inherit a paid result from another search. Its second
-      // sighting must still resolve that same receipt after an execution change.
-      await changeRoleReviewEffort(api, app);
       const next = await action(api, "discovery.search", { ...controls, locations: ["Madrid", "Valencia"] });
       (await listingFor(app, "Madrid")).raw(card(second));
-      const nextPage = await listingFor(app, "Valencia");
-      await changeRoleReviewEffort(api, app);
-      nextPage.raw(card(second));
-      await serveTitleBatch(app, "ambiguous");
-      expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, failures: [], roleTargetObservations: { mismatch: 2 } });
-      const seen = (await app.discoveryCheckpoint(next.runId)).receiptKeys.map(row => row.roleCheck?.receiptId);
-      expect(seen).toEqual([receipts[1]!.receiptId, receipts[1]!.receiptId]);
+      (await listingFor(app, "Valencia")).raw(card(second));
+      expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, failures: [], postings: { duplicate: 2 } });
+      expect((await app.discoveryCheckpoint(next.runId)).receiptKeys.every(row => !row.roleCheck)).toBe(true);
     }
     expect(app.external.calls.filter(row => row.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
   });
 }
 
 for (const state of ["existing", "new"] as const) {
-  test(`a concurrently saved ${state} manual capture during LinkedIn review retries the current evidence and preserves the saved title`, async ({ api, app }) => {
+  legacySearch(`a concurrently saved ${state} manual capture during an upgraded LinkedIn review retries the current evidence and preserves the saved title`, async ({ api, app }) => {
     const target = "Systems engineer", cardTitle = "Measurement lead", id = 7865;
     const { profile } = await createBaseline(api, { ...baseline, experience: {
       target_role: target, target_locations: "Madrid\nValencia",
@@ -162,6 +146,10 @@ for (const state of ["existing", "new"] as const) {
     (await listingFor(app, "Madrid")).raw(existing ? linkedinLocatedCard(id, "Spain", target) : "");
     const firstDescription = "Maintain the current synthetic test equipment.";
     if (existing) await serveDetail(app, id, firstDescription);
+    (await listingFor(app, "Valencia")).raw("Busy", { status: 429, headers: { "Retry-After": "6" } });
+    await expect.poll(async () => (await json<{ events: unknown[] }>(api, "get",
+      `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.length).toBe(1);
+    await app.upgradeSource();
     (await listingFor(app, "Valencia")).raw(linkedinLocatedCard(id, "Spain", cardTitle));
     await serveTitleBatch(app, "ambiguous");
     if (!existing) await serveDetail(app, id, firstDescription);

@@ -18,10 +18,13 @@ def search_progress(service, search):
         rows = conn.execute(
             "SELECT h.job_id,h.search_id,h.status,h.posting_revision,h.source_hash "
             "FROM preparation_search_jobs original JOIN preparation_search_jobs h "
-            "ON h.job_id=original.job_id AND h.posting_revision=original.posting_revision AND h.source_hash=original.source_hash "
-            "JOIN preparation_runs r ON r.run_id=h.search_id "
+            "ON h.job_id=original.job_id JOIN preparation_runs r ON r.run_id=h.search_id "
+            "JOIN app_action_runs a ON a.run_id=h.action_run_id "
             "WHERE original.search_id=? AND original.job_id=ANY(?::text[]) "
             "AND original.status<>'redirected' AND h.status<>'redirected' "
+            "AND ((h.posting_revision=original.posting_revision AND h.source_hash=original.source_hash) "
+            "OR (a.payload_json::jsonb->>'shared'='search_role' AND a.payload_json::jsonb->>'acquisition'=original.search_id "
+            "AND (a.payload_json::jsonb->>'posting_revision')::int=h.posting_revision AND a.payload_json::jsonb->>'source_hash'=h.source_hash)) "
             "AND (h.search_id=original.search_id OR r.request_json::jsonb->>'retry_acquisition_run_id'=original.search_id) "
             "ORDER BY r.created_at DESC", (search, sorted(failed))).fetchall()
         wordings = {}
@@ -62,8 +65,17 @@ def _current_steps(service, row, artifact, conn):
     job, owner = row["job_id"], row["search_id"]
     service.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=row["posting_revision"],
                                           posting_hash=row["source_hash"], connection=conn)
-    requirements, score = service.shared._accepted(job, conn)
+    fit_step = service.checkpoints.step(owner, job, "fit", connection=conn) or {}
+    if fit_step.get("status") == "skipped" and (fit_step.get("result") or {}).get("skip") == "off_target_role":
+        service.search_roles.verify_skip(job, fit_step["result"], conn)
+        return {stage: step for stage in ("requirements", "fit", "compose", "render")
+                if (step := service.checkpoints.step(owner, job, stage, connection=conn)) and step["status"] == "skipped"}
     requirement_step = service.checkpoints.step(owner, job, "requirements", connection=conn)
+    if (row["status"] == "failed" and requirement_step and requirement_step["status"] == "failed"
+            and (requirement_step.get("input") or {}).get("shared") == "search_role"):
+        # A previous global snapshot cannot answer this search's role question.
+        return {"requirements": requirement_step}
+    requirements, score = service.shared._accepted(job, conn)
     if not requirements:
         # The handoff pins this failed attempt to the exact posting even when it
         # never produced a Requirements revision or a Fit.

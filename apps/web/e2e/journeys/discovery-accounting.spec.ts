@@ -6,10 +6,7 @@ import { catalogMatching } from "./requirements-data.js";
 
 test.use({ nativeAccountingPreflight: true, features: "profile,jobs,discovery" });
 
-test("native Discovery preflight explains missing accounting and links to contextual pricing setup without spending", async ({ api, app, page }, testInfo) => {
-  // Ordinary native gateway, no model boundary replacement. The missing quote
-  // must refuse before a native provider/credential call. Never launch a model
-  // after saving the deliberately synthetic quote used to test the editor.
+test("a saved search reaches the native board scope check without model pricing", async ({ api, app, page }) => {
   const forbiddenRequests: string[] = [];
   await page.route("**/v1/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -28,42 +25,27 @@ test("native Discovery preflight explains missing accounting and links to contex
   } });
   const searchSettings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
-    expectedRevision: searchSettings.revision, boards: ["indeed"], hoursOld: 24, newJobLimit: 1, resultsPerSite: 1,
+    expectedRevision: searchSettings.revision, boards: ["glassdoor"], hoursOld: 24, newJobLimit: 1, resultsPerSite: 1,
   });
   type Settings = { revision: number; defaultProvider: string; providerModels: Record<string, string>; dailyBudgetUsd: number; modelPricingQuotes: Record<string, unknown>; modelAccounting: { provider: string; model: string; available: boolean; costSource: string | null } };
   const initial = await json<Settings>(api, "get", "/v1/settings");
   expect(initial.modelAccounting).toMatchObject({ provider: "codex", model: "gpt-6", available: false, costSource: null });
   expect(initial.dailyBudgetUsd).toBe(25);
-  const failed = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
-  expect(await terminal(api, failed.runId)).toMatchObject({ status: "failed", errorCode: "cost_accounting_unavailable" });
-  expect((await json<{ runs: unknown[] }>(api, "get", "/v1/discovery/runs")).runs).toEqual([]);
-  await page.goto("/jobs?q=synthetic");
-  await expect(page.getByRole("heading", { name: "Search stopped for missing cost tracking", exact: true })).toBeVisible();
-  await expect(page.getByText("Job sources were not searched.", { exact: false })).toBeVisible();
-  const originalSearch = new URL(page.url()).search;
-  const start = page.getByRole("button", { name: "Start search", exact: true });
-  await expect(start).toBeEnabled();
-  const feedback = page.getByRole("region", { name: "Job search progress" });
-  await expect(feedback.getByText("selected model needs monetary cost tracking", { exact: false })).toBeVisible();
-  await testInfo.attach("actionable-accounting-setup", { contentType: "image/png", body: await page.screenshot({ animations: "disabled" }) });
-  await feedback.getByRole("link", { name: "Review spending setup" }).click();
-  await expect(page.getByRole("heading", { name: "Budgets and pricing", exact: true })).toBeVisible();
-  const quote = { "codex:gpt-6": { inputUsdPerMillion: 1, outputUsdPerMillion: 2, source: "Owned synthetic QA quote; not provider pricing", revision: "synthetic-accounting-journey-v1" } };
-  await page.getByRole("textbox", { name: "Model pricing quotes", exact: true }).fill(JSON.stringify(quote));
-  await page.getByRole("button", { name: "Save settings", exact: true }).click();
-  await expect.poll(async () => (await json<Settings>(api, "get", "/v1/settings")).modelAccounting.available).toBe(true);
-  const saved = await json<Settings>(api, "get", "/v1/settings");
-  expect(saved).toMatchObject({ defaultProvider: initial.defaultProvider, providerModels: initial.providerModels,
-    dailyBudgetUsd: initial.dailyBudgetUsd, modelPricingQuotes: quote, modelAccounting: { costSource: "configured_pricing_estimate" } });
-  await page.getByRole("link", { name: "Back to jobs", exact: false }).click();
-  await expect.poll(() => new URL(page.url()).search).toBe(originalSearch);
-  await expect(start).toBeEnabled();
-  // Historical refusal stays truthful; saving never silently retries the action.
-  expect((await json<{ runs: { runId: string }[] }>(api, "get", "/v1/action-runs?action=discovery.search")).runs.map((run) => run.runId)).toEqual([failed.runId]);
+  const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+  // This adapter rejects Remote locally. Native accounting has no synthetic
+  // board endpoint, so this path exercises admission without an external request.
+  expect(await terminal(api, search.runId)).toMatchObject({ status: "failed", errorCode: "discovery_sources_failed" });
+  const { runs } = await json<{ runs: { runId: string; failures: { code: string }[] }[] }>(api, "get", "/v1/discovery/runs");
+  expect(runs.find(run => run.runId === search.runId)?.failures).toContainEqual(
+    expect.objectContaining({ code: "unsupported_remote_search", boards: ["glassdoor"] }));
+  await page.goto("/jobs");
+  const progress = page.getByRole("region", { name: "Job search progress" });
+  await progress.getByText("Search details", { exact: true }).click();
+  await expect(progress.getByRole("list", { name: "Search source failures" })).toContainText("Glassdoor");
   expect(await json(api, "get", "/v1/profile")).toEqual(profile);
+  expect((await json<Settings>(api, "get", "/v1/settings")).modelAccounting).toEqual(initial.modelAccounting);
   expect(forbiddenRequests).toEqual([]);
   expect(app.external.calls).toEqual([]);
-  await testInfo.attach("pricing-saved-and-returned", { contentType: "image/png", body: await page.screenshot({ animations: "disabled" }) });
 });
 
 test.describe("literal search and downstream model budgeting", () => {
@@ -97,9 +79,18 @@ test.describe("literal search and downstream model budgeting", () => {
       status: "partial", acquisitionStatus: "completed", newJobs: 1, failures: [],
       preparation: { assessedJobs: 0, failedJobs: 1, failures: [{ jobId, stage: "fit", code: "spend_limit_reached" }] },
     });
-    expect(await json(api, "get", `/v1/jobs/${jobId}`)).toMatchObject({ job_id: jobId });
+    const job = await json<{ job_id: string; revision: number }>(api, "get", `/v1/jobs/${jobId}`);
+    expect(job.job_id).toBe(jobId);
     expect(await json(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ score: null });
+    const path = `/v1/discovery/runs/${search.runId}/jobs/${jobId}/role-target`;
+    const callsBefore = app.external.calls.length;
+    const review = await json(api, "get", path);
+    expect(review).toMatchObject({ decision: { verdict: "match", receipt_id: expect.any(String) } });
+    expect(await json(api, "post", path, { expectedPostingRevision: job.revision })).toEqual(review);
+    expect(app.external.calls).toHaveLength(callsBefore);
     const operations = app.external.calls.map((call) => call.body?.["operation"]);
+    expect(operations.filter(operation => operation === "requirements.extract")).toHaveLength(1);
+    expect(operations).not.toContain("discovery.title_screen");
     expect(operations).not.toContain("discovery.role_target_match");
     expect(operations).not.toContain("fit.qualification-batch");
     expect(operations).not.toContain("jobs.role_analysis");

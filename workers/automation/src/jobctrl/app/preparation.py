@@ -114,7 +114,7 @@ class PreparationService:
         self.fit, self.resumes, self.discovery = fit, resumes, discovery
         self.run_reader: RunReader | None = None
         self.action_admitter = None
-        self.shared = None
+        self.shared = self.search_roles = None
 
     def bind_action_admitter(self, admit):
         self.action_admitter = admit
@@ -873,6 +873,14 @@ class PreparationService:
                 if not wording or wording["status"] not in TERMINAL_STEPS:
                     failed = True
             step = self.checkpoints.step(context.run_id, job_id, "fit", connection=connection)
+            if step and step["status"] == "skipped" and (step.get("result") or {}).get("skip") == "off_target_role":
+                try:
+                    self.search_roles.verify_skip(job_id, step["result"], connection)
+                except AppError as error:
+                    self.checkpoints.finish_step(context.run_id, job_id, "fit", "failed", result=step["result"],
+                                                 error_code=error.code, connection=connection)
+                    failed = True
+                continue
             if prepare_drafts:
                 render = self.checkpoints.step(context.run_id, job_id, "render", connection=connection)
                 if not render or render["status"] not in {"succeeded", "skipped"}:
@@ -1518,7 +1526,12 @@ class PreparationService:
             raise AppError("assessment_dispatch_unavailable", "The assessment queue is unavailable.", 503)
         if self.run_reader(search_id, connection=connection)["cancellationRequested"]:
             raise AppError("action_cancelled", "The search was stopped.", 409)
-        if self.checkpoints.request(search_id, connection=connection).get("shared_assessment"):
+        request = self.checkpoints.request(search_id, connection=connection)
+        if request.get("shared_assessment"):
+            if self.discovery is not None:
+                queued = self.search_roles.enqueue(search_id, posting, request, connection)
+                if queued is not None:
+                    return queued
             return self.shared.subscribe(search_id, posting, connection)
         payload = {"search_id": search_id, "job_id": posting["job_id"], "posting_revision": posting["revision"],
                    "source_hash": posting["source_hash"]}
@@ -1555,6 +1568,8 @@ class PreparationService:
         )
 
     async def assess_discovered(self, context, payload, *, durable=False):
+        if payload.get("shared") == "search_role":
+            return await self.search_roles.deliver(context, payload)
         if payload.get("shared") == "assessment":
             return await self.shared.assess(context, payload)
         if payload.get("shared") == "delivery":
@@ -1620,6 +1635,7 @@ class PreparationService:
 
     def finalize_discovered(self, run_id, status, error_code, connection):
         if self.shared is not None:
+            self.search_roles.finalize(run_id, status, error_code, connection)
             self.shared.finalize(run_id, status, error_code, connection)
         if status != "succeeded":
             wording = self.checkpoints.supplemental_wording(run_id, connection=connection)
@@ -1728,7 +1744,7 @@ class PreparationService:
                        and type((step.get("result") or {}).get("score")) in {int, float} for step in run["steps"])
         skipped = [{"jobId": step["jobId"], "reason": step["result"]["skip"]}
                    for step in run["steps"] if step["stage"] == "fit" and step["status"] == "skipped"
-                   and (step.get("result") or {}).get("skip") in {"unsupported_posting_language", "posting_language_undetermined"}]
+                   and (step.get("result") or {}).get("skip") in {"unsupported_posting_language", "posting_language_undetermined", "off_target_role"}]
         skipped.extend({"jobId": step["jobId"], "reason": ("requirements_undetermined" if step["result"].get("undeterminedCount")
                                                         else "no_extractable_requirements")}
                        for step in run["steps"] if step["stage"] == "fit" and step["status"] == "succeeded"

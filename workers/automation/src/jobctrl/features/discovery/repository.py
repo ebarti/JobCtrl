@@ -12,11 +12,13 @@ import time
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.features.discovery import requirements_budget
 from jobctrl.features.discovery.chrome_capture import close_chrome_capture_tasks
 from jobctrl.features.discovery.coverage import posting_summary, run_coverage
 from jobctrl.features.discovery.domain import (
     BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
-    fingerprint, now, posting_receipt_key, public_board_failure, search_units, valid_schedule_cron, validate_settings,
+    REQUIREMENTS_ROLE_POLICY, fingerprint, now, posting_receipt_key, public_board_failure, search_role_plan,
+    search_units, valid_schedule_cron, validate_settings,
 )
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, validate_posting_rules
 from jobctrl.features.discovery.qualification import intake_role_posting, posting_role_evidence, role_binding
@@ -656,8 +658,8 @@ class DiscoveryRepository:
             self.events.append(connection, "DiscoveryRunUpdated", {"runId": run_id, "status": status},
                                feature="discovery", aggregate_id=run_id)
 
-    def run_summary(self, run_id):
-        with self.database.connect() as conn:
+    def run_summary(self, run_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             row = conn.execute("SELECT * FROM discovery_runs WHERE run_id=?", (run_id,)).fetchone()
             return {"runId": run_id, "newJobs": row["new_jobs"], "observedJobs": row["observed_jobs"],
                     "createdAt": row["created_at"], "updatedAt": row["updated_at"], "failureCode": row["failure_code"],
@@ -777,8 +779,8 @@ class DiscoveryRepository:
             ],
         }
 
-    def settle(self, lease, status, result=None, failure_code=None):
-        with self.database.transaction() as conn:
+    def settle(self, lease, status, result=None, failure_code=None, *, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
             row = conn.execute("SELECT * FROM discovery_runs WHERE run_id=?", (lease["run_id"],)).fetchone()
             if row is None or row["owner_token"] != lease["token"] or row["epoch"] != lease["epoch"]:
                 raise ConflictError("The Discovery run has another owner.")
@@ -804,14 +806,19 @@ class DiscoveryRepository:
             )
         return status
 
-    def finalize_bounded_units(self, lease, limit):
-        """Recover fulfilled work across every source family before settlement.
+    def finish_acquisition(self, lease, limit, *, expected_full):
+        """Seal the final cursor, receipts, capacity and action result together.
 
         Reaching the shared admission limit ends unfinished acquisition, but
         does not establish provider completion. Preserve failed source state.
         """
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
+            if json.loads(run["request_json"]).get("roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY:
+                if requirements_budget.pending(conn, lease["run_id"]):
+                    return {"waitForRequirements": True}
+                if expected_full and run["new_jobs"] < limit:
+                    return {"refill": True}
             if run["new_jobs"] >= limit:
                 conn.execute("UPDATE discovery_postings SET status='beyond_limit' WHERE run_id=? AND status='pending'", (lease["run_id"],))
                 failed_sources = {
@@ -838,19 +845,35 @@ class DiscoveryRepository:
                 "SELECT COUNT(*) FROM discovery_units WHERE run_id=? AND status IN ('completed','budget_exhausted')",
                 (lease["run_id"],),
             ).fetchone()[0]
-            failures = [
+            run_id = lease["run_id"]
+            failures = [json.loads(row[0]) for row in conn.execute(
+                """SELECT result_json::jsonb->>'failure' FROM discovery_units
+                   WHERE run_id=? AND result_json::jsonb->>'failure' IS NOT NULL""", (run_id,),
+            )]
+            represented = {"jobstreaming:" + site for failure in failures for site in failure.get("boards", [])}
+            failures.extend(
                 {"sourceId": row["source_id"], "code": row["error_code"] or "discovery_source_failed"}
                 for row in conn.execute(
                     "SELECT source_id,error_code FROM discovery_source_runs WHERE run_id=? AND status='failed' ORDER BY source_id",
-                    (lease["run_id"],),
-                )
-            ]
-            return {"fulfilledUnitCount": fulfilled, "failures": failures}
+                    (run_id,),
+                ) if row["source_id"] not in represented
+            )
+            status = "failed" if failures and not fulfilled else "partial" if failures else "completed"
+            result = {**self.run_summary(run_id, conn), **self.run_job_ids(run_id, conn), "ok": not failures,
+                      "status": status, "failures": failures, "postings": self.posting_counts(run_id, conn)}
+            settled = self.settle(lease, status, result, failure_code="source_family_failed" if failures else None, connection=conn)
+            return {"settled": settled, "result": result}
 
     def budget_remaining(self, lease, limit):
         with self.database.connect() as conn:
             run = self.guard_run(conn, lease)
             return max(0, int(limit) - run["new_jobs"])
+
+    def requirements_budget_state(self, lease, limit):
+        with self.database.connect() as conn:
+            run = self.guard_run(conn, lease)
+            remaining = max(0, int(limit) - run["new_jobs"])
+            return remaining, not remaining and requirements_budget.pending(conn, lease["run_id"])
 
     def board_new_jobs_by_query(self, lease):
         """Recover each query's share from the same commits that spent the run budget."""
@@ -876,8 +899,8 @@ class DiscoveryRepository:
                    GROUP BY u.data_json::jsonb->>'query'""", (lease["run_id"],)
             ))
 
-    def run_request(self, run_id):
-        with self.database.connect() as conn:
+    def run_request(self, run_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             row = conn.execute("SELECT request_json FROM discovery_runs WHERE run_id=?", (run_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
@@ -903,7 +926,12 @@ class DiscoveryRepository:
 
     def save_unit(self, lease, unit, *, status, cursor=None, result=None, connection=None):
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
-            self.guard_run(conn, lease)
+            run = self.guard_run(conn, lease)
+            if status == "budget_exhausted" and json.loads(run["request_json"]).get("roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY:
+                # The adapter stopped fetching at the provisional limit. Only
+                # finalization can seal the cursor once all verdicts have settled.
+                status = "page_received"
+                result = {k: v for k, v in (result or {}).items() if k != "termination" or v != "budget_exhaustion"}
             data = {**unit, "cursor": cursor}
             conn.execute(
                 "INSERT INTO discovery_units VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,unit_id) DO UPDATE SET status=excluded.status,data_json=excluded.data_json,result_json=excluded.result_json,updated_at=excluded.updated_at",
@@ -1407,7 +1435,7 @@ class DiscoveryRepository:
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
                        role_target_decision=None, title_decision=None, role_target_unavailable=None, posting_rule_decision=None,
                        qualification_source=None, existing_only=False, handoff=None, verified_opening=None, missing_detail=None,
-                       known_at_limit=False, source_guard=None):
+                       known_at_limit=False, source_guard=None, requirements_role_pending=False):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1425,7 +1453,7 @@ class DiscoveryRepository:
                 jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
                                             qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
-            created = False
+            capture_created = created = False
             if not excluded and title_decision and (title_decision["verdict"] != "match"
                     and not (title_decision["verdict"] == "ambiguous" and role_target_decision and role_target_decision["verdict"] == "match")):
                 raise AppError("discovery_title_admission_invalid", "The listing has no accepted title or role decision.", 409)
@@ -1443,9 +1471,13 @@ class DiscoveryRepository:
                     return None
                 if saved.get("deleted"):
                     outcome = "operator_deleted"
-                created = outcome == "accepted" and saved.get("capture_created") is True
-                if known_at_limit and created:
+                capture_created = outcome == "accepted" and saved.get("capture_created") is True
+                if known_at_limit and capture_created:
                     raise ConflictError("The previously observed posting changed identity during admission.")
+                # A verified alias can create a new source row for an existing
+                # opening. This search charges only the canonical opening.
+                new_policy = json.loads(run["request_json"]).get("roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY
+                created = capture_created and (not new_policy or saved["vacancy_id"] == saved["job_id"])
                 conn.execute(
                     "UPDATE discovery_runs SET new_jobs=new_jobs+?,observed_jobs=observed_jobs+1,updated_at=? WHERE run_id=?",
                     (int(created), now(), lease["run_id"]),
@@ -1464,10 +1496,23 @@ class DiscoveryRepository:
             if saved and not saved["deleted"] and saved["vacancy_id"] != saved["job_id"]:
                 assessed = jobs.get_posting_snapshot(saved["vacancy_id"], connection=conn)
             evidence = {}
+            if capture_created and not created:
+                evidence["captureCreated"] = True
             if assessed and assessed["job_id"] != saved["job_id"]:
                 evidence.update(assessedJobId=assessed["job_id"], assessedRevision=assessed["revision"])
             if assessed and assessed.get("vacancy_source_conflict"):
                 evidence["assessmentHeld"] = "vacancy_source_conflict"
+            will_handoff = outcome == "accepted" and handoff is not None and not assessed.get("vacancy_source_conflict")
+            role_key = None
+            previous_role = None
+            if will_handoff and requirements_role_pending:
+                request = json.loads(run["request_json"])
+                if request.get("roleAdmissionPolicy") != REQUIREMENTS_ROLE_POLICY:
+                    raise ConflictError("This search has no frozen Requirements role policy.")
+                role_key = requirements_budget.operation_id(lease["run_id"], assessed["job_id"], assessed["revision"])
+                plan = search_role_plan(request)
+                previous_role = requirements_budget.enroll(conn, role_key, assessed["source_hash"], posting["source_id"], plan["planId"])
+                evidence["requirementsRoleOperation"] = role_key
             if missing_detail:
                 evidence["detailUnavailable"] = missing_detail
             if posting_rule_decision:
@@ -1532,27 +1577,37 @@ class DiscoveryRepository:
             if posting["source_id"] == "jobstreaming:linkedin":
                 self.commit_linkedin_retry_progress(conn, lease, unit["unit_id"], "detail", "intake_settled",
                                                     receipt_key=receipt_key, postingStatus=state)
-            if outcome == "accepted" and handoff is not None and not assessed.get("vacancy_source_conflict"):
+            if will_handoff and previous_role is None:
                 if assessed["content_state"] not in {"accepted_detail", "provider_detail"} or not assessed["full_description"].strip():
                     raise ConflictError("The accepted posting has no complete description. Retry Discovery to obtain it.")
-                handoff(lease["run_id"], saved, conn)
+                subscribed = handoff(lease["run_id"], saved, conn)
+                if role_key and not subscribed:
+                    requirements_budget.finish(conn, lease["run_id"], assessed["job_id"], assessed["revision"],
+                                               assessed["source_hash"], "skipped", "assessment_not_admitted")
+            elif previous_role and previous_role["status"] == "mismatch":
+                requirements_budget.exclude_observations(conn, lease["run_id"], role_key)
+            if role_key:
+                outcome = conn.execute("SELECT outcome FROM discovery_intake_receipts WHERE receipt_key=?", (receipt_key,)).fetchone()[0]
+                created = created and outcome == "accepted"
             budget_reached = limit is not None and conn.execute(
                 "SELECT new_jobs FROM discovery_runs WHERE run_id=?", (lease["run_id"],)
             ).fetchone()[0] >= limit
         return {"job_id": saved["job_id"] if saved else None, "outcome": outcome, "replayed": False, "budget_reached": budget_reached, "created": created}
 
-    def run_job_ids(self, run_id):
-        with self.database.connect() as conn:
+    def run_job_ids(self, run_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             rows = conn.execute(
-                "SELECT job_id,data_json FROM discovery_intake_receipts WHERE run_id=? AND job_id IS NOT NULL ORDER BY created_at,receipt_key",
+                "SELECT job_id,data_json FROM discovery_intake_receipts WHERE run_id=? AND job_id IS NOT NULL "
+                "AND outcome<>'off_target' ORDER BY created_at,receipt_key",
                 (run_id,),
             ).fetchall()
             role_counts = conn.execute(
                 """SELECT decision,COUNT(*) AS observations FROM (
-                      SELECT COALESCE(data_json::jsonb#>>'{roleTargetMatch,verdict}',
+                      SELECT COALESCE(o.result_json::jsonb#>>'{decision,verdict}',data_json::jsonb#>>'{roleTargetMatch,verdict}',
                                       data_json::jsonb#>>'{roleTargetUnavailable,reason}',
                                       data_json::jsonb#>>'{titleScreen,verdict}') AS decision
-                      FROM discovery_intake_receipts WHERE run_id=?
+                      FROM discovery_intake_receipts i LEFT JOIN discovery_operations o
+                        ON o.operation_id=i.data_json::jsonb->>'requirementsRoleOperation' WHERE i.run_id=?
                    ) decisions WHERE decision IS NOT NULL GROUP BY decision""",
                 (run_id,),
             ).fetchall()
@@ -1570,14 +1625,28 @@ class DiscoveryRepository:
             **({"roleTargetObservations": {row["decision"]: row["observations"] for row in role_counts}} if role_counts else {}),
         }
 
-    def observed_source(self, run_id, job_id):
-        with self.database.connect() as conn:
+    def observed_source(self, run_id, job_id, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
             observed = conn.execute(
                 """SELECT data_json::jsonb->>'sourceId' FROM discovery_intake_receipts WHERE run_id=?
                    AND (job_id=? OR data_json::jsonb->>'assessedJobId'=?)
                    ORDER BY (job_id=?) DESC,created_at,receipt_key LIMIT 1""", (run_id, job_id, job_id, job_id)
             ).fetchone()
             return observed[0] if observed else None
+
+    def requirements_role_verdict(self, run_id, job_id, revision, connection=None):
+        with nullcontext(connection) if connection is not None else self.database.connect() as conn:
+            _, state = requirements_budget.operation(conn, requirements_budget.operation_id(run_id, job_id, revision))
+            return state.get("decision") if state else None
+
+    def enroll_requirements_role_retry(self, run_id, job_id, revision, source_hash, prior_revision, prior_hash, connection):
+        requirements_budget.enroll_retry(connection, run_id, job_id, revision, source_hash, prior_revision, prior_hash)
+
+    def record_requirements_role_verdict(self, run_id, job_id, revision, source_hash, decision, connection):
+        return requirements_budget.record(connection, run_id, job_id, revision, source_hash, decision)
+
+    def finalize_requirements_role(self, run_id, job_id, revision, source_hash, status, code, connection):
+        requirements_budget.finish(connection, run_id, job_id, revision, source_hash, status, code)
 
     @staticmethod
     def _acquired_posting_receipt(conn, run_id, job_id, revision, source_id):

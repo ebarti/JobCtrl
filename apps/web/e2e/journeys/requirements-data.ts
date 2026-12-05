@@ -7,6 +7,7 @@ const V11_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined"
 const V12_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v12-demand-scope";
 const V13_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v13-source-passages";
 export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v14-qualified-priorities";
+export const SEARCH_ROLE_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v15-search-role";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
@@ -72,10 +73,54 @@ type EducationDemand = CriterionSources & {
   alternative?: string | null;
 };
 type LanguageDemand = CriterionSources & { text: string; language: string; proficiency?: string | null };
+type ExtractionChoices = {
+  requirements?: ReusableDemand[];
+  education?: EducationDemand[];
+  languages?: LanguageDemand[];
+  credentials?: (CriterionSources & { text: string; credential: string; conditions?: string })[];
+  undetermined?: (CriterionSources & { text: string; question: string; reason: string })[];
+  classification?: "english" | "non_english" | "uncertain";
+  status?: "complete" | "needs_review" | "unsupported_language";
+};
+type SearchRoleChoice = {
+  verdict: "match" | "mismatch" | "unknown";
+  posting_evidence_refs?: string[];
+  target_source_ids?: string[];
+};
+
+export function typedExtraction(call: ExternalCall, choices: ExtractionChoices) {
+  if (call.body["prompt_version"] === SEARCH_ROLE_EXTRACTION_PROMPT_VERSION) {
+    return searchRoleExtraction(call, choices, { verdict: "match" });
+  }
+  return authoredTypedExtraction(call, choices);
+}
+
+export function extractionBody(response: ReturnType<typeof typedExtraction>) {
+  if (!("extraction" in response)) return response;
+  expect(response.extraction).not.toBeNull();
+  return response.extraction!;
+}
+
+export function searchRoleExtraction(call: ExternalCall, choices: ExtractionChoices, role: SearchRoleChoice) {
+  expect(call.body["prompt_version"]).toBe(SEARCH_ROLE_EXTRACTION_PROMPT_VERSION);
+  const context = call.body["context"] as {
+    search_role_target: { target_source_ids: string[] };
+    posting_evidence_passages: Record<string, unknown>;
+  };
+  return {
+    role: {
+      verdict: role.verdict,
+      rationale: "Explicit role-scope decision for this synthetic posting and the offered target.",
+      posting_evidence_refs: role.posting_evidence_refs ?? Object.keys(context.posting_evidence_passages).slice(0, 1),
+      target_source_ids: role.target_source_ids ?? context.search_role_target.target_source_ids,
+    },
+    extraction: role.verdict === "match" ? authoredTypedExtraction(call, choices) : null,
+  };
+}
 
 /** Authored decisions for this live external request. Literal quote binding is
  * shared plumbing; the caller supplies every meaning and language judgment. */
-export function typedExtraction(
+export function authoredTypedExtraction(
   call: ExternalCall,
   {
     requirements = [],
@@ -85,15 +130,7 @@ export function typedExtraction(
     undetermined = [],
     classification = "english",
     status = "complete",
-  }: {
-    requirements?: ReusableDemand[];
-    education?: EducationDemand[];
-    languages?: LanguageDemand[];
-    credentials?: (CriterionSources & { text: string; credential: string; conditions?: string })[];
-    undetermined?: (CriterionSources & { text: string; question: string; reason: string })[];
-    classification?: "english" | "non_english" | "uncertain";
-    status?: "complete" | "needs_review" | "unsupported_language";
-  },
+  }: ExtractionChoices,
 ) {
   const source = modelSources(call)[0]!;
   const passages = (call.body["context"] as { posting_evidence_passages?: Record<string, { start: number; end: number }> })
@@ -118,7 +155,7 @@ export function typedExtraction(
     }
     return [selected.evidence_id];
   };
-  const prioritized = call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION;
+  const prioritized = [EXTRACTION_PROMPT_VERSION, SEARCH_ROLE_EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]));
   const evidence = (row: CriterionSources & { text: string }) => {
     const evidence_refs = refs(row.text);
     if (!prioritized) return { evidence_refs };
@@ -169,8 +206,8 @@ export function typedExtraction(
     requirements: reusable,
     education: directEducation,
     languages: directLanguages,
-    ...([V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, V12_EXTRACTION_PROMPT_VERSION,
-      V13_EXTRACTION_PROMPT_VERSION, EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
+    ...(prioritized || [V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, V12_EXTRACTION_PROMPT_VERSION,
+      V13_EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
       ? { credentials: directCredentials } : {}),
     unresolved,
   };

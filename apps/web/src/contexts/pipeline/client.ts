@@ -191,7 +191,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     const fits = new Set(targetSteps.filter((step) => step.stage === "fit" && step.status === "succeeded" && typeof step.result?.score === "number").map((step) => step.jobId));
     const skipped = targetSteps.flatMap((step) => {
       if (!step.jobId || step.stage !== "fit") return [];
-      if (step.status === "skipped" && (step.result?.skip === "unsupported_posting_language" || step.result?.skip === "posting_language_undetermined")) return [{ jobId: step.jobId, reason: step.result.skip }];
+      if (step.status === "skipped" && (step.result?.skip === "unsupported_posting_language" || step.result?.skip === "posting_language_undetermined" || step.result?.skip === "off_target_role")) return [{ jobId: step.jobId, reason: step.result.skip }];
       if (step.status === "succeeded" && step.result?.score === null) {
         return [{ jobId: step.jobId, reason: step.result.undeterminedCount ? "requirements_undetermined" : "no_extractable_requirements" }];
       }

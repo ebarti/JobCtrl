@@ -43,6 +43,8 @@ def build_feature(runtime: Runtime, *, profile, jobs, resumes, fit=None) -> Feat
     feedback.set_confirmed_anchors(service.confirmed_anchors)
     feedback.verify_attachment = resumes.submitted_attachment
     resumes.submission_frozen = store.submission_frozen
+    jobs.search_visibility_guards.append(lambda job_id, conn: bool(store.job_summaries([job_id], conn)[job_id]["stage"]
+                                                                 or store.feedback.repository.confirmed_outcomes("local", job_id, connection=conn)))
 
     def action(function, schema):
         async def dispatch(context, payload):

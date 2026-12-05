@@ -1,8 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
-import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
@@ -46,7 +44,6 @@ test("LinkedIn listing and detail traffic recovers its ordinary spacing after a 
   expect(retry.receivedAtMs).toBeGreaterThanOrEqual(throttle!.retryAtEpochSeconds * 1000 - 50);
   const ids = [7971, 7972, 7973, 7974, 7975];
   retry.raw(linkedinLocatedCard(7970, "", "Synthetic engineer") + ids.map(linkedinCard).join(""));
-  await serveTitleBatch(app, "ambiguous");
   let priorArrival = retry.receivedAtMs;
   const gaps: number[] = [];
   for (const [index, id] of ids.entries()) {
@@ -56,11 +53,10 @@ test("LinkedIn listing and detail traffic recovers its ordinary spacing after a 
     expect(gap).toBeGreaterThanOrEqual([7000, 6000, 5000, 4000, 4000][index]! - 100);
     priorArrival = call.receivedAtMs;
     call.raw(`<div class="show-more-less-html__markup"><p>Review synthetic supplier contract ${id}.</p></div>`);
-    await serveRoleTarget(roleTargetStream(app), "mismatch");
   }
   expect(Math.min(...gaps.slice(-2))).toBeLessThan(6800);
-  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
-    postings: { received: 6, duplicate: 1, excluded: 5, pending: 0 } });
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 5, observedJobs: 6,
+    postings: { received: 6, duplicate: 1, saved: 5, pending: 0 } });
   expect(app.external.calls.filter((c) => c.path.startsWith(board))).toHaveLength(7);
   await info.attach("linkedin-arrival-gaps-ms", { contentType: "application/json", body: JSON.stringify(gaps) });
 });

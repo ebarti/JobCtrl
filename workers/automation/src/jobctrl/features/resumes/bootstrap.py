@@ -42,6 +42,8 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
                              renderer=renderer, templates=Templates(repository, renderer),
                              artifact_opener=ports.get("artifact_opener") or ArtifactOpener(
                                  opener_executable))
+    if jobs := ports.get("jobs"):
+        jobs.search_visibility_guards.append(repository.has_job_document)
     if not runtime.database.read_only:
         service.recover_orphaned_files()
 

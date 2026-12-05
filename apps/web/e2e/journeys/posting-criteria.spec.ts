@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, json, modelCall, test } from "../harness/fixtures.js";
-import { EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
 
 type Posting = { job_id: string; revision: number; source_id: string; source_hash: string; full_description: string };
 type Span = { start: number; end: number; quote: string };
@@ -35,7 +35,7 @@ test("posting criteria share the complete source across concurrent vacancies and
   expect(call.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
   expect(modelSources(call)).toEqual([{ source_id: `posting-content:requirements-v14:${digest}`, text: full }]);
   const decision = (current: typeof call, langText: string, priority: "must_have" | "nice_to_have") =>
-    typedExtraction(current, {
+    authoredTypedExtraction(current, {
       status: "needs_review", education: [{ text: degree, otherPassages: [repeat], qualification: "Completed degree",
         alternative: "Equivalent professional experience", alternatives: ["Equivalent professional experience"],
         acceptsEquivalentExperience: true, priority: "must_have" }],
