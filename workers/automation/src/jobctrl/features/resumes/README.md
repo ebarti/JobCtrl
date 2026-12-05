@@ -19,7 +19,11 @@ One unambiguous achievement can be included directly. Competing Fit examples
 and requirements with no specific links share one source-bound model call. It
 selects distinct evidence across the job, taking employer priority into account.
 The gateway checks budget and lane settings and saves its receipt. Identical
-source inputs can reuse a validated result. The revision’s `achievement_selection`
+source inputs can reuse a validated result. The selector decides only requirements
+still awaiting a choice. A response may quote a fixed requirement with an empty
+evidence list. JobCtrl preserves its existing achievement selection and uses only
+the requested decisions. A retry revalidates older paid responses against their
+exact source inputs. The revision’s `achievement_selection`
 records job, Fit, requirement and Profile revisions, included and omitted
 achievement IDs, and the decisions behind them. Each printed bullet uses exact
 approved wording, in authored order. A historical achievement with ambiguous

@@ -330,6 +330,16 @@ class PreparationStore:
             return saved
 
 
+    def repin_initial_compose(self, run_id, job_id, previous, updated):
+        with self.database.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE preparation_steps SET status='pending',input_json=?,updated_at=? "
+                "WHERE run_id=? AND job_id=? AND stage='compose' AND status='running' AND input_json=?",
+                (_json(updated), now(), run_id, job_id, _json(previous))).rowcount
+            if changed:
+                self._event(conn, run_id, "pending", job_id=job_id, stage="compose")
+            return bool(changed)
+
     def defer_early_compose(self, run_id, job_id, inputs):
         """Reorder an initial compose rejected before publishing its document or operation receipt."""
         with self.database.transaction() as conn:
