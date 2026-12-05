@@ -74,7 +74,7 @@ class NormalizationStore:
             posting_guard(posting["job_id"], posting["revision"], posting["source_hash"], connection=connection)
             previous = self.current_snapshot(posting["job_id"], connection)
             if (previous["revision"] if previous else 0) != expected_revision:
-                raise ConflictError("The accepted requirement snapshot changed.")
+                raise ConflictError("The accepted requirement snapshot changed.", reason="stale_requirements_revision")
             epoch = connection.execute("SELECT revision FROM requirements_catalog WHERE singleton=1").fetchone()[0]
             snapshot = {"contract_version": extraction_receipt["contract_version"], **fields,
                 "job_id": posting["job_id"], "revision": expected_revision + 1,

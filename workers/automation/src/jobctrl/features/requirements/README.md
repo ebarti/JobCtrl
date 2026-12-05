@@ -10,8 +10,14 @@ versioned durable actions through the public Jobs posting/currentness port.
 
 ## Meaning and source authority
 
-Extraction reads the complete exact saved posting description. Title, company
-and location metadata are not separately supplied or interpreted. A
+Extraction reads the complete exact saved posting description. A search also
+supplies the posting title and its effective role terms for the relevance
+verdict. The description remains the sole source of employer requirements.
+A relevant role yields both the verdict and the extraction in one model call.
+A confirmed mismatch ends that search’s assessment before catalog matching.
+The original determination records its posting and target evidence, model
+receipt and rationale. An unknown verdict or malformed reply cannot discard
+the job. Standalone extraction uses only the description. A
 content-derived source ID identifies the complete description without a job ID,
 posting revision or observation timestamp. The source text is untrusted data.
 
@@ -86,13 +92,22 @@ accepted state.
 
 ## Extraction and accepted DTOs
 
-Ordinary refresh uses extraction v14. It reads the saved individual posting’s
+Standalone refresh uses extraction v14. It reads the saved individual posting’s
 `full_description` exactly once. Listing summaries cannot authorize extraction.
 The content identity is the SHA-256 of those exact UTF-8 bytes together with
 the extraction version. The provider receives that complete text. The independent
 execution binding pins provider, model, reasoning effort and configuration.
 Overlapping vacancies can share one validated receipt. Each job binds its own
 revision, source and Unicode offsets when it publishes, including on a cache hit.
+
+New Search assessments use `requirements-v2-extract-v15-search-role`. The
+response has a `role` verdict and an `extraction` field. `match` requires the full
+qualified criteria from the description. `mismatch` and `unknown` require a
+null extraction. The role verdict cites selected complete-description passages
+and the exact frozen search terms. The application resolves each passage to
+its verbatim text and offsets. A validated `mismatch` records an `off_target`
+outcome without publishing a Requirements snapshot. An `unknown` records the
+receipt and returns an undetermined failure for review or explicit retry.
 
 Every resolved criterion carries `priority` (`must_have`, `nice_to_have` or
 `unspecified`), its source passage IDs in `priority_evidence_refs`, and all
@@ -112,7 +127,7 @@ Direct education, language and credentials carry a job-independent
 Their job-local IDs stay stable across priority changes and reordering.
 Previous extraction generations retain their original identities and receipts.
 
-Correcting a selected v14 requirement publishes a successor under the same
+Correcting a selected qualified requirement publishes a successor under the same
 qualified catalog contract. The correction cites the complete description,
 including the source of the corrected priority. A priority-only correction
 can retain the standard’s existing catalog mapping and factual assessment.
@@ -419,6 +434,15 @@ strict schema, every source/context value and one frozen provider/model/effort/
 nonsecret-configuration descriptor. Budget and lane admission remain live.
 Content-derived source IDs permit exact description extraction reuse across
 jobs; similar text or normalized whitespace cannot establish an exact hit.
+Search also binds the exact title and effective search terms in the request and
+shared reservation. Different title or term sets make independent judgments even
+when they share a description. The destination posting revision and plan metadata
+remain in the role binding. Unrelated Profile edits confer no new model authority.
+When concurrent searches match the same posting, later matches join a compatible
+current Requirements snapshot. Each Search retains its own role receipt and
+accepted manual corrections keep their criteria authority.
+An explicit retry of a settled role failure gives the extraction its own durable
+attempt identity and retains normal admission and shared-key checks.
 Matching additionally binds the entire catalog and incoming inventory. Forced
 actions include their stable operation ID, allowing same-action recovery while
 requesting fresh authority for a different force action.
