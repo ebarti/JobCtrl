@@ -1,9 +1,9 @@
 import { indeedPage } from "./indeed-data.js";
 import { test, expect, json, completed, terminal } from "../harness/fixtures.js";
-import { baseline, createBaseline, createPosting, type Profile } from "./core-data.js";
+import { baseline, createBaseline, createPosting, current, type Profile, type Resume } from "./core-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
 import { qualificationBatchDecision, qualificationBindings, qualificationKey } from "./qualification-data.js";
-import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
+import { modelSources, QUALIFIED_MATCH_PROMPT, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 
 type LocationBinding = {
   rowIndex: number;
@@ -583,24 +583,27 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
   const { rows: acquiredJobs } = await json<{ rows: { job: { job_id: string; title: string } }[] }>(api, "get", "/v1/jobs/query");
   const jobIds = postings.map(posting => acquiredJobs.find(({ job }) => job.title === posting.title)!.job.job_id);
   const qualificationKeys = new Set<string>();
+  const selected = new Set<string>();
+  const qualifyingDescriptions = [platform.description, systems.description];
+  const pending = () => qualificationKeys.size < postings.length || selected.size < qualifyingDescriptions.length;
   let call = firstExtraction;
-  while (qualificationKeys.size < postings.length) {
+  while (pending()) {
     switch (call.body.operation) {
       case "requirements.extract": {
         const description = modelSources(call)[0]!.text;
         expect(postings.map(posting => posting.description)).toContain(description);
-        call.reply(typedExtraction(call, { requirements: [{ localId: "capability", text: description, priority: "must_have" }] }));
+        call.reply(typedExtraction(call, { requirements: [{ localId: "capability", category: "skill", text: description, priority: "must_have" }] }));
         break;
       }
       case "requirements.match_catalog": {
-        call.reply(catalogMatching(call, { capability: { verdict: "new" } }));
+        call.reply(qualifiedCatalogMatching(call, { capability: { verdict: "new" } }));
         break;
       }
       case "fit.qualification-batch": {
         const bindings = qualificationBindings(call);
         expect(bindings).toHaveLength(1);
-        const snapshots = await Promise.all(jobIds.map(id => json<NormalizedSnapshot>(api, "get", `/v1/jobs/${id}/requirements`)));
-        const index = snapshots.findIndex(snapshot => snapshot.requirements?.some(row => row.requirement_id === bindings[0]!.requirement_id));
+        const snapshots = await Promise.all(jobIds.map(id => json<NormalizedSnapshot | null>(api, "get", `/v1/jobs/${id}/requirements`)));
+        const index = snapshots.findIndex(snapshot => snapshot?.requirements.some(row => row.requirement_id === bindings[0]!.requirement_id));
         expect(index).toBeGreaterThanOrEqual(0);
         const requirement = snapshots[index]!.requirements[0]!;
         expect(snapshots[index]!.stale).toBe(false);
@@ -611,16 +614,37 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
         call.reply(qualificationBatchDecision(call, () => postings[index] === infrastructure ? { kind: "missing" } : { evidenceSourceIds: ["evidence:" + skill.source_id] }));
         break;
       }
+      case "resumes.select_achievements": {
+        const { requirements } = call.body.context as { requirements: { requirement_id: string; source_id: string }[] };
+        expect(requirements).toHaveLength(1);
+        const row = requirements[0]!;
+        const quote = modelSources(call).find(source => source.source_id === row.source_id)!.text;
+        expect(qualifyingDescriptions).toContain(quote);
+        expect(selected.has(quote)).toBe(false);
+        selected.add(quote);
+        call.reply({ decisions: [{ requirement_id: row.requirement_id, requirement_quote: quote, evidence: [] }] });
+        break;
+      }
       default: throw new Error("Unexpected model operation in saved-search journey: " + call.body.operation);
     }
-    if (qualificationKeys.size < postings.length) call = await app.external.next({ match: row => row.path === "/model" });
+    if (pending()) call = await app.external.next({ match: row => row.path === "/model" });
   }
   expect(qualificationKeys.size).toBe(postings.length);
   const settled = await completed(api, runId);
   const result = settled["result"] as { newJobIds: string[] };
   expect(result).toMatchObject({ status: "completed", preparationAvailable: true,
-    preparation: { status: "succeeded", assessedJobs: 3, failedJobs: 0, failures: [] } });
+    preparation: { status: "succeeded", assessedJobs: 3, readyResumes: 2, failedJobs: 0, failures: [] } });
   expect([...result.newJobIds].sort()).toEqual([...jobIds].sort());
+  for (const [index, posting] of postings.entries()) {
+    const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobIds[index]}`);
+    expect(resumes).toHaveLength(posting === infrastructure ? 0 : 1);
+    if (!resumes.length) continue;
+    const draft = resumes[0]!;
+    const artifact = current(draft).renders.at(-1)!;
+    const pdf = await api.get(`/v1/resumes/${draft.resume_id}/export?format=pdf&artifact_id=${artifact.artifact_id}`);
+    expect(pdf.ok()).toBe(true);
+    expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
+  }
   await expect(progress).toContainText("Search completed");
   await expect(progress).toContainText("3 new jobs");
   await expect(progress.getByText("3 of 3 jobs assessed", { exact: true })).toBeVisible();
@@ -637,7 +661,7 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
     await expect(row.getByText(`${score}/10`, { exact: true })).toBeVisible();
   }
   const operations = app.external.calls.filter((call) => call.path === "/model").map((call) => call.body["operation"]);
-  expect(operations.filter((operation) => operation === "requirements.match_catalog")).toHaveLength(postings.length);
+  expect(app.external.calls.filter(row => row.body?.["prompt_version"] === QUALIFIED_MATCH_PROMPT)).toHaveLength(postings.length);
   expect(operations.filter((operation) => operation === "fit.qualification-batch")).toHaveLength(postings.length);
   expect(operations.filter(operation => operation === "requirements.extract")).toHaveLength(postings.length);
   expect(operations).not.toContain("discovery.role_target_match");

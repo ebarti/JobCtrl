@@ -35,9 +35,9 @@ test("a saved search reaches the native board scope check without model pricing"
   // This adapter rejects Remote locally. Native accounting has no synthetic
   // board endpoint, so this path exercises admission without an external request.
   expect(await terminal(api, search.runId)).toMatchObject({ status: "failed", errorCode: "discovery_sources_failed" });
-  expect((await app.discoveryCheckpoint(search.runId)).units).toEqual([
-    expect.objectContaining({ status: "failed", result: expect.objectContaining({ failure: expect.objectContaining({ code: "unsupported_remote_search" }) }) }),
-  ]);
+  const { runs } = await json<{ runs: { runId: string; failures: { code: string }[] }[] }>(api, "get", "/v1/discovery/runs");
+  expect(runs.find(run => run.runId === search.runId)?.failures).toContainEqual(
+    expect.objectContaining({ code: "unsupported_remote_search", boards: ["glassdoor"] }));
   await page.goto("/jobs");
   const progress = page.getByRole("region", { name: "Job search progress" });
   await progress.getByText("Search details", { exact: true }).click();
