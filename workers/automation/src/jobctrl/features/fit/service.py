@@ -290,7 +290,7 @@ class FitService(InitialCohortService):
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
                          operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
                          restrict_citation_ids=True, use_citation_indices=True, use_requirement_indices=True,
-                         expected_reassessment_sources=None, reassess_stale=False) -> dict:
+                         expected_reassessment_sources=None, reassess_stale=False, recover_evidence_categories=False) -> dict:
         self._expected_revision(expected_revision)
         if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage, reassess_stale)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
@@ -346,7 +346,8 @@ class FitService(InitialCohortService):
                 initial_assessment=initial_assessment, reassess_stale=reassess_stale, restrict_achievement_ids=restrict_achievement_ids,
                 restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices,
                 use_requirement_indices=use_requirement_indices,
-                reassessment=reassessment, retained_withdrawals=retained_withdrawals, cancelled=cancelled,
+                reassessment=reassessment, retained_withdrawals=retained_withdrawals,
+                category_repair_owner=operation_id if recover_evidence_categories else None, cancelled=cancelled,
             )
         qualifications = []
         for requirement, record in zip(rows, records, strict=True):

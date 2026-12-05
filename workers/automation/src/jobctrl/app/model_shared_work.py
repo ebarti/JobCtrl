@@ -98,6 +98,7 @@ class SharedReceipt:
     keys: tuple[str, ...]
     receipt_id: str | None = None
     validation_error: str | None = None
+    partial_refusal_retained: bool = False
 
     def prior(self, connection, operation, digest, *, owned_receipt=None, admitting=False):
         retired = _retired_fit.get()
@@ -198,18 +199,18 @@ class SharedReceipt:
     def reject(self, error_code):
         self.validation_error = error_code
 
-    def finish_partial_qualification(self, connection, rejected_keys, receipt_id):
+    def finish_partial_qualification(self, connection, rejected: dict[str, str], receipt_id):
         # Use the same transaction as the validated siblings. A replacement
         # worker must never see accepted siblings and an undisposed batch.
-        rejected = set(rejected_keys)
-        accepted = set(self.keys) - rejected
-        if self.receipt_id != receipt_id or not rejected or not rejected.issubset(self.keys):
+        accepted = set(self.keys) - set(rejected)
+        if self.receipt_id != receipt_id or not rejected or not rejected.keys() <= set(self.keys):
             raise AppError("fit_model_provenance_invalid", "The Fit qualification reservation does not match the batch.", 409)
         changed = connection.execute(
-            "UPDATE app_shared_model_work s SET validation_error='fit_non_verbatim_quote' FROM app_model_calls c "
-            "WHERE s.binding_key=ANY(?::text[]) AND s.receipt_id=? AND c.receipt_id=s.receipt_id "
+            "UPDATE app_shared_model_work s SET validation_error=rejected.code FROM app_model_calls c, "
+            "unnest(?::text[], ?::text[]) AS rejected(binding_key,code) "
+            "WHERE s.binding_key=rejected.binding_key AND s.receipt_id=? AND c.receipt_id=s.receipt_id "
             "AND c.operation='fit.qualification-batch' AND c.status='succeeded'",
-            (sorted(rejected), receipt_id),
+            (list(rejected), list(rejected.values()), receipt_id),
         ).rowcount
         released = connection.execute(
             "DELETE FROM app_shared_model_work WHERE binding_key=ANY(?::text[]) AND receipt_id=?",
@@ -217,6 +218,9 @@ class SharedReceipt:
         ).rowcount
         if changed != len(rejected) or released != len(accepted):
             raise AppError("fit_model_provenance_invalid", "The Fit qualification reservation changed before publication.", 409)
+
+    def retain_partial_refusal(self):
+        self.partial_refusal_retained = True
 
 
 _receipt = ContextVar("model_shared_receipt", default=None)
@@ -247,7 +251,7 @@ def share_receipt(database, keys):
         published = True
     finally:
         _receipt.reset(token)
-        if work.receipt_id and (published or work.validation_error):
+        if work.receipt_id and not work.partial_refusal_retained and (published or work.validation_error):
             with database.transaction() as connection:
                 if work.validation_error:
                     connection.execute(

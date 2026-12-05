@@ -132,8 +132,15 @@ can publish in one transaction under the original source and assessment-head
 checks. Rejected rows keep their original receipt for inspection. Publishing a
 new job score still requires a validated assessment for every resolved
 requirement. A later admitted retry uses the current accepted rows and requests
-only the missing ones. Fixed-cohort and manual affected-match refreshes keep
-their whole-batch publication contracts.
+only the missing ones. During Search, Fit also isolates rows with an invalid
+evidence category after verifying the complete batch and its receipt. A durable
+checkpoint records the first receipt and refused rows in the same transaction
+as the valid sibling rows. Search can make one fresh scoring-lane request for
+the remaining refused rows, with their permission scopes, the prior receipt
+and validation codes, and the union of permitted candidate facts. It validates
+every repaired row before publishing a score. A worker restart retains the
+recovery scope and paid-call identity. Fixed-cohort and manual affected-match
+refreshes keep their whole-batch publication contracts.
 New qualification requests use bounded one-based positions for citations in
 the complete source inventory. The same source order governs direct citations
 and cohort whole-source or line references. This wire has passed native
