@@ -5,10 +5,14 @@ import { build, defineConfig } from "vite";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const outDir = resolve(rootDir, "../../dist/extension");
+let contentScriptOutDir = outDir;
 
 export default defineConfig({
   plugins: [{
     name: "manifest-content-script",
+    configResolved(config) {
+      contentScriptOutDir = resolve(config.root, config.build.outDir);
+    },
     async closeBundle() {
       // Manifest content scripts execute as classic scripts, so bundle their
       // dependencies into one IIFE instead of sharing ESM chunks with the worker.
@@ -16,7 +20,7 @@ export default defineConfig({
         configFile: false,
         publicDir: false,
         build: {
-          outDir,
+          outDir: contentScriptOutDir,
           emptyOutDir: false,
           lib: {
             entry: resolve(rootDir, "src/content-script.ts"),
