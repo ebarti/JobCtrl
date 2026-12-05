@@ -1,0 +1,118 @@
+"""Current search outcomes. Preparation history retains each attempt as it happened."""
+
+from jobctrl.app.errors import AppError
+from jobctrl.app.preparation_shared import LANGUAGE_SKIPS
+from jobctrl.features.resumes import ResumeError
+
+
+def search_progress(service, search):
+    with service.shared.database.connect() as conn:
+        run = service.checkpoints.get_run(search, connection=conn)
+        if run["recipe"] != "search" or "sharedAssessments" not in run:
+            return run
+        failed = {s["jobId"] for s in run["steps"] if s["status"] == "failed" and s["jobId"] in run["jobIds"]}
+        if not failed:
+            return run
+        # The retry request pins its original acquisition, including retries of retries.
+        # A wording continuation pins the exact original (or retry) run/job and exported revision.
+        rows = conn.execute(
+            "SELECT h.job_id,h.search_id,h.status,h.posting_revision,h.source_hash "
+            "FROM preparation_search_jobs original JOIN preparation_search_jobs h "
+            "ON h.job_id=original.job_id AND h.posting_revision=original.posting_revision AND h.source_hash=original.source_hash "
+            "JOIN preparation_runs r ON r.run_id=h.search_id "
+            "WHERE original.search_id=? AND original.job_id=ANY(?::text[]) "
+            "AND original.status<>'redirected' AND h.status<>'redirected' "
+            "AND (h.search_id=original.search_id OR r.request_json::jsonb->>'retry_acquisition_run_id'=original.search_id) "
+            "ORDER BY r.created_at DESC", (search, sorted(failed))).fetchall()
+        wordings = {}
+        if rows and service.wording_drafts.available:
+            owners = list({row["search_id"] for row in rows})
+            wordings = {(row["run_id"], row["job_id"]): {key: row[key] for key in ("resume_id", "revision_id", "artifact_id")}
+                        for row in conn.execute(
+                            "SELECT run_id,job_id,resume_id,revision_id,artifact_id FROM preparation_wording_waits "
+                            "WHERE run_id=ANY(?::text[]) AND job_id=ANY(?::text[]) AND status='succeeded'", (owners, sorted(failed)))}
+        resolved = {}
+        for row in rows:
+            job = row["job_id"]
+            if job in resolved:
+                continue
+            artifact = wordings.get((row["search_id"], job))
+            if not artifact and (row["search_id"] == search or row["status"] not in ("succeeded", "failed")):
+                continue
+            try:
+                replacement = _current_steps(service, row, artifact, conn)
+            except ResumeError:
+                continue
+            except AppError as error:
+                if error.status_code not in (404, 409):
+                    raise
+                continue
+            if replacement:
+                resolved[job] = replacement
+        if not resolved:
+            return run
+        steps = [s for s in run["steps"] if s["stage"] not in resolved.get(s["jobId"], {})]
+        steps.extend(step for stages in resolved.values() for step in stages.values())
+        summary = service._search_result({**run, "steps": steps}, {"status": "completed"})["preparation"]
+        summary["belowCutoff"] = sum(s["stage"] == "compose" and (s.get("result") or {}).get("skip") == "below_fit_threshold" for s in steps)
+        return {**run, "currentPreparation": summary}
+
+
+def _current_steps(service, row, artifact, conn):
+    job, owner = row["job_id"], row["search_id"]
+    service.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=row["posting_revision"],
+                                          posting_hash=row["source_hash"], connection=conn)
+    requirements, score = service.shared._accepted(job, conn)
+    requirement_step = service.checkpoints.step(owner, job, "requirements", connection=conn)
+    if not requirements:
+        # The handoff pins this failed attempt to the exact posting even when it
+        # never produced a Requirements revision or a Fit.
+        if row["status"] == "failed" and requirement_step and requirement_step["status"] == "failed":
+            return {"requirements": requirement_step}
+        return None
+    prior = {"requirements": requirement_step, "fit": service.checkpoints.step(owner, job, "fit", connection=conn)}
+    req = (prior["requirements"] or {}).get("result") or {}
+    if (req.get("postingRevision"), req.get("postingHash")) != (row["posting_revision"], row["source_hash"]):
+        return None
+    fit_step = prior["fit"]
+    if not fit_step:
+        return None
+    fit = fit_step.get("result") or {}
+    language_skip = LANGUAGE_SKIPS.get(requirements["status"])
+    if fit_step["status"] == "failed":
+        # The retry repaired Requirements and encountered a different, still unresolved stage.
+        return prior if not score and req.get("revision") == requirements["revision"] else None
+    if language_skip:
+        if (fit_step["status"] != "skipped" or fit.get("skip") != language_skip
+                or fit.get("requirements_revision") != requirements["revision"]):
+            return None
+    elif (fit_step["status"] != "succeeded" or not score
+          or (not artifact and fit.get("revision") != score["revision"])):
+        return None
+
+    request = service.checkpoints.request(owner, connection=conn)
+    if not request.get("prepare_search_drafts"):
+        return prior
+    if not artifact:
+        compose, render = (service.checkpoints.step(owner, job, stage, connection=conn) for stage in ("compose", "render"))
+        if not compose or not render:
+            return None
+        if compose["status"] == "failed" or render["status"] == "failed":
+            # Keep the actual unresolved delivery stage while clearing the repaired Fit.
+            return {**prior, "compose": compose, "render": render}
+        if compose["status"] == render["status"] == "skipped":
+            expected = language_skip or service._resume_fit_gate(job, request, prior, connection=conn).get("skip")
+            if expected and compose["result"].get("skip") == expected and render["result"].get("skip") == (language_skip or "no_new_resume"):
+                return {**prior, "compose": compose, "render": render}
+        if not service._ready_search_render(render):
+            return None
+        artifact = render["result"]
+    binding = service._draft_fit_binding(job, request, prior)
+    # A wording choice can legitimately publish against a newer eligible Fit.
+    binding["revision"] = score["revision"]
+    service.resumes.assert_search_delivery_current(job, artifact["resume_id"], artifact["revision_id"],
+                                                   artifact["artifact_id"], binding, conn)
+    prior["fit"] = {**fit_step, "result": {**fit, "revision": score["revision"], "score": score["score"]}}
+    for stage in ("compose", "render"):
+        prior[stage] = {"jobId": job, "stage": stage, "status": "succeeded", "result": artifact, "errorCode": None}
+    return prior
