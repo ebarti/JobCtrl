@@ -530,7 +530,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
         if row is None:
             return None
         if row["input_fingerprint"] != input_fingerprint:
-            raise ConflictError("Fit inputs changed before the evidence category recovery.")
+            raise ConflictError("Fit inputs changed before evidence recovery.")
         return {"receipt_id": row["receipt_id"], "refused": json.loads(row["rejected_json"])}
 
     def save_qualification_repair(self, connection, operation_id, job_id, input_fingerprint, receipt_id, refused):
