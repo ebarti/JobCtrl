@@ -89,8 +89,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   }));
   try {
     await expect(progress).toContainText(/100 new jobs/i);
-    const checkpoint = progress.getByLabel("Fit preparation progress", { exact: true });
-    await expect(checkpoint).toContainText("Scoring eligible jobs as checks finish.");
+    await expect(progress).toContainText("0 of 100 jobs assessed");
     const frozen = await json<{ targetRoute: string; jobIds: string[] }>(api, "get", "/v1/preparation/runs/" + runId);
     expect(frozen.targetRoute).toBe("per_job");
     expect(new Set(frozen.jobIds).size).toBe(100);
@@ -188,7 +187,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     expect(browserWrites).not.toContain("/v1/jobs/capture");
     await expect(imports.getByRole("link", { name: "Open job" })).toHaveAttribute("href", new RegExp(imported.job_id));
     await expect(progress.getByText(/^100(?: of 100)? jobs assessed$/)).toBeVisible();
-    await expect(checkpoint).toHaveCount(0);
+    await expect(progress.getByRole("progressbar")).toHaveCount(0);
     await expect(page.getByText("50 shown / 101 total", { exact: true })).toBeVisible();
     await expect(page.locator(".connection-pill")).toHaveText("Live");
     await expect.poll(async () => (await projections.get("/v1/digest")?.json())?.newMatches)
