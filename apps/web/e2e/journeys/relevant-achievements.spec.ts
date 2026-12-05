@@ -240,11 +240,11 @@ test.describe("retained resume selection receipt", () => {
 });
 
 test.describe("retained Search wording citations", () => {
-  test.use({ sourceRevision: resumeWordingIdPredecessor });
+  test.use({ sourceRevision: resumeWordingIdPredecessor, cohortBoundaryDebugger: true });
 
   const incompleteId = (id: string) => id.slice(0, -18) + id.slice(-7);
 
-  test("selected-job retry recovers an incomplete paid wording ID without another model call", async ({api, app}) => {
+  test("selected-job retry recovers an incomplete paid wording ID without another model call", async ({api, app, page}) => {
     const {library} = await createBaseline(api);
     const chosen = library.roles[0]!.achievements[0]!;
     const approved = library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!;
@@ -269,8 +269,22 @@ test.describe("retained Search wording citations", () => {
     const modelCount = app.external.calls.filter(row => row.path === "/model").length;
 
     await app.upgradeSource();
+    await app.armCohortBoundaryPause("compose-before-publication");
     const retry = await action(api, "preparation.retry", {run_id: search.runId, job_ids: [job]});
+    await app.waitForCohortBoundaryPause("compose-before-publication");
+    const progress = page.getByRole("region", {name: "Job search progress", exact: true});
+    try {
+      const currentAttempt = await json<{steps: {stage: string; status: string}[]}>(api, "get", "/v1/preparation/runs/" + retry.runId);
+      expect(currentAttempt.steps).toContainEqual(expect.objectContaining({stage: "compose", status: "running"}));
+      expect(currentAttempt.steps.some(step => step.stage === "render")).toBe(false);
+      await page.goto("/jobs");
+      await expect(progress.getByText("1 résumé retrying", {exact: true})).toBeVisible();
+      await expect(progress.getByText("1 résumé stopped", {exact: true})).toHaveCount(0);
+    } finally {
+      await app.resumeCohortBoundary();
+    }
     await completed(api, retry.runId);
+    await expect(progress.getByText("1 résumé ready", {exact: true})).toBeVisible();
     const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + job);
     expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(modelCount);
     expect(app.external.calls.filter(row => row.body.operation === selectionOperation)).toHaveLength(1);

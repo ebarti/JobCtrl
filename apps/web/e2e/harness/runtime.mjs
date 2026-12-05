@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { externalBoundaries } from "./external-boundaries.mjs";
-import { draftReceiptPredecessor, fitQuoteRefusalPredecessor, groupedSearchWordingPredecessor, requirementsRetryPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
+import { draftReceiptPredecessor, fitQuoteRefusalPredecessor, groupedSearchWordingPredecessor, requirementsRetryPredecessor, resumeWordingIdPredecessor, standaloneFitReceiptPredecessor, sharedSearchPredecessor, upgradeRevisions } from "./upgrade-revisions.mjs";
 
 const execFile = promisify(execFileCallback);
 export const repo = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -467,8 +467,8 @@ export async function applicationStack(
     }
     if (fitRecoveryDebugger && !["df06b08ae201f7a73dc2c359944c06daf517c69e", "b49dc52e3d727356870317069304ac6ceb9f1237"].includes(sourceRevision))
       throw new Error("The durable-gap debugger requires an exact declared Fit predecessor.");
-    if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![requirementsRetryPredecessor, sharedSearchPredecessor, draftReceiptPredecessor].includes(sourceRevision)))
-      throw new Error("The cohort debugger requires the exact current candidate or declared Requirements predecessor.");
+    if (cohortBoundaryDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![requirementsRetryPredecessor, sharedSearchPredecessor, draftReceiptPredecessor, resumeWordingIdPredecessor].includes(sourceRevision)))
+      throw new Error("The cohort debugger requires the exact current candidate or a declared compatible predecessor.");
     if (modelReceiptDebugger && (sqlitePredecessor || fitRecoveryDebugger || sourceRevision && ![standaloneFitReceiptPredecessor, groupedSearchWordingPredecessor, sharedSearchPredecessor, fitQuoteRefusalPredecessor].includes(sourceRevision)))
       throw new Error("The model receipt debugger requires the exact current candidate or a declared predecessor.");
     if (cohortBoundaryDebugger && modelReceiptDebugger)

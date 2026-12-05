@@ -52,12 +52,14 @@ class InitialWordingDrafts:
                 "reason": row["reason"], "actionRunId": row["action_run_id"], "resumeId": row["resume_id"],
                 "revisionId": row["revision_id"], "artifactId": row["artifact_id"]}
 
-    def _decide(self, row, conn, current):
+    def current_binding(self, row, conn, current=None):
         """Join only the saved request and accepted authorities; never run assessment or authoring."""
         p = self.preparation
         source = p.run_reader(row["run_id"], connection=conn)
         if source["cancellationRequested"] or source["status"] == "cancelled":
             raise ResumeError("action_cancelled")
+        if current is None:
+            current = p.profile.resume_wording_status(row["profile_id"], connection=conn)
         if current["fact_version"] != row["fact_version"]:
             raise ResumeError("profile_revision_conflict")
         requirements = p.requirements.get_job_requirements(row["job_id"], connection=conn)
@@ -92,7 +94,7 @@ class InitialWordingDrafts:
             self._set(row, conn, "superseded", "wording_approval_required")
             return
         try:
-            self._decide(row, conn, current)
+            self.current_binding(row, conn, current)
         except (AppError, ResumeError) as error:
             self._set(row, conn, "cancelled" if error.code == "action_cancelled" else "superseded", error.code)
             return
@@ -161,7 +163,7 @@ class InitialWordingDrafts:
             if row["status"] != "queued":
                 return self._public(row)
             current = self._required_choices(row, p.profile.resume_wording_status(row["profile_id"], connection=conn))
-            binding = self._decide(row, conn, current)
+            binding = self.current_binding(row, conn, current)
             if current["choice_ids"]:
                 self._set(row, conn, "waiting")
                 self._schedule(row, current, conn)
@@ -172,7 +174,7 @@ class InitialWordingDrafts:
         def published(resume, revision, artifact, conn):
             if context.cancelled() or p.run_reader(context.run_id, connection=conn)["cancellationRequested"]:
                 raise ResumeError("action_cancelled")
-            self._decide(row, conn, p.profile.resume_wording_status(row["profile_id"], connection=conn))
+            self.current_binding(row, conn, p.profile.resume_wording_status(row["profile_id"], connection=conn))
             saved = conn.execute("UPDATE preparation_wording_waits SET status='succeeded',resume_id=?,revision_id=?,artifact_id=? "
                                  "WHERE action_run_id=? AND status='queued' RETURNING job_id",
                                  (resume, revision, artifact, context.run_id)).fetchone()
