@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, partitionCatalogMatching, memberRoots, normalizationFingerprint, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, catalogContext, catalogMatching, partitionCatalogMatching, memberRoots, normalizationFingerprint, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -156,7 +156,7 @@ test.describe("requirements refusal receipts across a source upgrade", () => {
       if (ordinal === 1) {
         respondProducer(await modelCall(app, "jobs.role_analysis"), [source]);
         const extract = await modelCall(app, "requirements.extract");
-        const selection = typedExtraction(extract, { status: "needs_review" });
+        const selection = authoredTypedExtraction(extract, { status: "needs_review" });
         extract.reply({ ...selection, unresolved: [{ question: "Which specification applies?",
           reason: "The posting refers to an absent appendix.", evidence_refs: selection.language.evidence_refs }] });
       }
@@ -191,7 +191,7 @@ test("a refused extraction and cancellation settle only the corresponding Requir
   const rejectedJob = await captureReusePosting(api, "refused-extraction", COMMON_DEMAND);
   const rejected = await refreshJob(api, rejectedJob);
   const extraction = await modelCall(app, "requirements.extract");
-  const decision = typedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
+  const decision = authoredTypedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
   decision.requirements[0]!.evidence_refs = ["not-in-the-quote-inventory"];
   extraction.reply(decision);
   expect(await terminal(api, rejected.runId)).toMatchObject({ status: "failed", errorCode: "foreign_or_duplicate_evidence_id" });

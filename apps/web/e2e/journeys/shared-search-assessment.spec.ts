@@ -2,7 +2,7 @@ import { action, completed, expect, json, modelCall, test } from "../harness/fix
 import { baseline, createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { typedExtraction } from "./requirements-data.js";
+import { extractionBody, typedExtraction } from "./requirements-data.js";
 import { reusableModelCatalog } from "./reuse-data.js";
 
 const posting = {
@@ -259,7 +259,7 @@ test("A shared Search reports its exact rejected requirement receipt", async ({ 
   const decision = typedExtraction(extraction, { requirements: [
     { text: posting.description, localId: "workflow", priority: "must_have", priorityText: posting.description },
   ] });
-  decision.requirements[0]!.priority_evidence_refs = ["foreign-evidence-id"];
+  extractionBody(decision).requirements[0]!.priority_evidence_refs = ["foreign-evidence-id"];
   extraction.reply(decision);
   const result = await completed(api, search.runId);
   const [job] = (result.result as { newJobIds: string[] }).newJobIds;

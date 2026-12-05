@@ -1,95 +1,46 @@
 import { indeedPage } from "./indeed-data.js";
-import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyExplicitWorkLocation, roleEvidenceSuffix, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinLocatedCard } from "./linkedin-data.js";
-import { modelSources } from "./requirements-data.js";
 
 test.use({ features: "profile,jobs,discovery" });
 
-type Scope = { verdict: string; work_location?: string; work_location_citations?: { source_id: string; quote: string }[];
-  targetPlanId: string; profileRevision: number; provenance: { receipt_id: string; lane: string } };
+type Scope = { verdict: string };
 type Job = { job_id: string; revision: number; title: string; provenance: { roleTargetMatch?: Scope; titleScreen?: Scope } };
 type Review = { decision: Scope | null; jobId: string; postingRevision: number };
 
-test("saved role targets require cited scope before a provider listing spends capacity and allow a source-bound review of saved jobs", async ({ api, app }) => {
+test("Indeed saves complete postings from the requested role and leaves assessment to Requirements", async ({ api, app }) => {
   const { profile } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic systems leadership", target_locations: "Madrid" } });
-  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
-  await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1 });
-  const controls = { queries: [], locations: [], expectedProfileVersion: profile.profileVersion };
-  const listing = (id: string) => ({ job_key: id, title: "Synthetic position " + id, company: "Synthetic Employer",
-    description: "The synthetic responsibilities for " + id, location: "Madrid", url: "https://www.indeed.com/viewjob?jk=" + id });
-  const search = await action(api, "discovery.search", controls);
+  const controls = { boards: ["indeed"], hoursOld: 0, newJobLimit: 3, locations: ["Madrid"] };
+  const search = await action(api, "discovery.search", { ...controls, queries: [], expectedProfileVersion: profile.profileVersion });
+  const listing = (id: string, title: string) => ({ job_key: id, title, company: "Synthetic Employer",
+    description: "The complete synthetic responsibilities for " + id, location: "Madrid", url: "https://www.indeed.com/viewjob?jk=" + id });
+  const listings = [listing("exact", "Synthetic systems leadership"), listing("ambiguous", "Team Lead"), listing("unrelated", "Kitchen Manager")];
   const board = await app.external.next();
   expect(board.path).toBe("/jobstreaming/indeed");
-  board.respond(indeedPage({ jobs: [{ ...listing("listing-only"), description: "" }, listing("one"), listing("two"), listing("three")], cursor: null, complete: true }));
-  await serveRoleTarget(app, "mismatch");
-  await serveRoleTarget(app, "unknown");
-  await serveRoleTarget(app, "match");
-  const done = await completed(api, search.runId);
-  expect(done.result).toMatchObject({ newJobs: 1, observedJobs: 1,
-    roleTargetObservations: { posting_description_missing: 1, mismatch: 1, unknown: 1, match: 1 } });
+  expect(String(board.body.query)).toContain('what: "Synthetic systems leadership"');
+  expect(String(board.body.query)).toContain('where: "Madrid"');
+  board.respond(indeedPage({ jobs: listings, cursor: null, complete: true }));
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 3, observedJobs: 3 });
   const { jobs } = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
-  expect(jobs.map((job) => job.title)).toEqual(["Synthetic position three"]);
-  const job = jobs[0]!;
-  expect(job.provenance.roleTargetMatch).toMatchObject({ verdict: "match", profileRevision: profile.profileVersion, provenance: { lane: "discovery" } });
-  const status = await app.discoveryCheckpoint(search.runId);
-  expect(status.receipts).toEqual({ accepted: 1, filtered: 3 });
-  const path = `/v1/discovery/runs/${search.runId}/jobs/${job.job_id}/role-target`;
-  const beforeReview = app.external.calls.length;
-  const details = await json<Review>(api, "get", path);
-  expect(details.decision?.provenance.receipt_id).toBe(job.provenance.roleTargetMatch?.provenance.receipt_id);
-  const review = await json<Review>(api, "post", path, { expectedPostingRevision: job.revision });
-  expect(review).toEqual(details);
-  expect((await api.post(path, { data: { expectedPostingRevision: job.revision + 1 } })).status()).toBe(409);
-  expect(app.external.calls).toHaveLength(beforeReview);
-
-  const invalidResults = ["missing_field", "unknown_verdict", "foreign_source", "extra_field", "authored_quote", "title_only"] as const;
-  for (const invalid of invalidResults) {
-    const refused = await action(api, "discovery.search", controls);
-    const secondBoard = await app.external.next();
-    secondBoard.respond(indeedPage({ jobs: [listing("invalid-evidence")], cursor: null, complete: true }));
-    await serveRoleTarget(app, "match", invalid);
-    expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
+  expect(jobs.map((job) => job.title).sort()).toEqual(listings.map((row) => row.title).sort());
+  expect((await app.discoveryCheckpoint(search.runId)).receipts).toEqual({ accepted: 3 });
+  for (const job of jobs) {
+    expect(job.provenance.roleTargetMatch).toBeUndefined();
+    expect(job.provenance.titleScreen).toBeUndefined();
+    const path = `/v1/discovery/runs/${search.runId}/jobs/${job.job_id}/role-target`;
+    const review = await json<Review>(api, "get", path);
+    expect(review).toMatchObject({ decision: null, reason: "role_assessed_with_requirements", postingRevision: job.revision });
+    expect(await json(api, "post", path, { expectedPostingRevision: job.revision })).toEqual(review);
+    expect((await api.post(path, { data: { expectedPostingRevision: job.revision + 1 } })).status()).toBe(409);
   }
-  const previous = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
-  expect(previous.jobs).toEqual(jobs);
-  expect(await json<Review>(api, "get", path)).toEqual(review);
-
-  // A later, revision-bound provider detail needs its own judgment. This
-  // exercises the post-search path used for rows without a prior scope result.
-  const changed = await json<Job>(api, "post", "/v1/jobs/capture", {
-    ...listing("three"), source_id: "manual", captureId: "role-update",
-    description: "The provider has published materially different responsibilities here.",
-    expectedRevision: job.revision,
-  });
-  expect(changed.job_id).toEqual(job.job_id);
-  expect(changed.revision).toBeGreaterThan(job.revision);
-  expect((await json<Review>(api, "get", path)).decision).toBeNull();
-  const pending = json<Review>(api, "post", path, { expectedPostingRevision: changed.revision });
-  await serveRoleTarget(app, "mismatch");
-  const updated = await pending;
-  expect(updated).toMatchObject({ jobId: changed.job_id, postingRevision: changed.revision, decision: { verdict: "mismatch" } });
-  expect((await json<Review>(api, "get", path)).decision).toEqual(updated.decision);
-  expect((await json<{ jobs: Job[] }>(api, "get", "/v1/jobs")).jobs.map(({ job_id }) => job_id)).toEqual([job.job_id]);
-
-  // Explicit one-run queries can deliberately explore a different target.
-  const explicit = await action(api, "discovery.search", { queries: ["exploratory"], locations: ["Madrid"] });
-  (await app.external.next()).respond(indeedPage({ jobs: [listing("exploratory")], cursor: null, complete: true }));
-  expect((await completed(api, explicit.runId)).result).toMatchObject({ newJobs: 1 });
-  expect(app.external.calls.filter((call) => call.body["operation"] === "discovery.role_target_match")).toHaveLength(4 + invalidResults.length);
-});
-
-test("the same saved role and posting honor the opposite external scope decision", async ({ api, app }) => {
-  const { profile } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic systems leadership", target_locations: "Madrid" } });
-  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
-  await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1 });
-  const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
-  (await app.external.next()).respond(indeedPage({ jobs: [{ job_key: "three", title: "Synthetic position three", company: "Synthetic Employer",
-    description: "The synthetic responsibilities for three", location: "Madrid", url: "https://www.indeed.com/viewjob?jk=three" }], cursor: null, complete: true }));
-  await serveRoleTarget(app, "mismatch");
-  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, roleTargetObservations: { mismatch: 1 } });
-  expect((await json<{ jobs: Job[] }>(api, "get", "/v1/jobs")).jobs).toEqual([]);
+  const override = await action(api, "discovery.search", { ...controls, queries: ["Exploratory role"] });
+  const next = await app.external.next();
+  expect(String(next.body.query)).toContain('what: "Exploratory role"');
+  next.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  await completed(api, override.runId);
+  expect((await api.get(`/v1/discovery/runs/${override.runId}/jobs/${jobs[0]!.job_id}/role-target`)).status()).toBe(404);
+  expect(app.external.calls.filter(row => row.path === "/model")).toEqual([]);
 });
 
 test("saved LinkedIn locations go to the board and a remote result with an office description is retained", async ({ api, app }) => {
@@ -111,83 +62,43 @@ test("saved LinkedIn locations go to the board and a remote result with an offic
     expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/" + id);
     detail.raw('<div class="show-more-less-html__markup"><p>' + description + '</p></div>');
   }
-  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 2, roleTargetObservations: { match: 2 } });
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 2, postings: { saved: 2 } });
   const { jobs } = await json<{ jobs: (Job & { location: string; full_description: string })[] }>(api, "get", "/v1/jobs");
   expect(jobs).toHaveLength(2);
   expect(jobs).toContainEqual(expect.objectContaining({ location: "Madrid, Spain", full_description: "Full-time attendance is mandatory in Madrid." }));
   for (const job of jobs) {
     const review = await json<Review>(api, "get", "/v1/discovery/runs/" + search.runId + "/jobs/" + job.job_id + "/role-target");
-    expect(review.decision).toMatchObject({ verdict: "match" });
-    expect(review.decision).toEqual(job.provenance.titleScreen);
+    expect(review).toMatchObject({ decision: null, reason: "role_assessed_with_requirements" });
+    expect(job.provenance.titleScreen).toBeUndefined();
     expect(await json(api, "post", "/v1/discovery/runs/" + search.runId + "/jobs/" + job.job_id + "/role-target",
       { expectedPostingRevision: job.revision })).toEqual(review);
   }
   expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(0);
 });
 
-test("explicit remote queries require source-bound work location before admitting a new job", async ({ api, app }) => {
+test("Indeed receives the requested Remote filter without a subsequent location model check", async ({ api, app }) => {
   await createBaseline(api, { ...baseline, experience: {
     target_role: "Synthetic systems engineer", target_locations: "Barcelona, Spain\nSpain", target_work_models: "hybrid, onsite\nremote",
   } });
   const search = await action(api, "discovery.search", {
     queries: ["Synthetic security lead"], locations: [{ location: "Spain", remote: true }],
-    boards: ["indeed"], hoursOld: 0, newJobLimit: 2,
+    boards: ["indeed"], hoursOld: 0, newJobLimit: 3,
   });
   const listing = (id: string, description: string) => ({ job_key: id, title: "Synthetic security lead " + id,
     company: "Synthetic Employer", description, location: "Seville, Spain", url: "https://www.indeed.com/viewjob?jk=" + id });
   const board = await app.external.next();
   expect(board.path).toBe("/jobstreaming/indeed");
+  expect(String(board.body.query)).toContain('keys: ["DSQF7"]');
+  expect(String(board.body.query)).toContain('where: "Spain"');
   board.respond(indeedPage({ jobs: [
     listing("onsite", "Full-time attendance is mandatory at the Seville site."),
     listing("ambiguous", "The team is based in Seville."),
     listing("remote", "This role can be performed fully remotely from anywhere in Spain."),
   ], cursor: null, complete: true }));
-  for (const workLocation of ["mismatch", "unknown", "remote_match"] as const) {
-    const call = await roleTargetStream(app).external.next({ timeout: 10_000 });
-    expect(call.body["prompt_version"]).toBe("explicit-work-location-v1" + roleEvidenceSuffix);
-    const sources = modelSources(call);
-    expect(sources.map((source) => source.source_id)).toEqual(expect.arrayContaining(["target:work_locations:1", "target:saved_work_locations:2", "posting:description"]));
-    expect(sources.some((source) => source.source_id === "target:roles")).toBe(false);
-    replyExplicitWorkLocation(call, workLocation, workLocation === "remote_match"
-      ? ["target:work_locations:1", "target:saved_work_locations:2", "posting:description"] : []);
-  }
-  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 1,
-    roleTargetObservations: { match: 1, mismatch: 1, unknown: 1 } });
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 3 });
   const { jobs } = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
-  expect(jobs.map((job) => job.title)).toEqual(["Synthetic security lead remote"]);
-  expect(jobs[0]?.provenance.roleTargetMatch).toMatchObject({ verdict: "match", work_location: "remote_match", provenance: { lane: "discovery" } });
-  const review = await json<Review>(api, "get", `/v1/discovery/runs/${search.runId}/jobs/${jobs[0]!.job_id}/role-target`);
-  expect(review.decision).toEqual(jobs[0]?.provenance.roleTargetMatch);
-});
-
-
-test("an exploratory local override honors saved location restrictions and preserves Barcelona office work", async ({ api, app }) => {
-  await createBaseline(api, { ...baseline, experience: {
-    target_role: "Synthetic engineer", target_locations: "Barcelona, Spain\nSpain", target_work_models: "hybrid, onsite\nremote",
-  } });
-  const controls = { queries: ["Synthetic security lead"], boards: ["indeed"], hoursOld: 0, newJobLimit: 2 };
-  const listing = (city: string) => ({ job_key: city, title: "Synthetic security lead " + city, company: "Synthetic Employer",
-    description: `Full-time attendance is mandatory in ${city}.`, location: `${city}, Spain`, url: `https://www.indeed.com/viewjob?jk=${city}` });
-
-  const seville = await action(api, "discovery.search", { ...controls, locations: ["Seville, Spain"] });
-  (await app.external.next()).respond(indeedPage({ jobs: [listing("Seville")], cursor: null, complete: true }));
-  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "mismatch");
-  expect((await completed(api, seville.runId)).result).toMatchObject({ newJobs: 0, roleTargetObservations: { mismatch: 1 } });
-
-  const barcelona = await action(api, "discovery.search", { ...controls, locations: ["Barcelona, Spain"] });
-  (await app.external.next()).respond(indeedPage({ jobs: [listing("Barcelona")], cursor: null, complete: true }));
-  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "local_match",
-    ["target:work_locations:1", "target:saved_work_locations:1", "posting:location"]);
-  expect((await completed(api, barcelona.runId)).result).toMatchObject({ newJobs: 1, roleTargetObservations: { match: 1 } });
-  const accepted = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
-  expect(accepted.jobs.map((job) => job.title)).toEqual(["Synthetic security lead Barcelona"]);
-
-  const invalid = await action(api, "discovery.search", { ...controls, locations: [{ location: "Spain", remote: true }] });
-  (await app.external.next()).respond(indeedPage({ jobs: [listing("Seville")], cursor: null, complete: true }));
-  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "local_match",
-    ["target:work_locations:1", "target:saved_work_locations:2", "posting:location"]);
-  expect(await terminal(api, invalid.runId)).toMatchObject({ status: "failed" });
-  expect(await json(api, "get", "/v1/jobs")).toEqual(accepted);
+  expect(jobs.map((job) => job.title).sort()).toEqual(["Synthetic security lead ambiguous", "Synthetic security lead onsite", "Synthetic security lead remote"]);
+  expect(app.external.calls.filter(row => row.path === "/model")).toEqual([]);
 });
 
 test("an explicit Remote LinkedIn search reuses the exact saved description and requests detail for new cards", async ({ api, app }) => {
@@ -214,7 +125,7 @@ test("an explicit Remote LinkedIn search reuses the exact saved description and 
   expect(app.external.calls.filter((call) => call.path.includes("/jobs/view/"))).toHaveLength(1);
 });
 
-test("explicit Remote accepts a verified saved location and refuses the same text from a board label", async ({ api, app }) => {
+test("Indeed remote results preserve the location of an already saved posting", async ({ api, app }) => {
   const location = "Europe (Remote)";
   const description = "The role owns incident response, service recovery, and coordination across operating teams.";
   const listing = (id: string) => ({ job_key: id, title: "Synthetic security lead " + id, company: "Synthetic Employer",
@@ -232,23 +143,10 @@ test("explicit Remote accepts a verified saved location and refuses the same tex
     boards: ["indeed"], hoursOld: 0, newJobLimit: 2 };
   const run = await action(api, "discovery.search", controls);
   (await app.external.next()).respond(page("verified-location", "board-label"));
-  const verified = await roleTargetStream(app).external.next();
-  expect(modelSources(verified)).toEqual(expect.arrayContaining([
-    { source_id: "posting:description", text: description }, { source_id: "posting:accepted_work_location", text: location },
-  ]));
-  replyExplicitWorkLocation(verified, "remote_match", ["target:work_locations:1", "posting:accepted_work_location"]);
-  const plain = await roleTargetStream(app).external.next();
-  expect(modelSources(plain)).toContainEqual({ source_id: "posting:location", text: location });
-  expect(modelSources(plain).some((source) => source.source_id === "posting:accepted_work_location")).toBe(false);
-  replyExplicitWorkLocation(plain, "unknown");
-  expect((await completed(api, run.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
-    jobIds: [original.job_id], roleTargetObservations: { match: 1, unknown: 1 } });
-  const review = await json<Review>(api, "get", `/v1/discovery/runs/${run.runId}/jobs/${original.job_id}/role-target`);
-  expect(review).toMatchObject({ postingRevision: accepted.revision, decision: { work_location: "remote_match" } });
-
-  const refused = await action(api, "discovery.search", controls);
-  (await app.external.next()).respond(page("unsupported-board-label"));
-  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "remote_match", ["target:work_locations:1", "posting:location"]);
-  expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
-  expect((await json<{ jobs: Job[] }>(api, "get", "/v1/jobs")).jobs).toMatchObject([{ job_id: accepted.job_id, revision: accepted.revision }]);
+  expect((await completed(api, run.runId)).result).toMatchObject({ newJobs: 1, observedJobs: 2,
+    jobIds: expect.arrayContaining([original.job_id]) });
+  expect(await json(api, "get", `/v1/jobs/${original.job_id}`)).toMatchObject({ revision: accepted.revision, location, full_description: description });
+  const { jobs } = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
+  expect(jobs.map(job => job.title).sort()).toEqual(["Synthetic security lead board-label", "Synthetic security lead verified-location"]);
+  expect(app.external.calls.filter(row => row.path === "/model")).toEqual([]);
 });

@@ -81,7 +81,7 @@ class SharedAssessments:
         return _key(hashlib.sha256(posting['full_description'].encode()).hexdigest(), revision, prompt,
                     self.preparation.requirements.assessment_execution_policy())
 
-    def subscribe(self, search, observed, conn):
+    def subscribe(self, search, observed, conn, *, existing_delivery=False):
         p = self.preparation
         profile = 'default'  # The Discovery action currently binds this Profile.
         job = observed.get('vacancy_id') or observed['job_id']
@@ -93,7 +93,9 @@ class SharedAssessments:
                                 'WHERE r.search_id=? AND r.job_id=?', (search, job)).fetchone()
         if existing and existing['status'] != 'pending':
             return True
-        if not existing and conn.execute("SELECT count(*) FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected'", (search,)).fetchone()[0] >= request['limit']:
+        if (not existing and not existing_delivery and
+                conn.execute("SELECT count(*) FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected'",
+                             (search,)).fetchone()[0] >= request['limit']):
             return False
         prompt = request['refresh_catalog_prompt_version']
         input_key = self._input_key(posting, profile, prompt, conn)
@@ -132,9 +134,10 @@ class SharedAssessments:
         if not existing:
             payload = {'shared': 'delivery', 'search_id': search, 'job_id': job, 'posting_revision': posting['revision'],
                        'source_hash': posting['source_hash']}
-            receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
-                                        idempotency_key=_key('deliver', search, job))
-            p.checkpoints.add_handoff(payload, receipt['runId'], conn)
+            if not existing_delivery:
+                receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
+                                            idempotency_key=_key('deliver', search, job))
+                p.checkpoints.add_handoff(payload, receipt['runId'], conn)
             conn.execute('INSERT INTO preparation_assessment_requests VALUES(?,?,?,?,?,?)',
                          (search, job, job, profile, generation, disposition))
         else:

@@ -1,7 +1,6 @@
 import { DiscoverySettingsResponseSchema } from "@jobctrl/contracts";
 import { test, expect, json, completed, terminal, action, type ApplicationStack } from "../harness/fixtures.js";
 import { indeedRequest, pageOf, posting, preferences, settings } from "./discovery-indeed-fixtures.js";
-import { serveExplicitRemoteMatch, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import type { APIRequestContext } from "@playwright/test";
 
@@ -98,7 +97,6 @@ for (const legacyCap of [1, 100]) {
     const known = posting("PreviouslyKnown", Date.now());
     const seed = await action(api, "discovery.search", body);
     (await indeedRequest(app)).respond(pageOf([known]));
-    await serveExplicitRemoteMatch(app);
     expect(await runResult(api, seed.runId)).toMatchObject({ status: "completed", newJobs: 1 });
 
     await settings(api, ["indeed"], { resultsPerSite: legacyCap, newJobLimit: 5 });
@@ -117,7 +115,6 @@ for (const legacyCap of [1, 100]) {
     expect(before.units).toEqual([expect.objectContaining({ resultsPerSite: null, sdkResultsWanted: null, sdkMaxPages: 50 })]);
     expectAcknowledgedReceipts(before);
     fresh.respond(pageOf([...Array.from({ length: 5 }, (_, index) => posting(`Fresh${index}`, Date.now())), posting("BeyondQuota", Date.now())], "held-after-quota"));
-    await serveExplicitRemoteMatch(app, 5);
     // A prefetched request may be in flight. Completion must not need its
     // response or a sixth admission attempt to notice that capacity is full.
     const result = await runResult(api, started.runId);
@@ -133,7 +130,7 @@ for (const legacyCap of [1, 100]) {
       sourceId: "jobstreaming:indeed", outcomes: { budget_exhaustion: 1 },
       postings: { received: 106, saved: 5, duplicate: 1, excluded: 99, pending: 0, beyond_limit: 1 },
     }] });
-    expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(6);
+    expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
     await testInfo.attach("native-pagination-budget-receipts", { contentType: "application/json", body: JSON.stringify(checkpoint) });
   });
 }
@@ -191,7 +188,6 @@ test("the final SDK page can exhaust listings while the new-job limit leaves a p
   await settings(api, ["indeed"], { newJobLimit: 1 });
   const run = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
   (await indeedRequest(app)).respond(pageOf([posting("OnlyAdmission", Date.now()), posting("BeyondQuota", Date.now())]));
-  await serveExplicitRemoteMatch(app);
   expect(await runResult(api, run.runId)).toMatchObject({ status: "completed", newJobs: 1 });
   const checkpoint = await app.discoveryCheckpoint(run.runId);
   expect(checkpoint.units[0]).toMatchObject({ status: "budget_exhausted", result: { termination: "budget_exhaustion", sourceTerminations: { indeed: "source_exhausted" } } });
@@ -211,7 +207,6 @@ test("a current source search resumes its exact cursor and fingerprint after wor
   await settings(api, ["indeed"], { resultsPerSite: 3, newJobLimit: 5 });
   const started = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
   (await indeedRequest(app)).respond(pageOf([posting("First", Date.now()), posting("Second", Date.now())], "page-two"));
-  await serveExplicitRemoteMatch(app, 2);
   const held = await indeedRequest(app);
   expect(String(held.body["query"])).toContain('cursor: "page-two"');
   await expect.poll(async () => (await app.discoveryCheckpoint(started.runId)).adapters[0]).toMatchObject({ emittedCount: 2, state: { cursor: "page-two" } });
@@ -222,7 +217,6 @@ test("a current source search resumes its exact cursor and fingerprint after wor
   const resumed = await indeedRequest(app, 45_000);
   expect(String(resumed.body["query"])).toContain('cursor: "page-two"');
   resumed.respond(pageOf([posting("Third", Date.now()), posting("Fourth", Date.now())]));
-  await serveExplicitRemoteMatch(app, 2);
   expect(await runResult(api, started.runId)).toMatchObject({ status: "completed", newJobs: 4, observedJobs: 4 });
   const after = await app.discoveryCheckpoint(started.runId);
   expect(after.request).toEqual(before.request);
@@ -252,7 +246,6 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
       posting("Current", now), posting("Stale", now - 10 * 86400_000),
       posting("Unknown", null), posting("Boundary", now - 73 * 3600_000), posting("Future", now + 2 * 86400_000),
     ]));
-    if (boards[0] === "zip_recruiter") await serveRoleTarget(app, "match");
     const result = await runResult(api, runId);
     expect(result.status).toBe("partial");
     expect(result.observedJobs).toBe(1);
@@ -283,7 +276,7 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
     const saved = await json<{ settings: { boards: string[]; hoursOld: number } }>(api, "get", "/v1/discovery/settings");
     expect(saved.settings).toMatchObject({ boards, hoursOld: 73 });
   }
-  expect(app.external.calls.filter((call) => call.path !== "/catalog").map((call) => call.path)).toEqual(["/jobstreaming/indeed", "/model", "/jobstreaming/indeed"]);
+  expect(app.external.calls.filter((call) => call.path !== "/catalog").map((call) => call.path)).toEqual(["/jobstreaming/indeed", "/jobstreaming/indeed"]);
   await testInfo.attach("remote-age-partial-source-results", { contentType: "image/png", body: await page.screenshot({ animations: "disabled" }) });
 
   const scopedBody = { queries: [{ query: "Synthetic Reliability Engineer", source_scope: ["broad_boards"] }], locations: [{ location: "Madrid", remote: true }] };
@@ -311,7 +304,6 @@ test("Remote posting-age search uses the pinned SDK, isolates auth and unsupport
     const provider = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed"
       && String(call.body["query"]).includes(`what: "${query}"`) && String(call.body["query"]).includes(`where: "${location}"`) });
     provider.respond(pageOf([posting(`Compact${index}`, Date.now())]));
-    await serveExplicitRemoteMatch(app, 1, true);
   }));
   const multiResult = await runResult(api, multi.runId);
   expect(app.external.calls.slice(priorCalls).filter((call) => call.path === "/jobstreaming/indeed")).toHaveLength(combinations.length);
@@ -412,7 +404,6 @@ test("pinned SDK Discovery retains its run and acknowledged cursor across worker
   const started = await action(api, "discovery.search", body);
   const firstPage = [posting("BeforeRestart", Date.now()), posting("RestartStale", Date.now() - 10 * 86400_000), posting("RestartUnknown", null)];
   (await indeedRequest(app)).respond(pageOf(firstPage, "page-two"));
-  await serveExplicitRemoteMatch(app);
   const interrupted = await indeedRequest(app);
   expect(String(interrupted.body["query"])).toContain('cursor: "page-two"');
   // The SDK producer can request page two before the consumer commits page
@@ -428,7 +419,6 @@ test("pinned SDK Discovery retains its run and acknowledged cursor across worker
   const resumed = await indeedRequest(app, 45_000);
   expect(String(resumed.body["query"])).toContain('cursor: "page-two"');
   resumed.respond(pageOf([...firstPage, posting("AfterRestart", Date.now())]));
-  await serveExplicitRemoteMatch(app);
   const result = await runResult(api, started.runId);
   expect(result).toMatchObject({ status: "partial", newJobs: 2, observedJobs: 2 });
   expect(new Set(result.jobIds).size).toBe(2);
@@ -438,7 +428,6 @@ test("pinned SDK Discovery retains its run and acknowledged cursor across worker
 
   const stopping = await action(api, "discovery.search", body);
   (await indeedRequest(app)).respond(pageOf([posting("BeforeStop", Date.now())], "stop-page"));
-  await serveExplicitRemoteMatch(app);
   const held = await indeedRequest(app);
   await page.goto("/jobs");
   const progress = page.getByRole("region", { name: "Job search progress", exact: true });
@@ -449,7 +438,7 @@ test("pinned SDK Discovery retains its run and acknowledged cursor across worker
   await expect(progress).toContainText("Search cancelled");
   await expect(page.getByRole("link", { name: "Synthetic BeforeStop Engineer", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Synthetic AfterStop Engineer", exact: true })).toHaveCount(0);
-  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(3);
+  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
 });
 
 
@@ -458,7 +447,6 @@ test("pinned SDK quota completion preserves earlier source failures without awai
   await settings(api, ["zip_recruiter", "indeed"], { newJobLimit: 1 });
   const started = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
   (await indeedRequest(app)).respond(pageOf([posting("FillsBudget", Date.now())], "held-after-budget"));
-  await serveExplicitRemoteMatch(app);
   await expect.poll(async () => {
     const runs = await json<{ runs: { runId: string; newJobs: number }[] }>(api, "get", "/v1/discovery/runs");
     return runs.runs.find((run) => run.runId === started.runId)?.newJobs;
@@ -490,7 +478,6 @@ test("board preview shows the saved observation times and the ten-posting sample
   await settings(api, ["indeed"], { newJobLimit: 20 });
   const run = await action(api, "discovery.search", { queries: ["Synthetic Reliability Engineer"], locations: [{ location: "Madrid", remote: true }] });
   (await indeedRequest(app)).respond(pageOf(Array.from({ length: 11 }, (_, index) => posting(`Sample${index}`, Date.now()))));
-  await serveExplicitRemoteMatch(app, 11);
   expect(await runResult(api, run.runId)).toMatchObject({ status: "completed", newJobs: 11 });
   await page.goto("/preferences");
   await page.getByRole("button", { name: "Manage search sources" }).click();

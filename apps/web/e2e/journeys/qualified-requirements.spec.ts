@@ -1,6 +1,6 @@
 import { action, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { authoredPartition } from "./consolidation-data.js";
-import { qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 
 type Job = { job_id: string; revision: number; source_hash: string; source_id: string };
 type Requirement = { requirement_id: string; job_id: string; source_id: string; source_hash: string;
@@ -21,7 +21,7 @@ test("distinct vacancies reuse source-bound qualified mappings and retain their 
   const first = refresh(a);
   const extraction = await modelCall(app, "requirements.extract");
   const second = refresh(b);
-  const answer = typedExtraction(extraction, { requirements: [
+  const answer = authoredTypedExtraction(extraction, { requirements: [
     { localId: "recovery", text, name: "Service recovery", definition: "Perform service recovery." },
   ] });
   extraction.reply({ ...answer, requirements: answer.requirements.map(row => ({
@@ -43,7 +43,7 @@ test("distinct vacancies reuse source-bound qualified mappings and retain their 
   const c = await capture("third", preferred);
   const third = refresh(c);
   const changed = await modelCall(app, "requirements.extract");
-  const newPriority = typedExtraction(changed, { requirements: [
+  const newPriority = authoredTypedExtraction(changed, { requirements: [
     { localId: "new-extraction-id", text: preferred, name: "Service recovery", definition: "Perform service recovery." },
   ] });
   changed.reply({ ...newPriority, requirements: newPriority.requirements.map(row => ({

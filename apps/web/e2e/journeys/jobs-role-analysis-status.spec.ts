@@ -2,9 +2,9 @@ import { action, completed, expect, json, modelCall, terminal, test, type Extern
 import { baseline, createBaseline } from "./core-data.js";
 import type { APIRequestContext } from "@playwright/test";
 import { createScoredFit, type FitState } from "./fit-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinLocatedCard } from "./linkedin-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { citeSources, modelSources } from "./requirements-data.js";
+import { citeSources, modelSources, SEARCH_ROLE_EXTRACTION_PROMPT_VERSION } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
 import { serveSearchAssessment } from "./search-assessment-data.js";
 
@@ -14,8 +14,8 @@ async function setAI(api: APIRequestContext, enabled: boolean) {
 }
 
 for (const outcome of ["retry", "edit"] as const) test(outcome === "retry"
-  ? "Jobs explains disabled AI after an exact title match and resumes assessment on explicit retry"
-  : "an exact-title job with revised posting text does not inherit the previous AI failure", async ({ api, app, page }) => {
+  ? "Jobs saves an ambiguous title with AI off and resumes assessment on explicit retry"
+  : "a saved job with revised posting text does not inherit the previous AI failure", async ({ api, app, page }) => {
   const { library } = await createBaseline(api, { ...baseline, experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
   const discovery = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
@@ -30,7 +30,8 @@ for (const outcome of ["retry", "edit"] as const) test(outcome === "retry"
   const { runId } = await admitted.json() as { runId: string };
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
-  listing.raw(linkedinCard(1937));
+  const title = "Synthetic team lead";
+  listing.raw(linkedinLocatedCard(1937, "Madrid", title));
   const detailRequest = await app.external.next();
   expect(detailRequest.path).toBe("/jobstreaming/linkedin/jobs/view/1937");
   const description = "Maintain durable workflow recovery in Madrid.";
@@ -42,19 +43,16 @@ for (const outcome of ["retry", "edit"] as const) test(outcome === "retry"
   const jobPath = `/v1/jobs/${jobId}`;
   const job = await json<{ revision: number; url: string; title: string; company: string }>(api, "get", jobPath);
   const runPath = `/v1/preparation/runs/${runId}`;
-  const row = page.getByRole("row").filter({ hasText: "Synthetic Systems Engineer" });
+  const row = page.getByRole("row").filter({ hasText: title });
   const historical = await json(api, "get", runPath);
-  expect(historical).toMatchObject({ status: "partial", sharedAssessments: [{
-    jobId, vacancyId: jobId, postingRevision: job.revision, stage: "requirements", status: "failed",
-    assessmentStatus: "failed", assessmentRunId: expect.any(String),
-  }], steps: expect.arrayContaining([
-    expect.objectContaining({ jobId, stage: "requirements", status: "failed", errorCode: "ai_disabled" }),
+  expect(historical).toMatchObject({ status: "partial", sharedAssessments: [], steps: expect.arrayContaining([
+    expect.objectContaining({ jobId, postingRevision: job.revision, stage: "requirements", status: "failed", errorCode: "ai_disabled" }),
   ]) });
   expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({ score: null });
   await expect(row.getByRole("link", { name: "Requirements check · AI off", exact: true })).toHaveAttribute("href", `/runs/${runId}`);
   const modelCalls = () => app.external.calls.filter((call) => call.path === "/model").map((call) => call.body["operation"]);
   expect(modelCalls()).toEqual([]);
-  await row.getByRole("button", { name: /Open job.*Synthetic Systems Engineer/ }).press("Enter");
+  await row.getByRole("button", { name: /Open job.*Synthetic team lead/ }).press("Enter");
   const detail = page.getByRole("main", { name: "Job details" });
   await expect(detail.getByText(/AI actions were turned off\. Enable AI actions in Settings, then retry this job\./)).toBeVisible();
   if (outcome === "edit") {
@@ -90,6 +88,8 @@ for (const outcome of ["retry", "edit"] as const) test(outcome === "retry"
   expect(await json(api, "get", runPath)).toMatchObject({ steps: expect.arrayContaining([
     expect.objectContaining({ jobId, stage: "requirements", status: "failed", errorCode: "ai_disabled" }),
   ]) });
+  const extractionCalls = app.external.calls.filter(row => row.body?.["operation"] === "requirements.extract");
+  expect(extractionCalls.map(row => row.body["prompt_version"])).toEqual([SEARCH_ROLE_EXTRACTION_PROMPT_VERSION]);
   expect(modelCalls()).toEqual(["requirements.extract", "requirements.match_catalog", "fit.qualification-batch"]);
 });
 

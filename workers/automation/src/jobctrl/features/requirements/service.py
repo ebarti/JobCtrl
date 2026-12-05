@@ -754,6 +754,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         heartbeat: Callable[[dict], object] | None = None,
         operation_id: str | None = None, catalog_prompt_version: str | None = QUALIFIED_MATCH_PROMPT,
         role_target_plan: dict | None = None, role_target_guard: Callable | None = None, role_target_retry: bool = False,
+        role_target_recovery: str | None = None,
     ) -> dict:
         self._validate_versions(expected_posting_revision, expected_revision)
         if type(force) is not bool:
@@ -770,6 +771,10 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             raise RequirementError("requirements_search_role_wire_changed")
         if type(role_target_retry) is not bool or role_target_retry and (target is None or operation_id is None):
             raise RequirementError("requirements_search_role_retry_invalid")
+        if role_target_recovery is not None:
+            self._validate_operation_id(role_target_recovery)
+            if target is None or operation_id is None or force or role_target_retry or role_target_recovery == operation_id:
+                raise RequirementError("requirements_search_role_retry_invalid")
         request = {
             "contract_version": CONTRACT_VERSION, "normalization_version": NORMALIZATION_VERSION, "normalization_prompt_version": catalog_prompt_version, "operation": "refresh", "job_id": job_id, "expected_posting_revision": expected_posting_revision,
             "expected_revision": expected_revision, "force": force,
@@ -784,7 +789,8 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         if target is not None:
             version = SEARCH_ROLE_EXTRACTION_VERSION
             action_fingerprint = fingerprint({**request, "extraction_version": version, "role_target": fingerprint(target),
-                                              **({"role_target_retry": True} if role_target_retry else {})})
+                                              **({"role_target_retry": True} if role_target_retry else {}),
+                                              **({"role_target_recovery": role_target_recovery} if role_target_recovery else {})})
         elif retained == legacy_fingerprint:
             version, action_fingerprint = LEGACY_EXTRACTION_VERSION, legacy_fingerprint
         elif retained == v6_fingerprint:
@@ -837,8 +843,10 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         posting = self.jobs.assert_posting_current(job_id, expected_posting_revision)
         previous = self.store.current_snapshot(job_id)
         qualified = version in {PRIORITY_EXTRACTION_VERSION, SEARCH_ROLE_EXTRACTION_VERSION}
-        execution = self.model.extraction_execution() if qualified else None
-        policy = self._extraction_policy(execution) if execution else None
+        retained_request = self.model.retained_search_role_request(role_target_recovery) if role_target_recovery else None
+        execution = self.model.extraction_execution() if qualified and retained_request is None else None
+        policy = ({**retained_request["selection"], **retained_request["execution"]} if retained_request else
+                  self._extraction_policy(execution) if execution else None)
         if (previous["revision"] if previous else 0) != expected_revision and concurrent_snapshot(posting, policy) is None:
             raise ConflictError("The accepted requirement snapshot changed.", reason="stale_requirements_revision")
         if previous is not None and not force:
@@ -853,7 +861,8 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         attempt_id = operation_id or str(uuid.uuid4())
         # A force action deliberately asks for new authority, but retries of
         # that same durable action must reuse a successfully settled receipt.
-        refresh_binding = {"operation_id": attempt_id} if force or role_target_retry else None
+        refresh_binding = ({"operation_id": role_target_recovery or attempt_id}
+                           if force or role_target_retry or role_target_recovery else None)
         self.store.start_attempt({
             "attempt_id": attempt_id, "job_id": job_id, "posting_revision": posting["revision"],
             "expected_revision": expected_revision,
@@ -922,6 +931,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     validate=bind_selection,
                     budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
                     frozen_execution=execution, admission_guard=(lambda conn: verify_role_scope(posting, conn)) if target is not None else None,
+                    retained_request=retained_request, remember_search_role_request=role_target_retry,
                 )
                 if work is not None:
                     work.used(extraction_receipt["receipt_id"])

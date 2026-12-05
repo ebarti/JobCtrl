@@ -4,6 +4,7 @@ from jobctrl.app.contracts import Feature, Runtime
 from jobctrl.app.preparation import PreparationService
 from jobctrl.app.preparation_http import build_routes
 from jobctrl.app.preparation_fit_reassessment import ACTION as REASSESS_FIT, FitReassessment
+from jobctrl.app.preparation_search_role import SearchRoleAdmission
 from jobctrl.app.preparation_shared import SCHEMA as SHARED_SCHEMA, SharedAssessments
 from jobctrl.app.preparation_wording import ACTION as RESUME_AFTER_CHOICE, SCHEMA as WORDING_WAITS, InitialWordingDrafts
 from jobctrl.app.preparation_store import SCHEMA, PreparationStore
@@ -20,6 +21,7 @@ def build_feature(runtime: Runtime, *, profile, jobs, requirements, fit, resumes
         resumes=resumes, discovery=discovery,
     )
     service.shared = SharedAssessments(runtime.database, service)
+    service.search_roles = SearchRoleAdmission(service, runtime.database)
     waits_available = runtime.database.initialize_feature("preparation_wording_waits_v1", WORDING_WAITS)
     service.wording_drafts = InitialWordingDrafts(service, runtime.database, waits_available)
     if discovery is not None and discovery.chrome_capture is not None:

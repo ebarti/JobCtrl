@@ -168,6 +168,32 @@ def validate_settings(value):
 
 
 SOURCE_FETCH_POLICY = "source-native-v1"
+REQUIREMENTS_ROLE_POLICY = "requirements-role-v1"
+
+
+def _query_boards(item, boards):
+    scope = item.get("source_scope") if isinstance(item, dict) else None
+    if not scope or set(scope).intersection({"jobspy", "jobstreaming", "broad_boards"}):
+        return boards
+    return [board for board in boards if board in scope or "jobstreaming:" + board in scope]
+
+
+def search_role_plan(request):
+    """The same opening is assessed against the same terms wherever it is found."""
+    settings = request["settings"]
+    states = {source["sourceId"]: source["state"] for source in request["sources"]}
+    boards = [board for board in settings["boards"]
+              if states.get("jobstreaming:" + board, "active") in {"active", "experimental"}]
+    terms = set()
+    for item in settings["queries"]:
+        if _query_boards(item, boards):
+            query = item if isinstance(item, str) else item["query"]
+            if query.strip():
+                terms.add(query.strip())
+    if not terms:
+        raise ValueError("No frozen search terms for this search")
+    targets = {"roles": "\n".join(sorted(terms))}
+    return {"planId": fingerprint([REQUIREMENTS_ROLE_POLICY, targets]), "targets": targets}
 
 
 def search_units(settings, targets=None, *, isolate_boards=False, source_fetch_policy=None):
@@ -181,7 +207,7 @@ def search_units(settings, targets=None, *, isolate_boards=False, source_fetch_p
         query = item if isinstance(item, str) else item.get("query", "") if isinstance(item, dict) else ""
         if not query.strip():
             continue
-        scope = item.get("source_scope") if isinstance(item, dict) else None
+        boards = _query_boards(item, settings["boards"])
         for row in locations:
             location = row if isinstance(row, str) else row.get("location", "")
             remote = row.get("remote") is True if isinstance(row, dict) else False
@@ -189,14 +215,7 @@ def search_units(settings, targets=None, *, isolate_boards=False, source_fetch_p
                 "query": query.strip(),
                 "location": location,
                 "remote_only": remote,
-                "sites": [
-                    board
-                    for board in settings["boards"]
-                    if not scope
-                    or board in scope
-                    or "jobstreaming:" + board in scope
-                    or set(scope).intersection({"jobspy", "jobstreaming", "broad_boards"})
-                ],
+                "sites": boards,
                 "results_per_site": None if source_fetch_policy == SOURCE_FETCH_POLICY else int(settings["resultsPerSite"]),
                 "hours_old": int(settings["hoursOld"]) or None,
                 "country_indeed": settings.get("countryIndeed", "usa"),

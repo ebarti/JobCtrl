@@ -12,6 +12,7 @@ import {
   EXTRACTION_PROMPT_VERSION,
   qualifiedCatalogMatching,
   modelSources,
+  authoredTypedExtraction,
   typedExtraction,
 } from "./requirements-data.js";
 import { acceptBaseline, createBaseline } from "./core-data.js";
@@ -267,7 +268,7 @@ test("posting passage selections bind repeated text to the chosen occurrence and
   });
   const initial = api.post(`/v1/jobs/${posting.job_id}/requirements`, { data: { expected_posting_revision: posting.revision, expected_revision: 0 } });
   const initialCall = await modelCall(app, "requirements.extract");
-  const initialChoice = typedExtraction(initialCall, { requirements: [{ localId: "leadership", text: quote }] });
+  const initialChoice = authoredTypedExtraction(initialCall, { requirements: [{ localId: "leadership", text: quote }] });
   const passages = (initialCall.body["context"] as { posting_evidence_passages: Record<string, { start: number }> }).posting_evidence_passages;
   expect(Object.keys(passages).length).toBeGreaterThan(240);
   const secondOffset = description.lastIndexOf(quote);
@@ -291,7 +292,7 @@ test("posting passage selections bind repeated text to the chosen occurrence and
       data: { expected_posting_revision: posting.revision, expected_revision: accepted.revision, force: true },
     });
     const call = await modelCall(app, "requirements.extract");
-    const choice = typedExtraction(call, { requirements: [{ localId: "leadership", text: quote }] });
+    const choice = authoredTypedExtraction(call, { requirements: [{ localId: "leadership", text: quote }] });
     const demand = choice.requirements[0]!;
     if (fault === "foreign") demand.evidence_refs = ["foreign-unowned-passage"];
     if (fault === "duplicate") demand.evidence_refs = [...demand.evidence_refs, ...demand.evidence_refs];

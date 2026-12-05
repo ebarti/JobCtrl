@@ -856,6 +856,46 @@ class PostgresJobsRepository:
             "expiresAt": (created + timedelta(minutes=15)).isoformat(),
         }
 
+    def hide_search_mismatch(self, job_id, search, revision, source_hash, conn):
+        posting = self.assert_current(job_id, revision, source_hash, connection=conn)
+        if posting["vacancy_id"] != job_id or posting["state_revision"] != 1 or posting["hidden"] or posting["deleted"]:
+            return False
+        # A manual/imported observation, another acquisition or another vacancy member
+        # independently owns this saved job. Only this Search's untouched capture may be hidden.
+        if conn.execute("SELECT 1 FROM jobs_observations WHERE job_id=? AND (run_id IS DISTINCT FROM ? OR source_id<>?) "
+                        "UNION ALL SELECT 1 FROM jobs_vacancy_members WHERE vacancy_id=? AND job_id<>? "
+                        "UNION ALL SELECT 1 FROM jobs_reviews WHERE job_id=? LIMIT 1",
+                        (job_id, search, posting["source_id"], job_id, job_id, job_id)).fetchone():
+            return False
+        at = utc_now()
+        changed = conn.execute("UPDATE jobs_jobs SET hidden_at=?,updated_at=?,state_revision=state_revision+1 "
+                               "WHERE job_id=? AND revision=? AND state_revision=1 AND hidden_at IS NULL AND deleted_at IS NULL",
+                               (at, at, job_id, revision)).rowcount
+        if changed:
+            # Visibility commands increment state_revision, even a repeated manual Hide.
+            # Only this exact system-owned state may be restored by a subsequent search.
+            receipt = {"job_id": job_id, "search": search, "state_revision": posting["state_revision"] + 1}
+            conn.execute("INSERT INTO jobs_operations VALUES(?,'search_role_hide',?,?,?)",
+                         (f"search-role-hide:{job_id}", source_hash, json.dumps(receipt), at))
+            self.events.append(conn, "JobUpdated", {"jobId": job_id, "action": "hide", "reason": "off_target_role",
+                                                    "searchId": search}, feature="jobs", aggregate_id=job_id)
+        return bool(changed)
+
+    def restore_search_match(self, job_id, search, revision, source_hash, conn):
+        self.assert_current(job_id, revision, source_hash, connection=conn)
+        receipt = conn.execute("SELECT result_json FROM jobs_operations WHERE kind='search_role_hide' AND operation_id=?",
+                               (f"search-role-hide:{job_id}",)).fetchone()
+        if not receipt or conn.execute("SELECT 1 FROM jobs_reviews WHERE job_id=?", (job_id,)).fetchone():
+            return False
+        state = json.loads(receipt["result_json"])
+        changed = conn.execute("UPDATE jobs_jobs SET hidden_at=NULL,updated_at=?,state_revision=state_revision+1 "
+                               "WHERE job_id=? AND revision=? AND state_revision=? AND hidden_at IS NOT NULL AND deleted_at IS NULL",
+                               (utc_now(), job_id, revision, state["state_revision"])).rowcount
+        if changed:
+            self.events.append(conn, "JobUpdated", {"jobId": job_id, "action": "unhide", "reason": "matched_search_role",
+                                                    "searchId": search}, feature="jobs", aggregate_id=job_id)
+        return bool(changed)
+
     def set_visibility(
         self,
         job_ids,
