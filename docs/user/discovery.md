@@ -291,7 +291,7 @@ The **Not assessed** filter includes jobs without an accepted score.
 
 The search stays active until acquisition and the admitted assessments settle.
 It verifies each score against the current posting, requirements and Profile.
-The search banner counts jobs that still need attention. When a retry or a
+The search banner shows drafts awaiting a wording choice, drafts resuming preparation, and stopped drafts separately. A stopped draft can still have a current Fit score. When a retry or a
 wording choice delivers the missing result for the same posting, its failure
 drops out of the banner. Preparation history retains the original attempt.
 Source failures and failed assessments are reported separately. Even if every
