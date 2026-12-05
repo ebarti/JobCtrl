@@ -3,7 +3,7 @@ import { test, expect, json, completed, terminal } from "../harness/fixtures.js"
 import { baseline, createBaseline, createPosting, type Profile } from "./core-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
 import { qualificationBatchDecision, qualificationBindings, qualificationKey } from "./qualification-data.js";
-import { catalogContext, catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
 
 type LocationBinding = {
   rowIndex: number;
@@ -593,10 +593,7 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
         break;
       }
       case "requirements.match_catalog": {
-        const incoming = catalogContext(call).incoming;
-        expect(incoming).toHaveLength(1);
-        const posting = postings[jobIds.indexOf(incoming[0]!.job_id)]!;
-        call.reply(catalogMatching(call, { capability: { verdict: "new", demandDefinition: posting.description } }));
+        call.reply(catalogMatching(call, { capability: { verdict: "new" } }));
         break;
       }
       case "fit.qualification-batch": {

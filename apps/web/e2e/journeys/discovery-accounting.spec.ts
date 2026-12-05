@@ -1,4 +1,4 @@
-import { test, expect, json, action, completed, modelCall } from "../harness/fixtures.js";
+import { test, expect, json, action, completed, modelCall, terminal } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
@@ -34,9 +34,10 @@ test("a saved search reaches the native board scope check without model pricing"
   const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   // This adapter rejects Remote locally. Native accounting has no synthetic
   // board endpoint, so this path exercises admission without an external request.
-  expect((await completed(api, search.runId)).result).toMatchObject({
-    newJobs: 0, failures: [expect.objectContaining({ boards: ["glassdoor"], code: "unsupported_remote_search" })],
-  });
+  expect(await terminal(api, search.runId)).toMatchObject({ status: "failed", errorCode: "discovery_sources_failed" });
+  expect((await app.discoveryCheckpoint(search.runId)).units).toEqual([
+    expect.objectContaining({ status: "failed", result: expect.objectContaining({ failure: expect.objectContaining({ code: "unsupported_remote_search" }) }) }),
+  ]);
   await page.goto("/jobs");
   const progress = page.getByRole("region", { name: "Job search progress" });
   await progress.getByText("Search details", { exact: true }).click();

@@ -107,10 +107,12 @@ places for the other queries. Discovery uses committed admissions and received
 LinkedIn listings to give competing queries a turn. LinkedIn location variants
 of one query share the same count of received listings.
 
-The run's `newJobs` counts newly created job identities. `observedJobs` includes
-accepted observations of previously saved jobs. `roleTargetObservations` shows
-the number of role checks by verdict and the count missing a posting description.
-Filtered listings are recorded separately from observations admitted to Jobs.
+The run's `newJobs` counts distinct new openings kept by the search. A new
+opening provisionally takes a place while Requirements checks it. A confirmed
+role mismatch frees that place so an active search can take another result.
+`observedJobs` also includes previously saved jobs seen in this search.
+`roleTargetObservations` groups sightings by recorded verdict. Search details
+keep the counts of received and excluded listings separately.
 
 Open **Search details** on Jobs or expand a run in **Recent searches** to see
 what each board returned. The run shows its start, last update and new-job limit.
