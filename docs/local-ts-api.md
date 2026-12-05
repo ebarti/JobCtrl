@@ -263,9 +263,12 @@ assessment additionally requires `postingText` with the exact visible
 job details, up to 32,000 characters. It must include the submitted
 description verbatim and visible context such as the job title. The Jobs parser
 interprets that evidence and verifies the exact saved revision before publishing
-the refreshed posting. A `captured` or `rate_limited` completion requires
-successful dispatch. An undispatched lease can be released with
+the refreshed posting. For a fresh navigation, a `captured` or `rate_limited`
+completion requires successful dispatch. An undispatched lease can be released with
 `unavailable`, and the native retry still honors shared pacing.
+An authorized assessment report that supplies the exact description without
+verified posting context releases its lease as unavailable and lets the native
+retry proceed under the same pacing rules. A supplied malformed pane is refused.
 An exact `rate_limited` report means Chrome observed HTTP 429 on the posting
 document. It renews the shared cooldown and the same pending retry in the
 completion transaction. The report carries no headers, so JobCtrl applies
