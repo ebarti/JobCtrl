@@ -816,6 +816,19 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                 if role_target_guard is not None:
                     role_target_guard(conn)
 
+        def concurrent_snapshot(posting, policy):
+            if target is None or force:
+                return None
+            with self.store.read_session() as conn:
+                current = self.store.current_snapshot(job_id, conn)
+                if current is None or current["revision"] <= expected_revision or not self._compatible_qualified_snapshot(current, policy):
+                    return None
+                verify_role_scope(posting, conn)
+                if current["extraction_provenance"].get("source_binding", {}).get("semantic_source") != exact_content_source(complete_posting_text(posting)):
+                    return None
+                accepted = self.get_job_requirements(job_id, conn)
+                return accepted if not accepted["stale"] else None
+
         replay = self._replay_snapshot(operation_id, action_fingerprint)
         if replay is not None:
             if target is not None:
@@ -823,11 +836,11 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             return replay
         posting = self.jobs.assert_posting_current(job_id, expected_posting_revision)
         previous = self.store.current_snapshot(job_id)
-        if (previous["revision"] if previous else 0) != expected_revision:
-            raise ConflictError("The accepted requirement snapshot changed.")
         qualified = version in {PRIORITY_EXTRACTION_VERSION, SEARCH_ROLE_EXTRACTION_VERSION}
         execution = self.model.extraction_execution() if qualified else None
         policy = self._extraction_policy(execution) if execution else None
+        if (previous["revision"] if previous else 0) != expected_revision and concurrent_snapshot(posting, policy) is None:
+            raise ConflictError("The accepted requirement snapshot changed.", reason="stale_requirements_revision")
         if previous is not None and not force:
             current = self.get_job_requirements(job_id)
             compatible = (self._compatible_qualified_snapshot(current, policy) if qualified else version not in (EXTRACTION_VERSION, *PARTIAL_EXTRACTION_VERSIONS) or "credentials" in current)
@@ -846,6 +859,11 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             "expected_revision": expected_revision,
             "input_fingerprint": action_fingerprint,
         })
+
+        def join_snapshot(snapshot, role):
+            self.store.finish_attempt(attempt_id, "accepted", details={"outcome": "reused_current_requirements", "receiptId": role["receipt_id"]})
+            return {**snapshot, "role_target_decision": role}
+
         try:
             if not isinstance(source_text, str) or not source_text.strip():
                 raise RequirementError("posting_source_missing")
@@ -910,6 +928,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             if qualified:
                 extraction_receipt = {**extraction_receipt, "execution_policy": policy}
             extraction = bind_selection(selection)
+            role = None
             if target is not None:
                 verify_role_scope(posting)
                 receipt_id = extraction_receipt["receipt_id"]
@@ -920,17 +939,28 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     return {"status": "off_target", "role_target_decision": role}
                 if role["verdict"] == "unknown":
                     raise RequirementError("requirements_search_role_undetermined", details={"receiptId": receipt_id})
-                if retain_corrections:
-                    await self._rebind_corrected_criteria(previous, posting, source_binding, source_text, attempt_id, cancelled,
-                                                          heartbeat, role_decision=role, publication_guard=role_target_guard)
-                    return self.get_job_requirements(job_id)
+                current = concurrent_snapshot(posting, policy)
+                if current is not None:
+                    return join_snapshot(current, role)
                 extraction_receipt["search_role"] = role
             if catalog_prompt_version == QUALIFIED_MATCH_PROMPT:
-                with model_call_scope(f"requirements.refresh:{attempt_id}") if current_owner() is None else nullcontext():
-                    await self._qualified_extraction(extraction, posting=posting, expected_revision=expected_revision,
-                        extraction_receipt=extraction_receipt, source_binding=source_binding, operation_id=attempt_id,
-                        cancelled=cancelled, heartbeat=heartbeat, force=force, publication_guard=role_target_guard)
-                return self.get_job_requirements(job_id)
+                try:
+                    if retain_corrections:
+                        await self._rebind_corrected_criteria(previous, posting, source_binding, source_text, attempt_id, cancelled,
+                            heartbeat, role_decision=role, publication_guard=role_target_guard)
+                    else:
+                        with model_call_scope(f"requirements.refresh:{attempt_id}") if current_owner() is None else nullcontext():
+                            await self._qualified_extraction(extraction, posting=posting, expected_revision=expected_revision,
+                                extraction_receipt=extraction_receipt, source_binding=source_binding, operation_id=attempt_id,
+                                cancelled=cancelled, heartbeat=heartbeat, force=force, publication_guard=role_target_guard)
+                except (ConflictError, RequirementError) as failure:
+                    advanced = ((failure.details or {}).get("reason") == "stale_requirements_revision"
+                                or failure.code == "requirements_partial_preserves_complete")
+                    if role is not None and advanced and (current := concurrent_snapshot(posting, policy)) is not None:
+                        return join_snapshot(current, role)
+                    raise
+                accepted = self.get_job_requirements(job_id)
+                return {**accepted, "role_target_decision": role} if role is not None else accepted
             catalog_keys = ["requirements.catalog"] if extraction.requirements else []
             async with self.model.coordinate_work(catalog_keys, cancelled):
                 await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,

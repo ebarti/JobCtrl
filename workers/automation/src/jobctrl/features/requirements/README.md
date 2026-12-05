@@ -438,6 +438,9 @@ Search also binds the exact title and effective search terms in the request and
 shared reservation. Different title or term sets make independent judgments even
 when they share a description. The destination posting revision and plan metadata
 remain in the role binding. Unrelated Profile edits confer no new model authority.
+When concurrent searches match the same posting, later matches join a compatible
+current Requirements snapshot. Each Search retains its own role receipt and
+accepted manual corrections keep their criteria authority.
 An explicit retry of a settled role failure gives the extraction its own durable
 attempt identity and retains normal admission and shared-key checks.
 Matching additionally binds the entire catalog and incoming inventory. Forced

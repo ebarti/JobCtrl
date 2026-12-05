@@ -369,6 +369,9 @@ class QualifiedCatalogService:
             with self.store.read_session() as connection:
                 if publication_guard is not None:
                     publication_guard(connection)
+                    current = self.store.current_snapshot(posting["job_id"], connection)
+                    if (current["revision"] if current else 0) != expected_revision:
+                        raise ConflictError("The accepted requirement snapshot changed.", reason="stale_requirements_revision")
                 if correction_snapshot is not None:
                     self.assert_current(correction_snapshot, connection=connection)
                 epoch, heads = self.store.catalog_snapshot(connection)
@@ -401,7 +404,7 @@ class QualifiedCatalogService:
                         publication_guard(connection)
                     current = self.store.current_snapshot(posting["job_id"], connection)
                     if (current["revision"] if current else 0) != expected_revision:
-                        raise ConflictError("The accepted requirement snapshot changed.")
+                        raise ConflictError("The accepted requirement snapshot changed.", reason="stale_requirements_revision")
                     current_epoch = self.store.catalog_revision(connection)
                     if correction_snapshot is not None:
                         self.assert_current(correction_snapshot, connection=connection)
