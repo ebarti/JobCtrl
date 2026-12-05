@@ -8,7 +8,7 @@ function SearchFeedbackComposition({ controller, render }: { controller: Discove
   const enabled = features.has("preparation") && controller.assessmentAvailable !== false;
   const progress = useSearchPreparationProgress({ runId: controller.action?.runId ?? null,
     databaseInstanceId: controller.workspace?.databaseInstanceId, enabled, active });
-  return render({ currentPreparation: progress.data?.currentPreparation, phase: progress.isError ? null : progress.data?.phase ?? null, assessedJobs: progress.data?.assessedJobs ?? null,
+  return render({ checkingCurrent: progress.checkingCurrent, currentPreparation: progress.data?.currentPreparation, resumeProgress: progress.data?.resumeProgress, phase: progress.isError ? null : progress.data?.phase ?? null, assessedJobs: progress.data?.assessedJobs ?? null,
     failedJobs: progress.data?.failedJobs ?? null, totalJobs: progress.data?.totalJobs ?? null,
     readyResumes: progress.data?.readyResumes ?? null, joined: progress.data?.joined ?? 0,
     reused: progress.data?.reused ?? 0, belowCutoff: progress.data?.belowCutoff ?? 0,

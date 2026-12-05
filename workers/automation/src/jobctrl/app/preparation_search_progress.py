@@ -16,7 +16,7 @@ def search_progress(service, search):
         # The retry request pins its original acquisition, including retries of retries.
         # A wording continuation pins the exact original (or retry) run/job and exported revision.
         rows = conn.execute(
-            "SELECT h.job_id,h.search_id,h.status,h.posting_revision,h.source_hash "
+            "SELECT h.job_id,h.search_id,h.status,h.posting_revision,h.source_hash,a.status AS action_status,a.cancellation_requested "
             "FROM preparation_search_jobs original JOIN preparation_search_jobs h "
             "ON h.job_id=original.job_id JOIN preparation_runs r ON r.run_id=h.search_id "
             "JOIN app_action_runs a ON a.run_id=h.action_run_id "
@@ -30,20 +30,25 @@ def search_progress(service, search):
         wordings = {}
         if rows and service.wording_drafts.available:
             owners = list({row["search_id"] for row in rows})
-            wordings = {(row["run_id"], row["job_id"]): {key: row[key] for key in ("resume_id", "revision_id", "artifact_id")}
+            wordings = {(row["run_id"], row["job_id"]): row
                         for row in conn.execute(
-                            "SELECT run_id,job_id,resume_id,revision_id,artifact_id FROM preparation_wording_waits "
-                            "WHERE run_id=ANY(?::text[]) AND job_id=ANY(?::text[]) AND status='succeeded'", (owners, sorted(failed)))}
+                            "SELECT run_id,job_id,status,resume_id,revision_id,artifact_id FROM preparation_wording_waits "
+                            "WHERE run_id=ANY(?::text[]) AND job_id=ANY(?::text[]) AND status IN ('waiting','queued','succeeded')", (owners, sorted(failed)))}
         resolved = {}
+        resume_progress = {}
         for row in rows:
             job = row["job_id"]
             if job in resolved:
                 continue
-            artifact = wordings.get((row["search_id"], job))
-            if not artifact and (row["search_id"] == search or row["status"] not in ("succeeded", "failed")):
+            wording = wordings.get((row["search_id"], job))
+            artifact = ({key: wording[key] for key in ("resume_id", "revision_id", "artifact_id")}
+                        if wording and wording["status"] == "succeeded" else None)
+            active_retry = (row["search_id"] != search and row["status"] == "pending"
+                            and row["action_status"] == "running" and not row["cancellation_requested"])
+            if not wording and not active_retry and (row["search_id"] == search or row["status"] not in ("succeeded", "failed")):
                 continue
             try:
-                replacement = _current_steps(service, row, artifact, conn)
+                replacement = _current_steps(service, row, artifact, conn, active_retry=active_retry)
             except ResumeError:
                 continue
             except AppError as error:
@@ -52,16 +57,32 @@ def search_progress(service, search):
                 continue
             if replacement:
                 resolved[job] = replacement
+                compose = replacement.get("compose", {})
+                render = replacement.get("render", {})
+                if wording and wording["status"] in ("waiting", "queued") and compose.get("errorCode") == "wording_choice_required":
+                    resume_progress[job] = "awaiting_wording" if wording["status"] == "waiting" else "resuming_wording"
+                elif active_retry and "running" in (compose.get("status"), render.get("status")):
+                    resume_progress[job] = "retrying"
         if not resolved:
             return run
         steps = [s for s in run["steps"] if s["stage"] not in resolved.get(s["jobId"], {})]
         steps.extend(step for stages in resolved.values() for step in stages.values())
         summary = service._search_result({**run, "steps": steps}, {"status": "completed"})["preparation"]
         summary["belowCutoff"] = sum(s["stage"] == "compose" and (s.get("result") or {}).get("skip") == "below_fit_threshold" for s in steps)
-        return {**run, "currentPreparation": summary}
+        # A waiting first draft retains its failed Compose checkpoint in the historical run.
+        # Remove only that exact checkpoint from current failures; another stage can still be stopped.
+        unresolved = [f for f in summary["failures"] if not (
+            f["stage"] == "compose" and f["code"] == "wording_choice_required"
+            and resume_progress.get(f["jobId"]) in ("awaiting_wording", "resuming_wording"))]
+        stopped_jobs = {f["jobId"] for f in unresolved}
+        summary.update(failures=unresolved, failedJobs=len(stopped_jobs))
+        if resume_progress:
+            summary["status"] = "partial"
+        return {**run, "currentPreparation": summary,
+                "resumeProgress": {job: state for job, state in resume_progress.items() if job not in stopped_jobs}}
 
 
-def _current_steps(service, row, artifact, conn):
+def _current_steps(service, row, artifact, conn, *, active_retry):
     job, owner = row["job_id"], row["search_id"]
     service.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=row["posting_revision"],
                                           posting_hash=row["source_hash"], connection=conn)
@@ -107,8 +128,12 @@ def _current_steps(service, row, artifact, conn):
         return prior
     if not artifact:
         compose, render = (service.checkpoints.step(owner, job, stage, connection=conn) for stage in ("compose", "render"))
+        if active_retry and compose and compose["status"] == "running":
+            return {**prior, "compose": compose}
         if not compose or not render:
             return None
+        if active_retry and compose["status"] == "succeeded" and render["status"] == "running":
+            return {**prior, "compose": compose, "render": render}
         if compose["status"] == "failed" or render["status"] == "failed":
             # Keep the actual unresolved delivery stage while clearing the repaired Fit.
             return {**prior, "compose": compose, "render": render}

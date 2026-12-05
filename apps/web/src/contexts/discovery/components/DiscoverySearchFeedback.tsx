@@ -14,6 +14,8 @@ import "./discovery-search-feedback.css";
 export interface DiscoveryAssessmentProgress {
   phase: "acquiring" | "assessing" | "preparing" | null;
   currentPreparation?: DiscoverySearchController["assessment"];
+  checkingCurrent?: boolean;
+  resumeProgress?: Readonly<Record<string, "awaiting_wording" | "resuming_wording" | "retrying">> | undefined;
   readyResumes: number | null;
   joined?: number; reused?: number; belowCutoff?: number;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
@@ -63,7 +65,8 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const { action, recovery, counts } = controller;
   const current = assessmentProgress?.unavailable ? undefined : assessmentProgress?.currentPreparation;
   const assessment = current ?? controller.assessment;
-  const status = controller.status === "partial" && current?.status === "succeeded" &&
+  const resumeProgress = (current && assessmentProgress?.resumeProgress) || {};
+  const status = controller.status === "partial" && current?.status === "succeeded" && !Object.keys(resumeProgress).length &&
     controller.acquisitionStatus === "completed" && !controller.sourceFailures.length ? "completed" : controller.status;
   const feedback = useDiscoverySearchFeedback(controller);
   const active = ["queueing", "pending", "queued", "running", "cancel-requested"].includes(status);
@@ -92,17 +95,40 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
   const assessmentFailures = assessment?.failures ?? assessmentProgress?.failures ?? [];
+  const pending = Object.values(resumeProgress);
+  const awaiting = pending.filter(state => state === "awaiting_wording").length;
+  const resuming = pending.filter(state => state === "resuming_wording").length;
+  const retrying = pending.filter(state => state === "retrying").length;
+  const checkingRecovery = assessmentProgress?.checkingCurrent && assessmentFailures.some(failure => ["compose", "render"].includes(failure.stage));
+  const onlyStoppedDrafts = assessmentFailures.length > 0 && assessmentFailures.every(({stage}) => stage === "compose" || stage === "render");
+  const onlyWordingFailures = assessmentFailures.length > 0 && assessmentFailures.every(({stage}) => stage === "wording");
+  const failureLabel = onlyStoppedDrafts ? `${failedJobs} ${failedJobs === 1 ? "résumé" : "résumés"} stopped`
+    : onlyWordingFailures ? `${failedJobs} wording ${failedJobs === 1 ? "check" : "checks"} failed` : `${failedJobs} failed`;
+  const retryingLabel = `${retrying} ${retrying === 1 ? "résumé" : "résumés"} retrying`;
+  const waitingLabel = `${awaiting} awaiting a wording choice`;
+  const resumingLabel = `${resuming} ${resuming === 1 ? "résumé" : "résumés"} in progress`;
   const wordingOnlyRecheck = controller.sourceFailures.length === 0 && assessmentFailures.length > 0 &&
     assessmentFailures.every(({ stage, code }) => stage === "wording" && code === "fit_wording_scope_changed");
+  const outcomes = [
+    { count: awaiting, label: waitingLabel, tone: "warn" },
+    { count: resuming, label: resumingLabel, tone: "info" },
+    { count: retrying, label: retryingLabel, tone: "info" },
+    { count: wordingOnlyRecheck || checkingRecovery ? 0 : failedJobs, label: failureLabel, tone: "danger" },
+    { count: skippedJobs, label: `${skippedJobs} skipped`, tone: "muted" },
+  ] as const;
+  const visibleOutcomes = outcomes.filter(outcome => outcome.count !== null && outcome.count > 0);
   const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
     .some((code) => code != null && WEEKLY_CODES.has(code));
-  const resumeFailures = assessmentFailures.some((failure) => ["wording", "compose", "render"].includes(failure.stage));
+  const resumeFailures = assessmentFailures.some(({stage}) => ["wording", "compose", "render"].includes(stage));
   const label = accountingFailure ? "Search stopped for missing cost tracking"
     : active && assessmentProgress?.phase === "preparing" ? "Preparing résumés"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
+    : status === "partial" && checkingRecovery ? "Search completed · checking preparation"
     : status === "partial" && wordingOnlyRecheck ? "Search completed · wording needs another review"
     : status === "partial" && resumeFailures ? "Search completed with résumé preparation issues"
     : status === "partial" && failedJobs !== null && failedJobs > 0 ? controller.sourceFailures.length ? "Search completed · source and fit assessment issues" : "Search completed · some fit assessments unavailable"
+    : status === "partial" && awaiting && !controller.sourceFailures.length ? "Search completed · wording choice needed"
+    : status === "partial" && (resuming || retrying) && !controller.sourceFailures.length ? "Search completed · preparing résumés"
     : status === "partial" && !controller.sourceFailures.length ? "Search completed with issues"
     : STATUS_LABELS[status] ?? (controller.blockedReason ? "Search needs attention" : "Ready to search");
   const sourceFailureGroups = groupSourceFailures(controller.sourceFailures);
@@ -126,8 +152,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
           {readyResumes !== null ? <StatusBadge tone={readyResumes > 0 ? "ok" : "muted"}>{readyResumes} {readyResumes === 1 ? "résumé" : "résumés"} ready</StatusBadge> : null}
           {wordingProposals > 0 ? <StatusBadge>{wordingProposals} wording {wordingProposals === 1 ? "proposal" : "proposals"} prepared for review</StatusBadge> : null}
           {wordingIssues > 0 ? <StatusBadge tone="danger">{wordingIssues} wording {wordingIssues === 1 ? "proposal needs" : "proposals need"} attention</StatusBadge> : null}
-          {failedJobs && failedJobs > 0 && !wordingOnlyRecheck ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
-          {skippedJobs && skippedJobs > 0 ? <StatusBadge>{skippedJobs} skipped</StatusBadge> : null}
+          {visibleOutcomes.map(({ label, tone }) => <StatusBadge key={label} tone={tone}>{label}</StatusBadge>)}
         </div> : null}
       </div>
       {active ? <Progress value={null} aria-label="Job search progress" className="discovery-search-progress" /> : null}
@@ -175,7 +200,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
         {assessmentProgress?.belowCutoff ? <p>{assessmentProgress.belowCutoff} {assessmentProgress.belowCutoff === 1 ? "job fell" : "jobs fell"} below this search’s résumé cutoff.</p> : null}
         {action ? <p>Run {action.runId}{action.errorCode ? ` · ${action.errorCode}` : ""}</p> : null}
         {feedback.dismissed ? <p>{label}{counts ? ` · ${counts.newJobs} new jobs` : ""}</p> : null}
-        {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs && !wordingOnlyRecheck ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
+        {feedback.dismissed && assessmentCount ? <p>{[assessmentCount, ...visibleOutcomes.map(outcome => outcome.label)].join(" · ")}</p> : null}
         {feedback.dismissed && sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
         {counts ? <p>{counts.observedJobs} observed</p> : null}
         {controller.recorded ? <DiscoveryBoardCoverage run={controller.recorded} /> : null}

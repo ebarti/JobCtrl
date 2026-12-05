@@ -233,7 +233,7 @@ test.describe("upgrading existing approved wording", () => {
     const {jobId} = (await history()).wordingChoiceDrafts[0]!;
     await page.goto("/jobs/" + jobId);
     const progress = page.getByRole("region", {name: "Job search progress", exact: true});
-    await expect(progress.getByText("1 failed", {exact: true})).toBeVisible();
+    await expect(progress.getByText("1 awaiting a wording choice", {exact: true})).toBeVisible();
     await page.goto("/profile?section=experience");
     await page.getByRole("article", {name: "Saved wording", exact: true}).filter({hasText: wording})
       .getByRole("button", {name: "Use as current wording", exact: true}).click();
@@ -254,6 +254,71 @@ test.describe("upgrading existing approved wording", () => {
     expect(outcome).toMatchObject({ currentPreparation: { readyResumes: 1, failedJobs: 1, failures: [
       { jobId: expect.not.stringMatching(jobId), stage: "fit" },
     ] } });
+  });
+
+  test("four wording choices and a stopped résumé remain distinct as the search recovers", async ({api, app, page}) => {
+    const {library} = await createBaseline(api);
+    const wording = "Documented recovery for the durable service.";
+    const historical = await approve(api, library, wording);
+    await app.upgradeSource();
+    const descriptions = ["Maintain recovery procedures.", "Develop workflow monitoring.", "Document incident handling.",
+      "Design service health checks.", "Improve release coordination."];
+    const search = await action(api, "discovery.search", {boards: ["indeed"], hoursOld: 0, newJobLimit: 5,
+      queries: descriptions.map((_, i) => "Synthetic engineer " + i), locations: ["Madrid"], prepareResumes: true});
+    const historyUrl = "/v1/preparation/runs/" + search.runId;
+    type History = {wordingChoiceDrafts: {jobId: string; status: string; artifactId: string | null}[]};
+    const history = () => json<History>(api, "get", historyUrl);
+    const board = () => app.external.next({match: call => call.path === "/jobstreaming/indeed"});
+    let request = await board();
+    for (const [i, description] of descriptions.entries()) {
+      const last = i === descriptions.length - 1;
+      request.respond(indeedPage({jobs: [{job_key: "wording-summary-" + i, company: "Synthetic company " + i,
+        title: "Synthetic engineer " + i, location: "Madrid", description}], complete: true, cursor: null}));
+      if (!last) request = await board();
+      await serveSearchAssessment(app, historical, description, {achievementCount: last ? 2 : 1});
+      if (last) {
+        const selection = await modelCall(app, "resumes.select_achievements");
+        selection.reply({decisions: []});
+      } else {
+        await expect.poll(async () => (await history()).wordingChoiceDrafts.filter(row => row.status === "waiting").length).toBe(i + 1);
+      }
+    }
+    const original = await completed(api, search.runId);
+    expect(original.result).toMatchObject({preparation: {assessedJobs: 5, failedJobs: 5, readyResumes: 0,
+      failures: expect.arrayContaining([expect.objectContaining({stage: "compose", code: "resume_selection_invalid"})])}});
+    await page.goto("/jobs");
+    const progress = page.getByRole("region", {name: "Job search progress", exact: true});
+    await expect(progress.getByText("5 of 5 jobs assessed")).toBeVisible();
+    await expect(progress.getByText("4 awaiting a wording choice", {exact: true})).toBeVisible();
+    await expect(progress.getByText("1 résumé stopped", {exact: true})).toBeVisible();
+    await progress.locator("summary").filter({hasText: "Search details"}).click();
+    const failures = progress.getByRole("list", {name: "Recorded preparation failures"});
+    await expect(failures.getByRole("listitem")).toHaveCount(1);
+    await expect(failures).toContainText("resume_selection_invalid");
+
+    const before = await json<{currentPreparation: {failedJobs: number}; resumeProgress: Record<string, string>}>(api, "get", historyUrl + "?view=search-progress");
+    expect(before.currentPreparation.failedJobs).toBe(1);
+    expect(Object.values(before.resumeProgress)).toEqual(Array(4).fill("awaiting_wording"));
+    await progress.getByRole("button", {name: "Dismiss last search result"}).click();
+    await expect(progress.getByText("5 of 5 jobs assessed · 4 awaiting a wording choice · 1 résumé stopped", {exact: true})).toBeVisible();
+    await progress.getByRole("button", {name: "Show last search result"}).click();
+
+    const chooser = await page.context().newPage();
+    await chooser.goto("/profile?section=experience");
+    await chooser.getByRole("article", {name: "Saved wording", exact: true}).filter({hasText: wording})
+      .getByRole("button", {name: "Use as current wording", exact: true}).click();
+    await expect.poll(async () => (await history()).wordingChoiceDrafts.filter(row => row.status === "succeeded" && row.artifactId).length,
+      {timeout: 60_000}).toBe(4);
+    await expect(progress.getByText("4 résumés ready", {exact: true})).toBeVisible();
+    await expect(progress.getByText(/awaiting a wording choice/)).toHaveCount(0);
+    await expect(progress.getByText("1 résumé stopped", {exact: true})).toBeVisible();
+    await expect(failures.getByRole("listitem")).toHaveCount(1);
+    expect(await json(api, "get", historyUrl + "?view=search-progress")).toMatchObject({
+      currentPreparation: {assessedJobs: 5, readyResumes: 4, failedJobs: 1, failures: [
+        {stage: "compose", code: "resume_selection_invalid"},
+      ]},
+    });
+    await chooser.close();
   });
 
   test("choosing only job-relevant historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {

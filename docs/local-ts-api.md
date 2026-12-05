@@ -359,8 +359,12 @@ current revision without an intake receipt key. Cancelling the retry stops its
 outstanding children and preserves completed stages.
 
 `GET /v1/preparation/runs/{runId}?view=search-progress` adds `currentPreparation`
-when a selected job's retry or wording continuation resolves an earlier failure.
-It checks the original search, job, posting revision and source hash, current Fit,
+when a selected job's retry or wording continuation changes its current outcome.
+The optional `resumeProgress` object maps job IDs to `awaiting_wording` for an
+outstanding choice, `resuming_wording` for its queued continuation, or `retrying`
+for an active retry in Compose or Render. The current failed-job count includes
+each job with a remaining failed stage once. The projection checks the original
+search, job, posting revision and source hash, current Fit,
 and any delivered PDF. A submitted PDF keeps its delivery status. A valid retry that
 skips a draft reports the saved Fit or language outcome and zero PDFs. If the
 retry encounters a different failing stage, the summary identifies that stage.
