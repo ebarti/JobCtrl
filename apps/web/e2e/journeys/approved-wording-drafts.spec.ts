@@ -296,6 +296,11 @@ test.describe("upgrading existing approved wording", () => {
     await expect(failures.getByRole("listitem")).toHaveCount(1);
     await expect(failures).toContainText("resume_selection_invalid");
 
+    const recheckedJob = (await history()).wordingChoiceDrafts[0]!.jobId;
+    const fitPath = "/v1/jobs/" + recheckedJob + "/fit";
+    const fit = await json<{score: {revision: number}}>(api, "get", fitPath);
+    await json(api, "post", fitPath + "/correct", {expected_revision: fit.score.revision, score: 9,
+      rationale: "The owner corrected the score and kept this job eligible for a draft."});
     const before = await json<{currentPreparation: {failedJobs: number}; resumeProgress: Record<string, string>}>(api, "get", historyUrl + "?view=search-progress");
     expect(before.currentPreparation.failedJobs).toBe(1);
     expect(Object.values(before.resumeProgress)).toEqual(Array(4).fill("awaiting_wording"));
@@ -320,6 +325,62 @@ test.describe("upgrading existing approved wording", () => {
     });
     await chooser.close();
   });
+
+  for (const change of ["application", "separate draft", "cancelled continuation", "failed continuation"] as const) {
+    test("an open search summary observes a wording wait stopped by " + change, async ({api, app, page}) => {
+      const {library} = await createBaseline(api);
+      const wording = "Documented recovery for the durable service.";
+      const historical = await approve(api, library, wording);
+      await app.upgradeSource();
+      const search = await action(api, "discovery.search", {boards: ["indeed"], queries: ["Synthetic engineer"], locations: ["Madrid"],
+        hoursOld: 0, newJobLimit: 1, prepareResumes: true});
+      const description = "Maintain recoverable workflows.";
+      (await app.external.next({match: call => call.path === "/jobstreaming/indeed"})).respond(indeedPage({jobs: [{
+        job_key: "wording-authority", company: "Synthetic company", title: "Synthetic engineer", location: "Madrid", description,
+      }], complete: true, cursor: null}));
+      await serveSearchAssessment(app, historical, description);
+      const found = await completed(api, search.runId);
+      const job = (found.result as {newJobIds: string[]}).newJobIds[0]!;
+      const historyUrl = "/v1/preparation/runs/" + search.runId;
+      const wait = async () => (await json<{wordingChoiceDrafts: {status: string; actionRunId: string; reason: string | null}[]}>(api, "get", historyUrl)).wordingChoiceDrafts[0]!;
+      await page.goto("/jobs");
+      const progress = page.getByRole("region", {name: "Job search progress", exact: true});
+      await expect(progress.getByText("1 awaiting a wording choice")).toBeVisible();
+      if (change === "application") {
+        await json(api, "post", "/v1/jobs/" + job + "/outcomes", {kind: "applied_confirmation", idempotencyKey: "outside-application"});
+      } else {
+        const chooser = await page.context().newPage();
+        await chooser.goto("/profile?section=experience");
+        await app.restartWorker(undefined, async () => {
+          await chooser.getByRole("article", {name: "Saved wording", exact: true}).filter({hasText: wording})
+            .getByRole("button", {name: "Use as current wording", exact: true}).click();
+          await expect(progress.getByText("1 résumé in progress", {exact: true})).toBeVisible();
+          if (change === "separate draft") {
+            const profile = await json<Library>(api, "get", "/v1/profile/wording");
+            await acceptBaseline(api, job, profile.profileVersion);
+            await expect(progress.getByText("1 résumé stopped", {exact: true})).toBeVisible();
+          } else if (change === "cancelled continuation") {
+            await json(api, "post", "/v1/action-runs/" + (await wait()).actionRunId + "/cancel", {});
+          } else {
+            await app.failRendering();
+          }
+        });
+        await chooser.close();
+        await expect.poll(async () => (await wait()).status, {timeout: 30_000}).toBe(
+          change === "separate draft" ? "superseded" : change === "cancelled continuation" ? "cancelled" : "failed");
+      }
+      await expect(progress.getByText("1 résumé stopped", {exact: true})).toBeVisible();
+      await expect(progress.getByText(/awaiting a wording choice|résumé in progress/)).toHaveCount(0);
+      const reason = change === "application" ? "application_submission_frozen" : (await wait()).reason;
+      expect(reason).toBeTruthy();
+      await progress.locator("summary").filter({hasText: "Search details"}).click();
+      await expect(progress.getByRole("list", {name: "Recorded preparation failures"})).toContainText(reason!);
+      expect(await json(api, "get", historyUrl + "?view=search-progress")).toMatchObject({
+        currentPreparation: {assessedJobs: 1, failedJobs: 1, failures: [{jobId: job, stage: "compose", code: reason}]},
+        resumeProgress: {},
+      });
+    });
+  }
 
   test("choosing only job-relevant historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {
     const { library } = await createBaseline(api);
