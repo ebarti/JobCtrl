@@ -266,6 +266,8 @@ interprets that evidence and verifies the exact saved revision before publishing
 the refreshed posting. For a fresh navigation, a `captured` or `rate_limited`
 completion requires successful dispatch. An undispatched lease can be released with
 `unavailable`, and the native retry still honors shared pacing.
+When an exact Chrome refresh supplies no employer evidence, the saved company
+value is retained with a reference to its previous posting revision.
 An authorized assessment report that supplies the exact description without
 verified posting context releases its lease as unavailable and lets the native
 retry proceed under the same pacing rules. A supplied malformed pane is refused.

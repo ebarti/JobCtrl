@@ -481,6 +481,13 @@ class JobsService:
                 verified_opening = await self.verify_discovery_opening(posting)
             if existing is not None and verified_opening is None:
                 posting = await self.acquirer.verify_refresh_identity(existing, posting, import_calls=import_calls)
+            if expected_description is not None and existing and existing["company"] and not posting["company"]:
+                # This exact Chrome refresh established new description evidence. An absent
+                # employer field carries no new evidence about the saved company's identity.
+                posting["company"] = existing["company"]
+                posting["provenance"]["retainedFields"] = {
+                    "company": {"postingRevision": existing["revision"], "sourceHash": existing["source_hash"]},
+                }
             if cancelled and cancelled():
                 raise AppError("action_cancelled", "Capture was cancelled.", 409)
             result = self.capture(
