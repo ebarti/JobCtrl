@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_shared_work import assert_reassessment_scope, current_fit_reassessment, fit_quote_refusal
+from jobctrl.semantic.schema import literal_schema_fits
 
 from .contract import (CONTRACT_VERSION, DIRECT_CATEGORIES, QUALIFIER_FIELDS, current_qualification, qualified_fields, qualification_binding,
                        qualification_key, require_contract, require_demand)
@@ -100,27 +101,6 @@ def qualification_response_schema(schema, achievement_ids=None, *, source_ids=No
                 options.append({"$ref": "#/$defs/" + name})
             fields[field]["items"] = options[0] if len(options) == 1 else {"anyOf": options}
     return response_schema
-
-
-def _literal_schema_fits(schema):
-    # OpenAI Structured Outputs counts all enum values, including shared defs.
-    # Count the documented name/value string budget before submitting a request.
-    values, characters, pending = 0, 0, [schema]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, dict):
-            enum = node.get("enum", [])
-            enum_size = sum(len(value) for value in enum if isinstance(value, str))
-            if len(enum) > 250 and enum_size > 15_000:
-                return False
-            values += len(enum)
-            characters += enum_size + sum(len(name) for field in ("properties", "$defs") for name in node.get(field, {}))
-            if isinstance(node.get("const"), str):
-                characters += len(node["const"])
-            pending.extend(node.values())
-        elif isinstance(node, list):
-            pending.extend(node)
-    return values <= 1000 and characters <= 120_000
 
 
 async def decide(model, *, operation, schema, instructions, sources, context, prompt_version="1", response_schema=None,
@@ -302,7 +282,7 @@ class Qualification:
         schema = qualification_response_schema(
             QualificationBatchDecision, inventory if receipt.restricted_achievements else None, source_ids=source_ids,
         )
-        if source_ids is not None and not _literal_schema_fits(schema):
+        if source_ids is not None and not literal_schema_fits(schema):
             raise AppError("fit_reassessment_changed", "The earlier request already used indexed citations.", 409)
         packed_context, _ = encode_context(context, sources)
         request = {"operation": "fit.qualification-batch", "instructions": QUALIFICATION_INSTRUCTIONS + TRANSPORT_INSTRUCTIONS,
@@ -342,7 +322,7 @@ class Qualification:
         source_refs = context.get("cohort_citation_sources") if bounded_citations else None
         achievement_ids = inventory if restrict_achievement_ids else None
         response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs)
-        indexed = bounded_citations and (use_citation_indices or use_requirement_indices or not _literal_schema_fits(response_schema))
+        indexed = bounded_citations and (use_citation_indices or use_requirement_indices or not literal_schema_fits(response_schema))
         if use_requirement_indices and not indexed:
             raise AppError("fit_citation_index_invalid", "Qualification requirement slots need bounded source citations.", 422)
         requirement_bindings = None
@@ -361,7 +341,7 @@ class Qualification:
             context.update(qualification_citation_version=INDEX_VERSION, qualification_citation_source_ids=source_ids)
             response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids, source_refs=source_refs,
                                                              indexed=True, requirement_count=requirement_count)
-            if achievement_ids and not _literal_schema_fits(response_schema):
+            if achievement_ids and not literal_schema_fits(response_schema):
                 indexed_achievements = True
                 schema = IndexedCohortAchievementQualificationBatch if cohort else IndexedAchievementQualificationBatch
                 if use_requirement_indices:
@@ -372,7 +352,7 @@ class Qualification:
                 context["qualification_achievement_version"] = ACHIEVEMENT_INDEX_VERSION
                 response_schema = qualification_response_schema(schema, achievement_ids, source_ids=source_ids,
                     source_refs=source_refs, indexed=True, indexed_achievements=True, requirement_count=requirement_count)
-            if not _literal_schema_fits(response_schema):
+            if not literal_schema_fits(response_schema):
                 raise AppError("fit_citation_index_invalid", "The qualification selection exceeds the supported schema budget.", 422)
         context, transport_binding = encode_context(context, sources)
         request = {"operation": "fit.qualification-batch", "instructions": instructions,

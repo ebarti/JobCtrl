@@ -35,7 +35,14 @@ Experience requirements. It prefers the strongest distinct evidence and can reus
 example across requirements.
 Each decision cites the offered requirement and exact wording. An empty decision
 is valid. Selection has no page target, bullet quota or effect on the Fit score.
-The workspace reuses a validated receipt for identical inputs.
+The workspace reuses a validated receipt for identical inputs. New requests
+constrain wording IDs to the offered inventory when it fits the provider schema.
+If a paid response omitted characters from a baseline wording ID, the selector
+can resolve the original choice when the selected achievement has one eligible
+wording and the model quoted its entire text exactly and uniquely among the
+offered wordings. The revision records the returned ID, resolved ID, approval
+and wording revision alongside the original receipt. Conflicting IDs and
+ambiguous wording still fail validation.
 
 The revision records each decision, its Fit or model authority, and the selected
 and omitted achievement IDs. Composition displays selected bullets in Profile
