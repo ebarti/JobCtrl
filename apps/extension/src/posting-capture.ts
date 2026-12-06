@@ -18,6 +18,7 @@ type CaptureWork = {
   databaseInstanceId: string;
   installationId: string;
   stagingKey: string;
+  reportDiagnostics?: boolean;
 } & (
   | { phase: "opening" }
   | { phase: "reading"; tabId: number; readUntil: number }
@@ -79,7 +80,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     if (!work) {
       if (!token) return;
       const installationId = await getInstallationId(local);
-      const { databaseInstanceId, task } = await claimPostingCapture(token, installationId, databasePin, baseUrl);
+      const { databaseInstanceId, task, reportDiagnostics } = await claimPostingCapture(token, installationId, databasePin, baseUrl);
       if (databasePin !== undefined && databaseInstanceId !== databasePin) return;
       if (databasePin === undefined) {
         await local.set({ [DATABASE_PIN_KEY]: databaseInstanceId });
@@ -87,7 +88,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
       }
       if (!task) return;
       work = {
-        task, databaseInstanceId, installationId,
+        task, databaseInstanceId, installationId, reportDiagnostics,
         stagingKey: crypto.randomUUID(), phase: "opening",
       };
       await store(work);
@@ -120,15 +121,18 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
         // before navigating, so a resumed read never issues a second navigation.
         await store(work);
         let started = false;
+        let dispatchGranted = false;
         try {
           const dispatchDeadline = await authorizePostingDispatch(token, databaseInstanceId, lease, baseUrl);
+          dispatchGranted = true;
           if (Date.now() < Math.min(dispatchDeadline, leaseDeadline)) {
             await browser.tabs.update(tabId, { url: posting.url });
             started = true;
           }
         } catch { /* Report the staging lease as unavailable on refusal or uncertainty. */ }
         if (!started) {
-          work = { ...work, phase: "reporting", result: UNAVAILABLE };
+          work = { ...work, phase: "reporting",
+            result: dispatchGranted ? { outcome: "unavailable", reason: "navigation_not_started" } : UNAVAILABLE };
           await store(work);
         }
       }
@@ -144,7 +148,8 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
 
     if (work.tabId !== null) await closeOwnedTab(browser, work.tabId);
     if (token && authorized) {
-      const completion = { ...lease, ...work.result };
+      const result = work.result.outcome === "unavailable" && !work.reportDiagnostics ? UNAVAILABLE : work.result;
+      const completion = { ...lease, ...result };
       for (let attempt = 0; attempt < 2; attempt++) {
         if (Date.now() >= leaseDeadline) break;
         try {
@@ -191,18 +196,24 @@ async function readOwnedPosting(
   jobId: string,
   deadline: number,
 ): Promise<PostingCaptureResult> {
+  let delay: "description_not_ready" | "modal_open" | undefined;
   do {
     const response = await browser.tabs.sendMessage<unknown>(
       tabId, { type: POSTING_CAPTURE_MESSAGE, jobId }, { frameId: 0 },
     ).catch(() => undefined);
     if (response && typeof response === "object" && "outcome" in response) {
       if (response.outcome === "rate_limited") return { outcome: "rate_limited" };
-      if (response.outcome === "unavailable") return UNAVAILABLE;
+      if (response.outcome === "unavailable") return { outcome: "unavailable", reason: "reader_unavailable" };
+      if (response.outcome === "loading") {
+        delay = "reason" in response && response.reason === "modal_open" ? "modal_open" : "description_not_ready";
+      }
       if (response.outcome === "captured") {
         const posting = "capturedUrl" in response ? linkedinPosting(response.capturedUrl) : null;
         const description = "description" in response ? response.description : null;
         if (posting?.jobId !== jobId || typeof description !== "string" ||
-            !description.trim() || description.length > POSTING_CAPTURE_TEXT_LIMIT) return UNAVAILABLE;
+            !description.trim() || description.length > POSTING_CAPTURE_TEXT_LIMIT) {
+          return { outcome: "unavailable", reason: "reader_unavailable" };
+        }
         const postingText = "postingText" in response ? response.postingText : undefined;
         const suffix = `\n\n${description}`;
         const validPostingText = typeof postingText === "string" &&
@@ -217,7 +228,7 @@ async function readOwnedPosting(
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
-  return UNAVAILABLE;
+  return { outcome: "unavailable", reason: delay ?? "no_content_script_reply" };
 }
 
 async function readExistingPosting(browser: BrowserApi, jobId: string): Promise<PostingCaptureResult> {

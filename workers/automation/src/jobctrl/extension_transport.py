@@ -45,6 +45,9 @@ FORBIDDEN_HEADERS = frozenset({
     "user-agent", "authorization", "proxy-authorization",
 })
 TERMINAL = frozenset({"succeeded", "failed"})
+POSTING_UNAVAILABLE_REASONS = frozenset({
+    "no_content_script_reply", "description_not_ready", "modal_open", "reader_unavailable", "navigation_not_started",
+})
 
 
 def _json(value, status=200):
@@ -191,8 +194,12 @@ def build_extension_routes(runtime, jobs, *, application):
         if not isinstance(body, dict) or set(body) != {"installationId"}:
             raise AppError("invalid_extension_request", "A Chrome installation ID is required.")
         installation_id = _uuid(body["installationId"])
-        task = chrome_capture.claim(installation_id, open_page=request.query_params.get("existingPage") == "1") if chrome_capture is not None else None
-        return _json({"ok": True, "databaseInstanceId": runtime.database.instance_id, "task": task})
+        open_page = request.query_params.get("existingPage") == "1"
+        protocol = request.query_params.get("protocol")
+        diagnostics = chrome_capture is not None and open_page and protocol == chrome_capture.diagnostic_protocol
+        task = chrome_capture.claim(installation_id, open_page=open_page, diagnostics=diagnostics) if chrome_capture is not None else None
+        return _json({"ok": True, "databaseInstanceId": runtime.database.instance_id, "task": task,
+                      **({"protocol": protocol} if diagnostics else {})})
 
     async def dispatch_posting_capture(request):
         if request.headers.get("expected-database-instance-id") != runtime.database.instance_id:
@@ -218,6 +225,9 @@ def build_extension_routes(runtime, jobs, *, application):
         if not required <= set(body) <= allowed:
             raise AppError("invalid_extension_request", "The Chrome capture envelope is invalid.")
         result = {"outcome": body["outcome"]}
+        reason = request.query_params.get("reason")
+        if reason is not None and (body["outcome"] != "unavailable" or reason not in POSTING_UNAVAILABLE_REASONS):
+            raise AppError("invalid_extension_request", "The posting capture reason is unsupported.")
         if captured:
             description = _text(body["description"], maximum=64000, label="posting description")
             if "\0" in description:
@@ -230,7 +240,7 @@ def build_extension_routes(runtime, jobs, *, application):
                 result["postingText"] = pane
         if chrome_capture is None:
             raise ConflictError("Discovery posting capture is unavailable.")
-        chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]), result)
+        chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]), result, reason=reason)
         return _json({"ok": True})
 
     return (
