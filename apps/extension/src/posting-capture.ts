@@ -7,11 +7,16 @@ import {
 import { isDescriptionStage, linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT,
   type DescriptionStage, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
 
+import {
+  ARM_POSTING_INSPECTION, POSTING_INSPECTION_ARM_MS, POSTING_INSPECTION_KEY, POSTING_INSPECTION_PAGE, POSTING_READ_TIMEOUT_MS,
+  type PostingInspectionEvidence, type PostingInspectionState,
+} from "./posting-inspection-protocol";
+import type { RenderedPostingSample } from "./posting-inspection-evidence";
+
 const CAPTURE_ALARM = "jobctrlLinkedInPostingCapture";
 const INSTALLATION_KEY = "jobctrlPostingCaptureInstallationId";
 const DATABASE_PIN_KEY = "jobctrlPostingCaptureDatabaseInstanceId";
 const WORK_KEY = "jobctrlPendingPostingCapture";
-const READ_TIMEOUT_MS = 12_000;
 const UNAVAILABLE = { outcome: "unavailable" } as const;
 
 type CaptureWork = {
@@ -20,6 +25,7 @@ type CaptureWork = {
   installationId: string;
   stagingKey: string;
   reportDiagnostics?: boolean;
+  inspectionArmId?: string;
 } & (
   | { phase: "opening" }
   | { phase: "reading"; tabId: number; readUntil: number }
@@ -54,6 +60,19 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     // alarm can continue after an API outage or worker eviction.
     void enqueue(tick).catch(() => undefined).finally(() => { tickQueued = false; });
   });
+  browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || typeof message !== "object" || !("type" in message) || message.type !== ARM_POSTING_INSPECTION ||
+        !("jobId" in message) || typeof message.jobId !== "string" || !/^[0-9]{1,30}$/.test(message.jobId) ||
+        sender.url?.split("#", 1)[0] !== browser.runtime.getURL(POSTING_INSPECTION_PAGE)) return;
+    const jobId = message.jobId;
+    void enqueue(async () => {
+      const arm: PostingInspectionState = {
+        status: "armed", jobId, armId: crypto.randomUUID(), expiresAt: Date.now() + POSTING_INSPECTION_ARM_MS,
+      };
+      await session.set({ [POSTING_INSPECTION_KEY]: arm });
+    }).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  });
   startPolling();
   return (token, baseUrl) => enqueue(async () => {
     const origin = normalizeLoopbackBaseUrl(baseUrl);
@@ -76,7 +95,9 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     const baseUrl = normalizeLoopbackBaseUrl(saved[API_ORIGIN_STORAGE_KEY]);
     const token = typeof saved[tokenKey] === "string" ? saved[tokenKey].trim() : "";
     let databasePin = typeof saved[DATABASE_PIN_KEY] === "string" ? saved[DATABASE_PIN_KEY] : undefined;
-    let work = await readWork();
+    const pending = await session.get([WORK_KEY, POSTING_INSPECTION_KEY]);
+    const inspection = pending[POSTING_INSPECTION_KEY] as PostingInspectionState | undefined;
+    let work = pending[WORK_KEY] as CaptureWork | undefined;
     const freshClaim = !work;
     if (!work) {
       if (!token) return;
@@ -88,8 +109,11 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
         databasePin = databaseInstanceId;
       }
       if (!task) return;
+      const inspectionArmId = task.mode !== "existing_page" && inspection?.status === "armed" &&
+        inspection.jobId === linkedinPosting(task.url)?.jobId && Date.now() < inspection.expiresAt ? inspection.armId : undefined;
       work = {
         task, databaseInstanceId, installationId, reportDiagnostics,
+        ...(inspectionArmId ? { inspectionArmId } : {}),
         stagingKey: crypto.randomUUID(), phase: "opening",
       };
       await store(work);
@@ -100,10 +124,13 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     const leaseDeadline = Date.parse(expiresAt);
     const posting = linkedinPosting(taskUrl);
     const authorized = Boolean(token) && databasePin === work.databaseInstanceId && Date.now() < leaseDeadline;
+    const wasReporting = work.phase === "reporting";
+    const inspect = !wasReporting && inspection?.status === "armed" &&
+      work.inspectionArmId === inspection.armId && inspection.jobId === posting?.jobId;
+    let sample: PostingInspectionEvidence["sample"] = null;
     if (work.phase === "opening" && work.task.mode === "existing_page") {
       const result = authorized && posting ? await readExistingPosting(browser, posting.jobId) : UNAVAILABLE;
       work = { ...work, phase: "reporting", tabId: null, result };
-      await store(work);
     }
     if (work.phase === "opening") {
       const url = stagingUrl(work);
@@ -115,9 +142,8 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
       tabId ??= await findStagingTab(url);
       if (!posting || !authorized || tabId === undefined || Date.now() >= leaseDeadline) {
         work = { ...work, phase: "reporting", tabId: tabId ?? null, result: UNAVAILABLE };
-        await store(work);
       } else {
-        work = { ...work, phase: "reading", tabId, readUntil: Math.min(Date.now() + READ_TIMEOUT_MS, leaseDeadline) };
+        work = { ...work, phase: "reading", tabId, readUntil: Math.min(Date.now() + POSTING_READ_TIMEOUT_MS, leaseDeadline) };
         // Chrome tab IDs stay unique for this browser session. Persist the ID
         // before navigating, so a resumed read never issues a second navigation.
         await store(work);
@@ -134,20 +160,28 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
         if (!started) {
           work = { ...work, phase: "reporting",
             result: dispatchGranted ? { outcome: "unavailable", reason: "navigation_not_started" } : UNAVAILABLE };
-          await store(work);
         }
       }
     }
 
     if (work.phase === "reading") {
-      const read: PostingCaptureResult & { stage?: DescriptionStage } = authorized && posting && Date.now() < leaseDeadline
-        ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil)
+      const read: OwnedPostingRead = authorized && posting && Date.now() < leaseDeadline
+        ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil, inspect ? {} : undefined)
         : UNAVAILABLE;
       // Older workers can resume the same reporting record with its original receipt.
-      const { stage, ...result } = read;
+      const { stage, sample: renderedSample, ...result } = read;
+      sample = renderedSample ?? null;
       work = { ...work, phase: "reporting", result, ...(stage ? { stage } : {}) };
-      await store(work);
     }
+
+    if (inspect && posting) {
+      const evidence = inspectionEvidence(posting.jobId, work.tabId, {
+        ...work.result, ...(work.stage ? { stage: work.stage } : {}), sample,
+      });
+      const ready: PostingInspectionState = { status: "ready", jobId: posting.jobId, evidence };
+      // Persist the paired evidence with the reporting record before tab cleanup.
+      await session.set({ [WORK_KEY]: work, [POSTING_INSPECTION_KEY]: ready });
+    } else if (!wasReporting) await store(work);
 
     if (work.tabId !== null) await closeOwnedTab(browser, work.tabId);
     if (token && authorized) {
@@ -193,31 +227,68 @@ async function getInstallationId(storage: BrowserStorageArea): Promise<string> {
   return id;
 }
 
+type OwnedPostingRead = PostingCaptureResult & { stage?: DescriptionStage; sample?: PostingInspectionEvidence["sample"] };
+type InspectionOptions = { onMatched?: () => void };
+
+export async function inspectExistingPosting(
+  browser: BrowserApi, tabId: number, jobId: string, waitForTargetUntil: number, onMatched: () => void,
+): Promise<PostingInspectionEvidence> {
+  const read = await readOwnedPosting(browser, tabId, jobId, waitForTargetUntil, { onMatched });
+  return inspectionEvidence(jobId, tabId, read);
+}
+
+function inspectionEvidence(jobId: string, tabId: number | null, read: OwnedPostingRead): PostingInspectionEvidence {
+  const result = read.outcome === "captured"
+    ? { outcome: read.outcome, capturedUrl: read.capturedUrl }
+    : read.outcome === "unavailable"
+      ? { outcome: read.outcome, ...(read.reason ? { reason: read.reason } : {}), ...(read.stage ? { stage: read.stage } : {}) }
+      : { outcome: read.outcome };
+  return { version: 1, jobId, tabId, result, sample: read.sample ?? null };
+}
+
 async function readOwnedPosting(
   browser: BrowserApi,
   tabId: number,
   jobId: string,
   deadline: number,
-): Promise<PostingCaptureResult & { stage?: DescriptionStage }> {
+  inspection?: InspectionOptions,
+): Promise<OwnedPostingRead> {
   let delay: PostingReadDelay | undefined;
+  let sample: PostingInspectionEvidence["sample"] = null;
+  let waiting = inspection?.onMatched !== undefined;
   do {
-    const response = await browser.tabs.sendMessage<unknown>(
-      tabId, { type: POSTING_CAPTURE_MESSAGE, jobId }, { frameId: 0 },
+    const reply = browser.tabs.sendMessage<unknown>(
+      tabId, { type: POSTING_CAPTURE_MESSAGE, jobId, ...(inspection ? { inspect: true } : {}) }, { frameId: 0 },
     ).catch(() => undefined);
+    const response = inspection ? await boundedReply(reply, deadline) : await reply;
     if (response && typeof response === "object" && "outcome" in response) {
-      if (response.outcome === "rate_limited") return { outcome: "rate_limited" };
-      if (response.outcome === "unavailable") return { outcome: "unavailable", reason: "reader_unavailable" };
-      if (response.outcome === "loading") {
+      const rendered = inspection && "sample" in response ? response.sample as RenderedPostingSample | undefined : undefined;
+      if (waiting && rendered) {
+        waiting = false;
+        deadline = Date.now() + POSTING_READ_TIMEOUT_MS;
+        inspection?.onMatched?.();
+      }
+      if (!waiting && response.outcome === "rate_limited") {
+        return { outcome: "rate_limited", ...(rendered ? { sample: { ...rendered, reader: { outcome: "rate_limited" } } } : {}) };
+      }
+      if (!waiting && response.outcome === "unavailable") {
+        const reason = "reader_unavailable" as const;
+        return { outcome: "unavailable", reason,
+          ...(rendered ? { sample: { ...rendered, reader: { outcome: "unavailable" } } } : {}) };
+      }
+      if (!waiting && response.outcome === "loading") {
         const reason = "reason" in response ? response.reason : undefined;
         delay = reason === "modal_open" ? { reason } : { reason: "description_not_ready",
           ...(reason === "description_not_ready" && "stage" in response && isDescriptionStage(response.stage) ? { stage: response.stage } : {}) };
+        sample = rendered ? { ...rendered, reader: { outcome: "loading", ...delay } } : null;
       }
-      if (response.outcome === "captured") {
+      if (!waiting && response.outcome === "captured") {
+        const observed = rendered ? { sample: { ...rendered, reader: { outcome: "captured" as const } } } : {};
         const posting = "capturedUrl" in response ? linkedinPosting(response.capturedUrl) : null;
         const description = "description" in response ? response.description : null;
         if (posting?.jobId !== jobId || typeof description !== "string" ||
             !description.trim() || description.length > POSTING_CAPTURE_TEXT_LIMIT) {
-          return { outcome: "unavailable", reason: "reader_unavailable" };
+          return { outcome: "unavailable", reason: "reader_unavailable", ...observed };
         }
         const postingText = "postingText" in response ? response.postingText : undefined;
         const suffix = `\n\n${description}`;
@@ -226,14 +297,26 @@ async function readOwnedPosting(
           postingText.slice(0, -suffix.length).trim();
         return {
           outcome: "captured", capturedUrl: posting.url, description,
-          ...(validPostingText ? { postingText } : {}),
+          ...(validPostingText ? { postingText } : {}), ...observed,
         };
       }
     }
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
-  return { outcome: "unavailable", ...(delay ?? { reason: "no_content_script_reply" }) };
+  return { outcome: "unavailable", ...(delay ?? { reason: "no_content_script_reply" }), ...(sample ? { sample } : {}) };
+}
+
+async function boundedReply(reply: Promise<unknown>, deadline: number): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reply,
+      new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function readExistingPosting(browser: BrowserApi, jobId: string): Promise<PostingCaptureResult> {
