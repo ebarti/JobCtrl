@@ -5,7 +5,7 @@ import { test, expect, json, action, completed, modelCall, terminal, type Applic
 import { acceptReuseRequirements, captureReusePosting, type CapturedPosting } from "./reuse-data.js";
 import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
-import { servePostingAssessment } from "./search-assessment-data.js";
+import { servePostingAssessment, serveSearchAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
 import { authoredTypedExtraction, catalogMatching, catalogSource, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
