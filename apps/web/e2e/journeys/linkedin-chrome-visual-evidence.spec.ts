@@ -68,7 +68,7 @@ test("the packaged Chrome inspection exports visible posting evidence with the a
     const contents = await saveEvidence(inspection, testInfo, "unrecognized-posting-evidence.json");
     const receipt = JSON.parse(contents) as PostingInspectionEvidence;
     await expect(inspection.getByRole("status")).toHaveText("Result: unavailable (boundary_unrecognized).");
-    const stage = { reason: "description_not_ready", stage: "boundary_unrecognized" };
+    const stage = { reason: "description_not_ready", stage: "boundary_unrecognized", layout: "heading_wrapper:section:header:h2:1" };
     expect(receipt).toMatchObject({ version: 1, jobId: postingId, tabId, result: { outcome: "unavailable", ...stage },
       sample: { responseStatus: 200, reader: { outcome: "loading", ...stage }, regions: expect.any(Array) } });
     expect(receipt.sample?.regions).toEqual(expect.arrayContaining([

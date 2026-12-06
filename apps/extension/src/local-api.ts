@@ -7,7 +7,8 @@ import {
   type ExtensionCaptureIngestResponse,
 } from "@jobctrl/contracts";
 
-import { isDescriptionStage, POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL, type DescriptionStage, type PostingCaptureResult } from "./posting-capture-protocol";
+import { isDescriptionStage, POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL, type DescriptionDiagnostic, type PostingCaptureResult } from "./posting-capture-protocol";
+import { isPostingLayoutDiagnostic } from "./posting-layout-diagnostic";
 
 export const DEFAULT_API_ORIGIN = "http://127.0.0.1:8766";
 export const API_ORIGIN_STORAGE_KEY = "jobctrlExtensionApiOrigin";
@@ -92,12 +93,17 @@ export async function completePostingCapture(
   databaseInstanceId: string,
   completion: PostingCaptureResult & PostingCaptureLease,
   baseUrl?: string,
-  stage?: DescriptionStage,
+  diagnostic?: DescriptionDiagnostic,
 ): Promise<void> {
   if (completion.outcome === "unavailable") {
     const { reason, ...receipt } = completion;
     const query = reason ? new URLSearchParams({ reason }) : new URLSearchParams();
-    if (reason === "description_not_ready" && isDescriptionStage(stage)) query.set("stage", stage);
+    if (reason === "description_not_ready" && isDescriptionStage(diagnostic?.stage)) {
+      query.set("stage", diagnostic.stage);
+      if (diagnostic.stage === "boundary_unrecognized" && isPostingLayoutDiagnostic(diagnostic.layout)) {
+        query.set("layout", diagnostic.layout);
+      }
+    }
     await postPostingCapture("complete", token, receipt, databaseInstanceId, baseUrl,
       query.size ? `?${query}` : "");
   } else {

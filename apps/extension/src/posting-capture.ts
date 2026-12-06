@@ -5,7 +5,8 @@ import {
   type PostingCaptureTask,
 } from "./local-api";
 import { isDescriptionStage, linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT,
-  type DescriptionExpansion, type DescriptionStage, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
+  type DescriptionDiagnostic, type DescriptionExpansion, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
+import { isPostingLayoutDiagnostic } from "./posting-layout-diagnostic";
 
 import {
   ARM_POSTING_INSPECTION, POSTING_INSPECTION_ARM_MS, POSTING_INSPECTION_KEY, POSTING_INSPECTION_PAGE, POSTING_READ_TIMEOUT_MS,
@@ -29,7 +30,7 @@ type CaptureWork = {
 } & (
   | { phase: "opening" }
   | { phase: "reading"; tabId: number; readUntil: number; expandDescription?: boolean }
-  | { phase: "reporting"; tabId: number | null; result: PostingCaptureResult; stage?: DescriptionStage }
+  | ({ phase: "reporting"; tabId: number | null; result: PostingCaptureResult } & DescriptionDiagnostic)
 );
 
 export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (token: string, baseUrl?: string) => Promise<void> {
@@ -173,15 +174,16 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
         ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil, inspect ? {} : undefined, work.expandDescription)
         : UNAVAILABLE;
       // Older workers can resume the same reporting record with its original receipt.
-      const { stage, sample: renderedSample, expansion: descriptionExpansion, ...result } = read;
+      const { stage, layout, sample: renderedSample, expansion: descriptionExpansion, ...result } = read;
       sample = renderedSample ?? null;
       expansion = descriptionExpansion;
-      work = { ...work, phase: "reporting", result, ...(stage ? { stage } : {}) };
+      work = { ...work, phase: "reporting", result, ...(stage ? { stage } : {}), ...(layout ? { layout } : {}) };
     }
 
     if (inspect && posting) {
       const evidence = await inspectionEvidence(posting.jobId, work.tabId, {
-        ...work.result, ...(work.stage ? { stage: work.stage } : {}), ...(expansion ? { expansion } : {}), sample,
+        ...work.result, ...(work.stage ? { stage: work.stage } : {}), ...(work.layout ? { layout: work.layout } : {}),
+        ...(expansion ? { expansion } : {}), sample,
       });
       const ready: PostingInspectionState = { status: "ready", jobId: posting.jobId, evidence };
       // Persist the paired evidence with the reporting record before tab cleanup.
@@ -195,7 +197,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
       for (let attempt = 0; attempt < 2; attempt++) {
         if (Date.now() >= leaseDeadline) break;
         try {
-          await completePostingCapture(token, databaseInstanceId, completion, baseUrl, work.stage);
+          await completePostingCapture(token, databaseInstanceId, completion, baseUrl, work);
           break;
         } catch (error) {
           if (error instanceof LocalApiError && [400, 401, 403, 404, 409, 410, 422].includes(error.status ?? 0)) break;
@@ -232,8 +234,7 @@ async function getInstallationId(storage: BrowserStorageArea): Promise<string> {
   return id;
 }
 
-type OwnedPostingRead = PostingCaptureResult & {
-  stage?: DescriptionStage;
+type OwnedPostingRead = PostingCaptureResult & DescriptionDiagnostic & {
   sample?: PostingInspectionEvidence["sample"];
   expansion?: DescriptionExpansion;
 };
@@ -250,7 +251,8 @@ async function inspectionEvidence(jobId: string, tabId: number | null, read: Own
   const result = read.outcome === "captured"
     ? await capturedEvidence(read)
     : read.outcome === "unavailable"
-      ? { outcome: read.outcome, ...(read.reason ? { reason: read.reason } : {}), ...(read.stage ? { stage: read.stage } : {}) }
+      ? { outcome: read.outcome, ...(read.reason ? { reason: read.reason } : {}), ...(read.stage ? { stage: read.stage } : {}),
+        ...(read.layout ? { layout: read.layout } : {}) }
       : { outcome: read.outcome };
   return { version: 1, jobId, tabId, result, sample: read.sample ?? null };
 }
@@ -315,8 +317,10 @@ async function readOwnedPosting(
       }
       if (!waiting && response.outcome === "loading") {
         const reason = "reason" in response ? response.reason : undefined;
+        const stage = reason === "description_not_ready" && "stage" in response && isDescriptionStage(response.stage) ? response.stage : undefined;
+        const layout = stage === "boundary_unrecognized" && "layout" in response && isPostingLayoutDiagnostic(response.layout) ? response.layout : undefined;
         delay = reason === "modal_open" ? { reason } : { reason: "description_not_ready",
-          ...(reason === "description_not_ready" && "stage" in response && isDescriptionStage(response.stage) ? { stage: response.stage } : {}) };
+          ...(stage ? { stage } : {}), ...(layout ? { layout } : {}) };
         sample = rendered ? { ...rendered, reader: { outcome: "loading", ...delay } } : null;
       }
       if (!waiting && response.outcome === "captured") {
