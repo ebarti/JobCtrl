@@ -80,6 +80,7 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
     expect(original.ok()).toBe(true);
     const bytes = await original.body();
     let incumbentCoverage: unknown;
+    let promotedApproval: { variantId: string; text: string } | undefined;
     let manual: Awaited<ReturnType<typeof action>> | undefined;
     let borrowedCall: Awaited<ReturnType<typeof modelCall>> | undefined;
     if (mode === "protected incumbent" || borrowed) {
@@ -140,6 +141,7 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
             expectedProfileVersion: review.profileVersion, expectedVariantRevision: variant.revision,
             exactText: approvedText, decision: "approve",
           });
+          promotedApproval = { variantId: variant.variant_id, text: approvedText };
         }
         if (refusedBeforeAdmission) await configureAI(true);
         await app.restartWorker();
@@ -160,9 +162,15 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
         readyResumes: 0, assessedJobs: 1,
         failures: expect.arrayContaining([expect.objectContaining({ jobId, stage: "render", code: "search_resume_not_current" })]),
       } });
-      expect((await drafts())[0]!).toMatchObject({
-        composition_freshness: { current: false, stale_reasons: ["profile_changed"] },
+      await expect.poll(async () => current((await drafts())[0]!)).toMatchObject({
+        selected_variants: [expect.objectContaining({ variant_id: promotedApproval!.variantId })],
+        renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
       });
+      const maintained = current((await drafts())[0]!);
+      expect(maintained.revision_id).not.toBe(current(early).revision_id);
+      const refreshed = await api.get(`/v1/resumes/${early.resume_id}/export?format=pdf&artifact_id=${maintained.renders[0]!.artifact_id}`);
+      expect(refreshed.ok()).toBe(true);
+      expect((await app.inspectPdf(await refreshed.body())).text.replace(/\s+/g, " ")).toContain(promotedApproval!.text);
     } else {
       expect(result).toMatchObject({ status: "completed", preparation: {
         readyResumes: 1, assessedJobs: 1, wordingProposals: wantsProposal && !failedProposal ? 1 : 0,
@@ -175,10 +183,12 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
         rationale: "Use the existing recovery facts.", citations: citeSources(borrowedCall, [achievement.source_refs[0]!.source_id]) });
       await completed(api, manual!.runId);
     }
-    const saved = current((await drafts())[0]!);
+    const savedDraft = (await drafts())[0]!;
+    const saved = savedDraft.revisions.find(row => row.revision_id === current(early).revision_id)!;
     expect(saved).toMatchObject({ revision_id: current(early).revision_id, selected_variants: current(early).selected_variants,
       renders: current(early).renders });
     if (mode !== "promoted approval restart") {
+      expect(savedDraft.current_revision).toBe(saved.revision_id);
       expect(saved).toMatchObject({ fixed_wording_coverage: { status: "checked", manifest: {
         requirements: [expect.objectContaining({ requirement_id: ownRequirement, covered: mode === "covered" || mode === "protected incumbent" })],
       } } });

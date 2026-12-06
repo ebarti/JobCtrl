@@ -710,9 +710,11 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
         await app.resumeCohortBoundary();
       }
       const result = (await completed(api, search.runId)).result;
-      expect(result).toMatchObject({ status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
-        expect.objectContaining({ jobId: job.job_id, stage: "compose", code: "fit_not_current" }),
-      ]) } });
+      expect(result).toMatchObject({ status: "partial", preparation: { assessedJobs: 0, failedJobs: 1, readyResumes: 0,
+        failures: expect.arrayContaining([
+          { jobId: job.job_id, stage: "fit", code: "revision_conflict" },
+          { jobId: job.job_id, stage: "wording", code: "fit_not_current" },
+        ]) } });
       expect(await app.wordingCoverageReceipts()).toEqual([]);
       expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.wording-coverage-grouped" || call.body?.["operation"] === "profile.wording_authoring")).toHaveLength(0);
       expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
