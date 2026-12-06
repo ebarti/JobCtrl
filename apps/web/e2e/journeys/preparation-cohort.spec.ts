@@ -77,7 +77,9 @@ test.describe("accepted posting and run history migration", () => {
       }),
       qualificationExpected: false,
     });
-    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1, assessedJobs: 1 });
+    expect((await completed(api, next.runId)).result).toMatchObject({
+      newJobs: 0, observedJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 },
+    });
     expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
