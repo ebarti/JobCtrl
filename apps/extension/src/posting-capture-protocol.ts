@@ -1,12 +1,16 @@
 export const POSTING_CAPTURE_MESSAGE = "jobctrl.linkedin.capturePosting";
 export const POSTING_CAPTURE_TEXT_LIMIT = 32_000;
+export const POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL = "posting-capture-v3";
+
+type PostingReadDelay = "description_not_ready" | "modal_open";
+type PostingUnavailableReason = PostingReadDelay | "no_content_script_reply" | "reader_unavailable" | "navigation_not_started";
 
 export type PostingCaptureResult =
   | { outcome: "captured"; capturedUrl: string; description: string; postingText?: string }
   | { outcome: "rate_limited" }
-  | { outcome: "unavailable" };
+  | { outcome: "unavailable"; reason?: PostingUnavailableReason };
 
-export type PostingCapturePageResponse = PostingCaptureResult | { outcome: "loading" };
+export type PostingCapturePageResponse = PostingCaptureResult | { outcome: "loading"; reason: PostingReadDelay };
 
 export function linkedinPosting(value: unknown): { jobId: string; url: string } | null {
   if (typeof value !== "string" || value.length > 4096 || /[\\\r\n\t]/.test(value)) return null;

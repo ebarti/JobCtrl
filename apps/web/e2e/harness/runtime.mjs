@@ -1047,6 +1047,33 @@ print(round(deadline * 1000))
 `, workspace], { env, timeout: 5000 });
         return Number(inspected.stdout);
       },
+      async chromeCaptureReceipts(runId) {
+        const inspected = await execFile(pythonExecutable, ["-c", `
+import json, os, pathlib, sys
+import psycopg
+root = pathlib.Path(sys.argv[1])
+owner = json.loads((root / ".jobctrl-e2e-owned.json").read_text())
+assert owner["workspace"] == str(root) and owner["token"] == os.environ["JOBCTRL_E2E_TOKEN"]
+with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_transaction_read_only=on") as conn:
+    protocol, last_seen, reader = conn.execute(
+        """SELECT e.version,e.last_seen,o.result_json::jsonb->>'protocol'
+           FROM extension_installation e LEFT JOIN discovery_operations o
+             ON o.operation_id='posting-capture:reader'
+             AND (o.result_json::jsonb->>'lastSeen')::double precision=e.last_seen WHERE e.id=1""").fetchone()
+    tasks = [{"taskId": ident, "state": state, "authorized": authorized, "outcome": outcome, "reason": reason,
+              "diagnosticsInReceipt": in_receipt}
+             for ident, state, authorized, outcome, reason, in_receipt in conn.execute(
+                 """SELECT b.task_id,b.state,d.operation_id IS NOT NULL,
+                          b.result_json::jsonb->>'outcome',d.result_json::jsonb->>'reason',
+                          COALESCE(b.result_json::jsonb ?| ARRAY['navigationAuthorized','reason'],false)
+                    FROM extension_browser_tasks b LEFT JOIN discovery_operations d
+                      ON d.operation_id='posting-capture:task:' || b.task_id
+                    WHERE b.run_id=%s AND b.source_id='jobctrl:linkedin-posting-capture'
+                    ORDER BY b.created_at""", (sys.argv[2],))]
+    print(json.dumps({"protocol": protocol, "readerProtocol": reader, "lastSeen": last_seen, "tasks": tasks}))
+`, workspace, runId], { env, timeout: 5000 });
+        return JSON.parse(inspected.stdout);
+      },
       async discoveryCheckpoint(runId) {
         // Read actual committed SDK checkpoints/receipts; never seed domain
         // state or infer an acknowledgement from the next outbound request.

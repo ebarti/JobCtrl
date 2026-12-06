@@ -15,6 +15,9 @@ from jobctrl.features.discovery.retry_turns import due_retry
 SOURCE = "jobctrl:linkedin-posting-capture"
 PROTOCOL = "posting-capture-v1"
 OPEN_PAGE_PROTOCOL = "posting-capture-v2"
+DIAGNOSTIC_PROTOCOL = "posting-capture-v3"
+READER_HEARTBEAT = "posting-capture:reader"
+NAVIGATION_DIAGNOSTIC_PREFIX = "posting-capture:task:"
 PRESENCE_SECONDS = 75
 CLAIM_SECONDS = 40
 CAPTURE_SECONDS = 65
@@ -82,6 +85,8 @@ class ChromeCapturePending(Exception):
 
 
 class ChromePostingCapture:
+    diagnostic_protocol = DIAGNOSTIC_PROTOCOL
+
     def __init__(self, repository):
         self.repository = repository
         self.database = repository.database
@@ -247,7 +252,7 @@ class ChromePostingCapture:
                                      open_page=request.get("existingPage", False))
         return request if expected == request else None
 
-    def claim(self, installation_id, *, open_page=False):
+    def claim(self, installation_id, *, open_page=False, diagnostics=False):
         with self.database.transaction() as conn:
             clock = time.time()
             installed = conn.execute(
@@ -261,6 +266,16 @@ class ChromePostingCapture:
             ).fetchone()
             if installed is None:
                 return None
+            if diagnostics and open_page:
+                # Bind the marker to this exact heartbeat. An older API can
+                # update presence without claiming the newer reader build.
+                conn.execute(
+                    """INSERT INTO discovery_operations VALUES(?,'posting_capture_reader',?,?,?)
+                       ON CONFLICT(operation_id) DO UPDATE SET input_fingerprint=excluded.input_fingerprint,
+                           result_json=excluded.result_json,created_at=excluded.created_at""",
+                    (READER_HEARTBEAT, fingerprint(installation_id), json.dumps({"protocol": DIAGNOSTIC_PROTOCOL, "lastSeen": clock}),
+                     datetime.fromtimestamp(clock, tz=timezone.utc).isoformat()),
+                )
             if active_capture(conn, installation_id, clock):
                 return None
             while True:
@@ -310,6 +325,12 @@ class ChromePostingCapture:
             request = self._current(conn, row, clock)
             if row["state"] != "leased" or row["lease_deadline"] <= clock or not request or request.get("existingPage"):
                 raise ConflictError("The Chrome capture lease no longer authorizes navigation.")
+            diagnostics = conn.execute(
+                """SELECT 1 FROM discovery_operations o JOIN extension_installation e ON e.id=1
+                   WHERE o.operation_id=? AND o.input_fingerprint=? AND e.installation_id=?
+                   AND (o.result_json::jsonb->>'lastSeen')::double precision=e.last_seen""",
+                (READER_HEARTBEAT, fingerprint(installation_id), installation_id),
+            ).fetchone()
             # Hold the pacing slot through the last permitted start plus
             # the ordinary minimum interval between navigation starts.
             gate = self.repository.reserve_board_request(
@@ -321,14 +342,22 @@ class ChromePostingCapture:
             if row["lease_deadline"] <= clock:
                 raise ConflictError("The Chrome capture lease expired before navigation.")
             conn.execute("UPDATE extension_browser_tasks SET state='dispatched' WHERE task_id=?", (task_id,))
+            if diagnostics:
+                conn.execute("INSERT INTO discovery_operations VALUES(?,'posting_capture_diagnostics',?,?,?)",
+                             (NAVIGATION_DIAGNOSTIC_PREFIX + task_id, fingerprint(lease_id), "{}",
+                              datetime.fromtimestamp(clock, tz=timezone.utc).isoformat()))
             expires = min(row["lease_deadline"], clock + DISPATCH_SECONDS)
             return datetime.fromtimestamp(expires, tz=timezone.utc).isoformat()
 
-    def complete(self, installation_id, task_id, lease_id, result):
+    def complete(self, installation_id, task_id, lease_id, result, *, reason=None):
         with self.database.transaction() as conn:
             clock = time.time()
             row = self._lease(conn, installation_id, task_id, lease_id)
             task_request = json.loads(row["request_json"])
+            diagnostic = conn.execute(
+                "SELECT result_json FROM discovery_operations WHERE operation_id=? AND input_fingerprint=?",
+                (NAVIGATION_DIAGNOSTIC_PREFIX + task_id, fingerprint(lease_id)),
+            ).fetchone()
             recorded = result
             if result["outcome"] == "captured":
                 if linkedin_posting_id(result["capturedUrl"]) != linkedin_posting_id(task_request["url"]):
@@ -341,7 +370,7 @@ class ChromePostingCapture:
             if row["state"] in {"succeeded", "failed"} and row["result_json"]:
                 prior = json.loads(row["result_json"])
                 prior.pop("receivedAt", None)
-                if prior == recorded:
+                if prior == recorded and (not diagnostic or json.loads(diagnostic[0]).get("reason") == reason):
                     return
             open_page = task_request.get("existingPage", False)
             allowed = {"captured", "unavailable"} if open_page else {"unavailable"}
@@ -362,6 +391,9 @@ class ChromePostingCapture:
             ).rowcount
             if not changed:
                 raise ConflictError("This Chrome capture lease expired or was already completed.")
+            if diagnostic and reason:
+                conn.execute("UPDATE discovery_operations SET result_json=? WHERE operation_id=?",
+                             (json.dumps({"reason": reason}), NAVIGATION_DIAGNOSTIC_PREFIX + task_id))
             if open_page and result["outcome"] == "captured" and "assessment" not in request:
                 detail = {"description": result["description"], "chromePostingCapture": {
                     "taskId": task_id, "url": result["capturedUrl"], "mode": "existing_page"}}

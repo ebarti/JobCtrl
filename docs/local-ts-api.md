@@ -245,6 +245,12 @@ queue for the paired installation. The oldest task gets a bounded claim window
 once the installation is free and the shared source gate allows it. An eligible
 navigation takes priority over an existing-page read and native requests wait
 for that claim and dispatch opportunity. Claim returns a lease for staging.
+The current reader sends `?existingPage=1&protocol=posting-capture-v3`. A server
+that supports capture diagnostics echoes `protocol: "posting-capture-v3"`.
+The authenticated heartbeat records this marker in the `posting-capture:reader`
+operation and keeps the existing installation protocol. The marker is current
+only while its `lastSeen` matches the installation's `last_seen`. A heartbeat
+through an earlier reader or server cannot renew the marker.
 
 Immediately before opening the posting, the extension calls
 `POST /v1/extension/posting-capture/dispatch` with
@@ -278,6 +284,18 @@ its estimated delay before any native retry. A successful response is
 `{ok:true}`. Repeating the exact completion
 acknowledges the same receipt. A stale workspace, posting, action, installation,
 or lease cannot publish content.
+
+After negotiating diagnostics, a reader can include a `reason` query parameter
+on an `unavailable` completion. The fixed values are `no_content_script_reply`, `description_not_ready`,
+`modal_open`, `reader_unavailable`, and `navigation_not_started`. A timeout
+uses the last loading response if the content script replied. For each
+authorized navigation, the v3 server creates a separate
+`posting-capture:task:<taskId>` operation and records the reason there if
+the task completes with one. Join these operations to task receipts to count
+authorized navigations and terminal outcomes for the relevant run. An accepted
+receipt and downstream use of its content are separate records. HTTP 429
+remains a distinct outcome. The task receipt format stays compatible with
+earlier servers. Diagnostic reasons contain only fixed values.
 
 The run list also explains rate limits from historical records that stored this
 code with a generic message.
