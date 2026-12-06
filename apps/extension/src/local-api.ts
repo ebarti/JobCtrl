@@ -7,7 +7,7 @@ import {
   type ExtensionCaptureIngestResponse,
 } from "@jobctrl/contracts";
 
-import { POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL, type PostingCaptureResult } from "./posting-capture-protocol";
+import { isDescriptionStage, POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL, type DescriptionStage, type PostingCaptureResult } from "./posting-capture-protocol";
 
 export const DEFAULT_API_ORIGIN = "http://127.0.0.1:8766";
 export const API_ORIGIN_STORAGE_KEY = "jobctrlExtensionApiOrigin";
@@ -92,11 +92,14 @@ export async function completePostingCapture(
   databaseInstanceId: string,
   completion: PostingCaptureResult & PostingCaptureLease,
   baseUrl?: string,
+  stage?: DescriptionStage,
 ): Promise<void> {
   if (completion.outcome === "unavailable") {
     const { reason, ...receipt } = completion;
+    const query = reason ? new URLSearchParams({ reason }) : new URLSearchParams();
+    if (reason === "description_not_ready" && isDescriptionStage(stage)) query.set("stage", stage);
     await postPostingCapture("complete", token, receipt, databaseInstanceId, baseUrl,
-      reason ? `?reason=${reason}` : "");
+      query.size ? `?${query}` : "");
   } else {
     await postPostingCapture("complete", token, completion, databaseInstanceId, baseUrl);
   }

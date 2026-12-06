@@ -297,6 +297,15 @@ receipt and downstream use of its content are separate records. HTTP 429
 remains a distinct outcome. The task receipt format stays compatible with
 earlier servers. Diagnostic reasons contain only fixed values.
 
+For `description_not_ready`, an optional `stage` query parameter identifies
+the last reader observation. `section_missing` means the reader found no supported
+description section. `sections_conflict` records competing sections,
+`boundary_unrecognized` an unexpected section structure, `content_excluded`
+a region the reader declined, and `visible_prose_missing` a recognized region
+without readable prose. The server stores only these codes alongside the reason
+in the diagnostic operation. Earlier v3 servers ignore the parameter. Earlier
+readers omit it. Replaying a completion preserves its recorded diagnostic.
+
 The run list also explains rate limits from historical records that stored this
 code with a generic message.
 Historical action receipts and already-published events retain their original fields.
