@@ -14,6 +14,7 @@ export interface BrowserStorageArea {
 
 export interface BrowserRuntimeMessageSender {
   tab?: BrowserTab;
+  url?: string;
 }
 
 interface BrowserEvent<TListener> {
