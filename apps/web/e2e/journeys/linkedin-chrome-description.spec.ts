@@ -76,6 +76,9 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
         expect(await inspect(markedBox(`<ul>${invalidSpacer}<li>${requirement}</li></ul>`)))
           .toEqual(invalidBoundary("list_child:ul:span:-:0"));
       }
+      for (const invalidList of ["<br><br>", `<br><li>${requirement}</li>`, `<li>${requirement}</li><br tabindex="0">`]) {
+        expect(await inspect(markedBox(`<ul>${invalidList}</ul>`))).toEqual(invalidBoundary("list_child:ul:br:-:0"));
+      }
       const disclosure = '<button type="button" aria-hidden="true" data-testid="expandable-text-button">more</button>';
       expect(await inspect(markedBox(`<p>${description}</p>${disclosure} Unbound trailing text.`)))
         .toEqual(invalidBoundary("toggle_trailing_text:span:button:-:0"));
@@ -285,7 +288,8 @@ test("the packaged Chrome worker expands only the exact posting description and 
       const content = textEllipsis ? `${ellipsisPreview}… ` : mixed ? `${description} <em>${mixedIntro}</em><div><span><strong>${requirement}</strong></span>
         <ul><li>${firstItem}<ol><li><span>${lastLine}</span></li></ol></li></ul></div>` :
         rich ? `<p><strong>${description}</strong></p><p><em>${requirement}</em></p>
-        <ul><span class="list-spacing"> </span><li>${firstItem}</li></ul><p>${lastSection}</p><ul><li>${lastLine}</li></ul>
+        <ul><span class="list-spacing"> </span><li>${firstItem}</li><br><br></ul><p>${lastSection}</p>
+        <ul><span class="list-spacing"> </span><li>${lastLine}</li><br><br></ul>
         <p><br></p>` : `<p>${preview}</p>`;
       const about = wrapped
         ? `<div id="about-description" ${outerPosition}><span${wrapper}>${content}${unrelatedBranch}${moreButton}</span></div>`

@@ -342,8 +342,10 @@ function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HT
     if (element.matches("ul, ol")) {
       if (Array.from(element.childNodes).some(hasText)) return rejectLayout("list_text", element);
       if (element.childElementCount === 0) return rejectLayout("list_empty", element);
-      const invalidChild = Array.from(element.children).find(child =>
-        !(child instanceof HTMLLIElement) && !isEmptyListSpacer(element, child));
+      const children = Array.from(element.children);
+      const lastItem = children.findLastIndex(child => child instanceof HTMLLIElement);
+      const invalidChild = children.find((child, index) => !(child instanceof HTMLLIElement) &&
+        !(element instanceof HTMLUListElement && isListFormatting(child, lastItem >= 0 && index > lastItem)));
       if (invalidChild) return rejectLayout("list_child", invalidChild);
     }
     if (element instanceof HTMLLIElement && !element.parentElement?.matches("ul, ol")) return rejectLayout("list_parent", element);
@@ -359,10 +361,10 @@ function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HT
   return [box];
 }
 
-function isEmptyListSpacer(list: HTMLElement, child: Element): boolean {
-  return list instanceof HTMLUListElement && child instanceof HTMLSpanElement &&
-    child.nextElementSibling instanceof HTMLLIElement && child.childElementCount === 0 &&
-    !child.textContent?.trim() && child.getAttributeNames().every(name => name === "class");
+function isListFormatting(child: Element, afterLastItem: boolean): boolean {
+  if (child instanceof HTMLBRElement) return afterLastItem && !child.hasAttributes() && !child.hasChildNodes();
+  return child instanceof HTMLSpanElement && child.nextElementSibling instanceof HTMLLIElement &&
+    child.childElementCount === 0 && !child.textContent?.trim() && child.getAttributeNames().every(name => name === "class");
 }
 
 function hasUnrenderedProse(block: HTMLElement, rendered: string): boolean {
