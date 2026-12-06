@@ -55,7 +55,10 @@ test("retained LinkedIn provider detail survives later listing receipts and a wo
   const { profile } = await createBaseline(api, { ...baseline, experience: {
     target_role: title, target_locations: "Madrid",
   } });
-  const history = (job: Posting) => getJsonAfterIdle<History>(api, `/v1/jobs/${job.job_id}/snapshots`);
+  const history = async (job: Posting): Promise<History> => {
+    const { snapshots, observations, attempts } = await getJsonAfterIdle<History>(api, `/v1/jobs/${job.job_id}/snapshots`);
+    return { snapshots, observations, attempts };
+  };
   const requirements = (job: Posting) => getJsonAfterIdle<LanguageDecision>(api, `/v1/jobs/${job.job_id}/requirements`);
   const search = (inputs: { queries: string[]; locations: string[]; expectedProfileVersion?: number }, board = "linkedin") =>
     json<{ status: string; newJobs: number; observedJobs: number; newJobIds: string[] }>(api, "post", "/v1/discovery/search",
