@@ -510,7 +510,7 @@ for (const defect of [
     if (repairsTarget) {
       const repair = await modelCall(app, "requirements.match_catalog");
       expect(repair.body.prompt_version).toBe("requirements-qualified-target-repair-v1");
-      expect(qualifiedCatalogContext(repair, ["requirements-qualified-target-repair-v1"]).incoming.map(row => row.local_id)).toEqual(["leadership"]);
+      expect(qualifiedCatalogContext(repair).incoming.map(row => row.local_id)).toEqual(["leadership"]);
       const repeated = qualifiedCatalogMatching(repair, { leadership: { verdict: "uncertain" } }).decisions[0]!;
       repair.reply({ decisions: [{ ...repeated, verdict: "equivalent", target: defect === "incoming reuse ID"
         ? "incoming:leadership" : decision.target!.replace(/:1$/, ":2") }] });

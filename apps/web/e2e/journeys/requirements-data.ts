@@ -693,10 +693,13 @@ function normalizationResponse<Citation>(call: ExternalCall, capabilities: Capab
  * an explicit normalized/combined demandDefinition. No source text is matched. */
 export const QUALIFIED_MATCH_PROMPT = "requirements-qualified-catalog-v1";
 
-export function qualifiedCatalogContext(call: ExternalCall, promptVersions: readonly string[] = [QUALIFIED_MATCH_PROMPT]) {
-  expect(promptVersions).toContain(call.body["prompt_version"]);
+const QUALIFIED_MATCH_PROMPTS = [QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1",
+  "requirements-qualified-target-repair-v2-peers", "requirements-qualified-catalog-delta-v1"];
+
+export function qualifiedCatalogContext(call: ExternalCall) {
+  expect(QUALIFIED_MATCH_PROMPTS).toContain(call.body["prompt_version"]);
   return call.body["context"] as {
-    scope: "shortlist" | "full_catalog";
+    scope: "shortlist" | "full_catalog" | "catalog_delta";
     candidate_scope: "per_item" | "all_supplied_candidates";
     comparison_peer_set_id?: string;
     incoming: { local_id: string; model_source_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
@@ -705,7 +708,7 @@ export function qualifiedCatalogContext(call: ExternalCall, promptVersions: read
 }
 
 export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
-  const request = qualifiedCatalogContext(call, [QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1", "requirements-qualified-target-repair-v2-peers", "requirements-qualified-catalog-delta-v1"]);
+  const request = qualifiedCatalogContext(call);
   expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
   return { decisions: request.incoming.map(row => {
     const choice = choices[row.local_id]!;
@@ -755,7 +758,7 @@ export function partitionCatalogMatching(call: ExternalCall, choices: Record<str
 }
 
 export function catalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
-  return call.body["prompt_version"] === QUALIFIED_MATCH_PROMPT
+  return QUALIFIED_MATCH_PROMPTS.includes(String(call.body["prompt_version"]))
     ? qualifiedCatalogMatching(call, choices) : partitionCatalogMatching(call, choices);
 }
 
