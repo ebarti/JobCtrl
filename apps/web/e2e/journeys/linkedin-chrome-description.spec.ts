@@ -21,7 +21,7 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       const signedIn = `<main>${header}
         <div>${about}<div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></div></main>
         <aside><h2>About the job</h2><p>Unrelated side panel.</p></aside>`;
-      const signedInReport = await inspect(signedIn);
+      const signedInReport = await inspect(signedIn, { status: 200 });
       expect(signedInReport).toEqual({ outcome: "captured", capturedUrl: postingUrl,
         description: expect.stringContaining(description), postingText: expect.stringContaining(`${title}\n${company}\n\n${description}`) });
       expect(JSON.stringify(signedInReport)).toContain(requirement);
@@ -46,6 +46,7 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(guest)).toEqual({ outcome: "captured", capturedUrl: postingUrl, description,
         postingText: `${title}\n\n${description}` });
 
+      expect(await inspect(signedIn, { status: 206 })).toEqual({ outcome: "unavailable" });
       expect(await inspect(signedIn, { status: 429 })).toEqual({ outcome: "rate_limited" });
       expect(await inspect(signedIn, { status: 403 })).toEqual({ outcome: "unavailable" });
       expect(await inspect(signedIn, { url: "https://www.linkedin.com/login" })).toEqual({ outcome: "unavailable" });

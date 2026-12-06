@@ -133,7 +133,8 @@ function readPostingDescription(
     for (const main of document.querySelectorAll<HTMLElement>("main, [role='main']")) evidence.note("main", main);
   }
   if (status === 429) return { outcome: "rate_limited" };
-  if (status < 200 || status >= 300) return { outcome: "unavailable" };
+  // A partial response may contain a posting region without the complete body.
+  if (status !== 200) return { outcome: "unavailable" };
   const modal = "dialog:modal, [aria-modal='true']";
   const openModal = Array.from(document.querySelectorAll<HTMLElement>(modal)).find(isVisiblePostingElement);
   if (openModal) {
