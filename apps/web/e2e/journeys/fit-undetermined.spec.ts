@@ -2,7 +2,7 @@ import { action, completed, expect, json, modelCall, terminal, test, type Extern
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
 import { qualifiedCatalogMatching, EXTRACTION_PROMPT_VERSION, QUALIFIED_MATCH_PROMPT,
-  typedExtraction } from "./requirements-data.js";
+  typedExtraction, type CatalogChoice } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 
 const clear = "Lead production incident response.";
@@ -11,8 +11,8 @@ const license = "Hold a license from the regulator.";
 const unclearReason = "The posting supplies no expansion for QSX and different integrations require different expertise.";
 const licenseReason = "The jurisdiction and license designation are unspecified.";
 
-function partialComparison(call: ExternalCall) {
-  const value = qualifiedCatalogMatching(call, { response: { verdict: "new" }, integration: { verdict: "uncertain" } });
+function partialComparison(call: ExternalCall, response: CatalogChoice = { verdict: "new" }) {
+  const value = qualifiedCatalogMatching(call, { response, integration: { verdict: "uncertain" } });
   const unclear = value.decisions.find(row => row.local_id === "integration")!;
   unclear.verdict = "unclear_source";
   unclear.reason = unclearReason;
@@ -49,7 +49,8 @@ test("Fit scores supported requirements and shows separately undetermined postin
   expect(assessed).toBe(1);
   expect(await completed(api, prepare.runId)).toMatchObject({ status: "succeeded" });
   const requirementsPath = `/v1/jobs/${job.job_id}/requirements`;
-  const requirements = await json<{ revision: number; unresolved: unknown[]; normalization_provenance: { reconciliation_id: string } }>(
+  const requirements = await json<{ revision: number; unresolved: unknown[]; requirements: { requirement_id: string }[];
+    normalization_provenance: { reconciliation_id: string } }>(
     api, "get", requirementsPath);
   const unresolved = [
     expect.objectContaining({ stage: "extraction", reason: licenseReason, spans: [expect.objectContaining({ quote: license })],
@@ -93,7 +94,9 @@ test("Fit scores supported requirements and shows separately undetermined postin
     { localId: "integration", text: unclear, name: "QSX integration", category: "skill" },
   ] }));
   const nextMatch = await modelCall(app, "requirements.match_catalog");
-  const invalid = partialComparison(nextMatch);
+  const invalid = partialComparison(nextMatch, {
+    verdict: "equivalent", requirementId: requirements.requirements[0]!.requirement_id,
+  });
   invalid.decisions.find(row => row.local_id === "integration")!.evidence_ref = "unowned-passage";
   nextMatch.reply(invalid);
   const refused = await refresh;
