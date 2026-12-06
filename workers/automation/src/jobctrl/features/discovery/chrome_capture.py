@@ -349,7 +349,7 @@ class ChromePostingCapture:
             expires = min(row["lease_deadline"], clock + DISPATCH_SECONDS)
             return datetime.fromtimestamp(expires, tz=timezone.utc).isoformat()
 
-    def complete(self, installation_id, task_id, lease_id, result, *, reason=None):
+    def complete(self, installation_id, task_id, lease_id, result, *, reason=None, stage=None):
         with self.database.transaction() as conn:
             clock = time.time()
             row = self._lease(conn, installation_id, task_id, lease_id)
@@ -370,8 +370,12 @@ class ChromePostingCapture:
             if row["state"] in {"succeeded", "failed"} and row["result_json"]:
                 prior = json.loads(row["result_json"])
                 prior.pop("receivedAt", None)
-                if prior == recorded and (not diagnostic or json.loads(diagnostic[0]).get("reason") == reason):
-                    return
+                if prior == recorded:
+                    prior_diagnostic = json.loads(diagnostic[0]) if diagnostic else {}
+                    # Either side of an upgrade can lack the optional stage. Replays never rewrite it.
+                    if not diagnostic or (prior_diagnostic.get("reason") == reason and
+                                          (stage is None or prior_diagnostic.get("stage") in (None, stage))):
+                        return
             open_page = task_request.get("existingPage", False)
             allowed = {"captured", "unavailable"} if open_page else {"unavailable"}
             if row["state"] != "dispatched" and not (row["state"] == "leased" and result["outcome"] in allowed):
@@ -393,7 +397,7 @@ class ChromePostingCapture:
                 raise ConflictError("This Chrome capture lease expired or was already completed.")
             if diagnostic and reason:
                 conn.execute("UPDATE discovery_operations SET result_json=? WHERE operation_id=?",
-                             (json.dumps({"reason": reason}), NAVIGATION_DIAGNOSTIC_PREFIX + task_id))
+                             (json.dumps({"reason": reason, **({"stage": stage} if stage else {})}), NAVIGATION_DIAGNOSTIC_PREFIX + task_id))
             if open_page and result["outcome"] == "captured" and "assessment" not in request:
                 detail = {"description": result["description"], "chromePostingCapture": {
                     "taskId": task_id, "url": result["capturedUrl"], "mode": "existing_page"}}

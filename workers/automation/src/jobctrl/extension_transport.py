@@ -48,6 +48,9 @@ TERMINAL = frozenset({"succeeded", "failed"})
 POSTING_UNAVAILABLE_REASONS = frozenset({
     "no_content_script_reply", "description_not_ready", "modal_open", "reader_unavailable", "navigation_not_started",
 })
+POSTING_DESCRIPTION_STAGES = frozenset({
+    "section_missing", "sections_conflict", "boundary_unrecognized", "content_excluded", "visible_prose_missing",
+})
 
 
 def _json(value, status=200):
@@ -228,6 +231,9 @@ def build_extension_routes(runtime, jobs, *, application):
         reason = request.query_params.get("reason")
         if reason is not None and (body["outcome"] != "unavailable" or reason not in POSTING_UNAVAILABLE_REASONS):
             raise AppError("invalid_extension_request", "The posting capture reason is unsupported.")
+        stage = request.query_params.get("stage")
+        if stage is not None and (reason != "description_not_ready" or stage not in POSTING_DESCRIPTION_STAGES):
+            raise AppError("invalid_extension_request", "The posting description stage is unsupported.")
         if captured:
             description = _text(body["description"], maximum=64000, label="posting description")
             if "\0" in description:
@@ -240,7 +246,8 @@ def build_extension_routes(runtime, jobs, *, application):
                 result["postingText"] = pane
         if chrome_capture is None:
             raise ConflictError("Discovery posting capture is unavailable.")
-        chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]), result, reason=reason)
+        chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]),
+                                result, reason=reason, stage=stage)
         return _json({"ok": True})
 
     return (
