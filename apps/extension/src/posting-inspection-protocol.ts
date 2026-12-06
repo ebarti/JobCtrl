@@ -1,4 +1,4 @@
-import type { DescriptionStage, PostingCapturePageResponse, PostingCaptureResult } from "./posting-capture-protocol.js";
+import type { DescriptionExpansion, DescriptionStage, PostingCapturePageResponse, PostingCaptureResult } from "./posting-capture-protocol.js";
 import type { RenderedPostingSample } from "./posting-inspection-evidence.js";
 
 export const POSTING_INSPECTION_KEY = "jobctrlPostingInspection";
@@ -14,7 +14,19 @@ export type PostingInspectionEvidence = {
   jobId: string;
   tabId: number | null;
   result: Exclude<PostingCaptureResult, { outcome: "captured" }> & { stage?: DescriptionStage } |
-    { outcome: "captured"; capturedUrl: string };
+    {
+      outcome: "captured";
+      capturedUrl: string;
+      descriptionSha256: string;
+      descriptionLength: number;
+      normalizedDescriptionSha256: string;
+      descriptionWordCount: number;
+      descriptionFirstWordsSha256: string;
+      descriptionLastWordsSha256: string;
+      postingTextSha256?: string;
+      postingTextLength?: number;
+      expansion?: DescriptionExpansion;
+    };
   sample: (RenderedPostingSample & { reader: ReaderResult }) | null;
 };
 

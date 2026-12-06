@@ -357,7 +357,11 @@ evading a site's controls. The current capture boundary accepts user-mediated
 URLs or content, including browser-extension captures, and preserves that
 origin as provenance. In Discovery, a connected Chrome extension can capture
 the exact LinkedIn posting on a saved detail retry. That retry uses the current
-Chrome profile and its ordinary site session. See
+Chrome profile and its ordinary site session. On a matching posting that
+loaded successfully, an owned capture can press the visible **More** control
+inside **About the job** once and then verify the expanded prose. A collapsed
+preview or a control that does not expand the section leaves the capture
+unavailable. Automatic reads of existing tabs remain read-only. See
 [Discovery](discovery.md#crawl-politeness).
 
 While an import is being checked, its capture remains read-only. If its outcome

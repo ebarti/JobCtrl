@@ -9,6 +9,7 @@ const TARGET_WAIT_MS = 90_000;
 const STATUS_INTERVAL_MS = 400;
 const browser = getBrowserApi();
 const start = document.querySelector<HTMLButtonElement>("#start")!;
+const expand = document.querySelector<HTMLButtonElement>("#expand")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const result = document.querySelector<HTMLElement>("#result")!;
 const field = document.querySelector<HTMLTextAreaElement>("#evidence")!;
@@ -27,14 +28,18 @@ async function open(): Promise<void> {
   if (tabId !== undefined) {
     start.textContent = "Watch selected tab";
     start.hidden = false;
-    showStatus("idle", `Watch Chrome tab ${tabId} for posting ${jobId}.`);
-    start.addEventListener("click", () => {
+    expand.hidden = false;
+    showStatus("idle", `Inspect Chrome tab ${tabId} for posting ${jobId}.`);
+    const watch = (allowExpansion: boolean) => {
       start.hidden = true;
+      expand.hidden = true;
       showStatus("waiting", "Waiting for the selected tab to show the expected posting.");
       void inspectExistingPosting(browser, Number(tabId), jobId, Date.now() + TARGET_WAIT_MS, () => {
         showStatus("reading", "Reading the selected posting.");
-      }).then(showEvidence, showError);
-    }, { once: true });
+      }, allowExpansion).then(showEvidence, showError);
+    };
+    start.addEventListener("click", () => watch(false), { once: true });
+    expand.addEventListener("click", () => watch(true), { once: true });
     return;
   }
 
