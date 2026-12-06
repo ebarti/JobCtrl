@@ -1,7 +1,7 @@
 import { action, completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { modelSources, typedExtraction } from "./requirements-data.js";
+import { modelSources, searchRoleExtraction } from "./requirements-data.js";
 
 test("Jobs shows active and queued Fit work while the search is still acquiring postings", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api);
@@ -44,7 +44,7 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
   const pending = new Set(postings.map(posting => posting.description));
   function reply(call: ExternalCall) {
     expect(pending.delete(modelSources(call)[0]!.text)).toBe(true);
-    call.reply(typedExtraction(call, {}));
+    call.reply(searchRoleExtraction(call, {}, { verdict: "match" }));
   }
 
   // Finish the held Requirements turn so the source can acquire a worker slot.
@@ -55,7 +55,7 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
   while (pending.size) reply(await nextPostingCheck());
 
   expect((await completed(api, search.runId)).result).toMatchObject({
-    status: "completed", newJobs: 4,
+    status: "completed", newJobs: 4, roleTargetObservations: { match: 4 },
   });
   expect(await run()).toMatchObject({ cohortFrozen: true });
 });
