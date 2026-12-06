@@ -105,7 +105,7 @@ jobs:
             /tmp/jobctrl-transform-1428/e2e-*/playwright/
             /tmp/jobctrl-transform-1428/e2e-*/application-*/api*.log
             /tmp/jobctrl-transform-1428/e2e-*/application-*/worker-*.log
-            /tmp/jobctrl-transform-1428/e2e-*/postgres-*/postgres.log
+            /tmp/jobctrl-transform-1428/e2e-*/postgres-*.log
           retention-days: 7
           if-no-files-found: warn
   journeys:

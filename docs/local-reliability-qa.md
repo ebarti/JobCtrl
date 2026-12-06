@@ -45,7 +45,9 @@ services. Verify the stable action identity and canonical state, not merely a
 healthy process. Test the migration with an isolated snapshot, including row
 counts/digests, file bindings, unresolved effects and rollback boundaries.
 Each Playwright worker owns a private PostgreSQL cluster and each journey owns
-its database. `JOBCTRL_POSTGRES_BIN_DIR` selects the PostgreSQL tools. A configured
+its database. `JOBCTRL_POSTGRES_BIN_DIR` selects the PostgreSQL tools. Bounded
+`postgres-*.log` files remain in the owned evidence directory after disposable
+clusters are removed, including during timed-out runs. A configured
 journey or historical result does not prove the candidate passed it.
 
 Hosted Ubuntu CI uses bounded metadata probes to order its three existing

@@ -121,8 +121,9 @@ export async function removeAllocated(directory, identity) {
   await rm(directory, { recursive: true });
 }
 
-async function launch(name, executable, args, { directory, env, cwd = repo }) {
-  const logPath = path.join(directory, `${name}.log`);
+async function launch(name, executable, args, {
+  directory, env, cwd = repo, logPath = path.join(directory, `${name}.log`),
+}) {
   const log = createWriteStream(logPath, { mode: 0o600 });
   let bytes = 0;
   const leader = spawn(process.execPath, [groupScript, executable, ...args], {
@@ -276,7 +277,14 @@ export async function postgresStack() {
   const pgPort = 5432;
   await execFile(pgCommand("initdb"), ["-D", data, "-U", "jobctrl", "-A", "trust", "--no-locale", "--encoding=UTF8"], { env, timeout: 60_000 });
   async function start() {
-    const service = await launch("postgres", pgCommand("postgres"), ["-D", data, "-h", "", "-p", String(pgPort), "-k", directory], { directory, env });
+    const service = await launch("postgres", pgCommand("postgres"),
+      ["-D", data, "-h", "", "-p", String(pgPort), "-k", directory], {
+        directory,
+        env,
+        // Cluster cleanup can outlive Playwright’s global deadline. Keep the
+        // hosted artifact path outside the directory that teardown deletes.
+        logPath: `${directory}.log`,
+      });
     try {
       await waitFor(async () => {
         service.assertRunning();
