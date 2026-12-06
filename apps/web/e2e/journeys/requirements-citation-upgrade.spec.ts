@@ -1,13 +1,16 @@
 import { test, expect, json, modelCall, completed } from "../harness/fixtures.js";
+import { partitionSourceSlotsPredecessor } from "../harness/upgrade-revisions.mjs";
 import { acceptBaseline, createBaseline } from "./core-data.js";
 import { captureReusePosting } from "./reuse-data.js";
-import { partitionCatalogMatching, qualifiedCatalogMatching, citationSelections, CITATION_BINDER_VERSION, memberRoots, PARTITION_BINDER_VERSION,
-  NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
+import { partitionCatalogMatching, citationSelections, CITATION_BINDER_VERSION, memberRoots, PARTITION_BINDER_VERSION,
+  NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, BOUNDED_CONSOLIDATION_PROMPT_VERSION, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
   typedExtraction, type CatalogContext } from "./requirements-data.js";
 import { acceptedPdf, authoredPartition, NORMALIZATION_VERSION, readCatalog, requirementsPath,
   type NormalizedSnapshot, type ReconciliationReport } from "./consolidation-data.js";
 
-test("consolidation keeps original receipts across worker restart and binds new citations to retained alias sources", async ({ api, app }) => {
+test.use({ sourceRevision: partitionSourceSlotsPredecessor });
+
+test("consolidation keeps original receipts across an upgrade and binds new citations to retained alias sources", async ({ api, app }) => {
   const { profile } = await createBaseline(api);
   const clauses = ["Implement durable workflow recovery.", "Maintain durable workflow recovery.", "Assess durable workflow recovery."];
   const localIds = ["implementation", "maintenance", "assessment"];
@@ -17,8 +20,9 @@ test("consolidation keeps original receipts across worker restart and binds new 
   const extraction = await modelCall(app, "requirements.extract");
   extraction.reply(typedExtraction(extraction, { requirements: clauses.map((text, index) => ({ localId: localIds[index]!, text, category: "skill" })) }));
   const initial = await modelCall(app, "requirements.match_catalog");
-  initial.reply(qualifiedCatalogMatching(initial, Object.fromEntries(localIds.map(localId =>
-    [localId, { verdict: "new" as const }]))));
+  initial.reply(authoredPartition(initial, clauses.map((text, index) => ({ groupId: localIds[index]!,
+    memberIds: ["incoming:" + localIds[index]!], category: "skill", name: text, definition: text })),
+  clauses.map((definition, index) => ({ groupId: localIds[index]!, definition, jobIds: [posting.job_id] }))));
   const initialResponse = await extracting;
   expect(initialResponse.status(), await initialResponse.text()).toBe(200);
   const split = await initialResponse.json() as NormalizedSnapshot;
@@ -34,7 +38,7 @@ test("consolidation keeps original receipts across worker restart and binds new 
   oldCall.reply(oldSelection);
   const oldAction = await completed(api, run.runId);
   expect(oldAction["result"]).toMatchObject({ normalization_version: NORMALIZATION_VERSION,
-    receipt: { prompt_version: QUALIFIED_CONSOLIDATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(oldSelection) } });
+    receipt: { prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION, accepted_result_fingerprint: normalizationFingerprint(oldSelection) } });
   const oldAudit = await app.requirementsReconciliation(run.runId);
   expect(oldAudit.selection).toEqual(oldSelection);
   expect(oldAudit.authority_receipt.value).toEqual(oldSelection);
@@ -48,7 +52,7 @@ test("consolidation keeps original receipts across worker restart and binds new 
   const resume = await acceptBaseline(api, posting.job_id, profile.profileVersion);
   const pdf = await acceptedPdf(api, resume.resume_id);
   const beforeRestart = app.external.calls.length;
-  const replacement = await app.restartWorker();
+  const replacement = await app.upgradeSource();
   expect(replacement.current).not.toBe(replacement.previous);
   expect(app.external.calls).toHaveLength(beforeRestart);
   expect(await json(api, "get", "/v1/action-runs/" + run.runId)).toEqual(oldAction);
