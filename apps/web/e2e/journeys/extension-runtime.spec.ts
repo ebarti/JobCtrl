@@ -157,8 +157,12 @@ test("extension pairing authorizes capture and token rotation revokes the old to
     expect((await unpaired.get("/v1/extension/auth/status")).status()).toBe(401);
     expect((await paired.get("/v1/extension/pairing-token")).status()).toBe(401);
     expect((await hostile.post("/v1/extension/captures", { data: {} })).status()).toBe(403);
-    expect(await json(paired, "get", "/v1/extension/auth/status")).toMatchObject({ authenticated: true, capabilities: ["capture"] });
+    expect(await json(paired, "get", "/v1/extension/auth/status")).toMatchObject({
+      authenticated: true, capabilities: ["capture", "posting_capture"],
+    });
     expect((await paired.post("/v1/extension/discovery/claim", { data: {} })).status()).toBe(404);
+    expect(await json(paired, "post", "/v1/extension/posting-capture/claim", { installationId: randomUUID() }))
+      .toEqual({ ok: true, databaseInstanceId: expect.stringMatching(/^[0-9a-f]{64}$/), task: null });
     const tokenPath = path.join(app.workspace, "extension-capability-token");
     const saved = path.join(app.workspace, ".token-before-rotation");
     await rename(tokenPath, saved);
