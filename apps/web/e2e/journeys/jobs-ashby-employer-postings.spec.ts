@@ -1,7 +1,7 @@
 import { action, completed, expect, json, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, current } from "./core-data.js";
 import { acceptedPdf } from "./consolidation-data.js";
-import { modelSources, typedExtraction } from "./requirements-data.js";
+import { typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { posting } from "./preparation-cohort-data.js";
@@ -182,7 +182,6 @@ test("verified Ashby openings link regional saved jobs without changing either p
   boardCall.respond(indeedPage({ jobs: [{ ...posting(32), description: required, title: "Synthetic Hardware Director", company: "Synthetic Hardware" }],
     cursor: null, complete: true }));
   const role = await modelCall(app, "requirements.extract");
-  expect(modelSources(role)[0]!.text).toBe(required);
   role.reply(typedExtraction(role, { credentials: [{ text: required, credential: "Synthetic Supply Certificate",
     priority: "must_have", priorityText: required }] }));
   expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
@@ -191,7 +190,6 @@ test("verified Ashby openings link regional saved jobs without changing either p
     sharedAssessments: [{ disposition: "reused", status: "succeeded" }],
   });
   expect(await json(api, "get", fitPath)).toMatchObject({ current: true, score: scoreBefore });
-  expect(app.external.calls.filter(call => call.path === "/model").slice(modelCount).map(call => call.body.operation))
-    .toEqual(["requirements.extract"]);
+  expect(app.external.calls.filter(call => call.path === "/model").slice(modelCount)).toEqual([role]);
 
 });

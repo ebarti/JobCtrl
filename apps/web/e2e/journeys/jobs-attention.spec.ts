@@ -159,8 +159,7 @@ test("Fit retains the historical score when consolidation regroups the job's ori
   const call = await modelCall(app, "requirements.match_catalog");
   const ids = snapshot.requirements.map((row) => row.requirement_id).sort();
   const combinedDefinition = "Implement durable workflow recovery and verify its operational readiness.";
-  const { reuseRequirementId: _reuse, ...originalGroup } = retainedCapability(call, ids[0]!, "recovery");
-  const group = { ...originalGroup, memberIds: ids, definition: combinedDefinition };
+  const group = { ...retainedCapability(call, ids[0]!, "recovery"), memberIds: ids, definition: combinedDefinition };
   call.reply(authoredPartition(call, [group], [{
     groupId: group.groupId, definition: combinedDefinition,
     jobIds: [posting.job_id],
