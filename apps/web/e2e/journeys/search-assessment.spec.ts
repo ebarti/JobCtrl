@@ -134,6 +134,7 @@ test("search assesses the exact saved LinkedIn detail after a later posting is t
     board: "linkedin", unitId: expect.any(String), receiptKey: expect.stringMatching(/^jobstreaming:/), phase: "detail", httpStatus: 429,
     leaseEpoch: 1, responses: { listing: 1, detail: 2, other: 0 }, elapsedMs: expect.any(Number),
     receivedAt: expect.any(String), retryAfterSeconds: 601, retryAtEpochSeconds: expect.any(Number), ordinaryRequestIntervalSeconds: 8,
+    limitedAtEpochSeconds: expect.any(Number), retryAttempt: 1, retryDelaySource: "provider",
     requestedAt: expect.any(String), requestStartIntervalMs: expect.any(Number),
     previousRunBoardRequest: { requestedAt: expect.any(String), phase: "detail", httpStatus: 200 },
   } }));
@@ -245,9 +246,14 @@ test("posting checks show the later shared cooldown after acquisition completes"
   const waiting = page.getByText(/^LinkedIn paused posting checks\. JobCtrl will retry automatically/);
   await expect(waiting.locator("time")).toHaveAttribute("datetime", new Date(short!.retryAtEpochSeconds * 1000).toISOString());
   // Hold the real runs read while the independent assessment read catches up.
-  const held: import("@playwright/test").Route[] = [];
-  const holdRuns = (route: import("@playwright/test").Route) => { held.push(route); };
-  await page.route(runsUrl, holdRuns);
+  let releaseRuns!: () => void;
+  const runsAvailable = new Promise<void>(resolve => { releaseRuns = resolve; });
+  let heldRuns = 0;
+  await page.route(runsUrl, async route => {
+    heldRuns++;
+    await runsAvailable;
+    await route.continue();
+  });
   let latestDeadline: string;
   try {
     throttlePosting(second, null);
@@ -262,13 +268,12 @@ test("posting checks show the later shared cooldown after acquisition completes"
     expect((await runs()).activeCooldowns).toContainEqual(expect.objectContaining({
       board: "linkedin", retryAtEpochSeconds: long!.retryAtEpochSeconds, retryDelaySource: "estimated",
     }));
-    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await expect.poll(() => heldRuns).toBeGreaterThan(0);
     latestDeadline = new Date(long!.retryAtEpochSeconds * 1000).toISOString();
     await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
     await expect(waiting).not.toContainText("(estimated)");
   } finally {
-    await page.unroute(runsUrl, holdRuns);
-    await Promise.all(held.map(route => route.continue()));
+    releaseRuns();
   }
   await expect(waiting).toContainText("(estimated)");
   await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
