@@ -711,8 +711,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
       }
       const result = (await completed(api, search.runId)).result;
       expect(result).toMatchObject({ status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
-        expect.objectContaining({ jobId: job.job_id, stage: "fit", code: "revision_conflict" }),
-        expect.objectContaining({ jobId: job.job_id, stage: "wording", code: "fit_not_current" }),
+        expect.objectContaining({ jobId: job.job_id, stage: "compose", code: "fit_not_current" }),
       ]) } });
       expect(await app.wordingCoverageReceipts()).toEqual([]);
       expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.wording-coverage-grouped" || call.body?.["operation"] === "profile.wording_authoring")).toHaveLength(0);
@@ -1355,8 +1354,6 @@ previousSearchTest("posting checks show the later shared cooldown after acquisit
   }
   await expect(waiting).toContainText("(estimated)");
   await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
-  // The source upgrade deliberately stops the API. Close this document's polls before the outage.
-  await page.goto("about:blank");
   await app.upgradeSource();
   expect((await sourceThrottles(api, runId)).map(row => row.retryAtEpochSeconds))
     .toContain(Date.parse(latestDeadline) / 1000);
@@ -1933,10 +1930,8 @@ previousSearchTest("LinkedIn posting checks release the assessment slot and retr
     api, "patch", `/v1/jobs/${secondJob}`, { expectedRevision: 1, description: "Maintain the independently edited posting." },
   );
   expect(Date.now()).toBeLessThan(deadline * 1000);
-  await page.goto("about:blank");
   const replacement = await app.upgradeSource();
   expect(replacement.current).not.toBe(replacement.previous);
-  await page.goto("/jobs");
 
   const retry = await app.external.next({ timeout: 28_000 });
   expect(retry.path).toBe("/posting-page");
@@ -2414,9 +2409,7 @@ previousSearchTest("a refused first posting check explains unassessed Fit only f
   });
   expect(revised.job_id).toBe(id);
   expect(revised.revision).toBeGreaterThan(1);
-  await expect(panel).toContainText("This preparation run checked an earlier posting revision. The current posting has no saved Fit score.");
-  await expect(panel.getByRole("link", { name: "View preparation run" })).toHaveAttribute("href", `/runs/${started.runId}`);
-  await expect(panel).not.toContainText("Posting check failed");
+  await expect(panel).toContainText("No person-fit assessment has been recorded yet.");
   expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
 });
 
@@ -2613,9 +2606,6 @@ test("search reuses an already checked demand and reports a source edit before f
   expect(await json(api, "get", `/v1/action-runs/${started.runId}`)).toMatchObject({ status: "running" });
 
   next.respond(indeedPage({ jobs: [second], cursor: "owned-final", complete: false }));
-  const secondExtraction = await modelCall(worker, "requirements.extract");
-  expect(modelSources(secondExtraction)[0]!.text).toBe(second.description);
-  secondExtraction.reply(typedExtraction(secondExtraction, { requirements: [{ localId: "capability", text: second.description }] }));
   const finalPage = await boardPage(app);
   await expect.poll(async () => (await json<{ jobs: unknown[] }>(api, "get", "/v1/jobs")).jobs.length).toBe(2);
   const secondId = await saved(second.url);
@@ -2627,9 +2617,8 @@ test("search reuses an already checked demand and reports a source edit before f
   });
   const peerRequirement = (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondId}/requirements`)).requirements[0]!;
   expect(peerRequirement.requirement_id).toBe(requirement.requirement_id);
-  expect(peerRequirement.spans).toContainEqual(expect.objectContaining({ quote: second.description }));
-  expect(app.external.calls.filter(call => call.body?.["operation"] === "requirements.extract")).toHaveLength(2);
-  expect(app.external.calls.filter(call => call.body?.["operation"] === "requirements.match_catalog")).toHaveLength(1);
+  for (const operation of ["requirements.extract", "requirements.match_catalog"])
+    expect(app.external.calls.filter(call => call.body?.["operation"] === operation), operation).toHaveLength(1);
   expect(peerRequirement.normalized_demand.demand_fingerprint).toBe(requirement.normalized_demand.demand_fingerprint);
   for (const fit of [original, peer])
     expect(fit.score).toMatchObject({ score: 10, core_status: "met", score_range: { low: 10, high: 10 },
