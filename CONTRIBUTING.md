@@ -17,24 +17,17 @@ standalone Corepack package required by current Homebrew Node), syncs Node and
 Python packages, and installs the Playwright browsers. When Corepack is already
 available, `corepack pnpm install:interactive` invokes the same script. Use
 `dev:setup` only when those system tools and browsers are already installed.
-The full local stack runs in the foreground and starts Temporal, the TypeScript
-API, the Vite web app, and the Python worker. Keep that terminal open while
-using the app.
+The foreground stack starts local PostgreSQL, the Python HTTP application, the
+Vite web app, and the DBOS worker. Keep the terminal open and use the printed web
+URL. See [running from source](docs/local-development.md#run) for startup and
+process ownership.
 
-The web app does not require a CLI profile. When contributing to CLI workflows,
-initialize one and run the diagnostic explicitly:
+For CLI development, select the intended workspace and its PostgreSQL connection.
+See [runtime overrides](docs/local-development.md#runtime-overrides).
 
-```bash
-uv --project workers/automation run jobctrl init
-uv --project workers/automation run jobctrl doctor
-```
-
-Use a disposable workspace for destructive or screenshot-oriented testing:
-
-```bash
-corepack pnpm qa:seed /tmp/jobctrl-qa
-JOBCTRL_DIR=/tmp/jobctrl-qa corepack pnpm dev
-```
+Run `corepack pnpm e2e` to exercise browser journeys in disposable synthetic
+workspaces. Follow [safe QA data setup](docs/local-reliability-qa.md#safe-qa-data)
+for manual verification and screenshots.
 
 ## Pull Requests
 
