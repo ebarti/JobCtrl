@@ -1,5 +1,4 @@
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-// @ts-expect-error The Node harness inventory is shared with the hosted predecessor fetch.
 import { fitQuoteRefusalPredecessor } from "../harness/upgrade-revisions.mjs";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
