@@ -15,7 +15,7 @@ test.describe("accepted posting and run history migration", () => {
   test.use({ sqlitePredecessor: true });
 
   test("SQLite import retains accepted posting detail and original search history before rediscovery", async ({ api, app }) => {
-    const { posting, fit } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
+    const { posting, fit, library } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
     const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
     await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1 });
     const jobPath = `/v1/jobs/${posting.job_id}`;
@@ -58,25 +58,40 @@ test.describe("accepted posting and run history migration", () => {
       jobIds: previousPreparation.jobIds,
       steps: previousPreparation.steps,
     });
-    expect(await json(api, "get", `${jobPath}/snapshots`)).toEqual(lastObservations);
-    expect(await json(api, "get", jobPath)).toEqual(detail);
-    expect(await json(api, "get", `${jobPath}/requirements`)).toEqual(savedRequirements);
-    expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({
-      current: true, requirements_current: true, stale_reasons: [], score: fit.score,
+    expect(await json(api, "get", `${jobPath}/snapshots`)).toEqual({
+      ...lastObservations, employer_postings: { related_jobs: [], sources: [] },
     });
+    const importedDetail = { ...detail, vacancy_id: posting.job_id, vacancy_source_conflict: false };
+    expect(await json(api, "get", jobPath)).toEqual(importedDetail);
+    expect(await json(api, "get", `${jobPath}/requirements`)).toEqual(savedRequirements);
+    const importedFit = await json<FitState>(api, "get", `${jobPath}/fit`);
+    expect(importedFit).toMatchObject({ current: false, stale_reasons: ["contract_changed"] });
+    expect(importedFit.score).toEqual(fit.score);
     expect(app.external.calls).toHaveLength(callsBeforeImport);
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
-    expect(await json(api, "get", jobPath)).toEqual(detail);
+    await serveSearchAssessment(app, library, detail.description, {
+      catalogDecision: call => catalogMatching(call, {
+        capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
+      }),
+      qualificationExpected: false,
+    });
+    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1, assessedJobs: 1 });
+    expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
     expect(observed.observations.filter((row) => row.run_id !== null)).toEqual(expect.arrayContaining([
       expect.objectContaining({ run_id: before.runId, posting_revision: detail.revision }),
       expect.objectContaining({ run_id: next.runId, posting_revision: detail.revision }),
     ]));
-    expect(app.external.calls.slice(callsBeforeImport).map((call) => call.path)).toEqual(["/jobstreaming/indeed"]);
+    const fitHistory = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
+    expect(fitHistory.versions).toHaveLength(2);
+    expect(fitHistory.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
+    expect(fitHistory.versions[1]).toEqual(fit.score);
+    expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
+      "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
+    ]);
   });
 });
 
