@@ -5,7 +5,7 @@ import {
   type PostingCaptureTask,
 } from "./local-api";
 import { isDescriptionStage, linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT,
-  type DescriptionStage, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
+  type DescriptionExpansion, type DescriptionStage, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
 
 import {
   ARM_POSTING_INSPECTION, POSTING_INSPECTION_ARM_MS, POSTING_INSPECTION_KEY, POSTING_INSPECTION_PAGE, POSTING_READ_TIMEOUT_MS,
@@ -28,7 +28,7 @@ type CaptureWork = {
   inspectionArmId?: string;
 } & (
   | { phase: "opening" }
-  | { phase: "reading"; tabId: number; readUntil: number }
+  | { phase: "reading"; tabId: number; readUntil: number; expandDescription?: boolean }
   | { phase: "reporting"; tabId: number | null; result: PostingCaptureResult; stage?: DescriptionStage }
 );
 
@@ -128,6 +128,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     const inspect = !wasReporting && inspection?.status === "armed" &&
       work.inspectionArmId === inspection.armId && inspection.jobId === posting?.jobId;
     let sample: PostingInspectionEvidence["sample"] = null;
+    let expansion: DescriptionExpansion | undefined;
     if (work.phase === "opening" && work.task.mode === "existing_page") {
       const result = authorized && posting ? await readExistingPosting(browser, posting.jobId) : UNAVAILABLE;
       work = { ...work, phase: "reporting", tabId: null, result };
@@ -157,7 +158,10 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
             started = true;
           }
         } catch { /* Report the staging lease as unavailable on refusal or uncertainty. */ }
-        if (!started) {
+        if (started) {
+          work = { ...work, expandDescription: true };
+          await store(work);
+        } else {
           work = { ...work, phase: "reporting",
             result: dispatchGranted ? { outcome: "unavailable", reason: "navigation_not_started" } : UNAVAILABLE };
         }
@@ -166,17 +170,18 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
 
     if (work.phase === "reading") {
       const read: OwnedPostingRead = authorized && posting && Date.now() < leaseDeadline
-        ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil, inspect ? {} : undefined)
+        ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil, inspect ? {} : undefined, work.expandDescription)
         : UNAVAILABLE;
       // Older workers can resume the same reporting record with its original receipt.
-      const { stage, sample: renderedSample, ...result } = read;
+      const { stage, sample: renderedSample, expansion: descriptionExpansion, ...result } = read;
       sample = renderedSample ?? null;
+      expansion = descriptionExpansion;
       work = { ...work, phase: "reporting", result, ...(stage ? { stage } : {}) };
     }
 
     if (inspect && posting) {
-      const evidence = inspectionEvidence(posting.jobId, work.tabId, {
-        ...work.result, ...(work.stage ? { stage: work.stage } : {}), sample,
+      const evidence = await inspectionEvidence(posting.jobId, work.tabId, {
+        ...work.result, ...(work.stage ? { stage: work.stage } : {}), ...(expansion ? { expansion } : {}), sample,
       });
       const ready: PostingInspectionState = { status: "ready", jobId: posting.jobId, evidence };
       // Persist the paired evidence with the reporting record before tab cleanup.
@@ -227,23 +232,51 @@ async function getInstallationId(storage: BrowserStorageArea): Promise<string> {
   return id;
 }
 
-type OwnedPostingRead = PostingCaptureResult & { stage?: DescriptionStage; sample?: PostingInspectionEvidence["sample"] };
+type OwnedPostingRead = PostingCaptureResult & {
+  stage?: DescriptionStage;
+  sample?: PostingInspectionEvidence["sample"];
+  expansion?: DescriptionExpansion;
+};
 type InspectionOptions = { onMatched?: () => void };
 
 export async function inspectExistingPosting(
-  browser: BrowserApi, tabId: number, jobId: string, waitForTargetUntil: number, onMatched: () => void,
+  browser: BrowserApi, tabId: number, jobId: string, waitForTargetUntil: number, onMatched: () => void, expandDescription: boolean,
 ): Promise<PostingInspectionEvidence> {
-  const read = await readOwnedPosting(browser, tabId, jobId, waitForTargetUntil, { onMatched });
+  const read = await readOwnedPosting(browser, tabId, jobId, waitForTargetUntil, { onMatched }, expandDescription);
   return inspectionEvidence(jobId, tabId, read);
 }
 
-function inspectionEvidence(jobId: string, tabId: number | null, read: OwnedPostingRead): PostingInspectionEvidence {
+async function inspectionEvidence(jobId: string, tabId: number | null, read: OwnedPostingRead): Promise<PostingInspectionEvidence> {
   const result = read.outcome === "captured"
-    ? { outcome: read.outcome, capturedUrl: read.capturedUrl }
+    ? await capturedEvidence(read)
     : read.outcome === "unavailable"
       ? { outcome: read.outcome, ...(read.reason ? { reason: read.reason } : {}), ...(read.stage ? { stage: read.stage } : {}) }
       : { outcome: read.outcome };
   return { version: 1, jobId, tabId, result, sample: read.sample ?? null };
+}
+
+async function capturedEvidence(read: Extract<OwnedPostingRead, { outcome: "captured" }>) {
+  const words = read.description.trim().split(/\s+/);
+  const [descriptionSha256, normalizedDescriptionSha256, descriptionFirstWordsSha256, descriptionLastWordsSha256, postingTextSha256] =
+    await Promise.all([
+      sha256(read.description),
+      sha256(words.join(" ")),
+      sha256(words.slice(0, 12).join(" ")),
+      sha256(words.slice(-12).join(" ")),
+      read.postingText ? sha256(read.postingText) : undefined,
+    ]);
+  return {
+    outcome: read.outcome, capturedUrl: read.capturedUrl, descriptionSha256,
+    descriptionLength: read.description.length, normalizedDescriptionSha256,
+    descriptionWordCount: words.length, descriptionFirstWordsSha256, descriptionLastWordsSha256,
+    ...(read.postingText && postingTextSha256 ? { postingTextSha256, postingTextLength: read.postingText.length } : {}),
+    ...(read.expansion ? { expansion: read.expansion } : {}),
+  };
+}
+
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function readOwnedPosting(
@@ -252,13 +285,17 @@ async function readOwnedPosting(
   jobId: string,
   deadline: number,
   inspection?: InspectionOptions,
+  expandDescription = false,
 ): Promise<OwnedPostingRead> {
   let delay: PostingReadDelay | undefined;
   let sample: PostingInspectionEvidence["sample"] = null;
   let waiting = inspection?.onMatched !== undefined;
   do {
     const reply = browser.tabs.sendMessage<unknown>(
-      tabId, { type: POSTING_CAPTURE_MESSAGE, jobId, ...(inspection ? { inspect: true } : {}) }, { frameId: 0 },
+      tabId, {
+        type: POSTING_CAPTURE_MESSAGE, jobId, ...(inspection ? { inspect: true } : {}),
+        ...(expandDescription && Date.now() < deadline ? { expandDescriptionUntil: deadline } : {}),
+      }, { frameId: 0 },
     ).catch(() => undefined);
     const response = inspection ? await boundedReply(reply, deadline) : await reply;
     if (response && typeof response === "object" && "outcome" in response) {
@@ -295,9 +332,11 @@ async function readOwnedPosting(
         const validPostingText = typeof postingText === "string" &&
           postingText.length <= POSTING_CAPTURE_TEXT_LIMIT && postingText.endsWith(suffix) &&
           postingText.slice(0, -suffix.length).trim();
+        const expansion = inspection && "expansion" in response ? checkedExpansion(response.expansion, description.length) : undefined;
         return {
           outcome: "captured", capturedUrl: posting.url, description,
           ...(validPostingText ? { postingText } : {}), ...observed,
+          ...(expansion ? { expansion } : {}),
         };
       }
     }
@@ -305,6 +344,18 @@ async function readOwnedPosting(
     await new Promise((resolve) => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
   return { outcome: "unavailable", ...(delay ?? { reason: "no_content_script_reply" }), ...(sample ? { sample } : {}) };
+}
+
+function checkedExpansion(value: unknown, length: number): DescriptionExpansion | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { mode, beforeLength, afterLength, beforeHeight, afterHeight, clicks } = value as Record<string, unknown>;
+  if ((mode !== "text_revealed" && mode !== "clip_removed") || clicks !== 1 || afterLength !== length ||
+      typeof beforeLength !== "number" || !Number.isInteger(beforeLength) || beforeLength <= 0 ||
+      typeof beforeHeight !== "number" || !Number.isFinite(beforeHeight) || beforeHeight <= 0 ||
+      typeof afterHeight !== "number" || !Number.isFinite(afterHeight) || afterHeight <= 0) return undefined;
+  if (mode === "text_revealed" && beforeLength >= length) return undefined;
+  if (mode === "clip_removed" && (beforeLength > length || afterHeight <= beforeHeight + 1)) return undefined;
+  return { mode, beforeLength, afterLength, beforeHeight, afterHeight, clicks };
 }
 
 async function boundedReply(reply: Promise<unknown>, deadline: number): Promise<unknown> {
