@@ -40,8 +40,11 @@ const OUTSIDE_POSTING = "aside, footer, nav, [role='complementary'], [role='cont
 const PARAGRAPH_CONTROLS = "button, span";
 const EXPANDABLE_DESCRIPTION_BOX = "span[tabindex='-1'][data-testid='expandable-text-box']";
 const DISPLAY_ONLY_DESCRIPTION_TOGGLE = "button[type='button'][aria-hidden='true'][data-testid='expandable-text-button']";
+const MARKED_PROSE_TAGS = "a, abbr, b, blockquote, br, cite, code, del, div, em, h3, h4, h5, h6, i, ins, li, mark, ol, p, pre, s, small, span, strong, sub, sup, time, u, ul, wbr";
+const MARKED_PROSE_ROLES = "[role='none'], [role='presentation'], [role='paragraph'], [role='heading'], [role='list'], [role='listitem'], a[role='link']";
 const UNSAFE_DISCLOSURE_CONTEXT = "a, [href], form, label, [role='link'], [contenteditable], [aria-disabled='true']";
 const FOLDED_DESCRIPTION = /(?:…|\.{3})\s*(?:show\s+)?more$/i;
+const TERMINAL_ELLIPSIS = /(?:…|\.{3})$/;
 
 type ParagraphExpansion = {
   jobId: string;
@@ -196,13 +199,25 @@ function readExpandablePostingDescription(
   prose: HTMLElement, layout: HTMLElement, blocks: HTMLElement[] | null, jobId: string,
   displayOnlyToggle: HTMLButtonElement | null, deferExpansion?: DeferExpansion, evidence?: PostingEvidenceCollector,
 ): { text: string; expansion?: DescriptionExpansion } {
-  const rendered = blocks ? blocks.map(visiblePostingText).filter(Boolean).join("\n") : visiblePostingText(prose);
+  const renderedBlocks = blocks?.map(block => {
+    // When the marker has no box of its own, the verified outer DIV
+    // contains only that marker and can supply the actual rendered text.
+    const source = block === prose && getComputedStyle(block).display === "contents" ? layout : block;
+    const rendered = visiblePostingText(source);
+    const text = displayOnlyToggle && block.contains(displayOnlyToggle)
+      ? removeDisclosureLabel(rendered, displayOnlyToggle, displayOnlyToggle) : rendered;
+    return { block, text };
+  });
+  const rendered = renderedBlocks ? renderedBlocks.map(({ text }) => text).filter(Boolean).join("\n") : visiblePostingText(prose);
+  const hiddenToggle = blocks && !displayOnlyToggle && prose.lastElementChild?.matches(DISPLAY_ONLY_DESCRIPTION_TOGGLE)
+    ? prose.lastElementChild : null;
+  if (hiddenToggle && (hiddenToggle.getAttribute("aria-expanded") === "false" || TERMINAL_ELLIPSIS.test(rendered))) return { text: "" };
   const controls = blocks ? (displayOnlyToggle ? [displayOnlyToggle] : []) :
     Array.from(prose.querySelectorAll<HTMLElement>(PARAGRAPH_CONTROLS));
   const more = controls.filter(control => isParagraphDisclosure(control, "more", displayOnlyToggle));
   const less = controls.filter(control => isParagraphDisclosure(control, "less", displayOnlyToggle));
   const fold = FOLDED_DESCRIPTION.exec(rendered);
-  const clipped = clippedPostingProse(layout);
+  const clipped = clippedPostingProse(layout, blocks !== null);
   if (fold || more.length) {
     const [control] = more;
     evidence?.note("description_preview", prose, true);
@@ -210,7 +225,8 @@ function readExpandablePostingDescription(
     if (!control || more.length !== 1 || less.length || control.getAttribute("aria-expanded") === "true") return { text: "" };
     const knownDisplayToggle = control === displayOnlyToggle;
     if (!fold && !clipped && !knownDisplayToggle) return { text: "" };
-    const before = blocks ? rendered :
+    const disclosureEllipsis = blocks && knownDisplayToggle && TERMINAL_ELLIPSIS.test(rendered);
+    const before = blocks ? (disclosureEllipsis ? rendered.replace(TERMINAL_ELLIPSIS, "").trimEnd() : rendered) :
       fold ? rendered.slice(0, fold.index).trimEnd() : removeDisclosureLabel(rendered, control, displayOnlyToggle);
     if (!before || before.length > POSTING_CAPTURE_TEXT_LIMIT) return { text: "" };
     if (paragraphExpansion?.jobId !== jobId) {
@@ -219,7 +235,7 @@ function readExpandablePostingDescription(
       paragraphExpansion = {
         jobId, before, beforeHeight: layout.getBoundingClientRect().height,
         ...(innerClip ? { innerClip } : {}),
-        mode: clipped || !fold ? "clip_removed" : "text_revealed",
+        mode: clipped || (!fold && !disclosureEllipsis) ? "clip_removed" : "text_revealed",
         needsVisibleTail: knownDisplayToggle, scrolled: false, clicked: false,
       };
     }
@@ -234,7 +250,7 @@ function readExpandablePostingDescription(
 
   // The text may extend below the viewport after expansion, but all bounded
   // prose blocks must be rendered without a collapsed or clipped container.
-  if (!rendered || less.length > 1 || clipped || blocks?.some(hasUnrenderedProse)) return { text: "" };
+  if (!rendered || less.length > 1 || clipped || renderedBlocks?.some(({ block, text }) => hasUnrenderedProse(block, text))) return { text: "" };
   const [collapseControl] = less;
   if (collapseControl?.getAttribute("aria-expanded") === "false") return { text: "" };
   const text = collapseControl && !blocks ? removeDisclosureLabel(rendered, collapseControl, displayOnlyToggle) : rendered;
@@ -290,31 +306,59 @@ function visibleDisplayOnlyToggle(toggle: Element | null): HTMLButtonElement | n
 }
 
 function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HTMLElement[] | null {
-  const hasDirectText = (element: Element) => Array.from(element.childNodes).some(node =>
-    node.nodeType === Node.TEXT_NODE && Boolean(node.textContent?.trim()));
+  const hasText = (node: Node) => node.nodeType === Node.TEXT_NODE && Boolean(node.textContent?.trim());
   if (container.childElementCount !== 1 || container.firstElementChild !== box ||
-      !box.matches(EXPANDABLE_DESCRIPTION_BOX) || hasDirectText(container) || hasDirectText(box)) return null;
+      !box.matches(EXPANDABLE_DESCRIPTION_BOX) || Array.from(container.childNodes).some(hasText)) return null;
 
-  const blocks: HTMLElement[] = [];
-  for (const child of box.children) {
-    if (child === box.lastElementChild && child.matches(DISPLAY_ONLY_DESCRIPTION_TOGGLE)) break;
-    if (child instanceof HTMLParagraphElement) {
-      blocks.push(child);
-      continue;
-    }
-    if ((child instanceof HTMLOListElement || child instanceof HTMLUListElement) && !hasDirectText(child) &&
-        child.childElementCount > 0 && Array.from(child.children).every(item => item instanceof HTMLLIElement)) {
-      blocks.push(child);
-      continue;
-    }
-    return null;
+  const last = box.lastElementChild;
+  const toggle = last?.matches(DISPLAY_ONLY_DESCRIPTION_TOGGLE) ? last : null;
+  for (let sibling = toggle?.nextSibling; sibling; sibling = sibling.nextSibling) {
+    if (hasText(sibling)) return null;
   }
-  return blocks.length ? blocks : null;
+
+  for (const element of box.querySelectorAll("*")) {
+    if (toggle?.contains(element)) continue;
+    if (!(element instanceof HTMLElement) || !element.matches(MARKED_PROSE_TAGS) ||
+        element.matches("[contenteditable], [data-testid='expandable-text-box']") ||
+        (element.hasAttribute("role") && !element.matches(MARKED_PROSE_ROLES))) return null;
+    if (element.matches("ul, ol") && (Array.from(element.childNodes).some(hasText) ||
+        element.childElementCount === 0 || !Array.from(element.children).every(child => child instanceof HTMLLIElement))) return null;
+    if (element instanceof HTMLLIElement && !element.parentElement?.matches("ul, ol")) return null;
+  }
+
+  // Keep the existing serialization of separate paragraphs and lists. Mixed
+  // inline prose uses the marked box's browser-rendered spacing and breaks.
+  const blocks = Array.from(box.children).filter(element => element !== toggle);
+  if (!Array.from(box.childNodes).some(hasText) &&
+      blocks.every(element => element instanceof HTMLParagraphElement || element instanceof HTMLUListElement || element instanceof HTMLOListElement)) {
+    return blocks.length ? blocks : null;
+  }
+  return [box];
 }
 
-function hasUnrenderedProse(block: HTMLElement): boolean {
-  return [block, ...block.querySelectorAll<HTMLElement>("li")].some(element =>
-    Boolean(element.textContent?.trim()) && !isVisiblePostingElement(element));
+function hasUnrenderedProse(block: HTMLElement, rendered: string): boolean {
+  const comparable = (text: string) => text.trim().replace(/\s+/g, " ");
+  const visible = ` ${comparable(rendered)} `;
+  return [block, ...block.querySelectorAll<HTMLElement>("*")].some(element => {
+    if (element.closest(DISPLAY_ONLY_DESCRIPTION_TOGGLE) || !element.textContent?.trim() || isRenderedProseElement(element)) return false;
+    const hidden = element.closest("[hidden]");
+    // A genuinely display-none duplicate adds no missing source prose. Any
+    // unique text or concealed in-layout text leaves completeness ambiguous.
+    if (!(hidden instanceof HTMLElement) || !block.contains(hidden) || getComputedStyle(hidden).display !== "none") return true;
+    const duplicate = comparable(hidden.textContent ?? "");
+    return !duplicate || !visible.includes(` ${duplicate} `);
+  });
+}
+
+function isRenderedProseElement(element: HTMLElement | null): boolean {
+  while (element) {
+    const style = getComputedStyle(element);
+    if (style.display !== "contents") return isVisiblePostingElement(element);
+    if (style.visibility !== "visible" || style.opacity === "0" || style.contentVisibility === "hidden" ||
+        element.closest("[hidden], [inert], [aria-hidden='true']")) return false;
+    element = element.parentElement;
+  }
+  return false;
 }
 
 function disclosureLabel(control: HTMLElement, displayOnlyToggle: HTMLButtonElement | null): string {
@@ -357,7 +401,7 @@ function hasRenderedProseTail(
   let tail: Text | undefined;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node instanceof Text && !collapseControl?.contains(node) &&
-        node.data.trim() && isVisiblePostingElement(node.parentElement)) tail = node;
+        node.data.trim() && isRenderedProseElement(node.parentElement)) tail = node;
   }
   if (!tail) return false;
   const end = tail.data.trimEnd().length;
@@ -368,9 +412,9 @@ function hasRenderedProseTail(
   return rect.width > 0 && rect.height > 0 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
 }
 
-function clippedPostingProse(layout: HTMLElement): HTMLElement | undefined {
-  return [layout, ...layout.querySelectorAll<HTMLElement>("span, p, div, ol, ul, li")].find(element => {
-    if (!isVisiblePostingElement(element)) return false;
+function clippedPostingProse(layout: HTMLElement, marked: boolean): HTMLElement | undefined {
+  return [layout, ...layout.querySelectorAll(marked ? "*" : "span, p, div, ol, ul, li")].find((element): element is HTMLElement => {
+    if (!(element instanceof HTMLElement) || !isVisiblePostingElement(element)) return false;
     const style = getComputedStyle(element);
     const clipped = (overflow: string) => overflow === "hidden" || overflow === "clip";
     return (style.webkitLineClamp !== "none" && style.webkitLineClamp !== "") ||
@@ -425,11 +469,10 @@ function readSignedInPostingDescription(evidence?: PostingEvidenceCollector):
     return "boundary_unrecognized";
   }
   if (description.querySelector(`h1, h2, [role='heading'][aria-level='1'], [role='heading'][aria-level='2'], form, input, textarea, select, [contenteditable], ${OUTSIDE_POSTING}`) ||
-      hasConcealedPostingText(description, displayOnlyToggle) ||
-      blocks?.some(block => block.querySelector("button, [role='button']"))) {
+      hasConcealedPostingText(description, displayOnlyToggle)) {
     return "content_excluded";
   }
-  const visibleProse = blocks ? blocks.some(isVisiblePostingElement) : prose ? isVisiblePostingElement(prose) :
+  const visibleProse = blocks ? blocks.some(isRenderedProseElement) : prose ? isVisiblePostingElement(prose) :
     Array.from(description.querySelectorAll<HTMLElement>("p, ol, ul, [role='paragraph'], [role='list']")).some(isVisiblePostingElement);
   return visibleProse ? { description, prose, blocks, displayOnlyToggle } : "visible_prose_missing";
 }
