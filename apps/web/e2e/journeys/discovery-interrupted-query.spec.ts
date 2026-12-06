@@ -2,7 +2,7 @@ import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { linkedinCard, linkedinDescription } from "./linkedin-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { modelSources, typedExtraction } from "./requirements-data.js";
+import { modelSources, searchRoleExtraction } from "./requirements-data.js";
 
 const listing = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const detailPath = (id: number) => `/jobstreaming/linkedin/jobs/view/${id}`;
@@ -21,7 +21,7 @@ async function serveDetail(app: ApplicationStack, id: number) {
 async function settleRequirements(app: ApplicationStack, description: string) {
   const call = await app.external.next({ match: request => request.path === "/model"
     && request.body["operation"] === "requirements.extract" && modelSources(request).some(source => source.text === description) });
-  call.reply(typedExtraction(call, {}));
+  call.reply(searchRoleExtraction(call, {}, { verdict: "match" }));
 }
 
 async function acceptPosting(app: ApplicationStack, call: ExternalCall, description: string) {
