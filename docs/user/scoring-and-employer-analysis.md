@@ -62,6 +62,10 @@ without dropping their individual occurrences. Ordinary facets of one
 competence may reuse a meaning; materially different capabilities stay distinct.
 Notes and meaningful alternatives remain source-bound, with no generated
 importance weights or mandatory labels.
+An ordinary refresh updates the selected job's Requirements. It compares all
+of that job's incoming requirements with the saved catalog and preserves
+accepted Requirements and Fit for other jobs. Catalog consolidation is the
+separate action for reviewing existing bindings.
 
 Catalog matching does not use retrieval subsets or a separate novelty judge.
 If the complete input is too large, the provider refuses it, or a decision is

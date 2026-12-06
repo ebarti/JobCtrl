@@ -11,6 +11,7 @@ function SearchFeedbackComposition({ controller, render }: { controller: Discove
   return render({ phase: progress.isError ? null : progress.data?.phase ?? null, assessedJobs: progress.data?.assessedJobs ?? null,
     failedJobs: progress.data?.failedJobs ?? null, totalJobs: progress.data?.totalJobs ?? null,
     skippedJobs: progress.data?.skippedJobs ?? null, skipped: progress.data?.skipped ?? [], checkpoint: progress.isError ? null : progress.data?.checkpoint ?? null,
+    postingRetryAt: progress.isError ? null : progress.data?.postingRetryAt ?? null,
     failures: progress.data?.failures ?? [], unavailable: enabled && Boolean(progress.error) });
 }
 

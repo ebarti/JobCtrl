@@ -27,9 +27,10 @@ def report_navigation(observer, url, status, requested, received, retry_after):
     if observer is not None:
         target = urlsplit(url)
         if target.scheme in {"http", "https"} and target.hostname and target.username is None and target.password is None:
-            observer(PostingNavigationResponse(target.hostname.lower().rstrip("."), status, requested.astimezone(timezone.utc),
-                                               received.astimezone(timezone.utc),
-                                               retry_after if retry_after and len(retry_after) <= 128 else None))
+            return observer(PostingNavigationResponse(target.hostname.lower().rstrip("."), status, requested.astimezone(timezone.utc),
+                                                      received.astimezone(timezone.utc),
+                                                      retry_after if retry_after and len(retry_after) <= 128 else None))
+    return None
 
 
 @dataclass(frozen=True)

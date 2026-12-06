@@ -70,8 +70,12 @@ ticks and worker readiness probes run on `-schedules`. General actions and
 assessments share the worker's configured activity slots. When the worker has
 at least two slots, assessments may occupy all but one. A manual import can
 therefore reach its own posting fetch and model-capacity checks during a search
-backlog. With one configured slot, these actions run one at a time. Every
-assessment retains its original workflow ID through cancellation and restart.
+backlog. With one configured slot, these actions run one at a time. A search
+assessment waiting on a LinkedIn cooldown releases its activity slot and keeps
+its original workflow ID through the timer, cancellation and restart. Older
+assessments already queued under the one-step action workflow finish under
+that workflow. A build predating the dedicated assessment workflow cannot
+take over a pending assessment admitted on the new route.
 
 Cancellation is persisted. A running external operation still reports its
 truthful settlement or ambiguity. Approval, final source validation, external

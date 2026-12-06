@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
-from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds
+from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds, with_provider_detail
 from jobctrl.features.discovery.posting_rules import has_description_rules
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
@@ -333,7 +333,11 @@ class DiscoveryExecutionAdapter:
         posting = item.posting
         use_detail = item.needs_role_check or has_description_rules(settings)
         if not use_detail and not item.excluded_by_age and not posting["description"] and self._needs_detail(posting):
-            posting["description"] = await item.fetch_detail() or ""
+            detail = await item.fetch_detail()
+            if detail and posting["source_id"] == "jobstreaming:linkedin":
+                posting = with_provider_detail(posting, detail)
+            else:
+                posting["description"] = detail or ""
         return await self._admit(context, lease, unit, settings, posting, item.key, forced_exclusion=item.excluded_by_age,
                                  fetch_detail=item.fetch_detail if use_detail else None, on_role_review=on_role_review)
 

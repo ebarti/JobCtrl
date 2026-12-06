@@ -119,6 +119,12 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
       return [];
     });
     const failures = targetSteps.filter((step) => step.status === "failed").map((step) => ({ jobId: step.jobId!, stage: step.stage, code: step.errorCode }));
+    const postingRetryAt = active && run.status === "running" ? targetSteps.reduce<number | null>((earliest, step) => {
+      const deadline = step.result?.retryAtEpochSeconds;
+      if (step.stage !== "enrich" || step.status !== "pending" || step.result?.reason !== "linkedin_rate_limited"
+        || typeof deadline !== "number" || !Number.isFinite(deadline)) return earliest;
+      return earliest == null ? deadline : Math.min(earliest, deadline);
+    }, null) : null;
     const completedChecks = (stage: string) => {
       const recorded = targetSteps.filter((step) => step.stage === stage);
       if (!recorded.length) return null;
@@ -137,6 +143,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     const haveTargets = run.cohortFrozen === true || run.executionPolicy?.version === "search-jobs-v1";
     return { phase: active ? discovered ? "assessing" as const : "acquiring" as const : null,
       checkpoint,
+      postingRetryAt,
       assessedJobs: haveTargets ? fits.size : null,
       failedJobs: haveTargets ? new Set(failures.map((failure) => failure.jobId)).size : null,
       skippedJobs: haveTargets ? skipped.length : null, skipped,

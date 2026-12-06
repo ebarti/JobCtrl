@@ -70,6 +70,32 @@ def selected_places(experience):
     return result
 
 
+def work_location_rows(target):
+    places, models = literal_rows(target["locations"]), literal_rows(target["work_models"])
+    place_bindings = {binding["rowIndex"]: binding for binding in target.get("location_bindings", [])}
+    locations = []
+    for index in range(max(len(places), len(models))):
+        place = places[index] if index < len(places) else ""
+        choices = (models[index] if index < len(models) else "").split(",")
+        choices = [choice.strip() for choice in choices if choice.strip()]
+        if not choices:
+            if place:
+                locations.append({"location": place, "remote": False, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
+            continue
+        for choice in choices:
+            if choice.casefold() in {"remote", "work_model.remote"}:
+                locations.append({"location": place, "remote": True, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
+            elif choice.casefold() in {"hybrid", "on-site", "onsite", "work_model.hybrid", "work_model.onsite"}:
+                if not place:
+                    raise AppError(
+                        "target_location_required", "Hybrid and On-site targets require an explicit location.", 409
+                    )
+                locations.append({"location": place, "remote": False, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
+            else:
+                raise AppError("invalid_target_work_model", "The saved work-model choice is not supported.", 409)
+    return list({fingerprint(row): row for row in locations}.values())
+
+
 class TargetPlanner:
     def __init__(self, repository: DiscoveryStore, profile):
         self.repository, self.profile = repository, profile
@@ -87,6 +113,14 @@ class TargetPlanner:
         if bindings:
             target["location_bindings"] = list(bindings.values())
         return snapshot, target
+
+    def work_location_preferences(self, expected_profile_revision=None):
+        snapshot, target = self._source()
+        if expected_profile_revision is not None and (snapshot is None or expected_profile_revision != snapshot.profile_revision):
+            raise AppError("target_profile_changed", "The saved Profile targets changed.", 409)
+        if snapshot is None:
+            return None, []
+        return snapshot.profile_revision, work_location_rows(target)
 
     def read(self):
         snapshot, target = self._source()
@@ -145,35 +179,13 @@ class TargetPlanner:
             for role in literal_rows(target["roles"])
             if role
         ]
-        places, models = literal_rows(target["locations"]), literal_rows(target["work_models"])
-        place_bindings = {binding["rowIndex"]: binding for binding in target.get("location_bindings", [])}
-        locations = []
-        for index in range(max(len(places), len(models))):
-            place = places[index] if index < len(places) else ""
-            choices = (models[index] if index < len(models) else "").split(",")
-            choices = [choice.strip() for choice in choices if choice.strip()]
-            if not choices:
-                if place:
-                    locations.append({"location": place, "remote": False, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
-                continue
-            for choice in choices:
-                if choice.casefold() in {"remote", "work_model.remote"}:
-                    locations.append({"location": place, "remote": True, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
-                elif choice.casefold() in {"hybrid", "on-site", "onsite", "work_model.hybrid", "work_model.onsite"}:
-                    if not place:
-                        raise AppError(
-                            "target_location_required", "Hybrid and On-site targets require an explicit location.", 409
-                        )
-                    locations.append({"location": place, "remote": False, **({"selectedPlace": place_bindings[index]} if index in place_bindings else {})})
-                else:
-                    raise AppError("invalid_target_work_model", "The saved work-model choice is not supported.", 409)
         accepted = {
             "planId": fingerprint([snapshot.fingerprint, operation_id or str(uuid4())]),
             "profileRevision": snapshot.profile_revision,
             "profileFingerprint": snapshot.fingerprint,
             "targets": target,
             "queries": list({fingerprint([q["query"], q.get("source_scope")]): q for q in queries}.values()),
-            "locations": list({fingerprint(row): row for row in locations}.values()),
+            "locations": work_location_rows(target),
             "provenance": None,
             "createdAt": now(),
             "operationId": operation_id,

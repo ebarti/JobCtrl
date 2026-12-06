@@ -31,11 +31,13 @@ those purposes.
 - Compare the complete incoming Skills/Experience batch with the entire active
   catalog in one prompt. Reuse equivalent meanings, including ordinary facets
   of one competence, without collapsing materially different capabilities.
-  The [15 November correction](../decisions.md#capability-consolidation-and-source-demand)
-  makes complete retained-catalog consolidation mandatory, including hidden and
-  existing-existing entries. It separates capability identity from the normalized
-  job demand used for qualification, with append-only alias/reconciliation
-  authority and no transfer of old assessment or wording approval.
+  Ordinary refresh compares the batch with all retained canonical meanings,
+  including hidden ones. Explicit consolidation can also repair the relationships
+  between existing meanings and their accepted occurrences. The
+  [consolidation decision](../decisions.md#capability-consolidation-and-source-demand)
+  separates capability identity from the normalized job demand used for
+  qualification. Alias history preserves the original assessment and wording
+  approvals with their own bindings.
 - Qualify all missing items together, using reusable current assessments when
   valid. Every judgment must cite permitted sources. No lexical fallback.
 - A current section-backed match does not create an achievement-wording gap.

@@ -77,6 +77,7 @@ def _observe_top_level_navigation(page, observer):
     # HTTP redirects have separate Playwright Request objects. Attribute the
     # final main-document response to its own host and actual dispatch time.
     started = {}
+    retry_deadlines = {}
 
     def dispatched(request):
         if request.is_navigation_request() and request.resource_type == "document":
@@ -90,11 +91,14 @@ def _observe_top_level_navigation(page, observer):
             return
         page.remove_listener("request", dispatched)
         page.remove_listener("response", received)
-        report_navigation(observer, response.url, response.status, requested, datetime.now(timezone.utc),
-                          response.headers.get("retry-after"))
+        retry_at = report_navigation(observer, response.url, response.status, requested, datetime.now(timezone.utc),
+                                     response.headers.get("retry-after"))
+        if retry_at is not None:
+            retry_deadlines[response.url] = retry_at
 
     page.on("request", dispatched)
     page.on("response", received)
+    return retry_deadlines
 
 
 def _route_block_error(guard: PublicHttpUrlRouteGuard) -> DetailPageFetchBlocked:
@@ -320,8 +324,8 @@ class PlaywrightDetailPageFetcher:
                 context = await browser.new_context(user_agent=user_agent, extra_http_headers=request_headers)
                 page = await context.new_page()
                 route_guard = await AsyncPublicHttpUrlRouteGuard(page).install_async()
-                if observer := navigation_observer.get():
-                    _observe_top_level_navigation(page, observer)
+                observer = navigation_observer.get()
+                retry_deadlines = _observe_top_level_navigation(page, observer) if observer is not None else {}
                 status: int | None = None
                 resp = None
                 try:
@@ -416,6 +420,7 @@ class PlaywrightDetailPageFetcher:
                         final_url,
                         status,
                         getattr(resp, "headers", None),
+                        retry_at=retry_deadlines.get(final_url) if status == 429 else None,
                     )
                     if retry_after is not None:
                         message = f"HTTP {status}: the server deferred this request; retry after the host cooldown."
@@ -432,7 +437,7 @@ class PlaywrightDetailPageFetcher:
                             status=status,
                             fetched_at=fetched_at,
                         )
-                    await _dismiss_optional_linkedin_dialog(page)
+                    html, guest_main = await _collect_posting_content(page)
                     page_title = ""
                     try:
                         page_title = await page.title() or ""
@@ -440,7 +445,6 @@ class PlaywrightDetailPageFetcher:
                         pass
 
                     json_ld_payloads = await _collect_json_ld(page)
-                    html = await _collect_main_content(page)
                     visibility = []
                     status_html, status_complete, raw_hash = await _collect_status_html(page, visibility_out=visibility)
                     embedded_pages, embedded_complete = await _collect_embedded_pages(page, fetched_at=fetched_at)
@@ -478,10 +482,12 @@ class PlaywrightDetailPageFetcher:
                         status=status,
                         fetched_at=fetched_at,
                         status_html=status_html,
-                        status_evidence_complete=status_complete and embedded_complete and not route_guard.blocked,
+                        status_evidence_complete=status_complete and embedded_complete and not route_guard.blocked and not guest_main,
                         status_evidence_reason=(
                             f"public_resource_{route_guard.failure_kind.value}"
                             if route_guard.blocked
+                            else "linkedin_guest_dialog_background_aria_hidden"
+                            if guest_main
                             else "embedded_capture_incomplete"
                             if not embedded_complete
                             else ""
@@ -664,7 +670,8 @@ async def _collect_status_html(page: Any, *, visibility_out: list[bool] | None =
 _VISIBLE_CONTENT_CLEANUP = """
     for (let ancestor = originalRoot.parentElement; ancestor; ancestor = ancestor.parentElement) {
         const style = getComputedStyle(ancestor);
-        if (style.display === 'none' || style.opacity === '0' || ancestor.getAttribute('aria-hidden') === 'true') {
+        if (style.display === 'none' || style.opacity === '0' || ancestor.getAttribute('aria-hidden') === 'true'
+            || (retainRootAriaHidden && ancestor.hasAttribute('inert'))) {
             return '';
         }
     }
@@ -678,7 +685,8 @@ _VISIBLE_CONTENT_CLEANUP = """
         const style = getComputedStyle(original);
         const parent = indices.get(original.parentElement);
         blocked[index] = (parent !== undefined && blocked[parent]) || style.display === 'none'
-            || style.opacity === '0' || original.getAttribute('aria-hidden') === 'true';
+            || style.opacity === '0' || (retainRootAriaHidden && original.hasAttribute('inert'))
+            || ((index !== 0 || !retainRootAriaHidden) && original.getAttribute('aria-hidden') === 'true');
         visibility[index] = style.visibility;
         visibleContent[index] = !blocked[index] && style.visibility === 'visible';
     });
@@ -704,23 +712,48 @@ _VISIBLE_CONTENT_CLEANUP = """
 """
 
 
-async def _visible_inner_html(element: Any) -> str:
+async def _visible_inner_html(element: Any, *, retain_root_aria_hidden=False) -> str:
     """Copy rendered content without letting hidden subtrees consume its cap."""
     if not callable(getattr(element, "evaluate", None)):
         # Static DOM ports have no computed style; the cleaner still removes
         # explicit hidden/aria-hidden markup before applying the cap.
         return await element.inner_html()
     return await element.evaluate(
-        """element => {
+        """(element, retainRootAriaHidden) => {
         const clone = element.cloneNode(true);
         const originalRoot = element;
     """
         + _VISIBLE_CONTENT_CLEANUP
         + """
-        return clone.hasAttribute('hidden') || clone.getAttribute('aria-hidden') === 'true'
+        return clone.hasAttribute('hidden') || (!retainRootAriaHidden && clone.getAttribute('aria-hidden') === 'true')
             ? '' : clone.innerHTML;
-    }"""
+    }""",
+        retain_root_aria_hidden,
     )
+
+
+async def _collect_dismissed_linkedin_main(page: Any) -> str:
+    """Copy the visible main panel after the site's guest dialog closes."""
+    try:
+        # LinkedIn can leave this accessibility marker after closing the
+        # optional dialog. Leave it intact on the live page and status capture.
+        main = page.locator("main#main-content[aria-hidden='true']:visible")
+        overlays = page.locator(
+            "dialog[open]:visible, [role='dialog']:visible, [aria-modal='true']:visible, .modal__overlay--visible:visible"
+        )
+        if await main.count() != 1 or await overlays.count():
+            return ""
+        return _clean_content_html(await _visible_inner_html(main, retain_root_aria_hidden=True))[:_MAIN_CONTENT_HTML_LIMIT]
+    except Exception:
+        return ""
+
+
+async def _collect_posting_content(page: Any) -> tuple[str, bool]:
+    if await _dismiss_optional_linkedin_dialog(page):
+        recovered = await _collect_dismissed_linkedin_main(page)
+        if recovered:
+            return recovered, True
+    return await _collect_main_content(page), False
 
 
 async def _collect_main_content(page: Any) -> str:
@@ -745,6 +778,7 @@ async def _collect_main_content(page: Any) -> str:
             () => {
                 const clone = document.body.cloneNode(true);
                 const originalRoot = document.body;
+                const retainRootAriaHidden = false;
             """
             + _VISIBLE_CONTENT_CLEANUP
             + """

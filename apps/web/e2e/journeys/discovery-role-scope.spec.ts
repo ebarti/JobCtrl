@@ -1,7 +1,7 @@
 import { indeedPage } from "./indeed-data.js";
 import { action, completed, expect, json, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyExplicitWorkLocation, replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinLocatedCard } from "./linkedin-data.js";
 import { modelSources } from "./requirements-data.js";
 
@@ -134,4 +134,136 @@ test("saved remote targets reject an office posting outside the allowed local lo
     expect(review.decision).toEqual(job.provenance.roleTargetMatch);
   }
   expect(app.external.calls.filter(call => call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(4);
+});
+
+test("explicit remote queries require source-bound work location before admitting a new job", async ({ api, app }) => {
+  await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic systems engineer", target_locations: "Barcelona, Spain\nSpain", target_work_models: "hybrid, onsite\nremote",
+  } });
+  const search = await action(api, "discovery.search", {
+    queries: ["Synthetic security lead"], locations: [{ location: "Spain", remote: true }],
+    boards: ["indeed"], hoursOld: 0, newJobLimit: 2,
+  });
+  const listing = (id: string, description: string) => ({ job_key: id, title: "Synthetic security lead " + id,
+    company: "Synthetic Employer", description, location: "Seville, Spain", url: "https://www.indeed.com/viewjob?jk=" + id });
+  const board = await app.external.next();
+  expect(board.path).toBe("/jobstreaming/indeed");
+  board.respond(indeedPage({ jobs: [
+    listing("onsite", "Full-time attendance is mandatory at the Seville site."),
+    listing("ambiguous", "The team is based in Seville."),
+    listing("remote", "This role can be performed fully remotely from anywhere in Spain."),
+  ], cursor: null, complete: true }));
+  for (const workLocation of ["mismatch", "unknown", "remote_match"] as const) {
+    const call = await roleTargetStream(app).external.next({ timeout: 10_000 });
+    expect(call.body["prompt_version"]).toBe("explicit-work-location-v1");
+    const sources = modelSources(call);
+    expect(sources.map((source) => source.source_id)).toEqual(expect.arrayContaining(["target:work_locations:1", "target:saved_work_locations:2", "posting:description"]));
+    expect(sources.some((source) => source.source_id === "target:roles")).toBe(false);
+    replyExplicitWorkLocation(call, workLocation, workLocation === "remote_match"
+      ? ["target:work_locations:1", "target:saved_work_locations:2", "posting:description"] : []);
+  }
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 1,
+    roleTargetObservations: { match: 1, mismatch: 1, unknown: 1 } });
+  const { jobs } = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
+  expect(jobs.map((job) => job.title)).toEqual(["Synthetic security lead remote"]);
+  expect(jobs[0]?.provenance.roleTargetMatch).toMatchObject({ verdict: "match", work_location: "remote_match", provenance: { lane: "discovery" } });
+  const review = await json<Review>(api, "get", `/v1/discovery/runs/${search.runId}/jobs/${jobs[0]!.job_id}/role-target`);
+  expect(review.decision).toEqual(jobs[0]?.provenance.roleTargetMatch);
+});
+
+
+test("an exploratory local override honors saved location restrictions and preserves Barcelona office work", async ({ api, app }) => {
+  await createBaseline(api, { ...baseline, experience: {
+    target_role: "Synthetic engineer", target_locations: "Barcelona, Spain\nSpain", target_work_models: "hybrid, onsite\nremote",
+  } });
+  const controls = { queries: ["Synthetic security lead"], boards: ["indeed"], hoursOld: 0, newJobLimit: 2 };
+  const listing = (city: string) => ({ job_key: city, title: "Synthetic security lead " + city, company: "Synthetic Employer",
+    description: `Full-time attendance is mandatory in ${city}.`, location: `${city}, Spain`, url: `https://www.indeed.com/viewjob?jk=${city}` });
+
+  const seville = await action(api, "discovery.search", { ...controls, locations: ["Seville, Spain"] });
+  (await app.external.next()).respond(indeedPage({ jobs: [listing("Seville")], cursor: null, complete: true }));
+  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "mismatch");
+  expect((await completed(api, seville.runId)).result).toMatchObject({ newJobs: 0, roleTargetObservations: { mismatch: 1 } });
+
+  const barcelona = await action(api, "discovery.search", { ...controls, locations: ["Barcelona, Spain"] });
+  (await app.external.next()).respond(indeedPage({ jobs: [listing("Barcelona")], cursor: null, complete: true }));
+  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "local_match",
+    ["target:work_locations:1", "target:saved_work_locations:1", "posting:location"]);
+  expect((await completed(api, barcelona.runId)).result).toMatchObject({ newJobs: 1, roleTargetObservations: { match: 1 } });
+  const accepted = await json<{ jobs: Job[] }>(api, "get", "/v1/jobs");
+  expect(accepted.jobs.map((job) => job.title)).toEqual(["Synthetic security lead Barcelona"]);
+
+  const invalid = await action(api, "discovery.search", { ...controls, locations: [{ location: "Spain", remote: true }] });
+  (await app.external.next()).respond(indeedPage({ jobs: [listing("Seville")], cursor: null, complete: true }));
+  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "local_match",
+    ["target:work_locations:1", "target:saved_work_locations:2", "posting:location"]);
+  expect(await terminal(api, invalid.runId)).toMatchObject({ status: "failed" });
+  expect(await json(api, "get", "/v1/jobs")).toEqual(accepted);
+});
+
+test("an explicit Remote LinkedIn search reuses the exact saved description and requests detail for new cards", async ({ api, app }) => {
+  const detail = "This position is fully remote from anywhere in Spain.";
+  const saved = await json<Job>(api, "post", "/v1/jobs/capture", {
+    captureId: "remote-known-linkedin", source_id: "manual",
+    url: "https://www.linkedin.com/jobs/view/8995", title: "Synthetic Systems Engineer",
+    company: "Synthetic Board Company", location: "Spain", description: detail,
+  });
+  const search = await action(api, "discovery.search", { queries: ["Synthetic engineer"],
+    locations: [{ location: "Spain", remote: true }], boards: ["linkedin"], hoursOld: 0, newJobLimit: 2 });
+  const board = await app.external.next();
+  expect(new URL(board.path, "http://localhost").searchParams.get("f_WT")).toBe("2");
+  board.raw(linkedinLocatedCard(8995, "Seville, Spain") + linkedinLocatedCard(8996, "Seville, Spain"));
+  const known = await roleTargetStream(app).external.next();
+  expect(modelSources(known).find((source) => source.source_id === "posting:description")?.text).toBe(detail);
+  replyExplicitWorkLocation(known, "remote_match", ["target:work_locations:1", "posting:description"]);
+  const newDetail = await app.external.next({ match: (call) => call.path.includes("/jobs/view/"), timeout: 30_000 });
+  expect(newDetail.path).toBe("/jobstreaming/linkedin/jobs/view/8996");
+  newDetail.raw('<div class="show-more-less-html__markup"><p>Full-time attendance is mandatory in Seville.</p></div>');
+  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "mismatch");
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
+    jobIds: [saved.job_id], roleTargetObservations: { match: 1, mismatch: 1 } });
+  expect(await json(api, "get", "/v1/jobs/" + saved.job_id)).toMatchObject({ revision: saved.revision });
+  expect(await json<Review>(api, "get", `/v1/discovery/runs/${search.runId}/jobs/${saved.job_id}/role-target`)).toMatchObject({
+    postingRevision: saved.revision, decision: { work_location: "remote_match" },
+  });
+  expect(app.external.calls.filter((call) => call.path.includes("/jobs/view/"))).toHaveLength(1);
+});
+
+test("explicit Remote accepts a verified saved location and refuses the same text from a board label", async ({ api, app }) => {
+  const location = "Europe (Remote)";
+  const description = "The role owns incident response, service recovery, and coordination across operating teams.";
+  const listing = (id: string) => ({ job_key: id, title: "Synthetic security lead " + id, company: "Synthetic Employer",
+    description, location, url: "https://www.indeed.com/viewjob?jk=" + id });
+  const page = (...ids: string[]) => {
+    const result = indeedPage({ jobs: ids.map(listing), cursor: null, complete: true });
+    for (const { job } of result.data.jobSearch.results) job.location.countryCode = "";
+    return result;
+  };
+  const original = await json<Job>(api, "post", "/v1/jobs/capture", {
+    ...listing("verified-location"), location: "Europe", captureId: "verified-work-location-source",
+  });
+  const accepted = await json<Job>(api, "patch", `/v1/jobs/${original.job_id}`, { expectedRevision: original.revision, location });
+  const controls = { queries: ["Synthetic security lead"], locations: [{ location: "Spain", remote: true }],
+    boards: ["indeed"], hoursOld: 0, newJobLimit: 2 };
+  const run = await action(api, "discovery.search", controls);
+  (await app.external.next()).respond(page("verified-location", "board-label"));
+  const verified = await roleTargetStream(app).external.next();
+  expect(modelSources(verified)).toEqual(expect.arrayContaining([
+    { source_id: "posting:description", text: description }, { source_id: "posting:accepted_work_location", text: location },
+  ]));
+  replyExplicitWorkLocation(verified, "remote_match", ["target:work_locations:1", "posting:accepted_work_location"]);
+  const plain = await roleTargetStream(app).external.next();
+  expect(modelSources(plain)).toContainEqual({ source_id: "posting:location", text: location });
+  expect(modelSources(plain).some((source) => source.source_id === "posting:accepted_work_location")).toBe(false);
+  replyExplicitWorkLocation(plain, "unknown");
+  expect((await completed(api, run.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
+    jobIds: [original.job_id], roleTargetObservations: { match: 1, unknown: 1 } });
+  const review = await json<Review>(api, "get", `/v1/discovery/runs/${run.runId}/jobs/${original.job_id}/role-target`);
+  expect(review).toMatchObject({ postingRevision: accepted.revision, decision: { work_location: "remote_match" } });
+
+  const refused = await action(api, "discovery.search", controls);
+  (await app.external.next()).respond(page("unsupported-board-label"));
+  replyExplicitWorkLocation(await roleTargetStream(app).external.next(), "remote_match", ["target:work_locations:1", "posting:location"]);
+  expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
+  expect((await json<{ jobs: Job[] }>(api, "get", "/v1/jobs")).jobs).toMatchObject([{ job_id: accepted.job_id, revision: accepted.revision }]);
 });

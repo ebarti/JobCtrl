@@ -222,10 +222,12 @@ preserving authored Profile facts/wording and independent immutable audit
 receipts. A later explicit extraction can establish a new meaning after that
 removal; deleted history cannot be restored.
 
-Capability-consolidation clarification (2026-11-15): every semantic publication
-must pass a complete retained-catalog consolidation decision, including
-existing-existing entries and hidden meanings. Ordinary phases, audiences,
-quality checks and outcomes must not multiply reusable capability identities;
+Ordinary Requirements refresh compares every incoming occurrence with the
+complete retained canonical catalog. It preserves unrelated accepted bindings
+and publishes only the selected job's result and any newly supported meanings.
+Explicit catalog consolidation and semantic correction account for retained
+occurrences as well. Ordinary phases, audiences, quality checks and outcomes
+must not multiply reusable capability identities;
 independent expertise and explicitly demanded named technologies stay distinct.
 Retain original source demands and bind qualification to a model-normalized
 combined demand per job/capability. One capability contributes at most one Fit

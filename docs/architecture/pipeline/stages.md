@@ -32,6 +32,9 @@ The frozen cohort contains only newly committed job IDs; it never scans
 unrelated pending jobs or automatically reassesses prior scores. Coverage,
 wording and resume stages are excluded. Preparation's explicit `assess` recipe
 uses the same prerequisites for selected saved IDs without acquisition.
+New preparation actions that refresh Requirements pin the same complete,
+compact catalog request as standalone refresh. Already admitted actions keep
+their original request format across recovery.
 Standalone Discovery retains its acquisition-only action and reports that
 preparation is unavailable. Source and assessment failures remain separate
 recorded outcomes; failed replacement work preserves accepted feature artifacts.
@@ -41,7 +44,9 @@ reports composite partial status while retaining failed acquisition authority.
 Terminal failed/blocked job stages are immutable on same-run worker replay;
 explicit retries get a new admitted identity. An independent search retry
 carries forward completed stages and derives current inputs and new operation
-IDs for unfinished stages. It refuses admission while an earlier provider
+IDs for unfinished stages. The original acquisition remains the authority for
+exact LinkedIn detail reuse and retry throttle observations. It refuses
+admission while an earlier provider
 call has an unresolved outcome. Action finalization seals
 interrupted preparation state transactionally without touching model accounting.
 

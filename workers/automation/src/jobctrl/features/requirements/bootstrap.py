@@ -71,7 +71,7 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
             raise_application_error(failure)
 
     def admit_refresh(run_id, payload, connection):
-        store.admit_catalog_prompt(run_id, service.refresh_catalog_prompt_version, connection)
+        service.admit_refresh_catalog_prompt(run_id, connection)
 
     async def refresh(context, payload):
         from pydantic import ValidationError

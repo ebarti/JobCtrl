@@ -22,7 +22,7 @@ test.describe("accepted posting and run history migration", () => {
     const detail = await json<{ revision: number; source_hash: string; description: string; content_state: string }>(api, "get", jobPath);
     expect(detail.content_state).toBe("accepted_detail");
     const savedRequirements = await json<NormalizedSnapshot>(api, "get", `${jobPath}/requirements`);
-    const payload = { queries: ["Synthetic engineer"], locations: [{ location: "Madrid", remote: true }] };
+    const payload = { queries: ["Synthetic engineer"], locations: ["Madrid"] };
 
     async function serveListing() {
       const source = await app.external.next();
@@ -358,7 +358,7 @@ test("an unsupported-language posting is skipped while its English sibling is as
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 2 });
-  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }] });
+  const started = await action(api, "discovery.search", { queries: ["Synthetic recovery engineer"], locations: ["Madrid"] });
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   const english = posting(41);
@@ -405,7 +405,7 @@ test("cancelling unsettled initial Fit preserves the preparation manifest and sp
   const posted = posting(51);
   const started = await action(api, "discovery.search", {
     boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
-    queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }],
+    queries: ["Synthetic recovery engineer"], locations: ["Madrid"],
   });
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
@@ -462,7 +462,7 @@ for (const firstFailed of [false, true]) {
     const first = { ...posting(52), description: "Maintain first-job workflow recovery." };
     const second = { ...posting(53), description: "Document the later job’s operational handover." };
     const started = await action(api, "discovery.search", {
-      queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }],
+      queries: ["Synthetic recovery engineer"], locations: ["Madrid"],
     });
     const source = await app.external.next();
     expect(source.path).toBe("/jobstreaming/indeed");
@@ -537,7 +537,7 @@ test.describe("per-job Fit receipt recovery", () => {
 
     async function startSearch(row: CohortPosting) {
       const run = await action(api, "discovery.search", {
-        queries: ["Synthetic recovery engineer"], locations: [{ location: "Madrid", remote: true }],
+        queries: ["Synthetic recovery engineer"], locations: ["Madrid"],
       });
       const source = await app.external.next();
       expect(source.path).toBe("/jobstreaming/indeed");

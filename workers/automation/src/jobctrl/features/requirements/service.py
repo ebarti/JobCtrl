@@ -23,7 +23,7 @@ from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
-from .normalization_partitions import SOURCE_SLOT_PROMPT
+from .normalization_partitions import JOB_REFRESH_PROMPT
 from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION,
                               V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
                               V9_EXTRACTION_VERSION, extraction_wire)
@@ -40,11 +40,14 @@ def _never_cancelled() -> bool:
 
 
 class RequirementsService(RequirementsCohortService, CatalogNormalizationService):
-    refresh_catalog_prompt_version = SOURCE_SLOT_PROMPT
+    refresh_catalog_prompt_version = JOB_REFRESH_PROMPT
     cohort_catalog_prompt_version = BACKGROUND_COHORT_PROMPT
 
     def admit_manual_catalog_prompt(self, operation_id, connection):
         self.store.admit_catalog_prompt(operation_id, BACKGROUND_MANUAL_PROMPT, connection)
+
+    def admit_refresh_catalog_prompt(self, operation_id, connection):
+        self.store.admit_catalog_prompt(operation_id, self.refresh_catalog_prompt_version, connection)
 
     def admitted_catalog_prompt(self, operation_id):
         return self.store.catalog_prompt(operation_id)
@@ -593,7 +596,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         self, job_id: str, *, expected_posting_revision: int, expected_revision: int,
         force: bool = False, cancelled: Callable[[], bool] = _never_cancelled,
         heartbeat: Callable[[dict], object] | None = None,
-        operation_id: str | None = None, catalog_prompt_version: str | None = SOURCE_SLOT_PROMPT,
+        operation_id: str | None = None, catalog_prompt_version: str | None = JOB_REFRESH_PROMPT,
     ) -> dict:
         self._validate_versions(expected_posting_revision, expected_revision)
         if type(force) is not bool:

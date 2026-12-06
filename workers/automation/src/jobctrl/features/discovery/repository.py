@@ -20,6 +20,7 @@ from jobctrl.features.discovery.domain import (
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, validate_posting_rules
 from jobctrl.features.discovery.qualification import posting_role_evidence, role_binding
 from jobctrl.features.discovery.retry_turns import due_retry, record_retry_turn
+from jobctrl.network.http_client import DEFAULT_RETRY_AFTER_SECONDS
 
 
 class DiscoveryRepository:
@@ -923,7 +924,7 @@ class DiscoveryRepository:
             clock = time.time()
             if row:
                 if row["retry_at"] > clock:
-                    return {"cooldown": row["retry_at"] - clock, "pace": 0}
+                    return {"cooldown": row["retry_at"] - clock, "cooldownUntil": row["retry_at"], "pace": 0}
                 if row["next_request_at"] > clock:
                     return {"cooldown": 0, "pace": row["next_request_at"] - clock}
                 if board == "linkedin":
@@ -1044,10 +1045,11 @@ class DiscoveryRepository:
             observations = self._board_responses(conn, run_id, "linkedin")
             if "retryTurns" not in observations:
                 observations["retryTurns"] = self._linkedin_retry_state(conn, run_id, observations)
-            self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
+            deadline = self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
                 response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested,
                 {"jobId": job_id, "postingRevision": revision, "receiptKey": run["receipt_key"]})
             self._save_board_responses(conn, run, "linkedin", observations)
+            return deadline
 
     def provider_response(self, lease, board, unit_id, phase, status, received, delay, interval, requested, receipt_key):
         """Commit source pacing and cumulative response counts before the SDK consumes the response."""
@@ -1087,7 +1089,12 @@ class DiscoveryRepository:
             wait = random.uniform(ceiling / 2, ceiling)
         else:
             wait = min(900, base)
-        retry_at = received_at + max(1, wait)
+        # An unadvertised posting-page throttle also carries the browser's
+        # conservative host fallback. Persist the later deadline for both guards.
+        browser_floor = DEFAULT_RETRY_AFTER_SECONDS if (
+            observation["phase"] == "assessment" and observation.get("retryAfterSeconds") is None
+        ) else 0
+        retry_at = received_at + max(1, wait, browser_floor)
         deadline = conn.execute(
             "INSERT INTO discovery_provider_cooldowns AS c(board,retry_at,consecutive_limits,retry_advertised) VALUES(?,?,?,?) "
             "ON CONFLICT(board) DO UPDATE SET retry_at=GREATEST(c.retry_at,c.next_request_at,excluded.retry_at), "
@@ -1245,7 +1252,8 @@ class DiscoveryRepository:
         return decision
 
     def accept_posting(self, lease, unit, posting, *, jobs, receipt_key, excluded=False, limit=None, cancelled=None,
-                       role_target_decision=None, role_target_unavailable=None, posting_rule_decision=None, existing_only=False, handoff=None):
+                       role_target_decision=None, role_target_unavailable=None, posting_rule_decision=None,
+                       qualification_source=None, existing_only=False, handoff=None):
         with self.database.transaction() as conn:
             run = self.guard_run(conn, lease)
             if cancelled and cancelled():
@@ -1257,6 +1265,9 @@ class DiscoveryRepository:
                 return {"job_id": previous["job_id"], "outcome": previous["outcome"], "replayed": True, "budget_reached": limit is not None and run["new_jobs"] >= limit, "created": False}
             if limit is not None and run["new_jobs"] >= limit:
                 return {"job_id": None, "outcome": "budget_exhausted", "replayed": False, "budget_reached": True, "created": False}
+            if qualification_source is not None:
+                jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
+                                            qualification_source["source_hash"], connection=conn)
             outcome, saved = "filtered" if excluded else "accepted", None
             created = False
             if not excluded and (role_target_unavailable or role_target_decision and role_target_decision["verdict"] != "match"):
@@ -1297,8 +1308,8 @@ class DiscoveryRepository:
                 evidence["roleTargetMatch"] = role_target_decision
                 policy = role_target_decision["policy"]
                 if excluded:
-                    evidence["roleTargetPosting"] = posting_role_evidence(posting, policy)
-                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(saved, policy)):
+                    evidence["roleTargetPosting"] = posting_role_evidence(qualification_source or posting, policy)
+                elif saved and not saved.get("deleted") and role_target_decision["postingEvidenceFingerprint"] == fingerprint(posting_role_evidence(qualification_source or saved, policy)):
                     self.role_review(role_binding(lease["run_id"], saved, role_target_decision["targetPlanId"], policy),
                                      decision=role_target_decision, connection=conn)
             conn.execute(

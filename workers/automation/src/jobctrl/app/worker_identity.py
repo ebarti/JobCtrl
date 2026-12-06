@@ -25,6 +25,7 @@ DBOS_APPLICATION = "jobctrl-local"
 WORKFLOW_VERSION = "jobctrl-workflows-v1"
 READY_WORKFLOW = "jobctrl.ready.v1"
 ACTION_WORKFLOW = "jobctrl.action.v1"
+ASSESSMENT_WORKFLOW = "jobctrl.assessment.v1"
 SEARCH_WORKFLOW = "jobctrl.search.v1"
 SCHEDULE_WORKFLOW = "jobctrl.schedule.v1"
 STOP_TOPIC = "jobctrl.stop.v1"
@@ -71,7 +72,7 @@ def search_workflow(action, payload):
 
 def action_route(action, payload):
     if action == ASSESSMENT_ACTION:
-        return ACTION_WORKFLOW, "assessmentQueue"
+        return ASSESSMENT_WORKFLOW, "assessmentQueue"
     if search_workflow(action, payload):
         return SEARCH_WORKFLOW, "searchQueue"
     return ACTION_WORKFLOW, "taskQueue"

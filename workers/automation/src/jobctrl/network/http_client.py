@@ -28,6 +28,9 @@ from jobctrl.network.public_http import (
 )
 
 
+DEFAULT_RETRY_AFTER_SECONDS = 60.0
+
+
 def build_opener(proxy: str | None = None) -> urllib.request.OpenerDirector:
     """Build a urllib opener, optionally routed through a ``host:port[:user:pass]`` proxy.
 
@@ -68,6 +71,8 @@ def record_rate_limited_response(
     url: str,
     status: int | None,
     headers: Mapping[str, str] | None = None,
+    *,
+    retry_at: float | None = None,
 ) -> float | None:
     """Feed a server deferral into the shared host limiter on every transport.
 
@@ -77,10 +82,14 @@ def record_rate_limited_response(
     """
     if status not in (429, 503):
         return None
-    header = next((value for name, value in (headers or {}).items() if name.lower() == "retry-after"), None)
-    retry_after = parse_retry_after(header)
-    if retry_after is None:
-        retry_after = 60.0
+    if retry_at is None:
+        header = next((value for name, value in (headers or {}).items() if name.lower() == "retry-after"), None)
+        retry_after = parse_retry_after(header)
+        if retry_after is None:
+            retry_after = DEFAULT_RETRY_AFTER_SECONDS
+    else:
+        # A managed response already recorded its server delay at receipt.
+        retry_after = max(0.0, retry_at - datetime.now(timezone.utc).timestamp())
     session.note_retry_after(url, retry_after)
     session.record_server_rate_limit(url, retry_after)
     return retry_after

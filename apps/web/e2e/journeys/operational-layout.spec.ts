@@ -16,7 +16,7 @@ test("expanded operational pages retain readable panel insets filters payloads a
     expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1,
   });
   const discovery = await action(api, "discovery.search", {
-    queries: ["Synthetic operational layout engineer"], locations: [{ location: "Madrid", remote: true }],
+    queries: ["Synthetic operational layout engineer"], locations: ["Madrid"],
   });
   const provider = await app.external.next();
   expect(provider.path).toBe("/jobstreaming/indeed");

@@ -323,8 +323,8 @@ result invalid under owner rules is never accepted cache authority. Destination
 `source_binding` separately records the real job/posting versions without
 rewriting the shared semantic result or implying another provider call.
 
-A refresh performs extraction and one complete consolidation determination. An
-explicit existing-only consolidation performs one determination. Durable call
+A refresh performs extraction and one complete catalog comparison for the selected
+job. An explicit existing-only consolidation performs one full repair determination. Durable call
 intent accounting prevents an interrupted operation from resetting allowance;
 only exact settled authority may be recovered. A source/catalog race refuses
 the captured work rather than starting an automatic repair loop. The complete
@@ -341,8 +341,14 @@ posting and accepted-head fences still apply.
 
 Each eligible posting enters Requirements independently. Its full accepted
 text binds extraction reuse. Catalog normalization sees the retained catalog
-and the incoming occurrences for that posting. Fit receives its accepted
-snapshot, including exact posting, demand and receipt identities.
+and the incoming occurrences for that posting. An ordinary refresh supplies every
+canonical root and exact reusable prior demand as read-only candidates. Only the
+incoming batch has response slots. The selected posting revision and complete
+catalog are fenced again at publication. The accepted snapshot and new meanings
+commit with a scoped receipt. Prior demand bindings, Fits and the full-catalog
+certificate retain their existing authority. Already admitted refreshes retain
+their original wire contract. Fit receives the accepted snapshot, including exact
+posting, demand and receipt identities.
 
 ### Retained cohort operations
 

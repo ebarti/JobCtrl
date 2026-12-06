@@ -9,9 +9,23 @@ from contextlib import nullcontext, suppress
 
 from jobctrl.app.errors import AppError, ConflictError
 from jobctrl.app.model_capacity import wait_for_model_capacity
-from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings
+from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, SOURCE_FETCH_POLICY, excluded_title, fingerprint, now, retry_after_seconds, search_units, validate_settings, with_provider_detail
 from jobctrl.features.discovery.posting_rules import blocked_by_posting_rules, evaluate_posting_rules, has_description_rules, posting_description
-from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES, ROLE_TARGET_POLICY, WORK_LOCATION_POLICY, match_role_targets, posting_role_evidence, read_role_decision, role_binding, role_target_sources
+from jobctrl.features.discovery.qualification import (
+    EXPLICIT_WORK_LOCATION_POLICY,
+    ROLE_TARGET_POLICIES,
+    ROLE_TARGET_POLICY,
+    SCOPED_ROLE_WORK_LOCATION_POLICY,
+    SCOPED_WORK_LOCATION_POLICIES,
+    WORK_LOCATION_POLICY,
+    has_remote_locations,
+    match_role_targets,
+    posting_role_evidence,
+    read_role_decision,
+    role_binding,
+    search_qualification_plan,
+    with_accepted_work_location,
+)
 from jobctrl.features.discovery.query_fairness import FAIR_QUERY_SCHEDULING, BoardQueryTurn, query_allowances
 from jobctrl.features.discovery.retry_turns import select_retry_turn
 from jobctrl.features.discovery.remote_search import validate_remote_search_scope
@@ -335,24 +349,27 @@ class DiscoveryService:
         request = self.repository.run_request(run_id)
         if request is None or not self.repository.observed_job(run_id, job_id):
             raise AppError("discovery_run_job_missing", "This job does not belong to that search.", 404)
-        plan = request["settings"].get("targetPlan")
-        if not role_target_sources(plan):
-            raise AppError("discovery_role_targets_missing", "This search had no frozen role targets.", 409)
+        settings = request["settings"]
+        policy = request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
+        plan = search_qualification_plan(settings, policy)
+        if not plan:
+            raise AppError("discovery_role_targets_missing", "This search had no frozen role or work-location criteria.", 409)
         posting = self.jobs.get_job(job_id)
         if not read_only and (type(expected_revision) is not int or expected_revision != posting["revision"]):
             raise ConflictError("The saved posting changed or its expected revision was omitted.")
-        policy = request.get("roleTargetPolicy") or ROLE_TARGET_POLICY
-        locations = request["settings"]["locations"]
+        location_scope = {"locations": settings["locations"], "saved_locations": settings.get("savedWorkLocations", [])}
+        if policy in SCOPED_WORK_LOCATION_POLICIES:
+            posting = with_accepted_work_location(posting, self.jobs.history)
         binding = role_binding(run_id, posting, plan["planId"], policy)
         reviewed = self.repository.role_review(binding)
         if reviewed is not None:
-            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, locations=locations)
+            reviewed = read_role_decision(self.model, reviewed, posting, plan, policy=policy, **location_scope)
         elif not read_only:
             def current(conn):
                 self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"], connection=conn)
 
             reviewed = await match_role_targets(self.model, posting, plan, store=self.repository,
-                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, locations=locations)
+                                                owner="role-call:review:" + fingerprint(binding), guard=current, policy=policy, **location_scope)
             reviewed = self.repository.role_review(binding, decision=reviewed, guard=current)
         self.jobs.assert_posting_current(job_id, posting["revision"], posting["source_hash"])
         if read_only and reviewed is None and not posting_role_evidence(posting)["description"].strip():
@@ -368,8 +385,9 @@ class DiscoveryService:
 
     def observe_posting_response(self, run_id, job_id, revision, response):
         if response.host == "linkedin.com" or response.host.endswith(".linkedin.com"):
-            self.repository.assessment_response(run_id, job_id, revision, response,
-                                                retry_after_seconds(response.retry_after, response.received))
+            return self.repository.assessment_response(run_id, job_id, revision, response,
+                                                       retry_after_seconds(response.retry_after, response.received))
+        return None
 
     async def reserve_linkedin_detail(self, cancelled):
         """A search assessment using the public posting URL shares board pacing."""
@@ -377,7 +395,8 @@ class DiscoveryService:
             slot = self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS)
             if slot["cooldown"]:
                 raise AppError("posting_check_deferred_source_rate_limited",
-                               "LinkedIn paused posting checks. Retry this job after the source is available.", 409)
+                               "LinkedIn paused posting checks until the source is available.", 409,
+                               {"retryAtEpochSeconds": slot["cooldownUntil"]})
             if not slot["pace"]:
                 return
             await asyncio.sleep(min(1, slot["pace"]))
@@ -426,23 +445,7 @@ class DiscoveryService:
                 raise AppError(
                     "invalid_discovery_overrides", "The action-scoped Discovery controls are invalid."
                 ) from None
-            if not settings["queries"] and self.profile is not None:
-                expected_profile = payload.get("expectedProfileVersion")
-                if expected_profile is not None and (type(expected_profile) is not int or expected_profile < 1):
-                    raise AppError("invalid_profile_version", "The saved Search preferences revision is invalid.")
-                target_plan = await self.targets.refresh(operation_id=context.run_id + ":query-plan", expected_profile_revision=expected_profile)
-                if target_plan["accepted"] is not None and target_plan["current"]:
-                    settings = {
-                        **settings,
-                        "queries": target_plan["accepted"]["queries"],
-                        "locations": settings["locations"] or target_plan["accepted"]["locations"],
-                        "targetPlan": target_plan["accepted"],
-                    }
-            needs_role_match = bool(role_target_sources(settings.get("targetPlan")))
-            role_policy = (
-                WORK_LOCATION_POLICY if any(isinstance(row, dict) and row.get("remote") is True for row in settings["locations"])
-                else ROLE_TARGET_POLICY
-            )
+            settings, role_policy = await self._freeze_search_targets(context.run_id, settings, payload.get("expectedProfileVersion"))
             request = {
                 "settings": settings,
                 "sources": self.list_sources()["sources"],
@@ -453,12 +456,12 @@ class DiscoveryService:
                 "boardQueryScheduling": FAIR_QUERY_SCHEDULING,
                 "criteriaAsOf": now(),
                 **({"roleTargetPolicy": role_policy, "roleCallCustody": ROLE_CALL_CUSTODY}
-                   if needs_role_match else {}),
+                   if role_policy else {}),
             }
         if request.get("roleTargetPolicy") not in {None, *ROLE_TARGET_POLICIES} or request.get("roleCallCustody") not in {None, ROLE_CALL_CUSTODY}:
             raise AppError("discovery_role_policy_unsupported", "This search has an unsupported frozen role policy.", 409)
-        if request.get("roleTargetPolicy") and not role_target_sources(request["settings"].get("targetPlan")):
-            raise AppError("discovery_role_targets_missing", "The search lost its frozen role targets.", 409)
+        if request.get("roleTargetPolicy") and not search_qualification_plan(request["settings"], request["roleTargetPolicy"]):
+            raise AppError("discovery_role_targets_missing", "The search lost its frozen role or work-location criteria.", 409)
         isolate_boards = request.get("boardUnitsVersion") == 1
         units = search_units(
             request["settings"], isolate_boards=isolate_boards,
@@ -478,12 +481,16 @@ class DiscoveryService:
             units = [unit for unit in units if unit["unit_id"] in request["resumeUnits"]]
             execution_settings["_resumeUnits"] = request["resumeUnits"]
         if units and not saved and "resumeFromRunId" not in request and request.get("roleTargetPolicy"):
-            # Saved-role queries are literal. Admission of new postings can
-            # require a role decision, so check its accounting before reading a board.
+            # Check accounting before reading a board when admission may need
+            # a source-bound role or work-location determination.
             self.model.preflight_cost_accounting()
         lease = self.repository.claim_run(run_id, request)
         if lease["completed"]:
             return {"done": True, "result": lease["result"]}
+        if not request.get("roleTargetPolicy") and has_remote_locations(request["settings"]["locations"]):
+            self.repository.settle(lease, "failed", failure_code="discovery_remote_policy_restart_required")
+            raise AppError("discovery_remote_policy_restart_required",
+                           "This earlier search has no frozen remote-work check. Start a new search to qualify remaining postings.", 409)
         supported_sources = {"jobstreaming:" + board for board in self.repository.boards}
         if saved and any(source_id not in supported_sources and state in {"active", "experimental"}
                          for source_id, state in board_states.items()):
@@ -581,15 +588,35 @@ class DiscoveryService:
             with suppress(asyncio.CancelledError):
                 await heartbeat
 
-    @staticmethod
-    def _with_posting_details(posting, details):
-        return {**posting, "description": details, "full_description": details,
-                "provenance": {**posting["provenance"], "sourceKind": "provider_detail",
-                               "detailMethod": "jobstreaming.fetch_job_detail", "sourceUrl": posting["url"]}}
+    async def _freeze_search_targets(self, run_id, settings, expected_profile):
+        if expected_profile is not None and (type(expected_profile) is not int or expected_profile < 1):
+            raise AppError("invalid_profile_version", "The saved Search preferences revision is invalid.")
+        if not settings["queries"] and self.profile is not None:
+            target = await self.targets.refresh(operation_id=run_id + ":query-plan", expected_profile_revision=expected_profile)
+            if target["accepted"] is not None and target["current"]:
+                plan = target["accepted"]
+                locations = settings["locations"] or plan["locations"]
+                settings = {**settings, "queries": plan["queries"], "locations": locations, "targetPlan": plan}
+                if has_remote_locations(plan["locations"]) and locations != plan["locations"]:
+                    return {**settings, "savedWorkLocations": plan["locations"]}, SCOPED_ROLE_WORK_LOCATION_POLICY
+                return settings, WORK_LOCATION_POLICY if has_remote_locations(locations) else ROLE_TARGET_POLICY
+
+        profile_revision, profile_locations = self.targets.work_location_preferences(expected_profile)
+        locations = settings["locations"] or profile_locations
+        if not (has_remote_locations(locations) or has_remote_locations(profile_locations)):
+            return {**settings, "locations": locations}, None
+        saved_scope = profile_locations if has_remote_locations(profile_locations) and locations != profile_locations else []
+        return {
+            **settings, "locations": locations, "savedWorkLocations": saved_scope,
+            "workLocationPlan": {
+                "planId": fingerprint([run_id, profile_revision, locations, saved_scope]), "profileRevision": profile_revision,
+            },
+        }, EXPLICIT_WORK_LOCATION_POLICY
 
     async def _admit(self, context, lease, unit, settings, posting, key, *, forced_exclusion=False, fetch_detail=None, on_role_review=None):
         decision = None
         unavailable = None
+        qualification_source = None
         excluded = forced_exclusion or excluded_title(settings, posting.get("title"))
         limit = int(settings["newJobLimit"])
         rule_policy = settings.get("postingRulePolicy")
@@ -606,7 +633,7 @@ class DiscoveryService:
                         return settled
                     details = await fetch_detail()
                     if details:
-                        posting = self._with_posting_details(posting, details)
+                        posting = with_provider_detail(posting, details)
                     detail_checked = True
                 rule_decision = evaluate_posting_rules(rule_policy, posting)
             excluded = blocked_by_posting_rules(rule_decision)
@@ -616,31 +643,47 @@ class DiscoveryService:
             settled = self.repository.settled_intake(lease, key, limit, context.cancelled)
             if settled is not None:
                 return settled
-            plan = settings["targetPlan"]
-            if fetch_detail is not None:
+            plan = search_qualification_plan(settings, policy)
+            scoped_locations = policy in SCOPED_WORK_LOCATION_POLICIES
+            if scoped_locations:
+                # Match by source identity only. Discovery cannot replace an
+                # accepted revision, so qualify against it even when the board
+                # sends a description. Reuse provider detail for thin cards.
+                saved = self.jobs.resolve_posting({**posting, "description": "", "full_description": ""})
+                if saved and not saved["deleted"] and posting_description(saved):
+                    if saved["content_state"] == "accepted_detail" or (
+                        saved["content_state"] == "provider_detail" and not posting_description(posting)
+                    ):
+                        qualification_source = with_accepted_work_location(saved, self.jobs.history)
+            if not scoped_locations and fetch_detail is not None:
                 known = self.repository.accept_posting(
                     lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
                     posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
                 )
                 if known is not None:
                     return known
-            if not detail_checked and not posting_description(posting) and fetch_detail is not None:
+            if not detail_checked and qualification_source is None and not posting_description(posting) and fetch_detail is not None:
                 details = await fetch_detail()
                 if details:
-                    posting = self._with_posting_details(posting, details)
-                    known = self.repository.accept_posting(
-                        lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
-                        posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
-                    )
-                    if known is not None:
-                        return known
-            if posting_role_evidence(posting)["description"].strip():
+                    posting = with_provider_detail(posting, details)
+                    if not scoped_locations:
+                        known = self.repository.accept_posting(
+                            lease, unit, posting, jobs=self.jobs, receipt_key=key, existing_only=True,
+                            posting_rule_decision=rule_decision, limit=limit, cancelled=context.cancelled,
+                        )
+                        if known is not None:
+                            return known
+            evidence_posting = qualification_source or posting
+            if posting_role_evidence(evidence_posting)["description"].strip():
                 # A different source may have settled this receipt or filled the
                 # last slot while detail or a model lane was pending.
                 def guard(connection):
                     settled = self.repository.settled_intake(lease, key, limit, context.cancelled, connection)
                     if settled is not None:
                         raise _SettledIntake(settled)
+                    if qualification_source is not None:
+                        self.jobs.assert_posting_current(qualification_source["job_id"], qualification_source["revision"],
+                                                         qualification_source["source_hash"], connection=connection)
 
                 def wait_cancelled():
                     if context.cancelled():
@@ -656,9 +699,10 @@ class DiscoveryService:
                     with wait:
                         if on_role_review is not None:
                             on_role_review()
-                        decision = await match_role_targets(self.model, posting, plan, store=self.repository, owner=owner, guard=guard,
+                        decision = await match_role_targets(self.model, evidence_posting, plan, store=self.repository, owner=owner, guard=guard,
                                                             legacy_recovery=lease["epoch"] > 1 and settings.get("_roleCallCustody") is None,
-                                                            policy=policy, locations=settings["locations"])
+                                                            policy=policy, locations=settings["locations"],
+                                                            saved_locations=settings.get("savedWorkLocations", []))
                 except _SettledIntake as previous:
                     return previous.outcome
                 posting = {**posting, "provenance": {**posting["provenance"], "roleTargetMatch": decision}}
@@ -676,6 +720,8 @@ class DiscoveryService:
             role_target_decision=decision,
             role_target_unavailable=unavailable,
             posting_rule_decision=rule_decision,
+            qualification_source=qualification_source,
+            existing_only=qualification_source is not None,
             limit=limit,
             cancelled=context.cancelled,
             handoff=settings.get("_assessmentHandoff"),

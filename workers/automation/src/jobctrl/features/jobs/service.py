@@ -16,6 +16,7 @@ class PostingRepository(Protocol):
     def register_post_commit_deletion_port(self, callback, feature=None): ...
     def snapshot(self, job_id, *, connection=None, include_deleted=False): ...
     def posting_text_at_revision(self, job_id, revision, connection): ...
+    def posting_revisions(self, identities, *, connection): ...
     def snapshots(self, job_ids, *, connection=None, include_deleted=False): ...
     def capture(self, data, **options): ...
     def resolve_url(self, url, *, connection=None): ...
@@ -139,6 +140,9 @@ class JobsService:
 
     def posting_text_at_revision(self, job_id: str, revision: int, connection) -> str | None:
         return self.repository.posting_text_at_revision(job_id, revision, connection)
+
+    def get_posting_revisions(self, identities, *, connection):
+        return self.repository.posting_revisions(identities, connection=connection)
 
     def get_job(self, job_id: str, connection=None) -> dict:
         return self.get_posting_snapshot(job_id, connection=connection)
@@ -354,7 +358,8 @@ class JobsService:
             raise
 
     async def refresh(
-        self, job_id: str, *, expected_revision=None, receipt_key=None, cancelled=None, guard=None, observe_navigation=None
+        self, job_id: str, *, expected_revision=None, expected_source_hash=None, receipt_key=None, cancelled=None, guard=None,
+        observe_navigation=None, before_acquire=None,
     ) -> dict:
         receipt_fingerprint = digest({"operation": "refresh", "job_id": job_id, "expected_revision": expected_revision})
         if receipt_key:
@@ -367,7 +372,12 @@ class JobsService:
                 return accepted
         current = self.get_job(job_id)
         if expected_revision is not None:
-            self.assert_posting_current(job_id, expected_revision)
+            self.assert_posting_current(job_id, expected_revision, expected_source_hash)
+        if before_acquire is not None:
+            await before_acquire()
+            self.assert_posting_current(job_id, current["revision"], expected_source_hash)
+            if cancelled and cancelled():
+                raise AppError("action_cancelled", "Capture was cancelled.", 409)
         token = navigation_observer.set(observe_navigation)
         try:
             return await self.capture_external(

@@ -1,7 +1,7 @@
-import { test, expect, json, modelCall } from "../harness/fixtures.js";
+import { test, expect, json, modelCall, type ExternalCall } from "../harness/fixtures.js";
 import { captureReusePosting } from "./reuse-data.js";
 import { catalogContext, catalogMatching, citationSelections, occurrenceRoots, typedExtraction } from "./requirements-data.js";
-import { readCatalog, requirementsPath, type NormalizedSnapshot } from "./consolidation-data.js";
+import { authoredPartition, readCatalog, requirementsPath, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 
 test("demand evidence excludes offered prior definitions while exact reuse and cross-job bindings remain valid", async ({ api, app }) => {
   const definition = "Operate release recovery safely.";
@@ -10,6 +10,7 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
   const extracting = await modelCall(app, "requirements.extract");
   extracting.reply(typedExtraction(extracting, { requirements: [{ localId: "recovery", text: definition }] }));
   const matching = await modelCall(app, "requirements.match_catalog");
+  const firstSourceOccurrence = catalogContext(matching).occurrences[0]!.occurrence_id;
   matching.reply(catalogMatching(matching, { recovery: { verdict: "new" } }));
   const acceptedResponse = await firstPending;
   expect(acceptedResponse.status(), await acceptedResponse.text()).toBe(200);
@@ -21,14 +22,27 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
 
   const second = await captureReusePosting(api, "citation-role-second", definition + "\nMaintain release readiness.");
   const payload = { expected_posting_revision: second.revision, expected_revision: 0 };
+  const selectPriorDemand = (call: ExternalCall) => {
+    const context = catalogContext(call);
+    const prior = context.accepted_demands.find((row) => row.demand_fingerprint === fingerprint)!;
+    expect(prior).toMatchObject({ definition, group_member_ids: [requirement.requirement_id] });
+    expect(context.occurrences).toEqual([expect.objectContaining({ job_id: second.job_id, prior_demand_source_id: null })]);
+    const capability = retainedCapability(call, requirement.requirement_id, "recovery");
+    capability.memberIds.push(context.incoming[0]!.member_id);
+    const selection = authoredPartition(call, [capability], [
+      { groupId: capability.groupId, jobIds: [second.job_id], definition, reuseDemandFingerprint: fingerprint },
+    ]);
+    const { slot } = occurrenceRoots(selection)[0]!;
+    expect(slot).toMatchObject({ kind: "select", prior_demand_source_id: prior.source_id });
+    return { selection, slot, prior, sourceOccurrence: context.occurrences[0]!.occurrence_id };
+  };
   const callsBefore = app.external.calls.length;
   const refusing = api.post(requirementsPath(second.job_id), { data: payload });
   const secondExtraction = await modelCall(app, "requirements.extract");
   secondExtraction.reply(typedExtraction(secondExtraction, { requirements: [{ localId: "peer", text: definition }] }));
   const invalidCall = await modelCall(app, "requirements.match_catalog");
   const context = catalogContext(invalidCall);
-  const prior = context.accepted_demands.find((row) => row.demand_fingerprint === fingerprint)!;
-  expect(prior).toBeTruthy();
+  const { selection: invalid, slot: demand, prior } = selectPriorDemand(invalidCall);
   const schema = invalidCall.body["response_schema"] as { $defs: Record<string, { enum?: string[]; properties?: Record<string, unknown> }> };
   const eligiblePostings = context.posting_sources.filter((posting) => context.occurrences.some((occurrence) =>
     occurrence.job_id === posting.job_id && occurrence.posting_revision === posting.revision && occurrence.posting_hash === posting.source_hash));
@@ -38,13 +52,10 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
   expect(schema.$defs["OfferedSourceId"]!.enum!.slice().sort()).toEqual(Object.keys(context.citation_segments).sort());
   expect(schema.$defs["OfferedSourceId"]!.enum).toContain(prior.source_id);
   expect(schema.$defs["DemandEvidenceCitation"]!.properties).toMatchObject({ segment_id: { type: "string", minLength: 1, maxLength: 120 } });
-  const authored = catalogMatching(invalidCall, { peer: { verdict: "equivalent", requirementId: requirement.requirement_id, demandDefinition: definition } });
-  const demand = occurrenceRoots(authored)[0]!.slot;
-  expect(demand.kind).toBe("keep");
-  // This is an offered, exact prior definition, not an invented source or a
-  // mislabeled quote. Its role is reuse context, not original demand evidence.
+  // The offered prior definition can be selected for reuse. Inject it into
+  // the demand evidence to verify that the gateway refuses that source role.
   demand.citations.push(...citationSelections(invalidCall, [{ sourceId: prior.source_id, valuePath: ["definition"] }]));
-  invalidCall.reply(authored);
+  invalidCall.reply(invalid);
   const refused = await refusing;
   expect(refused.status(), await refused.text()).toBe(502);
   expect(await refused.json()).toMatchObject({ error: { code: "model_schema_violation" } });
@@ -54,22 +65,28 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
   expect(await app.requirementsReconciliation(requirement.normalized_demand.provenance.reconciliation_id)).toEqual(firstAudit);
   expect(app.external.calls.slice(callsBefore).map((call) => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
 
-  // An explicit new public operation reuses the accepted extraction. The same
-  // authored meaning/reuse reference succeeds with original source evidence.
+  // A new public operation reuses the accepted extraction. The same exact
+  // demand selection succeeds with citations from the current job.
   const publishing = api.post(requirementsPath(second.job_id), { data: payload });
   const validCall = await modelCall(app, "requirements.match_catalog");
-  const valid = catalogMatching(validCall, { peer: { verdict: "equivalent", requirementId: requirement.requirement_id, demandDefinition: definition } });
-  expect(occurrenceRoots(valid)[0]!.slot.kind).toBe("keep");
+  const { selection: valid, sourceOccurrence } = selectPriorDemand(validCall);
   validCall.reply(valid);
   const published = await publishing;
   expect(published.status(), await published.text()).toBe(200);
   const accepted = await published.json() as NormalizedSnapshot;
-  expect(accepted.requirements[0]).toMatchObject({ requirement_id: requirement.requirement_id,
-    normalized_demand: { definition, demand_fingerprint: fingerprint } });
-  const audit = await app.requirementsReconciliation(accepted.requirements[0]!.normalized_demand.provenance.reconciliation_id);
-  const projection = audit.stored_report.intermediate_selection as { demands: { bindings: { job_id: string }[] }[] };
-  expect(projection.demands).toHaveLength(1);
-  expect(projection.demands[0]!.bindings.map((row) => row.job_id).sort()).toEqual([first.job_id, second.job_id].sort());
+  const peer = accepted.requirements[0]!;
+  expect(peer).toMatchObject({ requirement_id: requirement.requirement_id,
+    normalized_demand: { definition, demand_fingerprint: fingerprint, provenance: { occurrence_ids: [sourceOccurrence] } } });
+  const audit = await app.requirementsReconciliation(peer.normalized_demand.provenance.reconciliation_id);
+  expect(audit.stored_report.intermediate_selection).toMatchObject({
+    demands: [{ reuse_demand_fingerprint: fingerprint,
+      bindings: [{ job_id: second.job_id, occurrence_ids: [sourceOccurrence] }] }],
+  });
+  expect(firstAudit.stored_report.intermediate_selection).toMatchObject({
+    demands: [{ definition, bindings: [{ job_id: first.job_id, occurrence_ids: [firstSourceOccurrence] }] }],
+  });
+  expect(await json(api, "get", requirementsPath(first.job_id))).toEqual(firstAccepted);
+  expect(await app.requirementsReconciliation(requirement.normalized_demand.provenance.reconciliation_id)).toEqual(firstAudit);
   expect(audit.selection).toEqual(valid);
   expect(audit.authority_receipt.value).toEqual(valid);
   expect(app.external.calls.slice(callsBefore).map((call) => call.body["operation"])).toEqual([
