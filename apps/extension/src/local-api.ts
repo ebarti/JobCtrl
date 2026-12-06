@@ -7,7 +7,7 @@ import {
   type ExtensionCaptureIngestResponse,
 } from "@jobctrl/contracts";
 
-import type { PostingCaptureResult } from "./posting-capture-protocol";
+import { POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL, type PostingCaptureResult } from "./posting-capture-protocol";
 
 export const DEFAULT_API_ORIGIN = "http://127.0.0.1:8766";
 export const API_ORIGIN_STORAGE_KEY = "jobctrlExtensionApiOrigin";
@@ -51,6 +51,7 @@ export interface PostingCaptureTask {
 export interface PostingCaptureClaim {
   databaseInstanceId: string;
   task: PostingCaptureTask | null;
+  reportDiagnostics: boolean;
 }
 
 type PostingCaptureLease = { installationId: string; taskId: string; leaseId: string };
@@ -66,7 +67,10 @@ export async function claimPostingCapture(
       !(body.task === null || isPostingCaptureTask(body.task))) {
     throw new LocalApiError("Local JobCtrl API returned an invalid posting capture lease.");
   }
-  return { databaseInstanceId: body.databaseInstanceId, task: body.task };
+  return {
+    databaseInstanceId: body.databaseInstanceId, task: body.task,
+    reportDiagnostics: body.protocol === POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL,
+  };
 }
 
 export async function authorizePostingDispatch(
@@ -89,7 +93,13 @@ export async function completePostingCapture(
   completion: PostingCaptureResult & PostingCaptureLease,
   baseUrl?: string,
 ): Promise<void> {
-  await postPostingCapture("complete", token, completion, databaseInstanceId, baseUrl);
+  if (completion.outcome === "unavailable") {
+    const { reason, ...receipt } = completion;
+    await postPostingCapture("complete", token, receipt, databaseInstanceId, baseUrl,
+      reason ? `?reason=${reason}` : "");
+  } else {
+    await postPostingCapture("complete", token, completion, databaseInstanceId, baseUrl);
+  }
 }
 
 function isPostingCaptureTask(value: unknown): value is PostingCaptureTask {
@@ -107,8 +117,10 @@ async function postPostingCapture(
   payload: object,
   databaseInstanceId?: string,
   baseUrl?: string,
+  completionQuery = "",
 ): Promise<Record<string, unknown>> {
-  const result = await fetchJsonBodyWithTimeout(fetch, `${normalizeLoopbackBaseUrl(baseUrl)}/v1/extension/posting-capture/${action}${action === "claim" ? "?existingPage=1" : ""}`, {
+  const query = action === "claim" ? `?existingPage=1&protocol=${POSTING_CAPTURE_DIAGNOSTIC_PROTOCOL}` : completionQuery;
+  const result = await fetchJsonBodyWithTimeout(fetch, `${normalizeLoopbackBaseUrl(baseUrl)}/v1/extension/posting-capture/${action}${query}`, {
     method: "POST",
     credentials: "omit",
     redirect: "error",

@@ -1,8 +1,8 @@
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type BrowserType, type TestInfo } from "@playwright/test";
+import { expect, type BrowserContext, type BrowserType, type TestInfo, type Worker } from "@playwright/test";
 import { build } from "vite";
 import type { PostingCapturePageResponse } from "../../../extension/src/posting-capture-protocol.js";
 
@@ -24,10 +24,11 @@ export function signedInPostingHeader(title: string, company: string, titleHtml 
     <div><p>${titleHtml}</p></div><div></div><p>Synthetic posting metadata.</p><div></div></div>`;
 }
 
-export async function withPackagedChromePostingReader<T>(
+export async function withPackagedChrome<T>(
   chromium: BrowserType,
   testInfo: TestInfo,
-  use: (inspect: (fixture: PostingDocument) => Promise<PostingCapturePageResponse>) => Promise<T>,
+  use: (browser: BrowserContext, worker: Worker) => Promise<T>,
+  serve: RequestListener = (_request, response) => response.writeHead(403).end(),
 ): Promise<T> {
   const installedPath = process.env["JOBCTRL_E2E_EXTENSION_DIST"];
   const extensionPath = installedPath ?? testInfo.outputPath("extension");
@@ -38,7 +39,7 @@ export async function withPackagedChromePostingReader<T>(
     });
   }
   // Fulfill synthetic documents in Chromium and deny all unhandled network traffic.
-  const proxy = createServer((_request, response) => response.writeHead(403).end());
+  const proxy = createServer(serve);
   proxy.on("connect", (_request, socket) => socket.destroy());
   await new Promise<void>((listening, reject) => {
     proxy.once("error", reject);
@@ -52,33 +53,7 @@ export async function withPackagedChromePostingReader<T>(
     });
     try {
       const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent("serviceworker");
-      const page = await browser.newPage();
-      return await use(async ({ url, jobId, markup, status = 200, historyUrl, documentTitle = "Synthetic posting" }) => {
-        await page.route(url, route => route.fulfill({
-          status, contentType: "text/html",
-          body: `<!doctype html><meta charset="utf-8"><title>${documentTitle}</title>${markup}`,
-        }), { times: 1 });
-        await page.goto(url);
-        if (historyUrl) await page.evaluate(location => history.replaceState(null, "", location), historyUrl);
-        await page.bringToFront();
-        let report: PostingCapturePageResponse | undefined;
-        await expect.poll(async () => {
-          report = await worker.evaluate(async expectedJobId => {
-            const { chrome } = globalThis as unknown as {
-              chrome: { tabs: {
-                query(options: object): Promise<{ id: number }[]>;
-                sendMessage(tabId: number, message: object, options: object): Promise<PostingCapturePageResponse>;
-              } };
-            };
-            const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-            if (!tab) throw new Error("No active synthetic posting tab.");
-            return chrome.tabs.sendMessage(tab.id,
-              { type: "jobctrl.linkedin.capturePosting", jobId: expectedJobId }, { frameId: 0 }).catch(() => undefined);
-          }, jobId);
-          return report;
-        }).toBeDefined();
-        return report!;
-      });
+      return await use(browser, worker);
     } finally {
       await browser.close();
     }
@@ -86,4 +61,40 @@ export async function withPackagedChromePostingReader<T>(
     proxy.closeAllConnections();
     await new Promise<void>((closed, reject) => proxy.close(error => error ? reject(error) : closed()));
   }
+}
+
+export async function withPackagedChromePostingReader<T>(
+  chromium: BrowserType,
+  testInfo: TestInfo,
+  use: (inspect: (fixture: PostingDocument) => Promise<PostingCapturePageResponse>) => Promise<T>,
+): Promise<T> {
+  return withPackagedChrome(chromium, testInfo, async (browser, worker) => {
+    const page = await browser.newPage();
+    return use(async ({ url, jobId, markup, status = 200, historyUrl, documentTitle = "Synthetic posting" }) => {
+      await page.route(url, route => route.fulfill({
+        status, contentType: "text/html",
+        body: `<!doctype html><meta charset="utf-8"><title>${documentTitle}</title>${markup}`,
+      }), { times: 1 });
+      await page.goto(url);
+      if (historyUrl) await page.evaluate(location => history.replaceState(null, "", location), historyUrl);
+      await page.bringToFront();
+      let report: PostingCapturePageResponse | undefined;
+      await expect.poll(async () => {
+        report = await worker.evaluate(async expectedJobId => {
+          const { chrome } = globalThis as unknown as {
+            chrome: { tabs: {
+              query(options: object): Promise<{ id: number }[]>;
+              sendMessage(tabId: number, message: object, options: object): Promise<PostingCapturePageResponse>;
+            } };
+          };
+          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          if (!tab) throw new Error("No active synthetic posting tab.");
+          return chrome.tabs.sendMessage(tab.id,
+            { type: "jobctrl.linkedin.capturePosting", jobId: expectedJobId }, { frameId: 0 }).catch(() => undefined);
+        }, jobId);
+        return report;
+      }).toBeDefined();
+      return report!;
+    });
+  });
 }

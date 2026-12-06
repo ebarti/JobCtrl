@@ -42,6 +42,13 @@ export type ApplicationStack = {
     next(options?: { timeout?: number; match?: (call: ExternalCall) => boolean }): Promise<ExternalCall>;
   };
   linkedInReservationDeadline(): Promise<number>;
+  chromeCaptureReceipts(runId: string): Promise<{
+    protocol: string;
+    readerProtocol: string | null;
+    lastSeen: number;
+    tasks: { taskId: string; state: string; authorized: boolean; outcome: string | null; reason: string | null;
+      diagnosticsInReceipt: boolean }[];
+  }>;
   discoveryCheckpoint(runId: string): Promise<{
     adapters: { unitId: string; site: string; state: Record<string, unknown>; emittedCount: number; completed: boolean; requestFingerprint: string; acknowledgedKeys: string[] }[];
     received: { unitId: string; site: string; jobKey: string; status: string }[];
