@@ -349,15 +349,20 @@ class ChromePostingCapture:
             expires = min(row["lease_deadline"], clock + DISPATCH_SECONDS)
             return datetime.fromtimestamp(expires, tz=timezone.utc).isoformat()
 
-    def complete(self, installation_id, task_id, lease_id, result, *, reason=None, stage=None):
+    def complete(self, installation_id, task_id, lease_id, result, *, reason=None, stage=None, layout=None):
         with self.database.transaction() as conn:
             clock = time.time()
             row = self._lease(conn, installation_id, task_id, lease_id)
             task_request = json.loads(row["request_json"])
+            open_page = task_request.get("existingPage", False)
+            diagnostic_id = NAVIGATION_DIAGNOSTIC_PREFIX + task_id
+            lease_fingerprint = fingerprint(lease_id)
             diagnostic = conn.execute(
                 "SELECT result_json FROM discovery_operations WHERE operation_id=? AND input_fingerprint=?",
-                (NAVIGATION_DIAGNOSTIC_PREFIX + task_id, fingerprint(lease_id)),
+                (diagnostic_id, lease_fingerprint),
             ).fetchone()
+            if layout is not None and not diagnostic:
+                raise ConflictError("This lease does not authorize a navigation layout diagnostic.")
             recorded = result
             if result["outcome"] == "captured":
                 if linkedin_posting_id(result["capturedUrl"]) != linkedin_posting_id(task_request["url"]):
@@ -372,11 +377,11 @@ class ChromePostingCapture:
                 prior.pop("receivedAt", None)
                 if prior == recorded:
                     prior_diagnostic = json.loads(diagnostic[0]) if diagnostic else {}
-                    # Either side of an upgrade can lack the optional stage. Replays never rewrite it.
+                    # Either side of an upgrade can omit newer diagnostic fields. Replays never write them.
                     if not diagnostic or (prior_diagnostic.get("reason") == reason and
-                                          (stage is None or prior_diagnostic.get("stage") in (None, stage))):
+                                          (stage is None or prior_diagnostic.get("stage") in (None, stage)) and
+                                          (layout is None or prior_diagnostic.get("layout") in (None, layout))):
                         return
-            open_page = task_request.get("existingPage", False)
             allowed = {"captured", "unavailable"} if open_page else {"unavailable"}
             if row["state"] != "dispatched" and not (row["state"] == "leased" and result["outcome"] in allowed):
                 raise ConflictError("This lease does not authorize the reported outcome.")
@@ -396,8 +401,9 @@ class ChromePostingCapture:
             if not changed:
                 raise ConflictError("This Chrome capture lease expired or was already completed.")
             if diagnostic and reason:
-                conn.execute("UPDATE discovery_operations SET result_json=? WHERE operation_id=?",
-                             (json.dumps({"reason": reason, **({"stage": stage} if stage else {})}), NAVIGATION_DIAGNOSTIC_PREFIX + task_id))
+                metadata = {"reason": reason, **({"stage": stage} if stage else {}), **({"layout": layout} if layout else {})}
+                conn.execute("UPDATE discovery_operations SET result_json=? WHERE operation_id=? AND input_fingerprint=?",
+                             (json.dumps(metadata), diagnostic_id, lease_fingerprint))
             if open_page and result["outcome"] == "captured" and "assessment" not in request:
                 detail = {"description": result["description"], "chromePostingCapture": {
                     "taskId": task_id, "url": result["capturedUrl"], "mode": "existing_page"}}

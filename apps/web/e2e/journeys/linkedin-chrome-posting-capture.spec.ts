@@ -15,6 +15,11 @@ const completeRoute = "/v1/extension/posting-capture/complete";
 const postingUrl = "https://www.linkedin.com/jobs/view/917611";
 const detailPath = "/jobstreaming/linkedin/jobs/view/917611";
 const description = "Maintain durable workflow recovery.";
+const boundaryQuery = "reason=description_not_ready&stage=boundary_unrecognized";
+const layoutParam = "body_shape:section:div:p,ul,other,p:31";
+const layoutDiagnostic = { rule: "body_shape", parent: "section", node: "div", children: ["p", "ul", "other", "p"], count: 31 };
+const boundaryRoute = `${completeRoute}?${boundaryQuery}`;
+const layoutRoute = `${boundaryRoute}&layout=${layoutParam}`;
 type Task = { taskId: string; leaseId: string; url: string; expiresAt: string; mode?: "existing_page" };
 type Lease = { installationId: string; taskId: string; leaseId: string };
 type Claim = { ok: true; databaseInstanceId: string; task: Task | null; protocol?: string };
@@ -70,7 +75,9 @@ async function authorizeDispatch(api: Parameters<typeof json>[0], headers: Recor
   expect(Date.parse(authorization.dispatchExpiresAt)).toBeGreaterThan(started);
 }
 
-test("the paired Chrome popup recovers a throttled detail into the same saved posting", async ({ api, app, playwright }, testInfo) => {
+for (const rejectsLayout of [false, true]) test(rejectsLayout
+  ? "the packaged Chrome retry closes its owned tab and persists the rejected layout for that task"
+  : "the paired Chrome popup recovers a throttled detail into the same saved posting", async ({ api, app, playwright }, testInfo) => {
   const { profile, library } = await createBaseline(api, { ...baseline,
     experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
@@ -81,17 +88,21 @@ test("the paired Chrome popup recovers a throttled detail into the same saved po
   const origin = new URL(app.baseURL).origin;
   const exchanges: { path: string; status: number; taskId: string | null }[] = [];
   const navigations: number[] = [];
+  const layoutReports: { taskId: string | null; query: Record<string, string>; fields: string[] }[] = [];
 
   await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
     const title = "Synthetic Systems Engineer";
     const company = "Synthetic Board Company";
+    const body = rejectsLayout
+      ? '<span tabindex="-1" data-testid="expandable-text-box"><p>Private synthetic marker.</p></span>'
+      : `<p>${description}</p>`;
     await browser.route(postingUrl, async route => {
       expect(route.request().isNavigationRequest()).toBe(true);
       navigations.push(Date.now());
       await route.fulfill({ contentType: "text/html", body: `
         <!doctype html><meta charset="utf-8"><title>${title} | ${company} | LinkedIn</title>
         <main>${signedInPostingHeader(title, company)}
-          <div><div><h2>About the job</h2></div><div><p>${description}</p></div><p>Unrelated sibling.</p></div>
+          <div><div><h2>About the job</h2></div><div>${body}</div><p>Unrelated sibling.</p></div>
           <div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></main>` });
     });
 
@@ -103,6 +114,7 @@ test("the paired Chrome popup recovers a throttled detail into the same saved po
     await expect(popup.getByText("Pairing token saved.", { exact: true })).toBeVisible();
     await expect.poll(() => exchanges.some(call => call.path === claimRoute && call.status === 200 && call.taskId === null)).toBe(true);
 
+    const backgroundTab = rejectsLayout ? browser.waitForEvent("page", { timeout: 43_000 }) : null;
     const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
     const listing = await app.external.next({ match: call => call.path.includes("/seeMoreJobPostings/search?") });
     listing.raw(linkedinCard(917611));
@@ -111,27 +123,51 @@ test("the paired Chrome popup recovers a throttled detail into the same saved po
     await expect.poll(async () => (await throttles(api, started.runId)).find(event => event.phase === "detail"))
       .toMatchObject({ httpStatus: 429, receiptKey: expect.any(String) });
     const cutoff = (await throttles(api, started.runId)).find(event => event.phase === "detail")!.retryAtEpochSeconds;
-    await expect.poll(async () => (await app.chromeCaptureReceipts(started.runId)).tasks.find(task => task.outcome === "captured"),
+    const ownedTab = await backgroundTab;
+    if (ownedTab) await expect(ownedTab).toHaveURL(postingUrl, { timeout: 22_000 });
+    const outcome = rejectsLayout ? "unavailable" : "captured";
+    const navigationReceipt = async () => (await app.chromeCaptureReceipts(started.runId)).tasks
+      .find(task => task.authorized && task.outcome === outcome);
+    await expect.poll(navigationReceipt,
       { timeout: 43_000 }).toBeDefined();
-    const { readerProtocol, tasks } = await app.chromeCaptureReceipts(started.runId);
+    const { readerProtocol } = await app.chromeCaptureReceipts(started.runId);
     expect(readerProtocol).toBe("posting-capture-v3");
-    const captured = tasks.find(task => task.outcome === "captured")!;
-    expect(captured).toMatchObject({ state: "succeeded", authorized: true, reason: null });
-    expect(exchanges.filter(call => call.taskId === captured.taskId)).toEqual([
-      { path: claimRoute, status: 200, taskId: captured.taskId },
-      { path: dispatchRoute, status: 200, taskId: captured.taskId },
-      { path: completeRoute, status: 200, taskId: captured.taskId },
+    const receipt = (await navigationReceipt())!;
+    expect(exchanges.filter(call => call.taskId === receipt.taskId)).toEqual([
+      { path: claimRoute, status: 200, taskId: receipt.taskId },
+      { path: dispatchRoute, status: 200, taskId: receipt.taskId },
+      { path: completeRoute, status: 200, taskId: receipt.taskId },
     ]);
     expect(navigations).toHaveLength(1);
     expect(navigations[0]!).toBeGreaterThanOrEqual(cutoff * 1_000);
+
+    if (ownedTab) {
+      await expect.poll(() => ownedTab.isClosed()).toBe(true);
+      expect(popup.isClosed()).toBe(false);
+      expect(layoutReports).toEqual([{
+        taskId: receipt.taskId,
+        query: { reason: "description_not_ready", stage: "boundary_unrecognized", layout: "body_position:div:div:span:1" },
+        fields: ["installationId", "leaseId", "outcome", "taskId"],
+      }]);
+      expect(await navigationReceipt()).toEqual({
+        taskId: receipt.taskId, state: "failed", authorized: true, outcome: "unavailable",
+        reason: "description_not_ready", stage: "boundary_unrecognized", diagnosticsInReceipt: false,
+        layout: { rule: "body_position", parent: "div", node: "div", children: ["span"], count: 1 },
+      });
+      const native = await app.external.next({ match: call => call.path === detailPath, timeout: 24_000 });
+      native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
+    } else {
+      expect(receipt).toMatchObject({ state: "succeeded", authorized: true, reason: null });
+    }
 
     await serveSearchAssessment(app, library, description);
     expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{
       title, company, full_description: description,
-      provenance: { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: captured.taskId, url: postingUrl } },
+      provenance: rejectsLayout ? { detailMethod: "jobstreaming.fetch_job_detail" }
+        : { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: receipt.taskId, url: postingUrl } },
     }] });
-    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
+    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(rejectsLayout ? 2 : 1);
     expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
   }, async (request, response) => {
     try {
@@ -167,6 +203,10 @@ test("the paired Chrome popup recovers a throttled detail into the same saved po
         const requestJson = JSON.parse(body.toString()) as { taskId?: string };
         const result = JSON.parse(reply.toString()) as { task?: { taskId: string } };
         exchanges.push({ path: url.pathname, status: forwarded.status(), taskId: result.task?.taskId ?? requestJson.taskId ?? null });
+        if (rejectsLayout && url.pathname === completeRoute && url.searchParams.has("layout")) {
+          layoutReports.push({ taskId: requestJson.taskId ?? null,
+            query: Object.fromEntries(url.searchParams), fields: Object.keys(requestJson).sort() });
+        }
       }
       const responseHeaders = Object.fromEntries(Object.entries(forwarded.headers()).filter(
         ([key]) => key.startsWith("access-control-") || ["content-type", "cache-control"].includes(key),
@@ -183,7 +223,7 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
   const priorApi = scenario === "previous_api";
   const outcome = priorApi ? "unavailable" : scenario;
   const receiptTest = priorApi ? priorReaderApiTest : test;
-  receiptTest(priorApi ? "the previous v3 Chrome API accepts the optional reader stage and preserves the receipt across upgrade" :
+  receiptTest(priorApi ? "the previous v3 Chrome API accepts optional reader diagnostics and preserves the receipt across upgrade" :
     `a paired Chrome ${outcome} receipt settles only the exact due LinkedIn detail`, async ({ api, app }) => {
     const { profile, library } = await createBaseline(api, { ...baseline,
       experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
@@ -227,6 +267,7 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
       const read = await claimPosting(claimCurrent);
       expect(read.mode).toBe("existing_page");
       const local = { installationId, taskId: read.taskId, leaseId: read.leaseId, outcome: "unavailable" };
+      if (!priorApi) expect((await api.post(layoutRoute, { headers: boundHeaders, data: local })).status()).toBe(409);
       expect(await (await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: local })).json()).toEqual({ ok: true });
       expect(await (await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: local })).json()).toEqual({ ok: true });
     } else {
@@ -255,6 +296,8 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
     expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, leaseId: randomUUID() } })).status()).toBe(409);
     if (outcome === "captured" || outcome === "rate_limited") {
       expect((await api.post(completeRoute, { headers: boundHeaders, data })).status()).toBe(409);
+    } else if (!priorApi) {
+      expect((await api.post(layoutRoute, { headers: boundHeaders, data })).status()).toBe(409);
     }
     await authorizeDispatch(api, boundHeaders, lease);
     if (outcome === "unavailable") {
@@ -268,9 +311,18 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
       expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: { ...data, outcome: "rate_limited" } })).status()).toBe(400);
       if (!priorApi) {
         for (const query of ["stage=section_missing", "reason=description_not_ready&stage=untrusted-value",
-          "reason=modal_open&stage=section_missing"]) {
+          "reason=modal_open&stage=section_missing", `reason=description_not_ready&layout=${layoutParam}`,
+          `reason=description_not_ready&stage=section_missing&layout=${layoutParam}`,
+          `${boundaryQuery}&layout=${layoutParam}&layout=${layoutParam}`]) {
           expect((await api.post(`${completeRoute}?${query}`, { headers: boundHeaders, data })).status()).toBe(400);
         }
+        for (const invalid of ["unknown:section:div:-:0", "body_shape:section:div:private:1",
+          "body_shape:section:div:p:01", "body_shape:section:none:p:1"]) {
+          expect((await api.post(`${boundaryRoute}&layout=${invalid}`, { headers: boundHeaders, data })).status()).toBe(400);
+        }
+        expect((await api.post(layoutRoute, { headers: boundHeaders, data: { ...data, outcome: "rate_limited" } })).status()).toBe(400);
+        expect((await api.post(layoutRoute, { headers: boundHeaders, data: { ...data, leaseId: randomUUID() } })).status()).toBe(409);
+        expect(await app.chromeCaptureReceipts(started.runId)).toEqual(before);
       }
     }
     expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
@@ -278,23 +330,30 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
       expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, capturedUrl: "https://www.linkedin.com/jobs/view/917612" } })).status()).toBe(409);
     }
     const loadingRoute = `${completeRoute}?reason=description_not_ready`;
-    const completionRoute = outcome === "unavailable" ? `${loadingRoute}&stage=section_missing` : completeRoute;
+    const completionRoute = outcome === "unavailable" ? layoutRoute : completeRoute;
     expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
     expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
     if (outcome === "unavailable") {
-      if (!priorApi) expect((await api.post(`${loadingRoute}&stage=sections_conflict`, { headers: boundHeaders, data })).status()).toBe(409);
+      if (!priorApi) {
+        expect((await api.post(`${loadingRoute}&stage=sections_conflict`, { headers: boundHeaders, data })).status()).toBe(409);
+        expect((await api.post(`${boundaryRoute}&layout=body_shape:section:none:-:0`, { headers: boundHeaders, data })).status()).toBe(409);
+      }
       expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data })).status()).toBe(409);
       const expectedRecord = { taskId: task.taskId, state: "failed", authorized: true, outcome: "unavailable",
-        reason: "description_not_ready", ...(!priorApi && { stage: "section_missing" }), diagnosticsInReceipt: false };
+        reason: "description_not_ready", ...(!priorApi && { stage: "boundary_unrecognized", layout: layoutDiagnostic }),
+        diagnosticsInReceipt: false };
       expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([expectedRecord]);
       if (priorApi) await app.upgradeSource();
-      for (const replay of [loadingRoute, completionRoute]) {
+      for (const replay of [loadingRoute, boundaryRoute, completionRoute]) {
         expect(await (await api.post(replay, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
       }
       expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([expectedRecord]);
       expect((await claim()).protocol).toBeUndefined();
       expect(await app.chromeCaptureReceipts(started.runId)).toMatchObject({ protocol: "posting-capture-v1", readerProtocol: null });
     } else {
+      if (outcome === "captured") {
+        expect((await api.post(layoutRoute, { headers: boundHeaders, data: { ...lease, outcome: "unavailable" } })).status()).toBe(409);
+      }
       expect((await app.chromeCaptureReceipts(started.runId)).tasks).toEqual([
         { taskId: task.taskId, state: outcome === "captured" ? "succeeded" : "failed", authorized: false, outcome, reason: null,
           diagnosticsInReceipt: false },
@@ -566,8 +625,9 @@ previousSearchTest("a paired Chrome dispatch is refused when another posting ren
   expect(denied.status()).toBe(409);
   expect(await denied.json()).toMatchObject({ error: { code: "revision_conflict", message: expect.stringContaining("cooling down") } });
   expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "rate_limited" } })).status()).toBe(409);
-  expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "unavailable" } })).json())
-    .toEqual({ ok: true });
+  const unavailable = { ...lease, outcome: "unavailable" };
+  expect(await (await api.post(completeRoute, { headers: boundHeaders, data: unavailable })).json()).toEqual({ ok: true });
+  expect((await api.post(layoutRoute, { headers: boundHeaders, data: unavailable })).status()).toBe(409);
   const renewed = (await throttles(api, started.runId)).find(event => event.retryAfterSeconds === 25)!;
   expect(renewed.retryAtEpochSeconds * 1000).toBeGreaterThan(Date.now());
   expect((await claim()).task).toBeNull();

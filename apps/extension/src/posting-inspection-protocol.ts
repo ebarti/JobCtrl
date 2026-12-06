@@ -1,4 +1,4 @@
-import type { DescriptionExpansion, DescriptionStage, PostingCapturePageResponse, PostingCaptureResult } from "./posting-capture-protocol.js";
+import type { DescriptionDiagnostic, DescriptionExpansion, PostingCapturePageResponse, PostingCaptureResult } from "./posting-capture-protocol.js";
 import type { RenderedPostingSample } from "./posting-inspection-evidence.js";
 
 export const POSTING_INSPECTION_KEY = "jobctrlPostingInspection";
@@ -13,7 +13,7 @@ export type PostingInspectionEvidence = {
   version: 1;
   jobId: string;
   tabId: number | null;
-  result: Exclude<PostingCaptureResult, { outcome: "captured" }> & { stage?: DescriptionStage } |
+  result: Exclude<PostingCaptureResult, { outcome: "captured" }> & DescriptionDiagnostic |
     {
       outcome: "captured";
       capturedUrl: string;

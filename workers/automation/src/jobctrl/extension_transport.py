@@ -51,6 +51,34 @@ POSTING_UNAVAILABLE_REASONS = frozenset({
 POSTING_DESCRIPTION_STAGES = frozenset({
     "section_missing", "sections_conflict", "boundary_unrecognized", "content_excluded", "visible_prose_missing",
 })
+POSTING_LAYOUT_RULES = frozenset({
+    "heading_wrapper", "heading_group", "group_headings", "body_position", "box_tag", "body_marker_missing",
+    "body_shape", "box_container", "box_marker", "container_text", "toggle_trailing_text", "prose_tag",
+    "prose_editable", "prose_marker", "prose_role", "list_text", "list_empty", "list_child", "list_parent",
+    "prose_empty",
+})
+POSTING_LAYOUT_TAGS = frozenset({
+    "a", "article", "aside", "blockquote", "br", "button", "div", "em", "footer", "form", "h1", "h2", "h3",
+    "h4", "h5", "h6", "header", "input", "li", "main", "nav", "ol", "p", "section", "span", "strong",
+    "table", "tbody", "td", "th", "tr", "ul", "other",
+})
+POSTING_LAYOUT_NODES = POSTING_LAYOUT_TAGS | {"none"}
+POSTING_LAYOUT_COUNTS = {str(count): count for count in range(32)}
+
+
+def _posting_layout(raw: str) -> dict:
+    parts = raw.split(":") if len(raw) <= 96 else ()
+    error = AppError("invalid_extension_request", "The posting layout diagnostic is unsupported.")
+    if len(parts) != 5:
+        raise error
+    rule, parent, node, child_tags, raw_count = parts
+    count = POSTING_LAYOUT_COUNTS.get(raw_count)
+    children = [] if child_tags == "-" else child_tags.split(",")
+    if (rule not in POSTING_LAYOUT_RULES or parent not in POSTING_LAYOUT_NODES or node not in POSTING_LAYOUT_NODES
+            or count is None or len(children) != min(count, 4) or not POSTING_LAYOUT_TAGS.issuperset(children)
+            or (node == "none" and count != 0)):
+        raise error
+    return {"rule": rule, "parent": parent, "node": node, "children": children, "count": count}
 
 
 def _json(value, status=200):
@@ -234,6 +262,10 @@ def build_extension_routes(runtime, jobs, *, application):
         stage = request.query_params.get("stage")
         if stage is not None and (reason != "description_not_ready" or stage not in POSTING_DESCRIPTION_STAGES):
             raise AppError("invalid_extension_request", "The posting description stage is unsupported.")
+        layouts = request.query_params.getlist("layout")
+        if layouts and (stage != "boundary_unrecognized" or len(layouts) != 1):
+            raise AppError("invalid_extension_request", "The posting layout diagnostic requires an unrecognized boundary.")
+        layout = _posting_layout(layouts[0]) if layouts else None
         if captured:
             description = _text(body["description"], maximum=64000, label="posting description")
             if "\0" in description:
@@ -247,7 +279,7 @@ def build_extension_routes(runtime, jobs, *, application):
         if chrome_capture is None:
             raise ConflictError("Discovery posting capture is unavailable.")
         chrome_capture.complete(_uuid(body["installationId"]), _uuid(body["taskId"]), _uuid(body["leaseId"]),
-                                result, reason=reason, stage=stage)
+                                result, reason=reason, stage=stage, layout=layout)
         return _json({"ok": True})
 
     return (
