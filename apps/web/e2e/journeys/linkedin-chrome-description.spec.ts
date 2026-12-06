@@ -58,10 +58,29 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(competing)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "sections_conflict" });
       const unbounded = `<main><h1>${title}</h1><h2>About the job</h2><p>Loose text without a description boundary.</p></main>`;
       expect(await inspect(unbounded)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
-      const unboundedWrapped = `<main><div><div><h2>About the job</h2></div><div>
-        <span tabindex="-1" data-testid="expandable-text-box"><p>${description}</p>Unrelated wrapper text.</span></div></div></main>`;
-      expect(await inspect(unboundedWrapped))
-        .toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
+      const markedBox = (body: string, outside = "", attributes = "") => `<main><div><div><h2>About the job</h2></div><div>
+        <span tabindex="-1" data-testid="expandable-text-box" ${attributes}>${body}</span>${outside}</div></div></main>`;
+      const invalidBoundary = { outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" };
+      expect(await inspect(markedBox(`<p>${description}</p>`, "Unrelated wrapper text."))).toEqual(invalidBoundary);
+      expect(await inspect(markedBox(`<div><span>${description}</span><div role="navigation">Recommendations</div></div>`)))
+        .toEqual(invalidBoundary);
+      expect(await inspect(markedBox(`<p>${description}</p><ul><div>${requirement}</div></ul>`))).toEqual(invalidBoundary);
+      const disclosure = '<button type="button" aria-hidden="true" data-testid="expandable-text-button">more</button>';
+      expect(await inspect(markedBox(`<p>${description}</p>${disclosure} Unbound trailing text.`))).toEqual(invalidBoundary);
+
+      const incomplete = { outcome: "loading", reason: "description_not_ready", stage: "visible_prose_missing" };
+      const hiddenDisclosure = (attributes = "") => disclosure.replace(">more", ` hidden ${attributes}>more`);
+      expect(await inspect(markedBox(`Visible preview…${hiddenDisclosure('aria-expanded="false"')}`))).toEqual(incomplete);
+      expect(await inspect(markedBox(`Visible preview...${hiddenDisclosure()}`))).toEqual(incomplete);
+      const fullVisible = `${description} ${requirement}`;
+      const capturedMarked = { outcome: "captured", capturedUrl: postingUrl, description: fullVisible };
+      expect(await inspect(markedBox(`<p>${description} <span hidden>${description}</span>${requirement}</p>`)))
+        .toEqual(capturedMarked);
+      expect(await inspect(markedBox(`<p>${description} <span hidden>Unverified omitted prose.</span>${requirement}</p>`)))
+        .toEqual(incomplete);
+      expect(await inspect(markedBox(`<span style="display:contents">${fullVisible}</span>`))).toEqual(capturedMarked);
+      expect(await inspect(markedBox(`${description} <span hidden>${description}</span>${requirement}`, "", 'style="display:contents"')))
+        .toEqual(capturedMarked);
       const untrustedSibling = about.replace("<h3>Responsibilities</h3>", "<h2>Other jobs</h2>");
       expect(await inspect(`<main><h1>${title}</h1>${untrustedSibling}</main>`)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
       const noDescription = `<main><div><div><h2>About the job</h2></div><div><a href="/jobs/view/917612">More jobs</a></div></div></main>`;
@@ -165,6 +184,10 @@ test("the packaged Chrome worker expands only the exact posting description and 
   const lastLine = "Keep the release checklist current.";
   const firstItem = "Record incidents for the next handoff.";
   const lastSection = "Before publishing a release:";
+  const mixedIntro = "Maintain a shared checklist.";
+  const ellipsisPreview = "Maintain the production runbook";
+  const ellipsisDescription = `${ellipsisPreview} and document recovery procedures before each release. ${lastLine}`;
+  const mixedDescription = [`${description} ${mixedIntro}`, requirement, firstItem, lastLine].join("\n");
   const fullDescription = [description, requirement, lastLine].join("\n");
   const richDescription = [description, requirement, firstItem, lastSection, lastLine].join("\n");
   const claimed = { task: null as { taskId: string; leaseId: string; url: string; expiresAt: string } | null };
@@ -173,6 +196,12 @@ test("the packaged Chrome worker expands only the exact posting description and 
   const captured = { outcome: "captured", capturedUrl: postingUrl, description: fullDescription,
     postingText: `${title}\n${company}\n\n${fullDescription}` };
   const fixtures = [
+    { name: "marked rich prose keeps direct text, inline spacing and nested list breaks", status: 200,
+      behavior: "wrapped-mixed", clicked: ["description-more"], query: "", result: { outcome: "captured",
+        capturedUrl: postingUrl, description: mixedDescription, postingText: `${title}\n${company}\n\n${mixedDescription}` } },
+    { name: "a literal ellipsis beside the marked disclosure is not part of the expansion prefix", status: 200,
+      behavior: "wrapped-ellipsis", clicked: ["description-more"], query: "", result: { outcome: "captured",
+        capturedUrl: postingUrl, description: ellipsisDescription, postingText: `${title}\n${company}\n\n${ellipsisDescription}` } },
     { name: "wrapped description preserves emphasized paragraphs and the last list item", status: 200,
       behavior: "wrapped-rich", clicked: ["description-more"], query: "", result: { outcome: "captured",
         capturedUrl: postingUrl, description: richDescription, postingText: `${title}\n${company}\n\n${richDescription}` } },
@@ -216,8 +245,10 @@ test("the packaged Chrome worker expands only the exact posting description and 
       const rich = behavior === "wrapped-rich" || behavior === "wrapped-rich-clipped" ||
         behavior === "wrapped-unsafe" || behavior === "cooldown";
       const revealsProse = behavior !== "none" && behavior !== "wrapped-rich-clipped";
-      const clipOuter = rich || behavior === "wrapped-remove";
-      const wrapped = clipOuter || behavior === "wrapped";
+      const mixed = behavior === "wrapped-mixed";
+      const textEllipsis = behavior === "wrapped-ellipsis";
+      const clipOuter = rich || mixed || behavior === "wrapped-remove";
+      const wrapped = clipOuter || textEllipsis || behavior === "wrapped";
       const clip = wrapped || behavior === "unclip" || behavior === "unclip-with-hidden-prose";
       const wrapper = clip ? ' tabindex="-1" data-testid="expandable-text-box"' : "";
       const disclosure = clip ? 'aria-hidden="true" data-testid="expandable-text-button"' : 'aria-expanded="false"';
@@ -235,10 +266,12 @@ test("the packaged Chrome worker expands only the exact posting description and 
       const unrelatedBranch = behavior === "wrapped-unsafe"
         ? '<form><p>Unrelated form prose.</p><button id="form-more" type="button">more</button></form>'
         : "";
-      const outerPosition = clipOuter ? 'style="position:relative;max-height:24px;overflow:hidden"' : "";
-      const content = rich ? `<p><strong>${description}</strong></p><p><em>${requirement}</em></p>
-        <ul><li>${firstItem}</li></ul><p>${lastSection}</p><ul><li>${lastLine}</li></ul><p><br></p>`
-        : `<p>${preview}</p>`;
+      const outerPosition = clipOuter ? 'style="position:relative;max-height:24px;overflow:hidden"' :
+        textEllipsis ? 'style="width:180px"' : "";
+      const content = textEllipsis ? `${ellipsisPreview}… ` : mixed ? `${description} <em>${mixedIntro}</em><div><span><strong>${requirement}</strong></span>
+        <ul><li>${firstItem}<ol><li><span>${lastLine}</span></li></ol></li></ul></div>` :
+        rich ? `<p><strong>${description}</strong></p><p><em>${requirement}</em></p>
+        <ul><li>${firstItem}</li></ul><p>${lastSection}</p><ul><li>${lastLine}</li></ul><p><br></p>` : `<p>${preview}</p>`;
       const about = wrapped
         ? `<div id="about-description" ${outerPosition}><span${wrapper}>${content}${unrelatedBranch}${moreButton}</span></div>`
         : `<p><span${wrapper}>${preview}${expanded}${concealed} ${moreButton}</span></p>`;
@@ -275,6 +308,10 @@ test("the packaged Chrome worker expands only the exact posting description and 
             more.setAttribute("aria-expanded", "true");
             if (${behavior === "wrapped-remove"}) more.remove();
             else more.hidden = true;
+            if (${textEllipsis}) {
+              layout.firstElementChild.firstChild.data = ${JSON.stringify(ellipsisDescription)};
+              return;
+            }
             if (${revealsProse}) setTimeout(() => {
               if (${clip}) {
                 const clipTarget = ${clipOuter} ? document.getElementById("about-description") : preview;
