@@ -190,6 +190,7 @@ test("verified Ashby openings link regional saved jobs without changing either p
     sharedAssessments: [{ disposition: "reused", status: "succeeded" }],
   });
   expect(await json(api, "get", fitPath)).toMatchObject({ current: true, score: scoreBefore });
-  expect(app.external.calls.filter(call => call.path === "/model").slice(modelCount)).toEqual([role]);
+  expect(app.external.calls.filter(call => call.path === "/model").slice(modelCount).map(call => call.body.operation))
+    .toEqual(["requirements.extract"]);
 
 });

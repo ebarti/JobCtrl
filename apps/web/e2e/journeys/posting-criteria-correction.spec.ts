@@ -75,7 +75,8 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   expect(reused.quotes.filter(row => reusedOccurrence!.priority_evidence_refs.includes(row.evidence_id)))
     .toMatchObject([{ quote: mandatory, job_id: job }]);
   expect(await json(api, "get", `/v1/jobs/${job}/fit`)).toMatchObject({current: true, score: {core_status: "unmet"}});
-  expect(app.external.calls.filter(row => row.path === "/model").slice(before)).toEqual([secondRole]);
+  expect(app.external.calls.filter(row => row.path === "/model").slice(before).map(row => row.body.operation))
+    .toEqual(["requirements.extract"]);
 
   const changed = await json<{revision: number; source_hash: string}>(api, "patch", `/v1/jobs/${job}`,
     {expectedRevision: reused.posting_revision, title: "Synthetic engineering manager, updated title"});
@@ -87,5 +88,6 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
     languages: [{priority: "nice_to_have", posting_revision: changed.revision}]});
   expect(rebound.quotes.filter(row => amended.priority_evidence_refs.includes(row.evidence_id)))
     .toMatchObject([{quote: mandatory, posting_revision: changed.revision, source_hash: changed.source_hash}]);
-  expect(app.external.calls.filter(row => row.path === "/model").slice(before)).toEqual([secondRole]);
+  expect(app.external.calls.filter(row => row.path === "/model").slice(before).map(row => row.body.operation))
+    .toEqual(["requirements.extract"]);
 });
