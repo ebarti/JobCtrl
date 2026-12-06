@@ -422,7 +422,8 @@ export async function scenario(old, candidate, root) {
     for (const name of ["postgres", "worker", "api"]) assert.equal(activated.components[name].state, "running");
     assert.equal((await publicRequest("/v1/health")).worker.status, "healthy");
     assert.equal(JSON.parse((await command(homebrew.frontend, ["version", "--json"], env)).output).buildId, candidate.descriptor.buildId);
-    assertRetainedBusinessState(await businessState(), baseline, mode);
+    const activatedBusinessState = await businessState();
+    assertRetainedBusinessState(activatedBusinessState, baseline, mode);
     checked.push("signed-candidate-activated-through-actual-installer", "actual-postgresql-worker-and-api-ready", "public-business-state-preserved");
 
     if (isPostgres) {
@@ -439,9 +440,17 @@ export async function scenario(old, candidate, root) {
       checked.push("explicit-postgresql-rollback-restores-predecessor-state", "candidate-reselected-after-postgresql-rollback");
     }
 
-    const afterActivation = await publicRequest("/v1/settings", "PATCH", {
-      expectedRevision: baseline.settings.revision, targetCriteria: "Accepted write after candidate activation",
+    const targetCriteria = "Accepted write after candidate activation";
+    const revision = activatedBusinessState.settings.revision + 1;
+    const expectedAfterWrite = {
+      ...activatedBusinessState,
+      discovery: { ...activatedBusinessState.discovery, policyRevision: revision },
+      settings: { ...activatedBusinessState.settings, revision, targetCriteria },
+    };
+    const writtenSettings = await publicRequest("/v1/settings", "PATCH", {
+      expectedRevision: activatedBusinessState.settings.revision, targetCriteria,
     });
+    assert.deepEqual(writtenSettings, expectedAfterWrite.settings, "only the requested Settings change and revision should be written");
     const backup = path.join(root, "backup");
     await command(selector, ["backup", "--output", backup], env);
     const backupDirectories = await readdir(backup);
@@ -470,7 +479,7 @@ export async function scenario(old, candidate, root) {
     assert.equal((await status()).status, "stopped");
     await command(selector, ["start", "--no-open"], env);
     assert.equal((await publicRequest("/v1/health")).worker.status, "healthy");
-    assertRetainedBusinessState(await businessState(), { ...baseline, settings: afterActivation });
+    assertRetainedBusinessState(await businessState(), expectedAfterWrite);
     if (fingerprints) assert.deepEqual(await sourceFingerprints(state), fingerprints);
     checked.push("actual-candidate-stop-and-restart", "post-activation-write-retained");
 
