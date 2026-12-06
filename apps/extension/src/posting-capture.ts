@@ -4,7 +4,8 @@ import {
   LocalApiError, normalizeLoopbackBaseUrl,
   type PostingCaptureTask,
 } from "./local-api";
-import { linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type PostingCaptureResult } from "./posting-capture-protocol";
+import { isDescriptionStage, linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT,
+  type DescriptionStage, type PostingCaptureResult, type PostingReadDelay } from "./posting-capture-protocol";
 
 const CAPTURE_ALARM = "jobctrlLinkedInPostingCapture";
 const INSTALLATION_KEY = "jobctrlPostingCaptureInstallationId";
@@ -22,7 +23,7 @@ type CaptureWork = {
 } & (
   | { phase: "opening" }
   | { phase: "reading"; tabId: number; readUntil: number }
-  | { phase: "reporting"; tabId: number | null; result: PostingCaptureResult }
+  | { phase: "reporting"; tabId: number | null; result: PostingCaptureResult; stage?: DescriptionStage }
 );
 
 export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (token: string, baseUrl?: string) => Promise<void> {
@@ -139,10 +140,12 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
     }
 
     if (work.phase === "reading") {
-      const result = authorized && posting && Date.now() < leaseDeadline
+      const read: PostingCaptureResult & { stage?: DescriptionStage } = authorized && posting && Date.now() < leaseDeadline
         ? await readOwnedPosting(browser, work.tabId, posting.jobId, work.readUntil)
         : UNAVAILABLE;
-      work = { ...work, phase: "reporting", result };
+      // Older workers can resume the same reporting record with its original receipt.
+      const { stage, ...result } = read;
+      work = { ...work, phase: "reporting", result, ...(stage ? { stage } : {}) };
       await store(work);
     }
 
@@ -153,7 +156,7 @@ export function registerPostingCapture(browser: BrowserApi, tokenKey: string): (
       for (let attempt = 0; attempt < 2; attempt++) {
         if (Date.now() >= leaseDeadline) break;
         try {
-          await completePostingCapture(token, databaseInstanceId, completion, baseUrl);
+          await completePostingCapture(token, databaseInstanceId, completion, baseUrl, work.stage);
           break;
         } catch (error) {
           if (error instanceof LocalApiError && [400, 401, 403, 404, 409, 410, 422].includes(error.status ?? 0)) break;
@@ -195,8 +198,8 @@ async function readOwnedPosting(
   tabId: number,
   jobId: string,
   deadline: number,
-): Promise<PostingCaptureResult> {
-  let delay: "description_not_ready" | "modal_open" | undefined;
+): Promise<PostingCaptureResult & { stage?: DescriptionStage }> {
+  let delay: PostingReadDelay | undefined;
   do {
     const response = await browser.tabs.sendMessage<unknown>(
       tabId, { type: POSTING_CAPTURE_MESSAGE, jobId }, { frameId: 0 },
@@ -205,7 +208,9 @@ async function readOwnedPosting(
       if (response.outcome === "rate_limited") return { outcome: "rate_limited" };
       if (response.outcome === "unavailable") return { outcome: "unavailable", reason: "reader_unavailable" };
       if (response.outcome === "loading") {
-        delay = "reason" in response && response.reason === "modal_open" ? "modal_open" : "description_not_ready";
+        const reason = "reason" in response ? response.reason : undefined;
+        delay = reason === "modal_open" ? { reason } : { reason: "description_not_ready",
+          ...(reason === "description_not_ready" && "stage" in response && isDescriptionStage(response.stage) ? { stage: response.stage } : {}) };
       }
       if (response.outcome === "captured") {
         const posting = "capturedUrl" in response ? linkedinPosting(response.capturedUrl) : null;
@@ -228,7 +233,7 @@ async function readOwnedPosting(
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
-  return { outcome: "unavailable", reason: delay ?? "no_content_script_reply" };
+  return { outcome: "unavailable", ...(delay ?? { reason: "no_content_script_reply" }) };
 }
 
 async function readExistingPosting(browser: BrowserApi, jobId: string): Promise<PostingCaptureResult> {

@@ -1,6 +1,6 @@
 import { leverPage, observeSelection, readControl, validatePage } from "./lever-controls";
 import {
-  linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type PostingCapturePageResponse,
+  linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type DescriptionStage, type PostingCapturePageResponse,
 } from "./posting-capture-protocol";
 import { FormMappingResponseSchema, type FormQuestion, type FormSnapshot, type FormMappingResponse } from "@jobctrl/contracts";
 import type {
@@ -102,13 +102,20 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   );
   let text = "";
   let postingText: string | undefined;
+  let emptyLegacyRegion = false;
   for (const candidate of legacyDescriptions) {
     if (candidate.closest(OUTSIDE_POSTING)) continue;
     const candidateText = visiblePostingText(candidate);
-    if (!candidateText) continue;
+    if (!candidateText) {
+      emptyLegacyRegion = true;
+      continue;
+    }
     if (candidate.closest("form") || candidate.querySelector(`form, ${OUTSIDE_POSTING}`) ||
-        hasConcealedPostingText(candidate) || (text && text !== candidateText)) {
-      return { outcome: "loading", reason: "description_not_ready" };
+        hasConcealedPostingText(candidate)) {
+      return { outcome: "loading", reason: "description_not_ready", stage: "content_excluded" };
+    }
+    if (text && text !== candidateText) {
+      return { outcome: "loading", reason: "description_not_ready", stage: "sections_conflict" };
     }
     if (candidateText.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
     const panel = readPostingPanel(candidate, candidateText, posting.jobId);
@@ -118,8 +125,12 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   }
   if (!text) {
     const description = readSignedInPostingDescription();
+    if (typeof description === "string") {
+      const stage = description === "section_missing" && emptyLegacyRegion ? "visible_prose_missing" : description;
+      return { outcome: "loading", reason: "description_not_ready", stage };
+    }
     text = visiblePostingText(description);
-    if (!description || !text) return { outcome: "loading", reason: "description_not_ready" };
+    if (!text) return { outcome: "loading", reason: "description_not_ready", stage: "visible_prose_missing" };
     if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
     const heading = readSignedInPostingHeading(description, posting.jobId);
     if (heading) postingText = boundedPostingText(heading, text);
@@ -130,15 +141,16 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   };
 }
 
-function readSignedInPostingDescription(): HTMLElement | null {
+function readSignedInPostingDescription(): HTMLElement | DescriptionStage {
   const mains = Array.from(document.querySelectorAll<HTMLElement>("main, [role='main']")).filter(isVisiblePostingElement);
-  if (mains.length > 1) return null;
+  if (mains.length > 1) return "sections_conflict";
   const primary = mains[0] ?? document;
   const headings = Array.from(primary.querySelectorAll<HTMLHeadingElement>("h2")).filter(heading =>
     !heading.closest(OUTSIDE_POSTING) && visiblePostingText(heading).toLowerCase() === "about the job",
   );
   const [heading] = headings;
-  if (!heading || headings.length !== 1) return null;
+  if (!heading) return "section_missing";
+  if (headings.length !== 1) return "sections_conflict";
 
   // The signed-in page groups the wrapped heading and the description as
   // siblings. A wider ancestor also contains unrelated posting sections.
@@ -147,13 +159,15 @@ function readSignedInPostingDescription(): HTMLElement | null {
   const description = label?.nextElementSibling;
   if (!(label instanceof HTMLDivElement) || label.childElementCount !== 1 ||
       !(group instanceof HTMLDivElement) || group.firstElementChild !== label ||
-      group.querySelectorAll("h2").length !== 1 || !(description instanceof HTMLDivElement) ||
-      description.querySelector(`h1, h2, [role='heading'][aria-level='1'], [role='heading'][aria-level='2'], form, ${OUTSIDE_POSTING}`) ||
+      group.querySelectorAll("h2").length !== 1 || !(description instanceof HTMLDivElement)) {
+    return "boundary_unrecognized";
+  }
+  if (description.querySelector(`h1, h2, [role='heading'][aria-level='1'], [role='heading'][aria-level='2'], form, ${OUTSIDE_POSTING}`) ||
       hasConcealedPostingText(description)) {
-    return null;
+    return "content_excluded";
   }
   const prose = description.querySelectorAll<HTMLElement>("p, ol, ul, [role='paragraph'], [role='list']");
-  return Array.from(prose).some(isVisiblePostingElement) ? description : null;
+  return Array.from(prose).some(isVisiblePostingElement) ? description : "visible_prose_missing";
 }
 
 function readSignedInPostingHeading(description: HTMLElement, jobId: string): string | undefined {

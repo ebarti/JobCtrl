@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
+// @ts-expect-error The Node harness inventory is shared with the hosted predecessor fetch.
+import { chromeReaderStagePredecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { signedInPostingHeader, withPackagedChrome, withPackagedChromePostingReader } from "./linkedin-chrome-browser.js";
 import { linkedinCard } from "./linkedin-data.js";
@@ -176,8 +178,13 @@ test("the paired Chrome popup recovers a throttled detail into the same saved po
   });
 });
 
-for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] as const) {
-  test(`a paired Chrome ${outcome} receipt settles only the exact due LinkedIn detail`, async ({ api, app }) => {
+const priorReaderApiTest = test.extend({ sourceRevision: chromeReaderStagePredecessor });
+for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", "rate_limited"] as const) {
+  const priorApi = scenario === "previous_api";
+  const outcome = priorApi ? "unavailable" : scenario;
+  const receiptTest = priorApi ? priorReaderApiTest : test;
+  receiptTest(priorApi ? "the previous v3 Chrome API accepts the optional reader stage and preserves the receipt across upgrade" :
+    `a paired Chrome ${outcome} receipt settles only the exact due LinkedIn detail`, async ({ api, app }) => {
     const { profile, library } = await createBaseline(api, { ...baseline,
       experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
     const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
@@ -259,20 +266,32 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
       expect(Date.now() - before.lastSeen * 1000).toBeLessThan(75_000);
       expect((await api.post(`${completeRoute}?reason=free-form`, { headers: boundHeaders, data })).status()).toBe(400);
       expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: { ...data, outcome: "rate_limited" } })).status()).toBe(400);
+      if (!priorApi) {
+        for (const query of ["stage=section_missing", "reason=description_not_ready&stage=untrusted-value",
+          "reason=modal_open&stage=section_missing"]) {
+          expect((await api.post(`${completeRoute}?${query}`, { headers: boundHeaders, data })).status()).toBe(400);
+        }
+      }
     }
     expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
     if (outcome === "captured") {
       expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, capturedUrl: "https://www.linkedin.com/jobs/view/917612" } })).status()).toBe(409);
     }
-    const completionRoute = outcome === "unavailable" ? `${completeRoute}?reason=no_content_script_reply` : completeRoute;
+    const loadingRoute = `${completeRoute}?reason=description_not_ready`;
+    const completionRoute = outcome === "unavailable" ? `${loadingRoute}&stage=section_missing` : completeRoute;
     expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
     expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
     if (outcome === "unavailable") {
+      if (!priorApi) expect((await api.post(`${loadingRoute}&stage=sections_conflict`, { headers: boundHeaders, data })).status()).toBe(409);
       expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data })).status()).toBe(409);
-      expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([
-        { taskId: task.taskId, state: "failed", authorized: true, outcome: "unavailable", reason: "no_content_script_reply",
-          diagnosticsInReceipt: false },
-      ]);
+      const expectedRecord = { taskId: task.taskId, state: "failed", authorized: true, outcome: "unavailable",
+        reason: "description_not_ready", ...(!priorApi && { stage: "section_missing" }), diagnosticsInReceipt: false };
+      expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([expectedRecord]);
+      if (priorApi) await app.upgradeSource();
+      for (const replay of [loadingRoute, completionRoute]) {
+        expect(await (await api.post(replay, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
+      }
+      expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([expectedRecord]);
       expect((await claim()).protocol).toBeUndefined();
       expect(await app.chromeCaptureReceipts(started.runId)).toMatchObject({ protocol: "posting-capture-v1", readerProtocol: null });
     } else {

@@ -1061,11 +1061,11 @@ with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_tra
              ON o.operation_id='posting-capture:reader'
              AND (o.result_json::jsonb->>'lastSeen')::double precision=e.last_seen WHERE e.id=1""").fetchone()
     tasks = [{"taskId": ident, "state": state, "authorized": authorized, "outcome": outcome, "reason": reason,
-              "diagnosticsInReceipt": in_receipt}
-             for ident, state, authorized, outcome, reason, in_receipt in conn.execute(
+              "diagnosticsInReceipt": in_receipt, **({"stage": stage} if stage else {})}
+             for ident, state, authorized, outcome, reason, stage, in_receipt in conn.execute(
                  """SELECT b.task_id,b.state,d.operation_id IS NOT NULL,
                           b.result_json::jsonb->>'outcome',d.result_json::jsonb->>'reason',
-                          COALESCE(b.result_json::jsonb ?| ARRAY['navigationAuthorized','reason'],false)
+                          d.result_json::jsonb->>'stage',COALESCE(b.result_json::jsonb ?| ARRAY['navigationAuthorized','reason','stage'],false)
                     FROM extension_browser_tasks b LEFT JOIN discovery_operations d
                       ON d.operation_id='posting-capture:task:' || b.task_id
                     WHERE b.run_id=%s AND b.source_id='jobctrl:linkedin-posting-capture'
