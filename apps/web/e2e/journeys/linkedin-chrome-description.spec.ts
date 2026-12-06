@@ -68,6 +68,29 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
   });
 });
 
+test("the packaged Chrome reader skips hidden and empty descriptions and requires agreement on visible text", async ({ playwright }, testInfo) => {
+  await withPackagedChromePostingReader(playwright.chromium, testInfo, async read => {
+    const inspect = (markup: string) => read({ url: postingUrl, jobId: "917611", documentTitle,
+      markup: `<main class="core-rail"><header class="top-card-layout"><h1 class="top-card-layout__title">${title}</h1></header>
+        ${markup}</main>` });
+    const guest = `<section class="description__text"><div class="show-more-less-html__markup"><p>${description}</p></div></section>`;
+    const captured = { outcome: "captured", capturedUrl: postingUrl, description, postingText: `${title}\n\n${description}` };
+    const stale = '<div hidden class="jobs-description__content"><div class="jobs-box__html-content">Stale description.</div></div>';
+    const emptyGuest = '<section class="description__text"><div class="show-more-less-html__markup"> </div></section>';
+    expect(await inspect(stale + guest)).toEqual(captured);
+    expect(await inspect(emptyGuest + guest)).toEqual(captured);
+    expect(await inspect(guest + guest)).toEqual(captured);
+    const otherPane = `<section class="core-rail"><header class="top-card-layout">
+      <h1 class="top-card-layout__title">Another title</h1></header>${guest}</section>`;
+    expect(await inspect(guest + otherPane)).toEqual({ outcome: "captured", capturedUrl: postingUrl, description });
+    expect(await inspect(guest + guest.replace(description, "Conflicting description.")))
+      .toEqual({ outcome: "loading", reason: "description_not_ready" });
+    expect(await inspect(guest + `<aside>${guest.replace(description, "Recommendation.")}</aside>`)).toEqual(captured);
+    expect(await inspect(stale + guest.replace(description, '<form><input type="password"></form>Sign in to continue')))
+      .toEqual({ outcome: "loading", reason: "description_not_ready" });
+  });
+});
+
 test("the packaged Chrome worker reports why authorized navigation ended", async ({ playwright }, testInfo) => {
   const origin = "http://127.0.0.1:8766";
   const token = "synthetic-pairing-token-" + randomUUID();
