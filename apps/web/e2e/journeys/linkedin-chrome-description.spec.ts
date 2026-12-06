@@ -58,6 +58,10 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(competing)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "sections_conflict" });
       const unbounded = `<main><h1>${title}</h1><h2>About the job</h2><p>Loose text without a description boundary.</p></main>`;
       expect(await inspect(unbounded)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
+      const unboundedWrapped = `<main><div><div><h2>About the job</h2></div><div>
+        <span tabindex="-1" data-testid="expandable-text-box"><p>${description}</p>Unrelated wrapper text.</span></div></div></main>`;
+      expect(await inspect(unboundedWrapped))
+        .toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
       const untrustedSibling = about.replace("<h3>Responsibilities</h3>", "<h2>Other jobs</h2>");
       expect(await inspect(`<main><h1>${title}</h1>${untrustedSibling}</main>`)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
       const noDescription = `<main><div><div><h2>About the job</h2></div><div><a href="/jobs/view/917612">More jobs</a></div></div></main>`;
@@ -159,12 +163,31 @@ test("the packaged Chrome worker expands only the exact posting description and 
   const token = `synthetic-pairing-token-${randomUUID()}`;
   const databaseInstanceId = "a".repeat(64);
   const lastLine = "Keep the release checklist current.";
+  const firstItem = "Record incidents for the next handoff.";
+  const lastSection = "Before publishing a release:";
   const fullDescription = [description, requirement, lastLine].join("\n");
+  const richDescription = [description, requirement, firstItem, lastSection, lastLine].join("\n");
   const claimed = { task: null as { taskId: string; leaseId: string; url: string; expiresAt: string } | null };
   const completions: { query: string; body: Record<string, unknown> }[] = [];
+  let coolingDown = false;
   const captured = { outcome: "captured", capturedUrl: postingUrl, description: fullDescription,
     postingText: `${title}\n${company}\n\n${fullDescription}` };
   const fixtures = [
+    { name: "wrapped description preserves emphasized paragraphs and the last list item", status: 200,
+      behavior: "wrapped-rich", clicked: ["description-more"], query: "", result: { outcome: "captured",
+        capturedUrl: postingUrl, description: richDescription, postingText: `${title}\n${company}\n\n${richDescription}` } },
+    { name: "removing the wrapped disclosure without unclipping is insufficient", status: 200,
+      behavior: "wrapped-rich-clipped", clicked: ["description-more"],
+      query: "?reason=description_not_ready&stage=visible_prose_missing", result: { outcome: "unavailable" } },
+    { name: "wrapped prose expands even when hiding the in-flow button shrinks its outer DIV", status: 200,
+      behavior: "wrapped", clicked: ["description-more"], query: "", result: captured },
+    { name: "the outer DIV unclamps and the wrapped disclosure is removed", status: 200,
+      behavior: "wrapped-remove", clicked: ["description-more"], query: "", result: captured },
+    { name: "an unrelated branch beside the wrapped paragraph prevents any click", status: 200,
+      behavior: "wrapped-unsafe", clicked: [],
+      query: "?reason=description_not_ready&stage=boundary_unrecognized", result: { outcome: "unavailable" } },
+    { name: "HTTP 403 on a wrapped posting", status: 403, behavior: "wrapped-rich",
+      clicked: [], query: "?reason=reader_unavailable", result: { outcome: "unavailable" } },
     { name: "painted aria-hidden disclosure reveals clipped prose", status: 200,
       behavior: "unclip", clicked: ["description-more"], query: "", result: captured },
     { name: "concealed prose remains excluded beside the painted disclosure", status: 200,
@@ -174,71 +197,128 @@ test("the packaged Chrome worker expands only the exact posting description and 
     { name: "control state changes without new prose", status: 200, behavior: "none", clicked: ["description-more"],
       query: "?reason=description_not_ready&stage=visible_prose_missing", result: { outcome: "unavailable" } },
     { name: "HTTP 429", status: 429, behavior: "replace", clicked: [], query: "", result: { outcome: "rate_limited" } },
+    { name: "cooldown refusal prevents posting navigation", status: 200, behavior: "cooldown",
+      clicked: [], query: "", result: { outcome: "unavailable" } },
   ] as const;
 
   await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
     const clicked: string[] = [];
+    type Geometry = { outerHeight: number; proseHeight: number; tailVisible: boolean };
+    const geometry: { before: Geometry; after: Geometry }[] = [];
+    let navigations = 0;
     await browser.exposeBinding("noteSyntheticDisclosureClick", (_source, control: string) => { clicked.push(control); });
+    await browser.exposeBinding("noteSyntheticDisclosureGeometry", (_source, sample: typeof geometry[number]) => { geometry.push(sample); });
     const popup = await browser.newPage();
     await popup.goto(`chrome-extension://${new URL(worker.url()).hostname}/popup.html`);
     await popup.getByLabel("Local API address").fill(origin);
 
     const routePosting = (status: number, behavior: typeof fixtures[number]["behavior"]) => {
-      const clip = behavior === "unclip" || behavior === "unclip-with-hidden-prose";
+      const rich = behavior === "wrapped-rich" || behavior === "wrapped-rich-clipped" ||
+        behavior === "wrapped-unsafe" || behavior === "cooldown";
+      const revealsProse = behavior !== "none" && behavior !== "wrapped-rich-clipped";
+      const clipOuter = rich || behavior === "wrapped-remove";
+      const wrapped = clipOuter || behavior === "wrapped";
+      const clip = wrapped || behavior === "unclip" || behavior === "unclip-with-hidden-prose";
       const wrapper = clip ? ' tabindex="-1" data-testid="expandable-text-box"' : "";
       const disclosure = clip ? 'aria-hidden="true" data-testid="expandable-text-button"' : 'aria-expanded="false"';
       const more = clip ? "<span>more</span>" : "more";
       const concealed = behavior === "unclip-with-hidden-prose" ? '<span aria-hidden="true">Concealed unrelated prose.</span>' : "";
       const prose = `${description}<br>${requirement}<br>${lastLine}`;
+      const clippedStyle = "max-height:20px;overflow:hidden";
       const preview = clip
-        ? `<span id="preview" style="display:block;max-height:20px;overflow:hidden">${prose}</span>`
+        ? `<span id="preview" style="display:block;${clipOuter ? "" : clippedStyle}">${prose}</span>`
         : `<span id="preview">${description}...</span>`;
       const less = '<button id="description-less" type="button" aria-expanded="true">less</button>';
       const expanded = clip ? `<span id="expanded" hidden>${less}</span>` : `<span id="expanded" hidden>${prose} ${less}</span>`;
-      return browser.route(postingUrl, route => route.fulfill({ status, contentType: "text/html", body: `
+      const buttonPosition = clipOuter ? 'style="position:absolute;top:0;right:0"' : "";
+      const moreButton = `<button id="description-more" type="button" ${disclosure} ${buttonPosition}>${more}</button>`;
+      const unrelatedBranch = behavior === "wrapped-unsafe"
+        ? '<form><p>Unrelated form prose.</p><button id="form-more" type="button">more</button></form>'
+        : "";
+      const outerPosition = clipOuter ? 'style="position:relative;max-height:24px;overflow:hidden"' : "";
+      const content = rich ? `<p><strong>${description}</strong></p><p><em>${requirement}</em></p>
+        <ul><li>${firstItem}</li></ul><p>${lastSection}</p><ul><li>${lastLine}</li></ul><p><br></p>`
+        : `<p>${preview}</p>`;
+      const about = wrapped
+        ? `<div id="about-description" ${outerPosition}><span${wrapper}>${content}${unrelatedBranch}${moreButton}</span></div>`
+        : `<p><span${wrapper}>${preview}${expanded}${concealed} ${moreButton}</span></p>`;
+      return browser.route(postingUrl, route => {
+        expect(route.request().isNavigationRequest()).toBe(true);
+        navigations += 1;
+        return route.fulfill({ status, contentType: "text/html", body: `
         <!doctype html><meta charset="utf-8"><title>${documentTitle}</title>
         <main>${signedInPostingHeader(title, company)}
           <div><div></div><div><h2>About the job</h2></div>
-            <p><span${wrapper}>${preview}${expanded}${concealed} <button id="description-more" type="button" ${disclosure}>${more}</button></span></p>
+            ${about}
           </div>
           <div><h2>Other jobs</h2><p>Unrelated recommendation.</p><button id="unrelated-more" type="button" aria-expanded="false">more</button></div>
         </main>
         <script>
           const more = document.getElementById("description-more");
           const preview = document.getElementById("preview");
+          const layout = document.getElementById("about-description");
+          const measure = () => {
+            const prose = preview.getBoundingClientRect();
+            const range = document.createRange();
+            const tail = preview.lastChild;
+            range.setStart(tail, tail.textContent.length - 1);
+            range.setEnd(tail, tail.textContent.length);
+            const glyph = range.getBoundingClientRect();
+            return { outerHeight: layout.getBoundingClientRect().height, proseHeight: prose.height,
+              tailVisible: glyph.width > 0 && glyph.height > 0 && glyph.bottom <= prose.bottom + 1 };
+          };
           for (const button of document.querySelectorAll("button")) {
             button.addEventListener("click", () => { void window.noteSyntheticDisclosureClick(button.id); });
           }
           more.addEventListener("click", () => {
+            const before = ${behavior === "wrapped"} ? measure() : null;
             more.setAttribute("aria-expanded", "true");
-            more.hidden = true;
-            if (${JSON.stringify(behavior)} !== "none") setTimeout(() => {
+            if (${behavior === "wrapped-remove"}) more.remove();
+            else more.hidden = true;
+            if (${revealsProse}) setTimeout(() => {
               if (${clip}) {
-                preview.style.removeProperty("max-height");
-                preview.style.removeProperty("overflow");
+                const clipTarget = ${clipOuter} ? document.getElementById("about-description") : preview;
+                clipTarget.style.removeProperty("max-height");
+                clipTarget.style.removeProperty("overflow");
               } else {
                 preview.hidden = true;
               }
-              document.getElementById("expanded").hidden = false;
+              const expanded = document.getElementById("expanded");
+              if (expanded) expanded.hidden = false;
+              if (before) void window.noteSyntheticDisclosureGeometry({ before, after: measure() });
             }, 150);
           });
-        </script>` }), { times: 1 });
+        </script>` });
+      }, { times: 1 });
     };
 
     for (const fixture of fixtures) {
       await test.step(fixture.name, async () => {
         clicked.length = 0;
+        geometry.length = 0;
+        navigations = 0;
+        coolingDown = fixture.behavior === "cooldown";
         await routePosting(fixture.status, fixture.behavior);
         await popup.getByLabel("Pairing token").fill(token);
         const taskId = randomUUID();
         const leaseId = randomUUID();
         claimed.task = { taskId, leaseId, url: postingUrl, expiresAt: new Date(Date.now() + 60_000).toISOString() };
         await popup.getByRole("button", { name: "Save", exact: true }).click();
+        if (fixture.behavior === "wrapped") {
+          await expect.poll(() => geometry.length).toBe(1);
+          const { before, after } = geometry[0]!;
+          expect(before.tailVisible).toBe(false);
+          expect(after.tailVisible).toBe(true);
+          expect(after.outerHeight).toBeLessThan(before.outerHeight);
+          expect(after.proseHeight).toBeGreaterThan(before.proseHeight);
+        }
         const completion = () => completions.find(row => row.body["taskId"] === taskId);
         await expect.poll(completion, { timeout: 20_000 }).toBeDefined();
         expect(completion()).toEqual({ query: fixture.query,
           body: { taskId, leaseId, installationId: expect.any(String), ...fixture.result } });
         expect(clicked).toEqual(fixture.clicked);
+        expect(navigations).toBe(coolingDown ? 0 : 1);
+        await browser.unroute(postingUrl);
       });
     }
 
@@ -293,7 +373,12 @@ test("the packaged Chrome worker expands only the exact posting description and 
       reply({ ok: true, databaseInstanceId, task: claimed.task, protocol: "posting-capture-v3" });
       claimed.task = null;
     } else if (url.pathname === "/v1/extension/posting-capture/dispatch") {
-      reply({ ok: true, authorized: true, dispatchExpiresAt: new Date(Date.now() + 5_000).toISOString() });
+      if (coolingDown) {
+        response.writeHead(409, { "content-type": "application/json" })
+          .end(JSON.stringify({ error: { code: "revision_conflict", message: "The source is cooling down." } }));
+      } else {
+        reply({ ok: true, authorized: true, dispatchExpiresAt: new Date(Date.now() + 5_000).toISOString() });
+      }
     } else if (url.pathname === "/v1/extension/posting-capture/complete") {
       const chunks = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));

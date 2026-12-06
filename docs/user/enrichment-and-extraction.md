@@ -359,7 +359,9 @@ origin as provenance. In Discovery, a connected Chrome extension can capture
 the exact LinkedIn posting on a saved detail retry. That retry uses the current
 Chrome profile and its ordinary site session. On a matching posting that
 loaded successfully, an owned capture can press the visible **More** control
-inside **About the job** once and then verify the expanded prose. A collapsed
+inside **About the job** once and then verify the expanded prose. When Chrome
+renders several paragraphs and lists inside an expandable wrapper, capture
+reads those prose blocks and uses the wrapper to verify its expanded layout. A collapsed
 preview or a control that does not expand the section leaves the capture
 unavailable. Automatic reads of existing tabs remain read-only. See
 [Discovery](discovery.md#crawl-politeness).
