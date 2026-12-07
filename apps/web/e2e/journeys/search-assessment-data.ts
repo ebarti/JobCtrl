@@ -32,6 +32,7 @@ export async function servePostingAssessment(
     invalidEvidence = false,
     analysisExpected = true,
     extractionExpected = true,
+    matchingExpected = true,
     qualificationExpected = true,
     achievementCount = 1,
     catalogDecision,
@@ -44,6 +45,7 @@ export async function servePostingAssessment(
     invalidEvidence?: boolean;
     analysisExpected?: boolean;
     extractionExpected?: boolean;
+    matchingExpected?: boolean;
     qualificationExpected?: boolean;
     achievementCount?: number;
     catalogDecision?: (call: ExternalCall) => unknown;
@@ -92,7 +94,7 @@ export async function servePostingAssessment(
   });
   const quality = await modelCall(app, "description_quality");
   quality.reply({ verdict: "sufficient", confidence: "high", citations: citeSources(quality, ["description"]), rationale: "This authored source describes one complete role." });
-  return serveSavedAssessment(app, library, { kind, invalidEvidence, analysisExpected, extractionExpected, qualificationExpected, achievementCount,
+  return serveSavedAssessment(app, library, { kind, invalidEvidence, analysisExpected, extractionExpected, matchingExpected, qualificationExpected, achievementCount,
     ...(qualificationAchievement ? { qualificationAchievement } : {}),
     ...(catalogDecision ? { catalogDecision } : {}), ...(beforeQualification ? { beforeQualification } : {}) });
 }
@@ -100,7 +102,7 @@ export async function servePostingAssessment(
 export async function serveSavedAssessment(
   app: ApplicationStack,
   library: Library,
-  { kind = "matched", invalidEvidence = false, beforeQualification, requirementId, analysisExpected = true, extractionExpected = true, qualificationExpected = true,
+  { kind = "matched", invalidEvidence = false, beforeQualification, requirementId, analysisExpected = true, extractionExpected = true, matchingExpected = true, qualificationExpected = true,
     achievementCount = 1, catalogDecision, qualificationAchievement }: {
     kind?: "matched" | "missing";
     qualificationAchievement?: Achievement;
@@ -109,6 +111,7 @@ export async function serveSavedAssessment(
     requirementId?: string;
     analysisExpected?: boolean;
     extractionExpected?: boolean;
+    matchingExpected?: boolean;
     qualificationExpected?: boolean;
     achievementCount?: number;
     catalogDecision?: (call: ExternalCall) => unknown;
@@ -126,10 +129,12 @@ export async function serveSavedAssessment(
     const source = modelSources(extraction)[0]!;
     extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: source.text }] }));
   }
-  const matching = await modelCall(app, "requirements.match_catalog");
-  matching.reply(catalogDecision ? catalogDecision(matching) : catalogMatching(matching, { capability: requirementId
-    ? { verdict: "equivalent", requirementId }
-    : { verdict: "new" } }));
+  if (matchingExpected) {
+    const matching = await modelCall(app, "requirements.match_catalog");
+    matching.reply(catalogDecision ? catalogDecision(matching) : catalogMatching(matching, { capability: requirementId
+      ? { verdict: "equivalent", requirementId }
+      : { verdict: "new" } }));
+  }
   if (!qualificationExpected) return;
 
   return serveQualification(app, library, { kind, invalidEvidence, achievementCount,
