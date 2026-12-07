@@ -35,6 +35,7 @@ class RequirementModel(Protocol):
         catalog_guard: Callable | None = None,
         retained_request: dict | None = None, pin_request: Callable | None = None,
         refused_receipt_id: str | None = None, pin_refusal: Callable[[str], None] | None = None,
+        frozen_execution: Any = None, admission_guard: Callable | None = None,
     ) -> tuple[Any, dict]: ...
 
 
