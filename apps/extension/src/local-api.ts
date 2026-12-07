@@ -9,9 +9,8 @@ import {
 
 import type { PostingCaptureResult } from "./posting-capture-protocol";
 
-export const LOOPBACK_API_ORIGINS = ["http://127.0.0.1:8766", "http://localhost:8766"] as const;
-
-export type LoopbackApiOrigin = (typeof LOOPBACK_API_ORIGINS)[number];
+export const DEFAULT_API_ORIGIN = "http://127.0.0.1:8766";
+export const API_ORIGIN_STORAGE_KEY = "jobctrlExtensionApiOrigin";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -46,6 +45,7 @@ export interface PostingCaptureTask {
   leaseId: string;
   url: string;
   expiresAt: string;
+  mode?: "existing_page";
 }
 
 export interface PostingCaptureClaim {
@@ -59,8 +59,9 @@ export async function claimPostingCapture(
   token: string,
   installationId: string,
   expectedDatabaseInstanceId?: string,
+  baseUrl?: string,
 ): Promise<PostingCaptureClaim> {
-  const body = await postPostingCapture("claim", token, { installationId }, expectedDatabaseInstanceId);
+  const body = await postPostingCapture("claim", token, { installationId }, expectedDatabaseInstanceId, baseUrl);
   if (typeof body.databaseInstanceId !== "string" || !/^[a-f0-9]{64}$/.test(body.databaseInstanceId) ||
       !(body.task === null || isPostingCaptureTask(body.task))) {
     throw new LocalApiError("Local JobCtrl API returned an invalid posting capture lease.");
@@ -72,8 +73,9 @@ export async function authorizePostingDispatch(
   token: string,
   databaseInstanceId: string,
   lease: PostingCaptureLease,
+  baseUrl?: string,
 ): Promise<number> {
-  const body = await postPostingCapture("dispatch", token, lease, databaseInstanceId);
+  const body = await postPostingCapture("dispatch", token, lease, databaseInstanceId, baseUrl);
   const deadline = typeof body.dispatchExpiresAt === "string" ? Date.parse(body.dispatchExpiresAt) : NaN;
   if (body.authorized !== true || !Number.isFinite(deadline)) {
     throw new LocalApiError("Local JobCtrl API did not authorize posting navigation.");
@@ -85,8 +87,9 @@ export async function completePostingCapture(
   token: string,
   databaseInstanceId: string,
   completion: PostingCaptureResult & PostingCaptureLease,
+  baseUrl?: string,
 ): Promise<void> {
-  await postPostingCapture("complete", token, completion, databaseInstanceId);
+  await postPostingCapture("complete", token, completion, databaseInstanceId, baseUrl);
 }
 
 function isPostingCaptureTask(value: unknown): value is PostingCaptureTask {
@@ -94,7 +97,8 @@ function isPostingCaptureTask(value: unknown): value is PostingCaptureTask {
   const task = value as Record<string, unknown>;
   return typeof task.taskId === "string" && UUID.test(task.taskId) &&
     typeof task.leaseId === "string" && UUID.test(task.leaseId) &&
-    typeof task.url === "string" && typeof task.expiresAt === "string" && Number.isFinite(Date.parse(task.expiresAt));
+    typeof task.url === "string" && typeof task.expiresAt === "string" && Number.isFinite(Date.parse(task.expiresAt)) &&
+    (task.mode === undefined || task.mode === "existing_page");
 }
 
 async function postPostingCapture(
@@ -102,8 +106,9 @@ async function postPostingCapture(
   token: string,
   payload: object,
   databaseInstanceId?: string,
+  baseUrl?: string,
 ): Promise<Record<string, unknown>> {
-  const result = await fetchJsonBodyWithTimeout(fetch, `${LOOPBACK_API_ORIGINS[0]}/v1/extension/posting-capture/${action}`, {
+  const result = await fetchJsonBodyWithTimeout(fetch, `${normalizeLoopbackBaseUrl(baseUrl)}/v1/extension/posting-capture/${action}${action === "claim" ? "?existingPage=1" : ""}`, {
     method: "POST",
     credentials: "omit",
     redirect: "error",
@@ -211,7 +216,7 @@ async function fetchJsonBodyWithTimeout(
     }, timeoutMs);
   });
   const request = (async () => {
-    const response = await fetchImpl(input, { ...init, signal: controller.signal });
+    const response = await fetchImpl(input, { ...init, credentials: "omit", redirect: "error", signal: controller.signal });
     if (controller.signal.aborted) {
       void response.body?.cancel().catch(() => undefined);
       throw timeoutError;
@@ -287,13 +292,14 @@ export async function authenticateExtension(token: string, options: LocalApiOpti
   }
 }
 
-export function normalizeLoopbackBaseUrl(baseUrl: string = LOOPBACK_API_ORIGINS[0]): LoopbackApiOrigin {
-  const url = new URL(baseUrl);
-  const normalized = url.origin;
-  if (url.username || url.password || url.search || url.hash || !["", "/"].includes(url.pathname) || !LOOPBACK_API_ORIGINS.includes(normalized as LoopbackApiOrigin)) {
-    throw new LocalApiError(`Extension API base URL must be loopback: ${normalized}`);
+export function normalizeLoopbackBaseUrl(baseUrl: unknown = DEFAULT_API_ORIGIN): string {
+  if (typeof baseUrl === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?\/?$/.test(baseUrl)) {
+    try {
+      const url = new URL(baseUrl);
+      if (url.port !== "0") return url.origin;
+    } catch { /* Invalid port. */ }
   }
-  return normalized as LoopbackApiOrigin;
+  throw new LocalApiError("Enter an HTTP loopback API address using 127.0.0.1 or localhost.");
 }
 
 function requireBearerToken(token: string): string {
@@ -313,7 +319,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchImpl(input, { ...init, signal: controller.signal });
+    return await fetchImpl(input, { ...init, credentials: "omit", redirect: "error", signal: controller.signal });
   } catch (error) {
     if (controller.signal.aborted) {
       throw new LocalApiError(`Local JobCtrl API request timed out after ${timeoutMs}ms.`);
@@ -324,8 +330,8 @@ async function fetchWithTimeout(
   }
 }
 
-export async function readReviewedForm(token: string, jobId: string, pageUrl: string): Promise<ReviewedPacket> {
-  const response = await fetchJsonBodyWithTimeout(fetch, `${LOOPBACK_API_ORIGINS[0]}/v1/extension/reviewed-form`, {
+export async function readReviewedForm(token: string, jobId: string, pageUrl: string, baseUrl?: string): Promise<ReviewedPacket> {
+  const response = await fetchJsonBodyWithTimeout(fetch, `${normalizeLoopbackBaseUrl(baseUrl)}/v1/extension/reviewed-form`, {
     method: "POST", cache: "no-store", redirect: "error", credentials: "omit",
     headers: { authorization: `Bearer ${requireBearerToken(token)}`, "content-type": "application/json" },
     body: JSON.stringify({ jobId, pageUrl }),

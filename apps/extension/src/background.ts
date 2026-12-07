@@ -4,10 +4,13 @@ import { ExtensionCaptureIngestSchema, type ExtensionCaptureIngestRequest } from
 import { getBrowserApi, type BrowserApi, type BrowserTab } from "./browser";
 import { EXTENSION_MESSAGE_PROTOCOL_VERSION } from "./message-protocol";
 import {
+  API_ORIGIN_STORAGE_KEY,
   checkLocalApiReady,
   getExtensionAutofillProfile,
   getExtensionFormMapping,
   LocalApiError,
+  normalizeLoopbackBaseUrl,
+  postExtensionCapture,
 } from "./local-api";
 import { CaptureQueueUnavailableError, clearCaptureQueue, discardQueuedCapture, enqueueCapture, flushCaptureQueue, loadCaptureQueue } from "./queue";
 import { registerPostingCapture } from "./posting-capture";
@@ -23,7 +26,7 @@ type BackgroundMessage =
   | { type: "discardQueuedCapture"; id: string }
   | { type: "getStatus" }
   | { type: "reviewAutofill" }
-  | { type: "saveToken"; token: string };
+  | { type: "saveToken"; token: string; apiOrigin?: string };
 
 type BackgroundResponse =
   | { ok: true; status: "captured"; jobKey: string | null; queueSize: number }
@@ -38,6 +41,7 @@ type BackgroundResponse =
       protocolVersion: number;
       paired: boolean;
       apiReady: boolean;
+      apiOrigin: string;
       queueSize: number;
     }
   | { ok: true; status: "review_opened"; suggestions: number; missing: number }
@@ -71,11 +75,11 @@ async function handleMessage(browser: BrowserApi, message: unknown): Promise<Bac
       await clearCaptureQueue(captureQueueStorage);
       return getReadyStatus(browser);
     case "retryQueue": {
-      const token = await readToken(browser);
+      const { token, baseUrl } = await readPairing(browser);
       if (!token) {
         return { ok: false, error: "not_paired", message: "Paste and save the pairing token first." };
       }
-      const flush = await flushCaptureQueue(captureQueueStorage, token);
+      const flush = await flushCaptureQueue(captureQueueStorage, token, (key, capture) => postExtensionCapture(key, capture, { baseUrl }));
       return { ok: true, status: "queue_flushed", flushed: flush.flushed, queueSize: flush.remaining, message: flush.failure };
     }
     case "reviewQueue": {
@@ -100,17 +104,22 @@ async function handleMessage(browser: BrowserApi, message: unknown): Promise<Bac
       if (!token) {
         return { ok: false, error: "missing_token", message: "Paste the pairing token from JobCtrl Settings." };
       }
-      await savePostingCapturePairing(token);
+      const baseUrl = normalizeLoopbackBaseUrl(message.apiOrigin?.trim() || (await readPairing(browser)).baseUrl);
+      const saved = await readPairing(browser);
+      if (saved.baseUrl !== baseUrl && (await loadCaptureQueue(captureQueueStorage)).length) {
+        return { ok: false, error: "queued_captures", message: "Sync or discard the current workspace’s queued captures before switching." };
+      }
+      await savePostingCapturePairing(token, baseUrl);
       return { ok: true, status: "token_saved" };
     }
   }
 }
 
 async function getReadyStatus(browser: BrowserApi): Promise<Extract<BackgroundResponse, { status: "ready" }>> {
-  const [token, queue, apiReady] = await Promise.all([
-    readToken(browser),
+  const { token, baseUrl } = await readPairing(browser);
+  const [queue, apiReady] = await Promise.all([
     loadCaptureQueue(captureQueueStorage),
-    checkLocalApiReady(),
+    checkLocalApiReady({ baseUrl }),
   ]);
   return {
     ok: true,
@@ -118,12 +127,13 @@ async function getReadyStatus(browser: BrowserApi): Promise<Extract<BackgroundRe
     protocolVersion: EXTENSION_MESSAGE_PROTOCOL_VERSION,
     paired: Boolean(token),
     apiReady,
+    apiOrigin: baseUrl,
     queueSize: queue.length,
   };
 }
 
 async function reviewAutofill(browser: BrowserApi): Promise<BackgroundResponse> {
-  const token = await readToken(browser);
+  const { token, baseUrl } = await readPairing(browser);
   if (!token) {
     return { ok: false, error: "not_paired", message: "Pair the extension with JobCtrl before autofill." };
   }
@@ -144,8 +154,8 @@ async function reviewAutofill(browser: BrowserApi): Promise<BackgroundResponse> 
   try {
     const captured=await browser.tabs.sendMessage<unknown>(tab.id,{type:"jobctrl.autofill.capture"});
     const snapshot=FormSnapshotSchema.parse(captured);
-    const profile = await getExtensionAutofillProfile(token);
-    const mapping=await getExtensionFormMapping(token,snapshot);
+    const profile = await getExtensionAutofillProfile(token, { baseUrl });
+    const mapping=await getExtensionFormMapping(token, snapshot, { baseUrl });
     if(profile.profileVersion!==mapping.profileVersion)throw new Error("Profile changed; reopen the autofill review.");
     const response = await browser.tabs.sendMessage<BackgroundResponse>(tab.id, {
       type: "jobctrl.autofill.review",
@@ -170,7 +180,7 @@ async function reviewAutofill(browser: BrowserApi): Promise<BackgroundResponse> 
 }
 
 async function captureCurrentTab(browser: BrowserApi): Promise<BackgroundResponse> {
-  const token = await readToken(browser);
+  const { token, baseUrl } = await readPairing(browser);
   if (!token) {
     return { ok: false, error: "not_paired", message: "Pair the extension with JobCtrl before capturing." };
   }
@@ -195,7 +205,7 @@ async function captureCurrentTab(browser: BrowserApi): Promise<BackgroundRespons
   // an unacknowledged capture.
   const queued = await enqueueCapture(captureQueueStorage, capture);
   try {
-    const flush = await flushCaptureQueue(captureQueueStorage, token);
+    const flush = await flushCaptureQueue(captureQueueStorage, token, (key, capture) => postExtensionCapture(key, capture, { baseUrl }));
     const acknowledged = flush.acknowledgements.find((item) => item.id === queued.item.id);
     if (acknowledged) return { ok: true, status: "captured", jobKey: acknowledged.jobKey, queueSize: flush.remaining };
     const pending = await loadCaptureQueue(captureQueueStorage);
@@ -220,9 +230,11 @@ async function activeTab(browser: BrowserApi): Promise<BrowserTab> {
   return tab;
 }
 
-async function readToken(browser: BrowserApi): Promise<string | null> {
-  const value = (await browser.storage.local.get(TOKEN_STORAGE_KEY))[TOKEN_STORAGE_KEY];
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+async function readPairing(browser: BrowserApi) {
+  const saved = await browser.storage.local.get([TOKEN_STORAGE_KEY, API_ORIGIN_STORAGE_KEY]);
+  const token = saved[TOKEN_STORAGE_KEY];
+  return { token: typeof token === "string" && token.trim() ? token.trim() : null,
+    baseUrl: normalizeLoopbackBaseUrl(saved[API_ORIGIN_STORAGE_KEY]) };
 }
 
 async function readPageSnapshot(browser: BrowserApi, tabId: number): Promise<{ title: string; text: string }> {
@@ -257,7 +269,8 @@ function isBackgroundMessage(value: unknown): value is BackgroundMessage {
       typeof candidate.id === "string" && candidate.id.length > 0 && candidate.id.length <= 128) ||
     candidate.type === "getStatus" ||
     candidate.type === "reviewAutofill" ||
-    (candidate.type === "saveToken" && typeof candidate.token === "string")
+    (candidate.type === "saveToken" && typeof candidate.token === "string" &&
+      (candidate.apiOrigin === undefined || typeof candidate.apiOrigin === "string"))
   );
 }
 

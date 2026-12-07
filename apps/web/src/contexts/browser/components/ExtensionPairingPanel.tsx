@@ -50,6 +50,7 @@ export function ExtensionPairingPanel() {
   const [confirmRotation, setConfirmRotation] = useState(false);
   const uncertainRotation = isUnconfirmedWrite(rotateToken.error);
   const token = tokenQuery.data?.token ?? "";
+  const apiOrigin = tokenQuery.data?.apiOrigin;
   const badge = uncertainRotation ? { label: "Check pairing", tone: "warn" as const }
     : tokenQuery.error ? { label: "Unavailable", tone: "danger" as const }
     : token ? { label: "Token available", tone: "info" as const } : { label: "Loading", tone: "info" as const };
@@ -112,7 +113,7 @@ export function ExtensionPairingPanel() {
       >
         <div>
           <h3>Pair with Chrome</h3>
-          <p>Paste the capability token into the JobCtrl extension to save the current posting and review autofill suggestions.</p>
+          <p>Enter this workspace’s local API address and capability token in the JobCtrl extension.</p>
         </div>
         <div
           className="extension-pairing-controls"
@@ -127,6 +128,10 @@ export function ExtensionPairingPanel() {
             Rotation could not be confirmed. Check the current token before copying or rotating it again.
             <Button type="button" variant="outline" onClick={() => { void tokenQuery.refetch().then((result) => { if (result.isSuccess) rotateToken.reset(); }); }}>Check current token</Button>
           </div> : null}
+          {apiOrigin ? <Field className="field">
+            <FieldLabel htmlFor="extension-api-origin">Local API address</FieldLabel>
+            <Input id="extension-api-origin" readOnly value={apiOrigin} />
+          </Field> : null}
           <Field className="field extension-token-field">
             <FieldLabel htmlFor="extension-capability-token">
               Capability token

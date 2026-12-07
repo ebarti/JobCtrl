@@ -108,10 +108,15 @@ def build_extension_routes(runtime, jobs, *, application):
                 connection.execute("DELETE FROM extension_installation WHERE id=1")
         else:
             value = capability.read_or_create()
-        return _json({"ok": True, "token": value, "tokenPath": str(capability.path), "created": False})
+        server = request.scope.get("server")
+        api_origin = f"http://127.0.0.1:{server[1]}" if server and type(server[1]) is int and 0 < server[1] < 65536 else None
+        return _json({"ok": True, "token": value, "tokenPath": str(capability.path), "created": False,
+                      **({"apiOrigin": api_origin} if api_origin else {})})
 
     async def auth(request):
         capabilities = ["capture"]
+        if chrome_capture is not None:
+            capabilities.append("posting_capture")
         if application is not None and "applications" in application.services:
             capabilities.append("autofill_read")
         return _json({"ok": True, "authenticated": True, "capabilities": capabilities})
@@ -186,7 +191,7 @@ def build_extension_routes(runtime, jobs, *, application):
         if not isinstance(body, dict) or set(body) != {"installationId"}:
             raise AppError("invalid_extension_request", "A Chrome installation ID is required.")
         installation_id = _uuid(body["installationId"])
-        task = chrome_capture.claim(installation_id) if chrome_capture is not None else None
+        task = chrome_capture.claim(installation_id, open_page=request.query_params.get("existingPage") == "1") if chrome_capture is not None else None
         return _json({"ok": True, "databaseInstanceId": runtime.database.instance_id, "task": task})
 
     async def dispatch_posting_capture(request):

@@ -13,7 +13,7 @@ const completeRoute = "/v1/extension/posting-capture/complete";
 const postingUrl = "https://www.linkedin.com/jobs/view/917611";
 const detailPath = "/jobstreaming/linkedin/jobs/view/917611";
 const description = "Maintain durable workflow recovery.";
-type Task = { taskId: string; leaseId: string; url: string; expiresAt: string };
+type Task = { taskId: string; leaseId: string; url: string; expiresAt: string; mode?: "existing_page" };
 type Lease = { installationId: string; taskId: string; leaseId: string };
 type Claim = { ok: true; databaseInstanceId: string; task: Task | null };
 type Throttle = {
@@ -35,14 +35,14 @@ async function throttles(api: Parameters<typeof json>[0], runId: string) {
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
 }
 
-async function pairChrome(api: Parameters<typeof json>[0]) {
+async function pairChrome(api: Parameters<typeof json>[0], existingPage = false) {
   const pairing = await api.get("/v1/extension/pairing-token", { headers: { "Sec-Fetch-Site": "same-origin" } });
   expect(pairing.ok()).toBe(true);
   const { token } = await pairing.json() as { token: string };
   const headers = { Authorization: `Bearer ${token}`, Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
   const installationId = randomUUID();
   const claim = async (id = installationId): Promise<Claim> => {
-    const response = await api.post(claimRoute, { headers, data: { installationId: id } });
+    const response = await api.post(existingPage ? `${claimRoute}?existingPage=1` : claimRoute, { headers, data: { installationId: id } });
     expect(response.status()).toBe(200);
     return response.json();
   };
@@ -169,9 +169,62 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
   });
 }
 
-test("a paired Chrome assessment receipt refreshes the same saved posting through source-bound parsing", async ({ api, app }) => {
+for (const existing of ["captured", "unavailable"] as const) {
+  test(`paired Chrome existing-page ${existing} keeps fresh LinkedIn requests behind the deadline`, async ({ api, app }) => {
+    const { profile, library } = await createBaseline(api, { ...baseline,
+      experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
+    const { headers, installationId, claim } = await pairChrome(api, true);
+    const { databaseInstanceId, task: idle } = await claim();
+    expect(idle).toBeNull();
+    const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+    await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], newJobLimit: 1, hoursOld: 0 });
+    const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+    (await app.external.next()).raw(linkedinCard(917611));
+    const native = await app.external.next({ match: call => call.path === detailPath });
+    native.raw("Synthetic owned posting throttle", { status: 429, headers: { "Retry-After": existing === "captured" ? "30" : "9" } });
+    const local = await claimPosting(claim);
+    const limit = (await throttles(api, search.runId))[0]!;
+    expect(local.mode).toBe("existing_page");
+    expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
+    const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
+    const lease = { installationId, taskId: local.taskId, leaseId: local.leaseId };
+    expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
+    expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "rate_limited" } })).status()).toBe(409);
+    expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "captured",
+      capturedUrl: "https://www.linkedin.com/jobs/view/917612", description } })).status()).toBe(409);
+    let sourceTask = local;
+    if (existing === "captured") {
+      expect(await (await api.post(completeRoute, { headers: boundHeaders,
+        data: { ...lease, outcome: existing, capturedUrl: postingUrl, description } })).json()).toEqual({ ok: true });
+    } else {
+      expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: existing } })).json()).toEqual({ ok: true });
+      const fresh = await claimPosting(claim);
+      expect(Date.now() / 1000).toBeGreaterThanOrEqual(limit.retryAtEpochSeconds);
+      expect(fresh.mode).toBeUndefined();
+      expect(fresh.taskId).not.toBe(local.taskId);
+      sourceTask = fresh;
+      const freshLease = { installationId, taskId: fresh.taskId, leaseId: fresh.leaseId };
+      await authorizeDispatch(api, boundHeaders, freshLease);
+      expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...freshLease, outcome: "captured",
+        capturedUrl: postingUrl, description } })).json()).toEqual({ ok: true });
+    }
+    await serveRoleTarget(app, "match");
+    await serveSavedAssessment(app, library);
+    expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1 });
+    if (existing === "captured") expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
+    expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{ full_description: description,
+      provenance: { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: sourceTask.taskId,
+        ...(existing === "captured" ? { mode: "existing_page" } : {}) } } }] });
+    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
+    expect((await throttles(api, search.runId)).map(event => event.captureTransport)).toEqual([undefined]);
+  });
+}
+
+for (const existingPage of [false, true]) {
+test(existingPage ? "a paired Chrome existing-page assessment receipt refreshes the same saved posting before the cutoff" :
+  "a paired Chrome assessment receipt refreshes the same saved posting through source-bound parsing", async ({ api, app }) => {
   const { library } = await createBaseline(api);
-  const { headers, installationId, claim } = await pairChrome(api);
+  const { headers, installationId, claim } = await pairChrome(api, existingPage);
   const { databaseInstanceId, task: idle } = await claim();
   expect(idle).toBeNull();
   const started = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
@@ -182,7 +235,7 @@ test("a paired Chrome assessment receipt refreshes the same saved posting throug
   const retry = await app.external.next({ match: call => call.path === "/posting-page" });
   expect(retry.body).toEqual({ url: postingUrl });
   retry.respond({ finalUrl: postingUrl, statusCode: 429, html: "", navigation: {
-    requestedAt: new Date(retry.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter: "6",
+    requestedAt: new Date(retry.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter: existingPage ? "35" : "6",
   } });
   const jobs = await json<{ jobs: { job_id: string; revision: number }[] }>(api, "get", "/v1/jobs");
   expect(jobs.jobs).toHaveLength(1);
@@ -195,7 +248,12 @@ test("a paired Chrome assessment receipt refreshes the same saved posting throug
   const task = await claimPosting(claim);
   const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
   const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
-  await authorizeDispatch(api, boundHeaders, lease);
+  if (existingPage) {
+    expect(task.mode).toBe("existing_page");
+    expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
+  } else {
+    await authorizeDispatch(api, boundHeaders, lease);
+  }
   const receipt = { ...lease, outcome: "captured", capturedUrl: postingUrl, description };
   expect((await api.post(completeRoute, { headers: boundHeaders, data: receipt })).status()).toBe(409);
   expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...receipt, postingText: description } })).status()).toBe(409);
@@ -231,8 +289,14 @@ test("a paired Chrome assessment receipt refreshes the same saved posting throug
   expect(finalJobs.jobs.map(job => job.job_id)).toEqual([saved.job_id]);
   expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({ revision: 2, full_description: description,
     provenance: { captureProvenance: { sourceKind: "paired_chrome_posting_capture", taskId: task.taskId } } });
+  if (existingPage) {
+    const limit = (await throttles(api, started.runId)).find(event => event.phase === "assessment")!;
+    expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
+    expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({ provenance: { captureProvenance: { captureMode: "existing_page" } } });
+  }
   expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
 });
+}
 
 test("a paired Chrome assessment 429 renews the same saved-posting cooldown across worker restart", async ({ api, app }) => {
   await createBaseline(api);

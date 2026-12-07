@@ -443,13 +443,20 @@ deadline once the four-second minimum has passed.
 
 When LinkedIn rate-limits a known posting detail or a search-owned posting
 check, a connected, paired Chrome extension can capture that exact posting on
-the existing retry turn. It opens the posting after the saved cooldown, then
-returns the readable details to the same search or assessment. For an assessment,
+the existing retry turn. It can read a matching page that is already loaded
+in the paired profile during the cooldown without navigating or reloading it.
+If a fresh page is needed, Chrome opens it after the saved cooldown. The
+readable details return to the same search or assessment. For an assessment,
 JobCtrl checks the captured details against the saved posting revision before
 updating it. If Chrome is offline or reports the posting unavailable, the
 normal retry continues under the shared pacing rules. If Chrome observes
 HTTP 429 on the posting, JobCtrl saves a new cooldown before continuing.
 Listing pages use their normal automatic retry.
+
+In **Settings → Browser → Chrome extension pairing**, copy this workspace’s
+capability token and enter its local API address in the JobCtrl extension.
+The default address is `http://127.0.0.1:8766`. A workspace on another local
+API port can use the same extension in a separate Chrome profile.
 
 The activity log records when LinkedIn returns HTTP 429 to a listing, a
 targeted detail, or a search-owned posting-page check, including a selected
