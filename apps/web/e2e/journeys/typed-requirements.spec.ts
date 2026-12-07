@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { APIRequestContext, APIResponse, Request } from "@playwright/test";
 import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack } from "../harness/fixtures.js";
-import { baseline, createBaseline, type Profile } from "./core-data.js";
+import { baseline, createBaseline, current, type Profile, type Resume } from "./core-data.js";
 import { catalogMatching, typedExtraction, modelSources } from "./requirements-data.js";
 import { qualificationBatchDecision, qualificationBindings, type QualificationBinding, type QualificationChoice } from "./qualification-data.js";
 import { acceptReuseRequirements, captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
@@ -93,6 +93,136 @@ test("selected Fit score refresh assesses only changed language evidence and kee
   expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({
     current: false, stale_reasons: ["profile_language_evidence_changed", "posting_requirements_out_of_date"], score: after.score,
   });
+});
+
+test("removing language evidence preserves uncited missing Fit and keeps cited Fit and PDFs stale", async ({ api, app, page }) => {
+  const { profile } = await createBaseline(api, { ...baseline, resume: { ...baseline.resume, language_entries: [
+    { id: "french", language: "French", proficiency: "Professional working proficiency" },
+    { id: "english", language: "English", proficiency: "Elementary proficiency" },
+  ] } });
+  const { sources } = await json<{ sources: Evidence[] }>(api, "get", "/v1/profile/sources");
+  const french = sources.find((row) => row.kind === "language" && row.path?.[2] === "french")!;
+  const english = sources.find((row) => row.kind === "language" && row.path?.[2] === "english")!;
+  expect(french).toBeTruthy();
+  expect(english).toBeTruthy();
+
+  async function seed(slug: string, languages: { text: string; language: string; proficiency: string }[], choices: QualificationChoice[]) {
+    const job = await captureReusePosting(api, slug, languages.map((row) => row.text).join("\n"));
+    const extraction = api.post(`/v1/jobs/${job.job_id}/requirements`, {
+      data: { expected_posting_revision: job.revision, expected_revision: 0 },
+    });
+    const extracting = await modelCall(app, "requirements.extract");
+    extracting.reply(typedExtraction(extracting, { languages }));
+    expect((await extraction).status()).toBe(200);
+    const route = `/v1/jobs/${job.job_id}/fit`;
+    const scoring = api.post(`${route}/assess`, { data: { expected_revision: 0, prepare_wording: false, prepare_coverage: false } });
+    const batch = await modelCall(app, "fit.qualification-batch");
+    expect(qualificationBindings(batch)).toHaveLength(choices.length);
+    batch.reply(qualificationBatchDecision(batch, (_, index) => choices[index]!));
+    const result = await scoring;
+    expect(result.status(), await result.text()).toBe(200);
+    return { job, route, fit: await result.json() as Fit };
+  }
+  const missing = await seed("withdrawn-uncited-language", [{ text: "Use Portuguese at working proficiency.", language: "Portuguese", proficiency: "Working proficiency" }], [{ kind: "missing" }]);
+  const cited = await seed("withdrawn-cited-language", [
+    { text: "Use French at professional working proficiency.", language: "French", proficiency: "Professional working proficiency" },
+    { text: "Use English at full professional proficiency.", language: "English", proficiency: "Full professional proficiency" },
+  ], [{ evidenceSourceIds: [`evidence:${french.source_id}`] }, { kind: "missing", evidenceSourceIds: [`evidence:${english.source_id}`] }]);
+  expect(missing.fit.score!.assessments[0]).toMatchObject({ kind: "missing", contribution: { awarded_points: 0 }, evidence_refs: [] });
+  expect(cited.fit.score!.assessments.map((row) => [row.kind, row.contribution.awarded_points, row.evidence_refs[0]!.source_id]))
+    .toEqual([["matched", 1, french.source_id], ["missing", 0, english.source_id]]);
+
+  const drafted = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", { job_id: missing.job.job_id,
+    expected_profile_revision: profile.profileVersion, mode: "tailored" })).resume;
+  const resumePath = `/v1/resumes/${drafted.resume_id}`;
+  const rendered = (await json<{ resume: Resume }>(api, "post", `${resumePath}/render`, { expected_version: drafted.version })).resume;
+  const revision = current(rendered);
+  expect(revision.document.languages?.map((row) => row.language)).toEqual(["French", "English"]);
+  const accepted = (await json<{ resume: Resume }>(api, "post", `${resumePath}/accept`, { expected_version: rendered.version })).resume;
+  const pdfPath = `${resumePath}/export?format=pdf&accepted=true`;
+  const pdf = await api.get(pdfPath);
+  expect(pdf.ok()).toBe(true);
+  const bytes = await pdf.body();
+  expect((await app.inspectPdf(bytes)).text).toContain("French");
+
+  const calls = app.external.calls.length;
+  await page.goto("/profile?section=languages");
+  for (const index of [2, 1]) {
+    const saving = page.waitForResponse(async (response) => new URL(response.url()).pathname === "/v1/profile"
+      && response.request().method() === "PATCH" && response.ok() && (await response.json()).profile.resume.language_entries.length === index - 1);
+    await page.getByRole("button", { name: `Remove language ${index}`, exact: true }).click();
+    expect((await saving).status()).toBe(200);
+    expect(await json<Fit>(api, "get", missing.route)).toMatchObject({ current: true, score: missing.fit.score });
+  }
+
+  expect(await json<Fit>(api, "get", missing.route)).toMatchObject({ current: true, qualifications_current: true,
+    stale_reasons: [], score: missing.fit.score });
+  expect(await json<Fit>(api, "get", cited.route)).toMatchObject({ current: false, qualifications_current: false,
+    stale_reasons: ["profile_language_evidence_changed"], score: cited.fit.score });
+  await page.goto(`/jobs/${missing.job.job_id}?jobTab=fit`);
+  const fitPanel = page.getByRole("region", { name: "Person fit", exact: true });
+  await expect(fitPanel.getByText("Missing", { exact: true })).toBeVisible();
+  await expect(fitPanel.getByText(/This assessment is out of date/)).toHaveCount(0);
+  const grid = await json<{ rows: { job: { job_id: string }; fit: { current: boolean } }[] }>(api, "get", "/v1/jobs/query");
+  expect(grid.rows.find((row) => row.job.job_id === missing.job.job_id)?.fit.current).toBe(true);
+  expect(grid.rows.find((row) => row.job.job_id === cited.job.job_id)?.fit.current).toBe(false);
+
+  const retained = (await json<{ resume: Resume }>(api, "get", resumePath)).resume;
+  expect(retained).toMatchObject({ accepted_revision_id: revision.revision_id, acceptances: accepted.acceptances,
+    composition_freshness: { current: false, stale_reasons: expect.arrayContaining(["profile_changed"]) } });
+  expect(current(retained).document.languages).toEqual(revision.document.languages);
+  expect(await (await api.get(pdfPath)).body()).toEqual(bytes);
+  const preview = (ids: string[]) => json<{ expected_input_fingerprint: string }>(api, "post", "/v1/fit/refresh/score-preview", { job_ids: ids });
+  const onlyMissing = await preview([missing.job.job_id]);
+  expect(onlyMissing).toMatchObject({ minimum_reassessments: 0, possible_reassessments: 0 });
+  expect(await preview([missing.job.job_id, cited.job.job_id])).toMatchObject({ minimum_reassessments: 2, possible_reassessments: 0 });
+  const run = await action(api, "fit.refresh", { profile_id: "default", job_ids: [missing.job.job_id], score_only: true,
+    prepare_coverage: false, prepare_wording: false, expected_input_fingerprint: onlyMissing.expected_input_fingerprint,
+    limits: { max_model_calls: 2, max_requirements: 2, max_wording_proposals: 1, max_duration_seconds: 90 } });
+  expect((await completed(api, run.runId)).result).toMatchObject({ selected_requirement_ids: [], counters: { model_calls: 0, requirements_assessed: 0 } });
+  expect((await json<Fit>(api, "get", missing.route)).score).toEqual(missing.fit.score);
+
+  await page.goto(`/jobs/${missing.job.job_id}`);
+  await page.getByRole("combobox", { name: "Resume to prepare", exact: true }).selectOption("tailored");
+  await page.getByText("Preparation options and history", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "Prepare this job below the saved fit threshold" }).check();
+  const preparationAdmission = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/preparation.run"
+    && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Prepare resume", exact: true }).click();
+  const preparation = await preparationAdmission;
+  expect(preparation.status()).toBe(202);
+  expect(preparation.request().postDataJSON()).toMatchObject({ recipe: "prepare", scope: "selected", resume_mode: "tailored" });
+  const { runId } = await preparation.json() as { runId: string };
+  const settled = await terminal(api, runId);
+  const stages = await json(api, "get", `/v1/preparation/runs/${runId}`);
+  expect(settled.status, JSON.stringify(stages)).toBe("succeeded");
+  expect(stages).toMatchObject({ steps: expect.arrayContaining([expect.objectContaining({ stage: "fit", status: "succeeded",
+    result: expect.objectContaining({ revision: missing.fit.score!.revision }) })]) });
+  const updated = (await json<{ resume: Resume }>(api, "get", resumePath)).resume;
+  const newer = current(updated);
+  expect(newer.revision_id).not.toBe(revision.revision_id);
+  expect(newer.document.languages).toBeUndefined();
+  expect(newer.renders).toHaveLength(1);
+  expect(updated.acceptances).toEqual(accepted.acceptances);
+  expect(await (await api.get(pdfPath)).body()).toEqual(bytes);
+  const newerPdf = await api.get(`${resumePath}/export?format=pdf&artifact_id=${newer.renders[0]!.artifact_id}`);
+  expect(newerPdf.ok()).toBe(true);
+  const newerText = (await app.inspectPdf(await newerPdf.body())).text;
+  expect(newerText).not.toContain("French");
+  expect(newerText).not.toContain("English");
+  const assessed = await json<Fit & { reuse: { score_reused: boolean; assessed_qualifications: number } }>(api, "post", `${missing.route}/assess`, {
+    expected_revision: missing.fit.score!.revision, prepare_wording: false, prepare_coverage: false,
+  });
+  expect(assessed).toMatchObject({ current: true, score: missing.fit.score,
+    reuse: { score_reused: true, assessed_qualifications: 0 } });
+
+  const after = await json<Profile>(api, "get", "/v1/profile");
+  await json(api, "patch", "/v1/profile", { expectedProfileVersion: after.profileVersion, profile: { ...after.profile,
+    resume: { ...after.profile.resume, language_entries: [{ id: "portuguese", language: "Portuguese", proficiency: "Working proficiency" }] } } });
+  expect(await json<Fit>(api, "get", missing.route)).toMatchObject({ current: false,
+    stale_reasons: ["profile_language_evidence_changed"], score: missing.fit.score });
+  expect(await preview([missing.job.job_id])).toMatchObject({ minimum_reassessments: 0, possible_reassessments: 1 });
+  expect(operations(app, calls)).toEqual([]);
 });
 
 test("selected matches recover an unchanged pre-upgrade request under its original identity", async ({ api, app, page, allowResponseError }) => {

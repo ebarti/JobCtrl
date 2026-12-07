@@ -36,19 +36,27 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   const before = await json<NormalizedSnapshot>(api, "get", `${path}/requirements`);
   const original = before.requirements[0]!;
   const catalog = await readCatalog(api);
+  const history = await json(api, "get", `${path}/fit/history`);
+  let savedScore = fit.score;
 
-  async function verify(reasons: string[], requirementsCurrent: boolean) {
+  async function verify(reasons: string[], requirementsCurrent: boolean, qualificationsCurrent: boolean) {
     const detail = await json<FitState>(api, "get", `${path}/fit`);
     expect(detail).toMatchObject({
-      current: reasons.length === 0, requirements_current: requirementsCurrent, stale_reasons: reasons, score: fit.score,
-      selection: { ready_for_materials: reasons.length === 0 && requirementsCurrent },
+      current: reasons.length === 0, requirements_current: requirementsCurrent, stale_reasons: reasons, score: savedScore,
+      qualifications_current: qualificationsCurrent, selection: { ready_for_materials: qualificationsCurrent && requirementsCurrent },
     });
     const grid = await json<{ rows: { job: { job_id: string }; fit: FitState }[] }>(api, "get", "/v1/jobs/query");
     expect(grid.rows.find((row) => row.job.job_id === posting.job_id)!.fit)
-      .toMatchObject({ current: detail.current, stale_reasons: reasons });
+      .toMatchObject({ current: detail.current, qualifications_current: qualificationsCurrent, stale_reasons: reasons,
+        score: { revision: savedScore.revision, score: savedScore.score } });
+    const map = await json<{ sources: { usages: { job_id: string; determination_id: string; current: boolean }[] }[] }>(api, "get", "/v1/fit/evidence-map");
+    expect(map.sources.flatMap((source) => source.usages).filter((usage) => usage.job_id === posting.job_id)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ determination_id: fit.score.assessments[0]!.determination_id, current: qualificationsCurrent })]),
+    );
     expect((await json<Digest>(api, "get", "/v1/digest")).staleScores.count).toBe(reasons.length ? 1 : 0);
   }
 
+  await verify([], true, true);
   const consolidating = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalog.catalog_revision } });
   const catalogCall = await modelCall(app, "requirements.match_catalog");
   const { reuseRequirementId: _reuse, ...group } = retainedCapability(catalogCall, original.requirement_id, "recovery");
@@ -58,19 +66,45 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   expect(reconciled.status(), await reconciled.text()).toBe(200);
   const revised = await json<NormalizedSnapshot>(api, "get", `${path}/requirements`);
   expect(revised.revision).toBeGreaterThan(before.revision);
+  expect(revised.posting_hash).toBe(before.posting_hash);
+  expect(revised.requirements[0]).toMatchObject({ requirement_id: original.requirement_id, spans: original.spans });
+  expect(revised.requirements[0]!.requirement_revision).toBeGreaterThan(original.requirement_revision);
   expect(revised.requirements[0]!.canonical.name).toBe("Operational workflow recovery");
   expect(revised.requirements[0]!.normalized_demand.demand_fingerprint).toBe(original.normalized_demand.demand_fingerprint);
-  await verify([], true);
+  await verify([], true, false);
+  expect(await json(api, "get", `${path}/fit/history`)).toEqual(history);
+  await page.goto(`/jobs/${posting.job_id}`);
+  const detail = page.getByRole("main", { name: "Job details" });
+  await expect(detail.getByText(`${fit.score.score}/10`, { exact: true })).toBeVisible();
+  await expect(detail.getByRole("status").filter({ hasText: "Use Update affected matches before preparing materials." })).toBeVisible();
+  const savedAssessments = detail.getByRole("list", { name: "Requirement assessments" });
+  await savedAssessments.getByText("Evidence and assessment details").click();
+  await expect(savedAssessments.getByText(`determination ${fit.score.assessments[0]!.determination_id}`, { exact: false })).toBeVisible();
+  await savedAssessments.getByText("Correct this requirement assessment", { exact: true }).click();
+  await expect(savedAssessments.getByRole("button", { name: "Save requirement correction" })).toBeDisabled();
+  await expect(savedAssessments.getByText("Use Update affected matches to review the current requirements before correcting an assessment.", { exact: true })).toBeVisible();
+  await detail.locator("summary").filter({ hasText: /^Update affected matches$/ }).click();
+  await expect(detail.getByRole("region", { name: "Affected matches" }).getByRole("button", { name: "Update affected matches", exact: true })).toBeEnabled();
+  await detail.getByText("Correct this assessment", { exact: true }).click();
+  await detail.getByLabel("Corrected score (1–10)").fill("9");
+  await detail.getByLabel("Reason for correction").fill("Reviewed the numerical score against the saved assessment.");
+  const correction = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/fit/correct` && response.request().method() === "POST");
+  await detail.getByRole("button", { name: "Save correction", exact: true }).click();
+  const corrected = await correction;
+  expect(corrected.status(), await corrected.text()).toBe(200);
+  savedScore = ((await corrected.json()) as FitState).score;
+  expect(savedScore).toMatchObject({ revision: fit.score.revision + 1, score: 9, assessments: fit.score.assessments });
+  await verify([], true, false);
 
   const irrelevant = structuredClone(profile.profile);
   irrelevant.personal.city = "Another City";
   const saved = await json<Profile>(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: irrelevant });
-  await verify([], true);
+  await verify([], true, false);
   const added = "Working proficiency in English is required.";
   const changed = await json<{ revision: number }>(api, "patch", path, {
     expectedRevision: posting.revision, description: posting.description + "\n" + added,
   });
-  await verify([], false);
+  await verify([], false, false);
   await page.goto("/jobs");
   await expect(page.getByRole("link", { name: /fit assessment to update/ })).toHaveCount(0);
 
@@ -86,11 +120,11 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
     [{ groupId: retained.groupId, definition: original.normalized_demand.definition, jobIds: [posting.job_id] }]));
   const accepted = await extracting;
   expect(accepted.status(), await accepted.text()).toBe(200);
-  await verify(["requirements_changed"], true);
+  await verify(["requirements_changed"], true, false);
   await expect(page.getByRole("link", { name: "1 fit assessment to update", exact: true })).toBeVisible();
 
   await reviseRecoveryEvidence(api, saved);
-  await verify(["profile_facts_changed", "requirements_changed"], true);
+  await verify(["profile_facts_changed", "requirements_changed"], true, false);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
 

@@ -35,6 +35,7 @@ test("recovered Fit reassessment rejects a changed Profile after saving assessme
     expected: preview.expected, acknowledge_unresolved_usage: true,
   });
   const call = await modelCall(app, "fit.qualification-batch");
+  expect(call.body["context"]).toMatchObject({ qualification_requirement_version: "fit-qualification-requirement-indices-v1" });
   call.reply(qualificationBatchDecision(call, () => ({
     achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`],
   })));

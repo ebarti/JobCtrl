@@ -85,12 +85,15 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const unsupportedLanguages = skipped.filter((item) => item.reason === "unsupported_posting_language").length;
   const noRequirements = skipped.filter((item) => item.reason === "no_extractable_requirements").length;
   const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
+  const wordingOnlyRecheck = controller.sourceFailures.length === 0 && assessmentFailures.length > 0 &&
+    assessmentFailures.every(({ stage, code }) => stage === "wording" && code === "fit_wording_scope_changed");
   const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
     .some((code) => code != null && WEEKLY_CODES.has(code));
   const resumeFailures = assessmentFailures.some((failure) => ["wording", "compose", "render"].includes(failure.stage));
   const label = accountingFailure ? "Search stopped for missing cost tracking"
     : active && assessmentProgress?.phase === "preparing" ? "Preparing résumés"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
+    : status === "partial" && wordingOnlyRecheck ? "Search completed · wording needs another review"
     : status === "partial" && resumeFailures ? "Search completed with résumé preparation issues"
     : status === "partial" && failedJobs !== null && failedJobs > 0 ? controller.sourceFailures.length ? "Search completed · source and fit assessment issues" : "Search completed · some fit assessments unavailable"
     : status === "partial" && !controller.sourceFailures.length ? "Search completed with issues"
@@ -116,7 +119,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
           {readyResumes !== null ? <StatusBadge tone={readyResumes > 0 ? "ok" : "muted"}>{readyResumes} {readyResumes === 1 ? "résumé" : "résumés"} ready</StatusBadge> : null}
           {wordingProposals > 0 ? <StatusBadge>{wordingProposals} wording {wordingProposals === 1 ? "proposal" : "proposals"} prepared for review</StatusBadge> : null}
           {wordingIssues > 0 ? <StatusBadge tone="danger">{wordingIssues} wording {wordingIssues === 1 ? "proposal needs" : "proposals need"} attention</StatusBadge> : null}
-          {failedJobs && failedJobs > 0 ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
+          {failedJobs && failedJobs > 0 && !wordingOnlyRecheck ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
           {skippedJobs && skippedJobs > 0 ? <StatusBadge>{skippedJobs} skipped</StatusBadge> : null}
         </div> : null}
       </div>
@@ -158,7 +161,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
       {action || controller.sourceFailures.length ? <details className="discovery-search-details"><summary>Search details</summary>
         {action ? <p>Run {action.runId}{action.errorCode ? ` · ${action.errorCode}` : ""}</p> : null}
         {feedback.dismissed ? <p>{label}{counts ? ` · ${counts.newJobs} new jobs` : ""}</p> : null}
-        {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
+        {feedback.dismissed && assessmentCount ? <p>{assessmentCount}{failedJobs && !wordingOnlyRecheck ? ` · ${failedJobs} failed` : ""}{skippedJobs ? ` · ${skippedJobs} skipped` : ""}</p> : null}
         {feedback.dismissed && sourceOnly ? <p>Initial fit assessment is unavailable in this application.</p> : null}
         {counts ? <p>{counts.observedJobs} observed</p> : null}
         {controller.recorded ? <DiscoveryBoardCoverage run={controller.recorded} /> : null}
