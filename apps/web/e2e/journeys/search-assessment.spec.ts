@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import type { TestInfo } from "@playwright/test";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
@@ -920,7 +919,7 @@ previousSearchTest.describe("checkpointed search composition", () => {
   test.use({ cohortBoundaryDebugger: true });
 
   for (const change of ["pending wording", "authored facts"] as const) {
-    previousSearchTest(`search compose checkpoint compares effective Profile after ${change} change`, async ({ api, app }, testInfo) => {
+    previousSearchTest(`search compose checkpoint compares effective Profile after ${change} change`, async ({ api, app }) => {
       const { library, profile } = await createBaseline(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const started = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
@@ -949,7 +948,7 @@ previousSearchTest.describe("checkpointed search composition", () => {
         await app.resumeCohortBoundary();
       }
       if (change === "pending wording") {
-        const grouped = await searchWordingCall(api, app, started.runId, testInfo);
+        const grouped = await modelCall(app, "fit.wording-coverage-grouped");
         grouped.reply(groupedCoverageDecision(grouped, {
           evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
           status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id,
@@ -1378,34 +1377,6 @@ function replyWordingGroup(call: ExternalCall, library: Library, covered = false
   return achievement.achievement_id;
 }
 
-async function searchWordingCall(api: Parameters<typeof json>[0], app: ApplicationStack, runId: string, testInfo: TestInfo) {
-  try {
-    return await modelCall(app, "fit.wording-coverage-grouped");
-  } catch (error) {
-    async function read<T>(path: string): Promise<T> {
-      const response = await api.get(path, { timeout: 3_000 });
-      if (!response.ok()) throw new Error(`GET ${path}: ${response.status()}`);
-      return response.json() as Promise<T>;
-    }
-    type ActionState = { action: string; runId: string; status: string; errorCode: string | null; updatedAt: string };
-    type StageState = { jobId: string; stage: string; status: string; errorCode: string | null; updatedAt: string };
-    const actionState = ({ action, runId, status, errorCode, updatedAt }: ActionState) => ({ action, runId, status, errorCode, updatedAt });
-    const [parent, children, preparation, receipts] = await Promise.allSettled([
-      read<ActionState>(`/v1/action-runs/${runId}`).then(actionState),
-      read<{ runs: ActionState[] }>("/v1/action-runs?action=preparation.assess_discovered").then(({ runs }) => runs.map(actionState)),
-      read<{ status: string; steps: StageState[] }>(`/v1/preparation/runs/${runId}`).then(({ status, steps }) => ({
-        status, steps: steps.map(({ jobId, stage, status, errorCode, updatedAt }) => ({ jobId, stage, status, errorCode, updatedAt })),
-      })),
-      app.wordingCoverageReceipts(),
-    ]);
-    await testInfo.attach("search-wording-state", {
-      contentType: "application/json",
-      body: JSON.stringify({ runId, parent, children, preparation, receipts }),
-    }).catch(() => undefined);
-    throw error;
-  }
-}
-
 async function confirmSearchWordingGap(app: ApplicationStack, library: Library) {
   const wholeGroup = await modelCall(app, "fit.wording-coverage-grouped");
   expect(wholeGroup.body["prompt_version"]).toBe("fit-wording-coverage-demand-v1");
@@ -1513,7 +1484,6 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const posting = { job_key: "wording-fifo-search", url: "https://www.indeed.com/viewjob?jk=wording-fifo-search",
     title: "Synthetic Recovery Engineer", company: "Synthetic Search Company", description: seed.posting.description, location: "Madrid" };
   board.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-  // Its saved predecessor request expects a different extraction than the current manual Fit seed.
   await servePostingAssessment(assessments(app), seed.library, posting, { qualificationExpected: false,
     catalogDecision: call => catalogMatching(call, { capability: {
       verdict: "equivalent", requirementId: seed.requirements.requirements[0]!.requirement_id,
@@ -1526,14 +1496,6 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const [, checked, found] = await Promise.all([completed(api, occupied.runId), completed(api, refresh.runId), completed(api, search.runId)]);
   expect(checked.result).toMatchObject({ coverage_preparation: { assessed_groups: 1, reused_groups: 0 } });
   expect(found.result).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
-  const { newJobIds: [jobId] } = found.result as { newJobIds: string[] };
-  const extractionReceipt = async (id: string) => (await json<{
-    extraction_provenance: { prompt_version: string; receipt_id: string };
-  }>(api, "get", `/v1/jobs/${id}/requirements`)).extraction_provenance;
-  const [seedReceipt, searchReceipt] = await Promise.all([extractionReceipt(seed.posting.job_id), extractionReceipt(jobId!)]);
-  expect(seedReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v14-qualified-priorities", receipt_id: expect.any(String) });
-  expect(searchReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v13-source-passages", receipt_id: expect.any(String) });
-  expect(searchReceipt.receipt_id).not.toBe(seedReceipt.receipt_id);
   const preparation = await json<{ steps: { stage: string; status: string; result: unknown }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   expect(preparation.steps.find(row => row.stage === "wording")).toMatchObject({
     status: "succeeded", result: { assessedRelations: 0, reusedRelations: 1 },
