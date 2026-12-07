@@ -1,14 +1,32 @@
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, expect, json, modelCall, test as appTest, type ApplicationStack } from "../harness/fixtures.js";
-import { linkedinCard, testWithUnavailablePostingPages as test } from "./linkedin-data.js";
+import { action, completed, expect, json, modelCall, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { linkedinCard, linkedinDescription, testWithUnavailablePostingPages as legacyTest } from "./linkedin-data.js";
 import { indeedPage } from "./indeed-data.js";
+import { modelSources } from "./requirements-data.js";
 
 const listing = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
-const detail = "/jobstreaming/linkedin/jobs/view/8122";
+const detailPath = (id: number) => `/jobstreaming/linkedin/jobs/view/${id}`;
 
 async function nextLinkedIn(app: ApplicationStack) {
   const call = await app.external.next({ timeout: 35_000, match: (request) => request.path.startsWith("/jobstreaming/linkedin/") });
   return { call, url: new URL(call.path, "http://localhost") };
+}
+
+async function serveDetail(app: ApplicationStack, id: number) {
+  const { call, url } = await nextLinkedIn(app);
+  expect(url.pathname).toBe(detailPath(id));
+  await acceptPosting(app, call, `Maintain synthetic recovery service ${id}.`);
+}
+
+async function settleLegacyAssessment(app: ApplicationStack, description: string) {
+  const call = await app.external.next({ match: request => request.path === "/model"
+    && request.body["operation"] === "jobs.role_analysis" && modelSources(request).some(source => source.text === description) });
+  call.respond({ error: "Synthetic assessment unavailable" }, 503);
+}
+
+async function acceptPosting(app: ApplicationStack, call: ExternalCall, description: string) {
+  call.raw(linkedinDescription(description));
+  await settleLegacyAssessment(app, description);
 }
 
 async function completedAcquisition(api: APIRequestContext, runId: string) {
@@ -20,15 +38,14 @@ async function completedAcquisition(api: APIRequestContext, runId: string) {
 }
 
 test("the interrupted LinkedIn detail gets the next board request and yields one query after a repeated 429", async ({ api, app }) => {
-  // This known title/company makes Discovery fetch the second card's detail before intake.
-  await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/previous-vacancy",
-    title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: "Previously observed duties." });
+  const detail = detailPath(8122);
   const queries = ["Track A", "Track B", "Track C"];
   const { runId } = await action(api, "discovery.search", { queries, locations: ["Madrid"], boards: ["linkedin"], newJobLimit: 6, hoursOld: 0 });
   const first = await nextLinkedIn(app);
   expect(first.url.pathname).toBe(listing);
   expect(first.url.searchParams.get("keywords")).toBe(queries[0]);
   first.call.raw(linkedinCard(8121).replace("Synthetic Systems Engineer", "First synthetic vacancy") + linkedinCard(8122));
+  await serveDetail(app, 8121);
   const blocked = await nextLinkedIn(app);
   expect(blocked.url.pathname).toBe(detail);
   blocked.call.raw("Too many requests", { status: 429, headers: { "Retry-After": "5" } });
@@ -45,21 +62,24 @@ test("the interrupted LinkedIn detail gets the next board request and yields one
   const peer = await nextLinkedIn(app);
   expect(peer.url.pathname).toBe(listing);
   expect(queries.slice(1)).toContain(peer.url.searchParams.get("keywords"));
-  peer.call.raw(linkedinCard(8123).replace("Synthetic Systems Engineer", "Peer synthetic vacancy"));
+  peer.call.raw("");
 
   const secondRetry = await nextLinkedIn(app);
   expect(secondRetry.url.pathname).toBe(detail);
-  secondRetry.call.raw('<div class="show-more-less-html__markup"><p>Operate the recovery test catalog.</p></div>');
+  const recoveredDescription = "Operate the recovery test catalog.";
+  secondRetry.call.raw(linkedinDescription(recoveredDescription));
   const other = await nextLinkedIn(app);
   expect(other.url.pathname).toBe(listing);
   expect(new Set([peer.url.searchParams.get("keywords"), other.url.searchParams.get("keywords")])).toEqual(new Set(queries.slice(1)));
-  other.call.raw(linkedinCard(8124).replace("Synthetic Systems Engineer", "Final synthetic vacancy"));
-
-  // The committed SDK description goes straight to role analysis.
-  (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
-  await completedAcquisition(api, runId);
+  other.call.raw("");
+  expect((await completedAcquisition(api, runId)).newJobs).toBe(2);
+  expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: expect.arrayContaining([
+    expect.objectContaining({ full_description: "Maintain synthetic recovery service 8121." }),
+    expect.objectContaining({ full_description: recoveredDescription }),
+  ]) });
   const after = await app.discoveryCheckpoint(runId);
   expect(after.request.fingerprint).toBe(before.request.fingerprint);
+  expect(after.receiptKeys).toEqual(expect.arrayContaining(before.receiptKeys));
   expect(after.received.map((item) => item.status)).not.toContain("pending");
   const limits = (await events("DiscoverySourceRateLimited")).events.reverse().map(event => event.payload);
   const retries = (await events("DiscoverySourceRetryResponse")).events.reverse().map(event => event.payload);
@@ -73,48 +93,42 @@ test("the interrupted LinkedIn detail gets the next board request and yields one
   }
 });
 
-appTest("two interrupted LinkedIn listing queries both resume ahead of a fresh query", async ({ api, app }, info) => {
+test("two interrupted LinkedIn listing queries both resume ahead of a fresh query", async ({ api, app }, info) => {
   const queries = ["Listing A", "Listing B", "Listing C"];
   const { runId } = await action(api, "discovery.search", { queries, locations: ["Madrid"], boards: ["linkedin"], newJobLimit: 6, hoursOld: 0 });
-  const sequence = [queries[0], queries[0], queries[1], queries[0], queries[1], queries[2]];
-  const pendingAssessments = new Set<string>();
-  const arrivals: { kind: string; arrivedAtMs: number; reservationDeadlineMs: number }[] = [];
-  let index = 0;
-  while (index < sequence.length || pendingAssessments.size) {
-    // A saved posting's assessment shares the next ordinary slot with a fresh listing.
-    // Require progress on every real request, including when both assessments go first.
-    const call = await app.external.next({ timeout: 25_000 });
-    // Both callers reserve the same base window. Sample it while the
-    // response is held, before either transport can advance that deadline.
+  const sequence = [
+    { path: listing, query: queries[0], throttled: true },
+    { path: listing, query: queries[0], throttled: true },
+    { path: listing, query: queries[1], throttled: true },
+    { path: listing, query: queries[0], id: 8223 },
+    { path: detailPath(8223), minimumGap: 15_000 },
+    { path: listing, query: queries[1], id: 8224 },
+    { path: detailPath(8224), minimumGap: 13_000 },
+    { path: listing, query: queries[2], minimumGap: 12_000 },
+  ];
+  const lastDescription = `Maintain the synthetic recovery service at ${detailPath(8224)}.`;
+  const arrivals: { path: string; query: string | null; arrivedAtMs: number; reservationDeadlineMs: number }[] = [];
+  for (const step of sequence) {
+    const { call, url } = await nextLinkedIn(app);
+    const query = url.searchParams.get("keywords");
+    expect(url.pathname).toBe(step.path);
+    if (step.query) expect(query).toBe(step.query);
+    // Sample the shared board reservation while the response is held.
     const reservationDeadlineMs = await app.linkedInReservationDeadline();
-    const timing = { arrivedAtMs: call.receivedAtMs, reservationDeadlineMs };
-    if (index >= 5) {
-      const minimum = index === 5 ? 14_000 : 13_000;
-      expect(reservationDeadlineMs - arrivals.at(-1)!.reservationDeadlineMs).toBeGreaterThanOrEqual(minimum);
-    }
-    if (call.path === "/posting-page") {
-      expect(index).toBeGreaterThanOrEqual(5);
-      const url = String(call.body["url"]);
-      expect(pendingAssessments.delete(url), `unexpected assessment ${url}`).toBe(true);
-      arrivals.push({ kind: new URL(url).pathname, ...timing });
-      call.raw("This synthetic posting is unavailable.", { status: 404 });
-      continue;
-    }
-    const url = new URL(call.path, "http://localhost");
-    expect(url.pathname).toBe(listing);
-    expect(index).toBeLessThan(sequence.length);
-    expect(url.searchParams.get("keywords")).toBe(sequence[index]);
-    arrivals.push({ kind: sequence[index]!, ...timing });
-    if (index < 3) call.raw("Too many requests", { status: 429, headers: { "Retry-After": "1" } });
-    else {
-      const id = 8220 + index;
-      pendingAssessments.add(`https://www.linkedin.com/jobs/view/${id}`);
-      call.raw(linkedinCard(id).replace("Synthetic Systems Engineer", `Synthetic vacancy ${index}`));
-    }
-    index++;
+    if (step.minimumGap)
+      expect(reservationDeadlineMs - arrivals.at(-1)!.reservationDeadlineMs).toBeGreaterThanOrEqual(step.minimumGap);
+    arrivals.push({ path: step.path, query, arrivedAtMs: call.receivedAtMs, reservationDeadlineMs });
+    if (step.throttled) call.raw("Too many requests", { status: 429, headers: { "Retry-After": "1" } });
+    else if (step.path === detailPath(8224)) call.raw(linkedinDescription(lastDescription));
+    else if (step.path !== listing) await acceptPosting(app, call, `Maintain the synthetic recovery service at ${step.path}.`);
+    else call.raw(step.id ? linkedinCard(step.id) : "");
   }
   await info.attach("linkedin-shared-request-order", { contentType: "application/json", body: JSON.stringify(arrivals) });
-  expect((await completedAcquisition(api, runId)).newJobs).toBe(3);
+  expect((await completedAcquisition(api, runId)).newJobs).toBe(2);
+  expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: expect.arrayContaining([
+    expect.objectContaining({ full_description: `Maintain the synthetic recovery service at ${detailPath(8223)}.` }),
+    expect.objectContaining({ full_description: lastDescription }),
+  ]) });
   const retries = await json<{ events: { payload: { phase: string; httpStatus: number; unitId: string } }[] }>(api, "get",
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRetryResponse`);
   const responses = retries.events.reverse().map(event => event.payload);
@@ -123,7 +137,7 @@ appTest("two interrupted LinkedIn listing queries both resume ahead of a fresh q
   expect(responses[2]!.unitId).not.toBe(responses[0]!.unitId);
 });
 
-test("an interrupted LinkedIn detail can use the last slot when fresh-query allocation favors a sibling", async ({ api, app }) => {
+legacyTest("an interrupted LinkedIn detail can use the last slot when fresh-query allocation favors a sibling", async ({ api, app }) => {
   await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/old-listing",
     title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: "Prior unrelated work." });
   const queries = ["Budget A", "Budget B", "Budget C"];
@@ -175,12 +189,11 @@ test("a screened-out LinkedIn page gives another role a turn before a second loc
   expect(afterFirst.received.map(item => item.status)).toContain("excluded");
   expect(peer.url.searchParams.get("keywords"), peer.url.pathname + peer.url.search).toBe(queries[1]);
   peer.call.raw(linkedinCard(8712).replace("Synthetic Systems Engineer", "Eligible security fixture"));
+  await serveDetail(app, 8712);
   expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
 });
 
 test("a repeatedly blocked LinkedIn detail yields to a different role before another location for the same role", async ({ api, app }) => {
-  await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/known-query-rotation",
-    title: "Synthetic Systems Engineer", company: "Synthetic Board Company", description: "Previously observed duties." });
   const queries = ["Role A fixture", "Role B fixture"];
   const { runId } = await action(api, "discovery.search", {
     queries, locations: ["Barcelona", "Madrid"], boards: ["linkedin"], newJobLimit: 1, hoursOld: 0,
@@ -190,7 +203,7 @@ test("a repeatedly blocked LinkedIn detail yields to a different role before ano
   first.call.raw(linkedinCard(8721));
   for (let count = 0; count < 2; count++) {
     const request = await nextLinkedIn(app);
-    expect(request.url.pathname).toBe("/jobstreaming/linkedin/jobs/view/8721");
+    expect(request.url.pathname).toBe(detailPath(8721));
     request.call.raw("Too many requests", { status: 429, headers: { "Retry-After": "1" } });
   }
 
@@ -198,6 +211,7 @@ test("a repeatedly blocked LinkedIn detail yields to a different role before ano
   expect(peer.url.pathname).toBe(listing);
   expect(peer.url.searchParams.get("keywords")).toBe(queries[1]);
   peer.call.raw(linkedinCard(8722).replace("Synthetic Systems Engineer", "Eligible peer fixture"));
+  await serveDetail(app, 8722);
   expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
 });
 
@@ -216,5 +230,6 @@ test("two repeatedly throttled LinkedIn roles give an untried third role a turn"
   expect(request.url.pathname).toBe(listing);
   expect(request.url.searchParams.get("keywords")).toBe(third);
   request.call.raw(linkedinCard(8731).replace("Synthetic Systems Engineer", "Eligible third role fixture"));
+  await serveDetail(app, 8731);
   expect((await completedAcquisition(api, runId)).newJobs).toBe(1);
 });
