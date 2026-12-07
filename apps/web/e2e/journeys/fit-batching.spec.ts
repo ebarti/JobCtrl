@@ -246,7 +246,7 @@ test("a new Job initially batches historical and unseen qualifications after a f
     { localId: "import", text: "Build a versioned data import tool." }];
   const newJob = await captureReusePosting(api, "historical-initial-new", incoming.map((row) => row.text).join("\n"));
   const requirements = await acceptReuseRequirements(api, app, newJob, incoming, {
-    recovery: { verdict: "equivalent", requirementId: sharedId }, import: { verdict: "new" },
+    import: { verdict: "new" },
   });
   expect((await json<Fit>(api, "get", fitPath(newJob))).score).toBeNull();
   const beforeInitial = app.external.calls.length;
@@ -300,7 +300,8 @@ test("concurrent initial Job fits share one paid qualification and preserve hist
   const jobs = [];
   for (const suffix of ["first", "second"]) {
     const posting = await captureReusePosting(api, `historical-head-${suffix}`, `${requirement[0]!.text}\nAuthored ${suffix} source context.`);
-    await acceptReuseRequirements(api, app, posting, requirement, { recovery: { verdict: "equivalent", requirementId: sharedId } });
+    const { snapshot } = await acceptReuseRequirements(api, app, posting, requirement, {}, { match: false });
+    expect(snapshot.requirements.map(row => row.requirement_id)).toEqual([sharedId]);
     jobs.push(posting);
   }
   const before = app.external.calls.length;
@@ -334,9 +335,8 @@ test("overlapping wording checks across two jobs share one accepted coverage rec
   const original = await captureReusePosting(api, "overlapping-wording", requirement.text);
   const { snapshot } = await acceptReuseRequirements(api, app, original, [requirement], { recovery: { verdict: "new" } });
   const other = await captureReusePosting(api, "overlapping-wording-other-job", `${requirement.text}\nA separate posting.`);
-  await acceptReuseRequirements(api, app, other, [requirement], {
-    recovery: { verdict: "equivalent", requirementId: snapshot.requirements[0]!.requirement_id },
-  });
+  const peer = await acceptReuseRequirements(api, app, other, [requirement], {}, { match: false });
+  expect(peer.snapshot.requirements[0]!.requirement_id).toBe(snapshot.requirements[0]!.requirement_id);
   const achievement = library.roles[0]!.achievements[0]!;
   const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
   const before = app.external.calls.length;
