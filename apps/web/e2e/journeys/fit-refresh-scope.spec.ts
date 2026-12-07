@@ -4,7 +4,7 @@ import { baseline, createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, impactPartition, refreshPayload, startRefresh, type FitState, type ImpactContext, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
-import { catalogMatching, typedExtraction, type ReusableDemand } from "./requirements-data.js";
+import { typedExtraction, type ReusableDemand } from "./requirements-data.js";
 
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, entry]) => [key, canonical(entry)])) : value;
@@ -39,7 +39,8 @@ test.describe("large mixed refresh", () => {
     const peerScores: FitState[] = [];
     for (let index = 0; index < 3; index++) {
       const peer = await captureReusePosting(api, `large-current-peer-${index}`, clauses[0]!.text);
-      await acceptReuseRequirements(api, app, peer, [clauses[0]!], { [clauses[0]!.localId]: { verdict: "equivalent", requirementId: snapshot.requirements[0]!.requirement_id } }, { extract: index === 0 });
+      const accepted = await acceptReuseRequirements(api, app, peer, [clauses[0]!], {}, { extract: index === 0, match: false });
+      expect(accepted.snapshot.requirements.map(row => row.requirement_id)).toEqual([snapshot.requirements[0]!.requirement_id]);
       peers.push(peer);
       peerScores.push(await json<FitState>(api, "post", `/v1/jobs/${peer.job_id}/fit/assess`, { expected_revision: 0, prepare_wording: false, prepare_coverage: false }));
     }
@@ -47,9 +48,10 @@ test.describe("large mixed refresh", () => {
     const refreshing = api.post(`/v1/jobs/${job.job_id}/requirements`, { data: { expected_posting_revision: updated.revision, expected_revision: snapshot.revision } });
     const extract = await modelCall(app, "requirements.extract");
     extract.reply(typedExtraction(extract, { requirements: clauses, languages: [{ text: "English fluency.", language: "English", proficiency: "Fluent" }] }));
-    const matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, Object.fromEntries(clauses.map((row, index) => [row.localId, { verdict: "equivalent", requirementId: snapshot.requirements[index]!.requirement_id }]))));
-    expect((await refreshing).status()).toBe(200);
+    const refreshed = await refreshing;
+    expect(refreshed.status(), await refreshed.text()).toBe(200);
+    const revised = await refreshed.json() as typeof snapshot;
+    expect(revised.requirements.map(row => row.requirement_id)).toEqual(snapshot.requirements.map(row => row.requirement_id));
     const missing: ReusableDemand[] = Array.from({ length: 6 }, (_, index) => ({ localId: `new-${index + 1}`, category: "professional_experience", text: `Retain separate synthetic operations handover responsibility ${index + 1}.` }));
     const newJob = await captureReusePosting(api, "large-new-unqualified", missing.map((row) => row.text).join("\n"));
     await acceptReuseRequirements(api, app, newJob, missing, Object.fromEntries(missing.map((row) => [row.localId, { verdict: "new" as const }])));
