@@ -98,7 +98,9 @@ test("Weighted Fit upgrades current judgments once, preserves manual and submitt
   const prepared = resumes[0]!, resumePath = "/v1/resumes/" + prepared.resume_id;
   const accepted = await json<{ resume: Resume }>(api, "post", resumePath + "/accept", { expected_version: prepared.version, override_review: true });
   const authored = structuredClone(current(accepted.resume).document);
-  authored.experience[0]!.bullets[0]!.text = "Pending user wording that has not been approved.";
+  const role = authored.experience[0]!;
+  const savedBullet = current(retained).document.experience.find(entry => entry.id === role.id)!.bullets[0]!;
+  role.bullets.unshift({ ...savedBullet, text: "Pending user wording that has not been approved." });
   const { resume: edited } = await json<{ resume: Resume }>(api, "post", resumePath + "/edit", { expected_version: accepted.resume.version, document: authored });
   expect(current(edited).mechanical.status).not.toBe("valid");
   expect(current(edited).renders).toHaveLength(0);
