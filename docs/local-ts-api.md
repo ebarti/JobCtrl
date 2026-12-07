@@ -210,6 +210,19 @@ when a search has finished acquiring jobs and is waiting to check its postings.
 The worker counts time spent offline
 toward that same deadline. The same run automatically
 resumes pending acquisition unless cancelled or its job limit is already met.
+A user-started `jobs.refresh` pins the saved job and posting revision before
+fetching. An observed top-level HTTP 429 for that LinkedIn posting commits the
+same board deadline as Discovery and reschedules the owning action. Three
+observed throttles end the action and leave the last shared cooldown intact.
+A refusal at the local host gate can also defer a saved refresh. The recorded
+`JobPostingHostCooldown` event reports the observed gate deadline or the
+estimated fallback. This event carries no HTTP status or provider header.
+`GET /v1/jobs/{job_id}/refresh` returns `{refresh: null}` or the latest action's
+`runId`, `postingRevision`, `status`, `waitReason`, `retryAtEpochSeconds` and
+`errorCode`. The synchronous `POST` on that route preserves its snapshot
+response and refuses an early request with the shared deadline. Clients that
+want the refresh to resume should submit `POST /v1/actions/jobs.refresh`.
+
 Paired extensions can call `POST /v1/extension/posting-capture/claim` with
 `{installationId}` and the loopback capability token. It returns
 `{ok:true,databaseInstanceId,task}`. A claimable task contains UUIDs

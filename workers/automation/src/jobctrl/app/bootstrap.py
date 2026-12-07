@@ -129,6 +129,7 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
             jobs.bind_fit(services["fit"])
         if "discovery" in services:
             jobs.bind_crawler_settings(services["discovery"].get_crawler_settings)
+            jobs.saved_refresh.discovery = services["discovery"]
         for feature in features:
             delete = getattr(feature.service, "delete_job_data", None)
             if feature.name != "jobs" and delete is not None:

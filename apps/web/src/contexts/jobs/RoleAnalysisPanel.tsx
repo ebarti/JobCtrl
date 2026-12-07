@@ -6,10 +6,12 @@ import { useTenantId } from "../../shared/providers/TenantProvider.js";
 import { Button } from "../../shared/ui/button.js";
 import { getApiCapabilityAvailability } from "../../shared/lib/apiCapabilityAvailability.js";
 import { jobsKeys } from "./client.js";
+import { composedJobsKeys } from "./composedList.js";
 
 const citation = z.object({ source_id: z.string(), quote: z.string() }).passthrough();
 const statement = z.object({ text: z.string(), uncertainty: z.string(), citations: z.array(citation) }).passthrough();
 const responseSchema = z.object({ job_id: z.string(), current: z.boolean(), revision: z.number().optional(), posting_revision: z.number().optional(),
+  source_hash: z.string().optional(),
   accepted: z.object({ analysis: z.object({ role_framing: statement, ideal_candidate_narrative: statement,
     inferred_seniority: z.object({ value: z.string(), rationale: z.string(), citations: z.array(citation) }).passthrough(),
     keywords: z.array(z.object({ keyword: z.string(), evidence_span: z.string(), rationale: z.string(), requirement_ref: z.string().nullable(), citations: z.array(citation) }).passthrough()),
@@ -20,14 +22,27 @@ function parse(value: unknown) {
   if (!result.success) throw new Error("The saved role analysis response is invalid. The accepted analysis was not replaced.");
   return result.data;
 }
+const roleAnalysisKey = (tenantId: string, jobId: string) => [...jobsKeys.all(tenantId), "analysis", jobId] as const;
+
+export function useJobRoleAnalysis(jobId: string, enabled = true) {
+  const tenantId = useTenantId();
+  const { http } = usePorts();
+  return useQuery({ queryKey: roleAnalysisKey(tenantId, jobId), enabled,
+    queryFn: async () => parse(await http.json<unknown>("GET", `/v1/jobs/${encodeURIComponent(jobId)}/analysis`)),
+    meta: { suppressGlobalErrorToast: true } });
+}
+
 export function RoleAnalysisPanel({ jobId, postingRevision }: { jobId: string; postingRevision: number }) {
   const tenantId = useTenantId(); const { http, featureFlags } = usePorts(); const client = useQueryClient();
   const availability = getApiCapabilityAvailability(featureFlags, "runJobStage");
-  const key = [...jobsKeys.all(tenantId), "analysis", jobId] as const;
-  const query = useQuery({ queryKey: key, queryFn: async () => parse(await http.json<unknown>("GET", `/v1/jobs/${encodeURIComponent(jobId)}/analysis`)), meta: { suppressGlobalErrorToast: true } });
+  const key = roleAnalysisKey(tenantId, jobId);
+  const query = useJobRoleAnalysis(jobId);
   const run = useMutation({ mutationFn: async () => parse(await http.json<unknown>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/analysis`, { body: { expectedRevision: postingRevision } })),
-    onSuccess: (saved) => { client.setQueryData<z.infer<typeof responseSchema>>(key, (current) =>
-      current && (current.revision ?? 0) > (saved.revision ?? 0) ? current : saved); } });
+    onSuccess: (saved) => {
+      client.setQueryData<z.infer<typeof responseSchema>>(key, (current) =>
+        current && (current.revision ?? 0) > (saved.revision ?? 0) ? current : saved);
+      return client.invalidateQueries({ queryKey: composedJobsKeys.all(tenantId) });
+    } });
   const accepted = query.data?.accepted;
   return <section className="section" aria-labelledby="role-analysis-title"><h3 id="role-analysis-title">Role analysis</h3>
     <p>Employer-side interpretation of the captured posting. It does not determine your qualifications.</p>

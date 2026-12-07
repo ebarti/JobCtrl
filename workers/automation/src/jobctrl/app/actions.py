@@ -300,6 +300,9 @@ class Application:
         return preparation.pending_child_actions(row["run_id"], connection)
 
     def workflow_route(self, action, payload, run_id, connection):
+        jobs = self.services.get("jobs")
+        if action == "jobs.refresh" and jobs is not None and jobs.saved_refresh.owns(run_id, connection):
+            return SEARCH_WORKFLOW, "assessmentQueue"
         preparation = self.services.get("preparation")
         if (action == "preparation.retry" and preparation is not None
                 and preparation.uses_durable_retry(run_id, connection)):
@@ -384,6 +387,8 @@ class Application:
                     if search or action == ASSESSMENT_ACTION:
                         if action == ASSESSMENT_ACTION:
                             turn = await self.services["preparation"].assess_discovered(context, payload, durable=assessment)
+                        elif action == "jobs.refresh":
+                            turn = await self.services["jobs"].saved_refresh.turn(context)
                         elif action == "preparation.run":
                             turn = await self.services["preparation"].search_turn(context, payload, preparation_recipe=True)
                         elif action == "preparation.retry":

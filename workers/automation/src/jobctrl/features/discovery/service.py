@@ -393,6 +393,19 @@ class DiscoveryService:
                 retry_after_seconds(response.retry_after, response.received), retry_owner=retry_owner)
         return None
 
+    def saved_posting_deadline(self, connection):
+        return self.repository.cooldown_deadline("linkedin", connection)
+
+    def reserve_saved_posting(self, connection):
+        return self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS, connection=connection)
+
+    def saved_posting_host_wait(self, connection, retry_at, count):
+        return self.repository.saved_posting_host_wait(connection, retry_at, count)
+
+    def observe_saved_posting(self, connection, run, posting, response, count):
+        return self.repository.saved_posting_response(connection, run, posting, response,
+            retry_after_seconds(response.retry_after, response.received), count)
+
     async def reserve_linkedin_detail(self, cancelled):
         """A search assessment using the public posting URL shares board pacing."""
         while not cancelled():

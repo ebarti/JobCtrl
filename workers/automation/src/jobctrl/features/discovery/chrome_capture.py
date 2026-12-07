@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from jobctrl.app.errors import ConflictError
+from jobctrl.network.linkedin import linkedin_posting_id
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS
 from jobctrl.features.discovery.retry_turns import due_retry
 
@@ -31,22 +30,6 @@ def close_chrome_capture_tasks(conn, run_id):
 class ChromeCapturePending(Exception):
     def __init__(self, wake_at):
         self.wake_at = wake_at
-
-
-def linkedin_posting_id(url):
-    if (not isinstance(url, str) or len(url) > 4096 or "\\" in url
-            or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
-        return None
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname or ""
-    except ValueError:
-        return None
-    if (parts.scheme != "https" or parts.netloc != host
-            or re.fullmatch(r"(?:[a-z0-9-]+\.)*linkedin\.com", host) is None):
-        return None
-    match = re.fullmatch(r"/jobs/view/(?:[A-Za-z0-9_-]+-)?([0-9]{1,30})/?", parts.path)
-    return match[1] if match else None
 
 
 class ChromePostingCapture:

@@ -34,7 +34,9 @@ const compensation = z.object({ summary: z.object({
   posted: z.object({ sourceCurrent: z.boolean().optional() }).passthrough(),
   market: z.object({ sourceCurrent: z.boolean().optional(), evidenceFresh: z.boolean().optional() }).passthrough(),
 }).passthrough().nullable(), refresh: z.unknown().nullable() }).passthrough();
+const currentRoleAnalysis = z.object({ posting_revision: z.number().int().positive(), source_hash: z.string() });
 const response = z.object({ rows: z.array(z.object({ job, fit: fit.nullable(), preparation: preparation.nullable(),
+  current_role_analysis: currentRoleAnalysis.nullable().optional(),
   compensation: compensation.nullable(), scalars: z.record(z.string(), z.unknown()), revisions: z.record(z.string(), z.unknown()) }).passthrough()),
   total: z.number().int().nonnegative(), offset: z.number().int().nonnegative(), limit: z.number().int().positive(), query_revision: z.string(),
   modules: z.object({ fit: feature, preparation: feature, compensation: feature, applications: feature.optional(), resumes: feature.optional() }).passthrough(),

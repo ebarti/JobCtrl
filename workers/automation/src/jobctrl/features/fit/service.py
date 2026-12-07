@@ -217,7 +217,7 @@ class FitService(InitialCohortService):
     async def assess_job(self, job_id: str, *, expected_revision: int, profile_id="default", force=False,
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
                          operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
-                         restrict_citation_ids=True) -> dict:
+                         restrict_citation_ids=True, use_citation_indices=True) -> dict:
         self._expected_revision(expected_revision)
         if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
@@ -256,7 +256,7 @@ class FitService(InitialCohortService):
             records, reused = await self.qualification.resolve_many(
                 profile_snapshot, rows, requirements_snapshot, force=force,
                 initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids,
-                restrict_citation_ids=restrict_citation_ids, cancelled=cancelled,
+                restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices, cancelled=cancelled,
             )
         qualifications = []
         for requirement, record in zip(rows, records, strict=True):

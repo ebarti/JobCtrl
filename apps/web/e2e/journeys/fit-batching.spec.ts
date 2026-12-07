@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { test, expect, json, modelCall, action, terminal, completed } from "../harness/fixtures.js";
 import { baseline, createBaseline, type Profile } from "./core-data.js";
-import { qualificationBatchDecision, qualificationKey, type QualificationBinding } from "./qualification-data.js";
+import { authoredQualificationBatchDecision, qualificationBatchDecision, qualificationKey, qualificationWireDecision, type QualificationBinding } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
 import { catalogMatching, modelSources, type CatalogContext } from "./requirements-data.js";
 import { createScoredFit, groupedCoverageDecision, impactPartition, refreshPayload, startRefresh, type GroupedCoverageContext, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
@@ -56,17 +56,19 @@ test("Fit constrains achievement selections to the saved Profile inventory and p
   const validCall = await modelCall(app, "fit.qualification-batch");
   const schema = validCall.body["response_schema"] as {
     $defs: {
-      QualificationDecision: { properties: { achievement_ids: { items: { enum: string[] } } } };
-      RequirementCitation: { properties: { source_id: { enum: string[] } } };
-      EvidenceCitation: { properties: { source_id: { enum: string[] } } };
+      IndexedQualification: { properties: { achievement_ids: { items: { enum: string[] } } } };
+      RequirementCitation: { properties: { source_id: { type: "integer"; minimum: number; maximum: number } } };
+      EvidenceCitation: { properties: { source_id: { type: "integer"; minimum: number; maximum: number } } };
     };
   };
   const acceptedAchievement = seed.library.roles[0]!.achievements[0]!;
   const offered = seed.library.roles.flatMap((role) => role.achievements.map((row) => row.achievement_id)).sort();
-  expect(schema.$defs.QualificationDecision.properties.achievement_ids.items.enum).toEqual(offered);
-  const sources = modelSources(validCall).map((row) => row.source_id).sort();
-  expect(schema.$defs.RequirementCitation.properties.source_id.enum).toEqual(sources.filter((id) => id.startsWith("requirement:")));
-  expect(schema.$defs.EvidenceCitation.properties.source_id.enum).toEqual(sources.filter((id) => id.startsWith("evidence:")));
+  expect(schema.$defs.IndexedQualification.properties.achievement_ids.items.enum).toEqual(offered);
+  const sources = modelSources(validCall).map((row) => row.source_id);
+  expect(validCall.body["context"]).toMatchObject({ qualification_citation_version: "fit-qualification-citation-indices-v1",
+    qualification_citation_source_ids: sources });
+  expect(schema.$defs.RequirementCitation.properties.source_id).toMatchObject({ type: "integer", minimum: 1, maximum: 2 });
+  expect(schema.$defs.EvidenceCitation.properties.source_id).toMatchObject({ type: "integer", minimum: 3, maximum: sources.length });
   const valid = qualificationBatchDecision(validCall, seed.choose);
   validCall.reply(valid);
   const accepted = await assessing;
@@ -103,11 +105,8 @@ test("Fit uses bounded citation indices for a large Profile and retains exact so
   };
   expect(schema.$defs["RequirementCitation"]!.properties.source_id).toMatchObject({ type: "integer", minimum: 1, maximum: 2 });
   expect(schema.$defs["EvidenceCitation"]!.properties.source_id).toMatchObject({ type: "integer", minimum: 3, maximum: sourceIds.length });
-  const authored = qualificationBatchDecision(batch, seed.choose);
-  const encode = (citations: { source_id: string; quote: string }[]) => citations.map(({ source_id, quote }) => ({ source_id: sourceIds.indexOf(source_id) + 1, quote }));
-  const wire = { requirements: authored.requirements.map((row) => ({
-    ...row, evidence: encode(row.evidence), requirement_citations: encode(row.requirement_citations),
-  })) };
+  const authored = authoredQualificationBatchDecision(batch, seed.choose);
+  const wire = qualificationWireDecision(batch, authored);
   batch.reply(wire);
   const accepted = await pending;
   expect(accepted.status(), await accepted.text()).toBe(200);
@@ -143,9 +142,10 @@ test("Fit batches cold requirements once, shares exact receipts and reuses only 
   const batch = await modelCall(app, "fit.qualification-batch");
   const context = batch.body["context"] as { requirements: QualificationBinding[]; achievements: unknown[] };
   expect(context.requirements.map((row) => row.requirement_id).sort()).toEqual(seed.snapshot.requirements.map((row) => row.requirement_id).sort());
-  const response = qualificationBatchDecision(batch, seed.choose);
+  const authored = authoredQualificationBatchDecision(batch, seed.choose);
   // Ordering is not authority: the complete reversed partition is still valid.
-  response.requirements.reverse();
+  authored.requirements.reverse();
+  const response = qualificationWireDecision(batch, authored);
   batch.reply(response);
   const accepted = await pending;
   expect(accepted.status(), await accepted.text()).toBe(200);
@@ -156,7 +156,7 @@ test("Fit batches cold requirements once, shares exact receipts and reuses only 
   expect(new Set(first.score!.assessments.map((row) => row.determination_id)).size).toBe(1);
   expect(new Set(first.score!.assessments.map((row) => row.assessment_id)).size).toBe(2);
   for (const row of first.score!.assessments) {
-    const decision = response.requirements.find((item) => item.requirement_id === row.requirement_id)!;
+    const decision = authored.requirements.find((item) => item.requirement_id === row.requirement_id)!;
     expect(row.provenance).toMatchObject({ receipt_id: row.determination_id, prompt_version: "fit-qualification-batch-v4-demand", lane: "scoring", accepted_result_fingerprint: fingerprint(response), qualification_result_fingerprint: fingerprint(decision) });
     expect(row.requirement_revision).toBe(Number(decision.requirement_revision));
     expect(row.requirement_citations).toEqual(decision.requirement_citations);
@@ -571,14 +571,10 @@ test("manual Fit indexes oversized achievement and citation inventories within i
   });
   const achievement = seed.library.roles[0]!.achievements[0]!;
   const sourceRef = achievement.source_refs[0]!;
-  const authored = qualificationBatchDecision(batch, () => ({
+  const authored = authoredQualificationBatchDecision(batch, () => ({
     achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${sourceRef.source_id}`],
   }));
-  const encode = (citations: { source_id: string; quote: string }[]) => citations.map(({ source_id, quote }) => ({ source_id: sourceIds.indexOf(source_id) + 1, quote }));
-  const wire = { requirements: authored.requirements.map((row) => ({
-    ...row, achievement_ids: row.achievement_ids.map((id) => achievementIds.indexOf(id) + 1),
-    evidence: encode(row.evidence), requirement_citations: encode(row.requirement_citations),
-  })) };
+  const wire = qualificationWireDecision(batch, authored);
   batch.reply(wire);
   await completed(api, run.runId);
   expect(await json<RefreshOperation>(api, "get", `/v1/fit/refresh/operations/${run.runId}`)).toMatchObject({

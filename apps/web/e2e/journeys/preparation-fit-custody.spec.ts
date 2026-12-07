@@ -6,6 +6,9 @@ import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
 const title = "ordinary Preparation refuses retry of unsettled initial Fit and allows its unaffected sibling";
 
 test(title, async ({ api, app }) => {
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  // Give the fixture an independent paid lane; the per-job fence remains required.
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
   const { library } = await createBaseline(api);
   const definitions = [
     { localId: "recovery", text: "Implement durable workflow recovery." },
