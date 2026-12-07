@@ -145,10 +145,16 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
     application = Application(runtime, features)
     if "resumes" in services:
         services["resumes"].wording_refresh.admit = application.admit
-        services["profile"].bind_wording_changes(services["resumes"].wording_refresh.enqueue)
+        def wording_changed(profile_id, achievement_id, approval_id, *, connection):
+            services["resumes"].wording_refresh.enqueue(profile_id, achievement_id, approval_id, connection=connection)
+            if "preparation" in services:
+                services["preparation"].wording_drafts.approved(profile_id, achievement_id, approval_id, connection=connection)
+        services["profile"].bind_wording_changes(wording_changed)
     if "preparation" in services:
         services["preparation"].bind_run_reader(application.action_run)
         services["preparation"].bind_action_admitter(application.admit)
+        if not runtime.database.read_only:
+            services["preparation"].wording_drafts.adopt_predecessor_waits()
     if "companies" in services and "contacts" in services:
         services["companies"].bind_confirmed_contacts(services["contacts"].connections.confirmed_for_employer)
     if "applications" in services:

@@ -362,7 +362,9 @@ test.describe("imported shared-cohort retry scope", () => {
     expect(before.jobIds).toHaveLength(2);
     const callsBeforeImport = app.external.calls.length;
     await app.upgradeSqliteToPostgres();
-    expect(await json(api, "get", `/v1/preparation/runs/${runId}`)).toEqual(before);
+    expect(await json(api, "get", `/v1/preparation/runs/${runId}`)).toEqual({
+      ...before, wordingChoiceDrafts: [],
+    });
 
     const retryRuns = () => json(api, "get", "/v1/action-runs?action=preparation.retry");
     const prior = await retryRuns();

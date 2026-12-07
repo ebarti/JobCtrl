@@ -1,13 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { APIRequestContext } from "@playwright/test";
-import { test, expect, json } from "../harness/fixtures.js";
+import { action, completed, terminal, modelCall, test, expect, json } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, createPosting, current, getResume, type Library, type Resume } from "./core-data.js";
+
+import { indeedPage } from "./indeed-data.js";
+import { typedExtraction } from "./requirements-data.js";
+import { qualificationBatchDecision } from "./qualification-data.js";
 
 const wording = "/v1/profile/wording";
 type Draft = Resume & { wording_refresh: { status: string; achievement_ids: string[] } | null };
-async function approve(api: APIRequestContext, library: Library, text: string) {
-  const achievement = library.roles[0]!.achievements[0]!;
+async function approve(api: APIRequestContext, library: Library, text: string, index = 0) {
+  const achievement = library.roles[0]!.achievements[index]!;
   const proposed = await json<Library>(api, "post", wording, {
     expectedProfileVersion: library.profileVersion, achievementId: achievement.achievement_id,
     sourceRefs: achievement.source_refs, text,
@@ -208,6 +212,86 @@ test("approved wording PDFs retain their explicit job template when the default 
 
 test.describe("upgrading existing approved wording", () => {
   test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
+  test("Choosing all historical wordings completes the original eligible first draft after restart", async ({ api, app, page }) => {
+    const { library } = await createBaseline(api);
+    const alternatives = ["Documented recovery for the durable service.", "Assigned review owners for operational changes."];
+    let historical = library;
+    for (const [index, phrase] of alternatives.entries()) historical = await approve(api, historical, phrase, index);
+    const ids = historical.roles[0]!.achievements.map(a => a.achievement_id).sort();
+    await app.upgradeSource();
+    const settings = await json<{revision: number}>(api, "get", "/v1/settings");
+    await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, minFitScore: 9 });
+    const posting = {job_key: "waiting-on-two-approvals", title: "Synthetic systems engineer", company: "Synthetic employer",
+      location: "Madrid", description: "The employer would prefer a Workflow Operations Certificate."};
+    const search = await action(api, "discovery.search", {queries: ["Systems engineer"], locations: ["Madrid"], boards: ["indeed"],
+      newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes: true});
+    (await app.external.next({match: call => call.path === "/jobstreaming/indeed"})).respond(indeedPage({jobs: [posting], cursor: null, complete: true}));
+    const extraction = await modelCall(app, "requirements.extract");
+    extraction.reply(typedExtraction(extraction, {credentials: [{text: posting.description, credential: "Workflow Operations Certificate",
+      priority: "nice_to_have", priorityText: posting.description}]}));
+    const qualification = await modelCall(app, "fit.qualification-batch");
+    qualification.reply(qualificationBatchDecision(qualification, () => ({kind: "missing"})));
+    const found = await completed(api, search.runId);
+    const [job] = (found.result as {newJobIds: string[]}).newJobIds;
+    type Wait = {status: string; achievementIds: string[]; actionRunId: string | null; artifactId: string | null};
+    const history = (id: string) => json<{wordingChoiceDrafts: Wait[]; steps: {stage: string; errorCode: string | null}[]}>(api, "get", "/v1/preparation/runs/" + id);
+    expect((await history(search.runId)).wordingChoiceDrafts).toEqual([]);
+    const path = "/v1/jobs/" + job + "/fit";
+    const fit = await json<{score: {revision: number}}>(api, "get", path);
+    const corrected = await json<{score: {revision: number}}>(api, "post", path + "/correct", {expected_revision: fit.score.revision,
+      score: 8, rationale: "The owner chose eight for this job and accepted assessment."});
+    const paid = app.external.calls.filter(call => call.path === "/model").length;
+    const run = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [job], resume_mode: "tailored", min_fit_score: 7});
+    await terminal(api, run.runId);
+    const held = await history(run.runId);
+    expect(held.steps.find(step => step.stage === "compose")).toMatchObject({status: "failed", errorCode: "wording_choice_required"});
+    expect(held.wordingChoiceDrafts).toMatchObject([{status: "waiting", achievementIds: ids, actionRunId: null}]);
+    const stricter = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [job], resume_mode: "tailored", min_fit_score: 8});
+    await terminal(api, stricter.runId);
+    expect((await history(stricter.runId)).wordingChoiceDrafts).toMatchObject([{status: "waiting", achievementIds: ids}]);
+    const withdraw = await action(api, "preparation.run", {recipe: "prepare", scope: "selected", job_ids: [job], resume_mode: "tailored", min_fit_score: 6});
+    await terminal(api, withdraw.runId);
+    expect((await history(withdraw.runId)).wordingChoiceDrafts).toMatchObject([{status: "waiting", achievementIds: ids}]);
+    const drafts = () => json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + job);
+    expect((await drafts()).resumes).toHaveLength(0);
+    await page.goto("/profile?section=experience");
+    async function choose(phrase: string) {
+      await page.getByRole("article", {name: "Saved wording", exact: true}).filter({hasText: phrase})
+        .getByRole("button", {name: "Use as current wording", exact: true}).click();
+      await expect(page.getByRole("article", {name: "Current wording", exact: true}).filter({hasText: phrase})).toBeVisible();
+    }
+    await choose(alternatives[0]!);
+    expect((await history(run.runId)).wordingChoiceDrafts).toMatchObject([{status: "waiting", actionRunId: null}]);
+    const latest = await json<{score: {revision: number}}>(api, "post", path + "/correct", {expected_revision: corrected.score.revision,
+      score: 7, rationale: "Only the original, lower cutoff is still satisfied."});
+    await app.restartWorker(undefined, async () => {
+      await choose(alternatives[1]!);
+      const waiting = (await history(withdraw.runId)).wordingChoiceDrafts[0]!;
+      expect(waiting.status).toBe("queued");
+      await json(api, "post", "/v1/action-runs/" + waiting.actionRunId + "/cancel", {});
+      expect((await history(run.runId)).wordingChoiceDrafts).toMatchObject([{status: "queued"}]);
+      expect((await drafts()).resumes).toHaveLength(0);
+    });
+    await expect.poll(async () => (await history(withdraw.runId)).wordingChoiceDrafts[0]?.status).toBe("cancelled");
+    expect((await history(stricter.runId)).wordingChoiceDrafts).toMatchObject([{status: "superseded", reason: "fit_not_current", actionRunId: null}]);
+    await expect.poll(async () => (await history(run.runId)).wordingChoiceDrafts[0]?.status).toBe("succeeded");
+    const final = await history(run.runId);
+    expect(final.steps).toEqual(held.steps);
+    expect((await completed(api, final.wordingChoiceDrafts[0]!.actionRunId!)).action).toBe("preparation.resume_after_wording_choice");
+    const {resumes} = await drafts();
+    expect(resumes).toHaveLength(1);
+    const prepared = current(resumes[0]!);
+    expect(prepared).toMatchObject({draft_fit_binding: {minimum: 7, revision: latest.score.revision}, renders: [{artifact_id: final.wordingChoiceDrafts[0]!.artifactId}]});
+    const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf&artifact_id=" + final.wordingChoiceDrafts[0]!.artifactId);
+    expect(pdf.ok()).toBe(true);
+    const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
+    for (const phrase of alternatives) expect(text).toContain(phrase);
+    await app.restartWorker();
+    expect((await drafts()).resumes).toEqual(resumes);
+    expect((await history(run.runId)).wordingChoiceDrafts).toEqual(final.wordingChoiceDrafts);
+    expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(paid);
+  });
+
   test("approved wording from previous releases remains available for an explicit current choice in Profile", async ({ api, app, page }) => {
     const { profile, library } = await createBaseline(api);
     // Use a built-in font that the historical renderer verifies on macOS and Linux.

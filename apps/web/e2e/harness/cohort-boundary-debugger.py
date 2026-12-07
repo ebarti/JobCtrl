@@ -5,6 +5,7 @@ rows. Journeys can change a source before the real final currentness guard, or
 restart the worker after a gateway receipt settles but before its checkpoint.
 """
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -51,7 +52,8 @@ boundaries = {
     (str(receipt_target), receipt_matches[-1]): "fit-receipt",
 }
 compose_target = root / "features/resumes/service.py"
-compose_matches = [index + 1 for index, line in enumerate(compose_target.read_text().splitlines())
+compose_source, compose_start = inspect.getsourcelines(ResumesService.compose)
+compose_matches = [index for index, line in enumerate(compose_source, compose_start)
                    if line.strip().startswith('return self.repository.create(state, event="ResumeComposed"')]
 if len(compose_matches) != 1:
     raise RuntimeError("The early resume publication boundary is ambiguous")

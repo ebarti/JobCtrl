@@ -1976,7 +1976,7 @@ previousSearchTest("a selected LinkedIn retry resumes the exact posting after co
   expect(await completed(api, retry.runId)).toMatchObject({ result: { status: "succeeded", jobIds: [jobId] } });
   expect(await terminal(api, child!.runId)).toMatchObject({ status: "succeeded", workflowId: child!.workflowId });
   expect(await json<FitState>(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ current: true, score: { score: 10 } });
-  expect(await assessmentRun(api, search.runId)).toEqual(original);
+  expect(await assessmentRun(api, search.runId)).toEqual({ ...original, wordingChoiceDrafts: [] });
   expect(await json(api, "get", `/v1/jobs/${sibling}/snapshots`)).toEqual(siblingBefore);
   expect(postingChecks(app).filter(call => call.body["url"] === posting.url)).toHaveLength(3);
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
@@ -2010,7 +2010,7 @@ previousSearchTest("stopping a selected LinkedIn retry cancels a paused check of
   expect(await assessmentRun(api, retry.runId)).toMatchObject({ status: "cancelled", steps: expect.arrayContaining([expect.objectContaining({
     jobId, stage: "enrich", status: "cancelled", postingRevision: revised.revision, errorCode: "action_cancelled",
   })]) });
-  expect(await assessmentRun(api, search.runId)).toEqual(original);
+  expect(await assessmentRun(api, search.runId)).toEqual({ ...original, wordingChoiceDrafts: [] });
   expect(await json(api, "get", `/v1/jobs/${jobId}`)).toEqual(savedRevision);
   expect(await json(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ score: null });
   await createPosting(api, "never-assessed-after-cancellation");

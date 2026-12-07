@@ -360,6 +360,14 @@ class ProfileRepository:
         self.runtime.events.append(conn, event_type, {"profileId": profile_id, "profileVersion": row["revision"], **refs},
                                    feature="profile", aggregate_id=profile_id)
 
+    def wording_snapshot(self, profile_id, revision, connection):
+        if revision is None:
+            return self.snapshot(profile_id, connection).to_dict()
+        with self.reader(connection) as conn:
+            row = conn.execute("SELECT snapshot_json FROM profile_versions WHERE profile_id=? AND revision=?",
+                               (profile_id, revision)).fetchone()
+            return json.loads(row[0]) if row else None
+
     def retain_version(self, conn, profile_id="default"):
         snapshot = self.snapshot(profile_id, connection=conn)
         conn.execute("INSERT INTO profile_versions VALUES(?,?,?)", (profile_id, snapshot.profile_revision, canonical(snapshot.to_dict())))
