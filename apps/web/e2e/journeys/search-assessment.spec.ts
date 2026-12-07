@@ -336,7 +336,7 @@ test("stopping search closes pending wording coverage and preserves the early PD
   expect(current(stopped)).toMatchObject({ revision_id: pending.revision_id, renders: pending.renders });
 });
 
-test("approval before compose restores wording-first selection without replacing Fit", async ({ api, app }) => {
+test("approval during paid Fit retains its score and requires wording refresh", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api);
   const achievement = library.roles[0]!.achievements[0]!;
   const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -354,21 +354,23 @@ test("approval before compose restores wording-first selection without replacing
       expectedProfileVersion: authored.profileVersion, expectedVariantRevision: pending.revision, exactText: pending.text, decision: "approve",
     });
   } });
-  const coverage = await modelCall(app, "fit.wording-coverage-grouped");
-  const { jobs } = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
-  const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
-  expect((await json<{ resumes: Resume[] }>(api, "get", path)).resumes).toHaveLength(0);
-  const decision = groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
-    action: "reuse_approved", status: "covered", reusableVariantId: pending.variant_id,
+  const outcome = (await completed(api, started.runId)).result as { newJobIds: string[] };
+  const [jobId] = outcome.newJobIds;
+  expect(outcome).toMatchObject({ status: "partial", acquisitionStatus: "completed", newJobs: 1,
+    preparation: { assessedJobs: 1, readyResumes: 0, failedJobs: 1,
+      failures: expect.arrayContaining([{ jobId, stage: "wording", code: "fit_refresh_required" }]),
+    },
   });
-  coverage.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === pending.variant_id
-    ? row : { ...row, status: "not_covered" }) });
-  expect((await completed(api, started.runId)).result).toMatchObject({ preparation: { readyResumes: 1, failedJobs: 0 } });
-  const { resumes } = await json<{ resumes: Resume[] }>(api, "get", path);
-  expect(resumes).toHaveLength(1);
-  expect(current(resumes[0]!).selected_variants).toContainEqual(expect.objectContaining({ variant_id: pending.variant_id }));
-  expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+  const fit = await json<FitState>(api, "get", `/v1/jobs/${jobId}/fit`);
+  const fitReceipts = await app.fitProviderReceipts();
+  expect(fitReceipts).toHaveLength(1);
+  expect(fit).toMatchObject({ current: true, score: { revision: 1,
+    assessments: [{ determination_id: fitReceipts[0]!.receiptId }],
+  } });
+  const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
+  expect(resumes).toHaveLength(0);
   expect(app.external.calls.filter((call) => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
+  expect(app.external.calls.filter((call) => call.body["operation"] === "fit.wording-coverage-grouped")).toHaveLength(0);
 });
 
 for (const mode of ["below threshold", "baseline copy", "assessment only"] as const) {
