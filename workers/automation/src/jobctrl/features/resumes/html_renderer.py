@@ -11,6 +11,7 @@ import logging
 import re
 from functools import lru_cache
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
 
 ResumeDocument = dict[str, Any]
@@ -78,6 +79,11 @@ body {
   line-height: 1.32;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
+}
+@media print {
+  /* Keep fractional glyph advances. Linux Chromium otherwise rounds them to
+     screen pixels, making kerning look like word spaces to PDF text readers. */
+  body { text-rendering: geometricPrecision; }
 }
 .resume-page {
   inline-size: 210mm;
@@ -719,6 +725,8 @@ def _render_resume_pdf_playwright(
 
     from playwright.sync_api import sync_playwright
 
+    from .pdf_text_runs import coalesce_pdf_text_runs
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**({"executable_path": executable_path} if executable_path else {}))
         page = browser.new_page(viewport=RESUME_PAGE_VIEWPORT)
@@ -726,10 +734,18 @@ def _render_resume_pdf_playwright(
             page.set_content(html_content, wait_until="load")
             page.evaluate("() => document.fonts.ready")
             page.emulate_media(media="print")
-            # A physical break after a literal hyphen becomes whitespace when
-            # copied from Chromium's PDF. Keep compounds that fit on one line
-            # intact before measuring and printing the same document.
+            # Preserve a text boundary before the contact separator. A visual
+            # flex gap alone can disappear when macOS copies an adjacent link.
+            # Keep this adjustment in the print DOM so saved editors retain
+            # their existing source and link validation.
+            # Keep compounds that fit on one line intact before printing.
             page.evaluate(r"""() => {
+              for (const separator of document.querySelectorAll('.resume-contact-separator')) {
+                if (separator.textContent !== '•') continue;
+                separator.textContent = ' •';
+                separator.style.whiteSpace = 'pre';
+                separator.style.marginInlineStart = '-0.28em';
+              }
               const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
               const compound = /\S[-\u2010]\S/u;
               const leaves = [];
@@ -777,12 +793,15 @@ def _render_resume_pdf_playwright(
   };
 })"""
             )
-            page.pdf(
-                path=output_path,
+            data = page.pdf(
                 margin={"top": "0", "right": "0", "bottom": "0", "left": "0"},
                 prefer_css_page_size=True,
                 print_background=True,
+                # Keep the DOM reading order for the right-aligned role and
+                # education fields. Tags do not change the painted layout.
+                tagged=True,
             )
+            Path(output_path).write_bytes(coalesce_pdf_text_runs(data))
             return list(layout_boxes)
         finally:
             browser.close()

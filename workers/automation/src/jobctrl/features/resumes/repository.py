@@ -132,9 +132,9 @@ class PostgresResumeRepository:
             self._receipt(conn, operation, state)
         return state
 
-    def publish_wording_coverage(self, resume_id, revision_id, update):
+    def publish_wording_coverage(self, resume_id, revision_id, update, *, connection=None):
         """Record supplemental coverage without changing document or editor version."""
-        with self.runtime.database.transaction() as conn:
+        with nullcontext(connection) if connection is not None else self.runtime.database.transaction() as conn:
             state = self.get(resume_id, connection=conn)
             if state["current_revision"] != revision_id:
                 return False

@@ -100,6 +100,60 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
   await testInfo.attach("profile-page-break-compound", { path: crossPagePath, contentType: "application/pdf" });
 });
 
+test("accepted PDFs preserve contact spacing and reading order across pages", async ({ api, app }, testInfo) => {
+  const roleSummary = 'Led the reviewed rollout of the service "Relay". Documented ownership and staged handover checks across three synthetic teams.';
+  const location = "West Harbor";
+  const phone = "+34 555 014 928";
+  const email = "copy-check@example.com";
+  const companies = Array.from({ length: 5 }, (_, index) => ({
+    ...baseline.resume.experience_entries[0]!,
+    id: `selection-role-${index}`, company: `Synthetic Monitoring Lab ${index}`,
+    title: `Operations Steward ${index}`, location, summary: roleSummary,
+    bullets: Array.from({ length: 5 }, (unused, bullet) =>
+      `Documented phase ${index + 1} of recovery checkpoint ${bullet + 1} with independent service ownership, rollout records, and a reviewed transfer plan. Maintained the shared registration process and verified the restoration exercise.`),
+  }));
+  const education = [
+    { ...baseline.resume.education_entries[0]!, id: "reading-order-education-1", institution: "Synthetic Science College",
+      location: "East Harbor", date: "2016 – 2020", degree: "Synthetic Electronics Degree" },
+    { ...baseline.resume.education_entries[0]!, id: "reading-order-education-2", institution: "Synthetic Applied College",
+      location: "South Harbor", date: "2013 – 2015", degree: "Synthetic Mechanics Degree" },
+  ];
+  const { profile } = await createBaseline(api, {
+    ...baseline,
+    personal: { ...baseline.personal, phone, email, website_url: "https://example.org/copy-check", linkedin_url: "https://www.linkedin.com/in/synthetic-copy-check" },
+    resume: { ...baseline.resume, experience_entries: companies, education_entries: education },
+  });
+  const job = await createPosting(api, "reading-order-copied");
+  const saved = await acceptBaseline(api, job.job_id, profile.profileVersion);
+  const bytes = await api.get(`/v1/resumes/${saved.resume_id}/export?format=pdf&accepted=true`);
+  expect(bytes.status()).toBe(200);
+  const pdf = await bytes.body();
+  await testInfo.attach("tagged-reading-order.pdf", { body: pdf, contentType: "application/pdf" });
+  const usePreview = process.env.JOBCTRL_E2E_PREVIEW_CLIPBOARD === "1";
+  const inspected = await app.inspectPdf(pdf, { selectWithPdfKit: true, pasteFromPreview: usePreview });
+  expect(inspected.pages).toBeGreaterThan(1);
+  expect(inspected.images).toHaveLength(inspected.pages);
+  if (process.platform === "darwin") expect(inspected.pdfKitSelection).toBeTruthy();
+  if (usePreview) expect(inspected.previewPaste).toBeTruthy();
+  // Pagination and copy preserve the sequence even when metadata is placed
+  // to the right of a title, with other right-aligned rows immediately below.
+  const readers = [inspected.text, ...(inspected.pdfKitSelection ? [inspected.pdfKitSelection] : []),
+    ...(inspected.previewPaste ? [inspected.previewPaste] : [])];
+  for (const text of readers) {
+    const plain = text.normalize("NFC").replace(/\s+/gu, " ");
+    expect(plain).toContain(`${phone} •`);
+    expect(plain).toContain(`${email} •`);
+    expect(plain.split(roleSummary)).toHaveLength(companies.length + 1);
+    let offset = 0;
+    for (const field of [...companies.flatMap((entry) => [entry.company, entry.location, entry.title, ...entry.bullets]),
+      ...education.flatMap((entry) => [entry.institution, entry.location, entry.date, entry.degree])]) {
+      const match = plain.indexOf(field, offset);
+      expect(match, `Source field follows the preceding field: ${field}`).toBeGreaterThanOrEqual(offset);
+      offset = match + field.length;
+    }
+  }
+});
+
 test("the exported PDF audit binds ordered Unicode source text and refuses faulty prints without replacing the accepted file", async ({
   app, api, browser, page,
 }, testInfo) => {

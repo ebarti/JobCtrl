@@ -640,7 +640,7 @@ class ResumesService:
                 self.repository.abandon_file_intent(artifact["artifact_id"])
             raise
 
-    def settle_fixed_wording_coverage(self, resume_id, revision_id, *, failure_code=None):
+    def settle_fixed_wording_coverage(self, resume_id, revision_id, *, failure_code=None, connection=None):
         def update(revision, conn):
             fixed = revision.get("fixed_wording_coverage")
             if not fixed:
@@ -666,7 +666,7 @@ class ResumesService:
             revision["fixed_wording_coverage"] = updated
             return True
 
-        return self.repository.publish_wording_coverage(resume_id, revision_id, update)
+        return self.repository.publish_wording_coverage(resume_id, revision_id, update, connection=connection)
 
     @staticmethod
     def _retain_fixed_wording_coverage(revision, fixed):

@@ -724,7 +724,7 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-httpx", specifier = ">=0.48b0" },
     { name = "opentelemetry-sdk", specifier = ">=1.27" },
     { name = "pandas", specifier = ">=2.0" },
-    { name = "playwright", specifier = ">=1.40" },
+    { name = "playwright", specifier = ">=1.42" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "publicsuffix2", specifier = ">=2.20191221,<3" },
     { name = "pyasn1", marker = "extra == 'providers'", specifier = ">=0.6.4" },
