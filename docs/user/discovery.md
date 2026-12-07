@@ -73,8 +73,8 @@ place. Role assessment and candidate work authorization have separate evidence.
 ### How target search controls are used
 
 Each saved role title becomes a search query. The saved locations and work
-arrangements supply the source filters. Tracks, seniority, areas of interest and
-specializations guide the role match after a source returns a posting.
+arrangements supply the source filters. The role terms used across the selected boards define which jobs belong in this
+search. If two boards list the same opening, the role criteria stay the same.
 
 The ordinary **Start search** path uses the current Profile Search preferences
 and saved Discovery board/limit policy. It explicitly sets empty one-run
@@ -84,24 +84,21 @@ supported contextual/CLI uses, not rewritten. **Search-only overrides** can
 supply literal queries and locations for one request without replacing saved
 preferences. The effective search summary shows which inputs the run used.
 
-For LinkedIn, JobCtrl sends the selected location and remote filter with the role
-query. A result stays eligible even if its description gives a different location
-or says nothing about remote work. Jobs shows the location reported by the source.
+JobCtrl sends your search terms and supported location and remote filters to
+each selected board. On LinkedIn, the role is the keyword query and Remote is a
+provider filter. A different location in the listing can still appear in Jobs.
 
-In a search using saved roles, an exact saved role title passes directly. JobCtrl
-reviews the remaining LinkedIn titles in parallel batches against your saved
-roles and preferences. It reads a posting’s responsibilities to decide role
-relevance only when the title is ambiguous. A literal one-run query can explore
-other roles. It uses LinkedIn’s location filter without adding a saved-role
-screen.
+Each search captures the full posting. During Requirements, one model call
+reads its title, description and the role terms used in the search. If
+the work matches any term, the same response supplies its requirements and the
+job can proceed to Fit. If the work falls outside the terms, JobCtrl excludes
+it from that search and skips Fit and résumé preparation. An inconclusive or
+failed check is recorded separately so it can be reviewed or retried.
+A one-run query uses the terms you entered for that search.
 
-An accepted job still needs a complete posting before JobCtrl assesses your
-qualifications. Your explicit company, title and description rules also apply.
-An existing complete posting can supply the description. If the board shows
-a different title for the same opening, JobCtrl checks the new title. Repeated
-observations with identical inputs reuse their role decision. Other boards use their
-own admission policies, and a resumed search keeps the policy it started with.
-Person Fit compares your Profile evidence to the requirements of the saved job.
+Your explicit employer, title and description rules still apply. The search
+can reuse the complete description of a previously saved opening. Existing
+searches keep the assessment policy they started with.
 
 When multiple board queries share a finite new-job limit, each query gets a
 share of the remaining places. Previously saved jobs, duplicates and exclusions
@@ -110,10 +107,12 @@ places for the other queries. Discovery uses committed admissions and received
 LinkedIn listings to give competing queries a turn. LinkedIn location variants
 of one query share the same count of received listings.
 
-The run's `newJobs` counts newly created job identities. `observedJobs` includes
-accepted observations of previously saved jobs. `roleTargetObservations` shows
-the number of role checks by verdict and the count missing a posting description.
-Filtered listings are recorded separately from observations admitted to Jobs.
+The run's `newJobs` counts distinct new openings kept by the search. A new
+opening provisionally takes a place while Requirements checks it. A confirmed
+role mismatch frees that place so an active search can take another result.
+`observedJobs` also includes previously saved jobs seen in this search.
+`roleTargetObservations` groups sightings by recorded verdict. Search details
+keep the counts of received and excluded listings separately.
 
 Open **Search details** on Jobs or expand a run in **Recent searches** to see
 what each board returned. The run shows its start, last update and new-job limit.
@@ -130,8 +129,8 @@ already saved, excluded, pending and beyond-limit postings.
 
 The board registry summarizes up to 100 recorded searches per board. Its
 preview reads up to ten saved postings and shows their observation times.
-LinkedIn titles from each received page can be screened together. JobCtrl reuses
-eligible saved posting details and records decisions against the search criteria.
+JobCtrl reuses eligible saved posting details and records role decisions against
+the search terms and posting used for Requirements.
 Each search keeps its own
 observation. Search details identifies listings whose full description was
 missing, unsupported or returned for a different posting. Retry the search
@@ -140,11 +139,10 @@ When several queries in one search return the same LinkedIn posting, JobCtrl
 reuses a description it already fetched for that posting, even after a worker
 restart. Each query still records its result. A new search can fetch fresh details.
 
-Saved role titles are sent to the board as written. Model-backed checks begin
-when the search receives candidate postings. Before starting a search that
-needs a role or work-location check, JobCtrl verifies that the selected model
-can account for cost under a positive daily budget. If a pricing quote is missing, review
-**Budgets** from the search feedback and start again after saving.
+Each model call uses your selected provider and budget. If a positive daily
+budget requires a missing price quote, open **Budgets** from the assessment
+feedback, save the quote and retry the affected job.
+
 Remote and posting age remain valid search preferences. Each board runs with
 its own supported request and checkpoint. Indeed Remote requests retain Remote
 and apply the age cutoff locally using the provider's reported publication date;

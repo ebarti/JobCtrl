@@ -385,6 +385,7 @@ class PreparationStore:
             steps = conn.execute(
                 "SELECT job_id,stage,status,result_json,error_code,updated_at,CASE "
                 "WHEN stage IN ('enrich','role_analysis') THEN (input_json::jsonb->>'expected_revision')::integer "
+                "WHEN stage='requirements' AND input_json::jsonb->>'shared'='search_role' THEN (input_json::jsonb->>'posting_revision')::integer "
                 "WHEN stage IN ('requirements','requirements_extract') THEN (input_json::jsonb->>'expected_posting_revision')::integer "
                 "WHEN stage='fit' THEN (input_json::jsonb#>>'{_requirements_binding,posting_revision}')::integer END posting_revision "
                 "FROM preparation_steps WHERE run_id=? ORDER BY storage_order", (run_id,),

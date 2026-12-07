@@ -2,7 +2,7 @@ import { action, completed, expect, json, modelCall, test } from "../harness/fix
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
+import { SEARCH_ROLE_EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
 
 test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
 
@@ -35,7 +35,7 @@ test("First Search after upgrade replaces a v13 language exclusion based on the 
   board.respond(indeedPage({ jobs: [{job_key: key, title, company, location: "Madrid", description: full}],
     cursor: null, complete: true }));
   const updated = await modelCall(app, "requirements.extract");
-  expect(updated.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
+  expect(updated.body["prompt_version"]).toBe(SEARCH_ROLE_EXTRACTION_PROMPT_VERSION);
   expect(modelSources(updated)[0]!.text).toBe(full);
   updated.reply(typedExtraction(updated, { languages: [{ text: full, language: "English", priority: "must_have" }] }));
   const fit = await modelCall(app, "fit.qualification-batch");

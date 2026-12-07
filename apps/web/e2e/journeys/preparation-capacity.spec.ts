@@ -77,18 +77,20 @@ test("a search waiting for the Requirements lane survives worker replacement, ca
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   source.respond(indeedPage({ jobs: [target], cursor: null, complete: true }));
-  const members = async () => (await json<{ sharedAssessments: { assessmentRunId: string; jobId: string }[] }>(
-    api, "get", `/v1/preparation/runs/${search.runId}`)).sharedAssessments;
-  await expect.poll(members).toHaveLength(1);
-  const { assessmentRunId, jobId } = (await members())[0]!;
-  await expect.poll(() => waitEvents(api, assessmentRunId, "requirements", "model_lane_busy")).toBe(1);
+  const searchPreparation = () => json<{ pendingSearchAssessments: { jobId: string }[]; sharedAssessments: unknown[] }>(
+    api, "get", `/v1/preparation/runs/${search.runId}`);
+  await expect.poll(async () => (await searchPreparation()).pendingSearchAssessments).toHaveLength(1);
+  const { jobId } = (await searchPreparation()).pendingSearchAssessments[0]!;
+  // The role verdict carried by Requirements extraction gates shared assessment admission.
+  expect((await searchPreparation()).sharedAssessments).toEqual([]);
+  await expect.poll(() => waitEvents(api, search.runId, "requirements", "model_lane_busy")).toBe(1);
   const cancel = await action(api, "preparation.run", { recipe: "score", job_ids: [abandoned.job_id], resume_mode: "baseline" });
   await expect.poll(() => waitEvents(api, cancel.runId, "requirements", "model_lane_busy")).toBe(1);
   await json(api, "post", `/v1/action-runs/${cancel.runId}/cancel`, {});
   expect(await terminal(api, cancel.runId)).toMatchObject({ status: "cancelled" });
   const replacement = await app.restartWorker();
   expect(replacement.current).not.toBe(replacement.previous);
-  await expect.poll(() => waitEvents(api, assessmentRunId, "requirements", "model_lane_busy"), { timeout: 50_000 }).toBe(2);
+  await expect.poll(() => waitEvents(api, search.runId, "requirements", "model_lane_busy"), { timeout: 50_000 }).toBe(2);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "requirements.extract")).toHaveLength(1);
   held.reply(typedExtraction(held, { classification: "non_english", status: "unsupported_language" }));
   expect((await heldRequest).ok()).toBe(true);

@@ -40,6 +40,8 @@ class PostingRepository(Protocol):
     def decide_quarantine(self, quarantine_id, decision): ...
     def availability(self, job_id, *, connection=None): ...
     def set_visibility(self, job_ids, action, **options): ...
+    def hide_search_mismatch(self, job_id, search, revision, source_hash, conn): ...
+    def restore_search_match(self, job_id, search, revision, source_hash, conn): ...
     def create_delete_selection(self, job_ids=None, filters=None): ...
     def analysis(self, job_id, *, connection=None): ...
     def current_analysis_bindings(self, postings, *, connection): ...
@@ -119,6 +121,7 @@ def _analysis_failure_evidence(error):
 class JobsService:
     def __init__(self, repository: PostingRepository, acquirer: PostingAcquirer, role_analysis=None):
         self.repository, self.acquirer = repository, acquirer
+        self.search_visibility_guards = []
         self.fit = None
         self.role_analysis = role_analysis
 
@@ -139,6 +142,16 @@ class JobsService:
             job_id: {key: snapshot[key] for key in ("revision", "state_revision", "source_hash")}
             for job_id, snapshot in self.get_job_snapshots(job_ids, connection=connection, include_deleted=True).items()
         }
+
+    def hide_search_mismatch(self, job_id, search, revision, source_hash, connection):
+        if any(guard(job_id, connection) for guard in self.search_visibility_guards):
+            return False
+        return self.repository.hide_search_mismatch(job_id, search, revision, source_hash, connection)
+
+    def restore_search_match(self, job_id, search, revision, source_hash, connection):
+        if any(guard(job_id, connection) for guard in self.search_visibility_guards):
+            return False
+        return self.repository.restore_search_match(job_id, search, revision, source_hash, connection)
 
     def register_deletion_port(self, callback):
         self.repository.register_deletion_port(callback)

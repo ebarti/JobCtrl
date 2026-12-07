@@ -60,7 +60,7 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   expect(corrected.quotes.filter(row => amended.priority_evidence_refs.includes(row.evidence_id)))
     .toMatchObject([{ quote: mandatory, job_id: job }]);
   const before = app.external.calls.filter(row => row.path === "/model").length;
-  const second = await search("Synthetic engineering leadership");
+  const second = await search("Synthetic engineering manager");
   expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 1, failedJobs: 0 } });
   const reused = await json<Snapshot>(api, "get", route);
   expect(reused.revision).toBe(corrected.revision);

@@ -2,7 +2,6 @@ import { indeedPage } from "./indeed-data.js";
 import type { Request, Response } from "@playwright/test";
 import { completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget } from "./discovery-role-scope-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { modelSources, typedExtraction } from "./requirements-data.js";
@@ -78,17 +77,11 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   const board = await app.external.next();
   expect(board.path).toBe("/jobstreaming/indeed");
   board.respond(indeedPage({ jobs: positions, cursor: null, complete: true }));
-  let roleCount = 0;
   const held: ExternalCall[] = [];
-  while (roleCount < positions.length || held.length < userSettings.workerActivitySlots) {
+  while (held.length < userSettings.workerActivitySlots) {
     const call = await app.external.next();
-    if (call.body["operation"] === "discovery.role_target_match") {
-      replyRoleTarget(call, "match");
-      roleCount++;
-    } else {
-      expect(call.body["operation"]).toBe("requirements.extract");
-      held.push(call);
-    }
+    expect(call.body["operation"]).toBe("requirements.extract");
+    held.push(call);
   }
   expect(held).toHaveLength(userSettings.workerActivitySlots);
   const answerExtraction = (call: ExternalCall) => call.reply(typedExtraction(call, {
@@ -96,8 +89,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   }));
   try {
     await expect(progress).toContainText(/100 new jobs/i);
-    const checkpoint = progress.getByLabel("Fit preparation progress", { exact: true });
-    await expect(checkpoint).toContainText("Scoring eligible jobs as checks finish.");
+    await expect(progress).toContainText("0 of 100 jobs assessed");
     const frozen = await json<{ targetRoute: string; jobIds: string[] }>(api, "get", "/v1/preparation/runs/" + runId);
     expect(frozen.targetRoute).toBe("per_job");
     expect(new Set(frozen.jobIds).size).toBe(100);
@@ -195,7 +187,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     expect(browserWrites).not.toContain("/v1/jobs/capture");
     await expect(imports.getByRole("link", { name: "Open job" })).toHaveAttribute("href", new RegExp(imported.job_id));
     await expect(progress.getByText(/^100(?: of 100)? jobs assessed$/)).toBeVisible();
-    await expect(checkpoint).toHaveCount(0);
+    await expect(progress.getByRole("progressbar")).toHaveCount(0);
     await expect(page.getByText("50 shown / 101 total", { exact: true })).toBeVisible();
     await expect(page.locator(".connection-pill")).toHaveText("Live");
     await expect.poll(async () => (await projections.get("/v1/digest")?.json())?.newMatches)

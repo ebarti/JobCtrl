@@ -2,10 +2,8 @@ import type { APIRequestContext, Locator, Page, Response } from "@playwright/tes
 
 import { action, completed, expect, json, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { FitState } from "./fit-data.js";
 import { linkedinLocatedCard } from "./linkedin-data.js";
-import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 
 const targetRole = "Synthetic systems engineer";
@@ -15,10 +13,6 @@ const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostin
 // Independent Fit and Discovery queues can reach different external boundaries concurrently.
 function modelStream(app: ApplicationStack, match: (call: ExternalCall) => boolean): ApplicationStack {
   return { ...app, external: { ...app.external, next: (options) => app.external.next({ ...options, match }) } };
-}
-
-function roleModel(app: ApplicationStack) {
-  return modelStream(app, (call) => call.path === "/model" && call.body["operation"] === "discovery.role_target_match");
 }
 
 function assessmentModel(app: ApplicationStack) {
@@ -100,12 +94,9 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   await page.goto("/jobs");
   const original = await startSearch(page);
   (await listingAt(app, 0)).raw(listingCards([7611, 7612], true));
-  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7611)).raw(description("Maintain durable workflow recovery."));
-  await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
-  (await detailFor(app, 7612)).raw(description("Audit supplier contracts."));
-  await serveRoleTarget(roleModel(app), "mismatch");
+  (await detailFor(app, 7612)).raw("<main>No description provided.</main>");
   (await listingAt(app, 10)).raw("Too many requests", { status: 429 });
   await assessment;
 
@@ -130,13 +121,11 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   // The provider repeats both rows from the prior page. Its excluded row was
   // never saved to Jobs, so deduplicating only the Jobs table cannot skip it.
   (await listingAt(app, 10)).raw(listingCards([7611, 7612, 7613, 7614]));
-  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7613)).raw(description("Design systems for controlled operations."));
-  await serveRoleTarget(roleModel(app), "match");
   await serveSearchAssessment(assessmentModel(app), library, postingText("Design systems for controlled operations."));
   const finished = (await completed(api, original.runId)).result as { newJobIds: string[] };
   expect(finished).toMatchObject({ status: "completed", newJobs: 2, failures: [],
-    roleTargetObservations: { match: 2, mismatch: 1 }, preparation: { status: "succeeded", assessedJobs: 2 } });
+    detailUnavailable: { posting_description_missing: 1 }, preparation: { status: "succeeded", assessedJobs: 2 } });
   expect(finished.newJobIds).toHaveLength(2);
   expect(finished.newJobIds).toContain(initialJob);
   const newJob = finished.newJobIds.find(id => id !== initialJob)!;
@@ -151,7 +140,7 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   const requests = app.external.calls.filter((call) => call.path.startsWith("/jobstreaming/linkedin/"));
   expect(requests.filter((call) => call.path.startsWith(listingPath)).map((call) => Number(new URL(call.path, "http://localhost").searchParams.get("start")))).toEqual([0, 10, 10]);
   expect(requests.filter((call) => call.path.includes("/jobs/view/")).map((call) => call.path.split("/").at(-1))).toEqual(["7611", "7612", "7613"]);
-  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(3);
+  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(0);
   const reopened = await context.newPage();
   await reopened.goto("/jobs");
   await expect(reopened.getByRole("heading", { name: "Search completed", exact: true })).toBeVisible();
@@ -162,14 +151,12 @@ test("a short positive LinkedIn Retry-After resumes the same detail automaticall
   const { profile, library } = await configureSearch(api, 1);
   const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7621]));
-  await serveTitleBatch(app, "ambiguous");
   const first = await detailFor(app, 7621);
   const throttledAt = performance.now();
   first.raw("Too many requests", { status: 429, headers: { "Retry-After": "6" } });
   const retry = await detailFor(app, 7621);
   expect(performance.now() - throttledAt).toBeGreaterThanOrEqual(5_900);
   retry.raw(description("Maintain durable workflow recovery."));
-  await serveRoleTarget(roleModel(app), "match");
   await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
 
   expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1,
@@ -186,12 +173,9 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   const { profile, library } = await configureSearch(api, 2);
   const first = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7631, 7632, 7633, 7634]));
-  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7631)).raw(description("Maintain durable workflow recovery."));
-  await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
-  (await detailFor(app, 7632)).raw(description("Audit supplier contracts."));
-  await serveRoleTarget(roleModel(app), "mismatch");
+  (await detailFor(app, 7632)).raw("<main>No description provided.</main>");
   const blocked = await detailFor(app, 7633);
   const firstLimitAt = performance.now();
   blocked.raw("Too many requests", { status: 429 });
@@ -209,12 +193,10 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   expect(pids.current).not.toBe(pids.previous);
   const { call, arrivedAt } = await nextDetail;
   expect(arrivedAt - secondLimitAt).toBeGreaterThanOrEqual(8_000);
-  call.raw(description("Design systems for controlled operations."));
-  await serveRoleTarget(roleModel(app), "mismatch");
+  call.raw("<main>No description provided.</main>");
   (await detailFor(app, 7634)).raw("Too many requests", { status: 429 });
   const freshRetry = await detailFor(app, 7634);
   freshRetry.raw(description("Maintain durable workflow recovery for another team."));
-  await serveRoleTarget(roleModel(app), "match");
   await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery for another team."));
   const finished = (await completed(api, first.runId)).result as { newJobIds: string[] };
   expect(finished).toMatchObject({ status: "completed", failures: [], newJobs: 2, preparation: { status: "succeeded", assessedJobs: 2 } });
@@ -242,16 +224,14 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   await test.info().attach("fallback-waits", { contentType: "application/json", body: JSON.stringify({ waitsMs: waits }) });
   expect(app.external.calls.filter((call) => call.path.includes("/jobstreaming/linkedin/jobs/view/")).map((call) => call.path.split("/").at(-1)))
     .toEqual(["7631", "7632", "7633", "7633", "7633", "7634", "7634"]);
-  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(4);
+  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(0);
 });
 
 test("a long source cooldown survives worker replacement while one failed Fit can be retried from Jobs", async ({ api, app, page, allowResponseError }) => {
   const { profile, library } = await configureSearch(api, 2);
   const search = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   (await listingAt(app, 0)).raw(listingCards([7641, 7642]));
-  await serveTitleBatch(app, "ambiguous");
   (await detailFor(app, 7641)).raw(description("Maintain durable workflow recovery."));
-  await serveRoleTarget(roleModel(app), "match");
   const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."), { invalidEvidence: true });
   (await detailFor(app, 7642)).raw("Too many requests", { status: 429, headers: { "Retry-After": "601" } });
   await assessment;
@@ -363,9 +343,7 @@ test.describe("search timer handoff", () => {
     expect(workerStartedAt).toBeGreaterThan(deadline);
     expect(resumedAt - workerStartedAt).toBeLessThan(12_000);
     retry.raw(listingCards([7651]));
-    await serveTitleBatch(app, "ambiguous");
     (await detailFor(app, 7651)).raw(description("Maintain durable workflow recovery."));
-    await serveRoleTarget(roleModel(app), "match");
     await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
     expect((await completed(api, original.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     expect(await throttleEvents(api, original.runId)).toEqual([throttle]);

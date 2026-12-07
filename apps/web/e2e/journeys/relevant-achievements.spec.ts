@@ -1,4 +1,3 @@
-// @ts-expect-error The Node harness inventory is shared with the hosted predecessor fetch.
 import { resumeSelectionPredecessor } from "../harness/upgrade-revisions.mjs";
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";

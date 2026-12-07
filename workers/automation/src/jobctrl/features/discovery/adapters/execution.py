@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
 from jobctrl.features.discovery.chrome_capture import ChromeCapturePending
-from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds, with_provider_detail
+from jobctrl.features.discovery.domain import REQUIREMENTS_ROLE_POLICY, LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds, with_provider_detail
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
 from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointStore
@@ -413,7 +413,7 @@ class DiscoveryExecutionAdapter:
             posting = with_provider_detail(posting, posting["description"], method="jobstreaming.job_record")
             posting["provenance"]["descriptionField"] = description_field
         scope = provider_scope(listing["site"], location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
-        if listing["site"] == "linkedin" and settings.get("_linkedinTitlePolicy"):
+        if settings.get("_roleAdmissionPolicy") == REQUIREMENTS_ROLE_POLICY or (listing["site"] == "linkedin" and settings.get("_linkedinTitlePolicy")):
             posting["provenance"]["providerSearchScope"] = {"query": spec.query, "location": scope["location"],
                                                             "remoteOnly": scope["remote_only"]}
         age = None
@@ -459,7 +459,7 @@ class DiscoveryExecutionAdapter:
 
         check_role = listing["site"] == "linkedin" and settings.get("_roleTargetPolicy") in ROLE_TARGET_POLICIES
         return _Listing(key, posting, age is not None and not age["accepted"],
-                        check_role and not settings.get("_linkedinTitlePolicy"), fetch_detail)
+                        check_role and not settings.get("_linkedinTitlePolicy") and settings.get("_roleAdmissionPolicy") != REQUIREMENTS_ROLE_POLICY, fetch_detail)
 
     async def _process_listing(self, context, lease, unit, settings, item, on_role_review):
         if item.screen_error:

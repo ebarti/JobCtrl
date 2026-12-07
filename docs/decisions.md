@@ -3841,6 +3841,14 @@ evidence for [#1473](https://github.com/ebarti/JobCtrl/issues/1473).
 
 ## 2026-11-19: Saved role targets govern discovery admission
 
+**2026-12-05.** New searches on every source use the effective queries for their
+enabled sources as the role criteria. A complete posting enters Requirements, where
+one model response judges role relevance and, for relevant jobs, extracts the
+employer’s requirements. An explicit mismatch excludes the posting from that
+search. Discovery still applies the board query and the operator’s explicit
+rules. An inconclusive assessment stays distinguishable from a mismatch.
+Earlier runs retain the policies described below.
+
 **LinkedIn update (2026-12-04).** New searches trust the location and remote
 filters sent to LinkedIn. A conflicting or absent location in the description
 does not reject the listing. For searches from saved preferences, an exact saved
@@ -3874,7 +3882,7 @@ qualification policy must be restarted to admit further jobs.
 
 ## 2026-11-20 — JobStreaming owns automatic discovery
 
-**Accepted.** JobStreaming supplies the list of boards, their native query operations, pagination and posting details. JobCtrl stores the user’s selections, per-board state, run checkpoints and admitted jobs. A saved target search uses the source-bound role determination before admission and sends new jobs to person Fit.
+**Accepted.** JobStreaming supplies the list of boards, their native query operations, pagination and posting details. JobCtrl stores the user’s selections, per-board state, run checkpoints and admitted jobs. Search sends complete postings to Requirements for a source-bound role decision and sends relevant jobs to person Fit.
 
 A workspace upgrade keeps its previous jobs, run receipts and board selections. An unfinished request that selected an active employer feed from an earlier version reports the retired source and requires a new search. **Import posting URL** belongs to Jobs and uses its durable request receipt when model capacity is occupied. The browser extension supports user-initiated capture and form assistance.
 

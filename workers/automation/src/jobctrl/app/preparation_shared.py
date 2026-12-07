@@ -70,8 +70,10 @@ class SharedAssessments:
 
     @staticmethod
     def _head(conn, vacancy, profile):
-        return conn.execute('SELECT * FROM preparation_assessment_generations WHERE vacancy_id=? AND profile_id=? '
-                            'ORDER BY generation DESC LIMIT 1', (vacancy, profile)).fetchone()
+        return conn.execute("SELECT g.*, (a.payload_json::jsonb->'role_binding' IS NOT NULL) AS role_bound "
+                            "FROM preparation_assessment_generations g JOIN app_action_runs a ON a.run_id=g.action_run_id "
+                            "WHERE g.vacancy_id=? AND g.profile_id=? ORDER BY g.generation DESC LIMIT 1",
+                            (vacancy, profile)).fetchone()
 
     def _input_key(self, posting, profile, prompt, conn):
         try:
@@ -81,7 +83,7 @@ class SharedAssessments:
         return _key(hashlib.sha256(posting['full_description'].encode()).hexdigest(), revision, prompt,
                     self.preparation.requirements.assessment_execution_policy())
 
-    def subscribe(self, search, observed, conn):
+    def subscribe(self, search, observed, conn, *, existing_delivery=False, role_binding=None):
         p = self.preparation
         profile = 'default'  # The Discovery action currently binds this Profile.
         job = observed.get('vacancy_id') or observed['job_id']
@@ -93,7 +95,9 @@ class SharedAssessments:
                                 'WHERE r.search_id=? AND r.job_id=?', (search, job)).fetchone()
         if existing and existing['status'] != 'pending':
             return True
-        if not existing and conn.execute("SELECT count(*) FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected'", (search,)).fetchone()[0] >= request['limit']:
+        if (not existing and not existing_delivery and
+                conn.execute("SELECT count(*) FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected'",
+                             (search,)).fetchone()[0] >= request['limit']):
             return False
         prompt = request['refresh_catalog_prompt_version']
         input_key = self._input_key(posting, profile, prompt, conn)
@@ -104,6 +108,10 @@ class SharedAssessments:
             head['action_run_id'], connection=conn)['cancellationRequested'])
         same = bool(head and head['input_key'] == input_key)
         same_text = head and head['posting_text_hash'] == hashlib.sha256(posting['full_description'].encode()).hexdigest()
+        if (active and (head['role_bound'] or role_binding)
+                and (head['posting_revision'], head['source_hash']) != (posting['revision'], posting['source_hash'])):
+            active = False
+        bound_payload = {'role_binding': role_binding} if role_binding else {}
         if active and (same or same_text and head['stage'] == 'requirements'):
             disposition = 'joined'
         elif same_text and head['status'] == 'succeeded' and current:
@@ -113,7 +121,7 @@ class SharedAssessments:
             predecessor = head['action_run_id'] if head else None
             owner = p.action_admitter('preparation.assess_discovered', {
                 'shared': 'assessment', 'vacancy_id': job, 'profile_id': profile, 'generation': generation,
-                'catalog_prompt_version': prompt,
+                'catalog_prompt_version': prompt, **bound_payload,
             }, connection=conn, idempotency_key=_key('assessment', job, profile, generation))['runId']
             conn.execute('INSERT INTO preparation_assessment_generations '
                          '(vacancy_id,profile_id,generation,posting_revision,source_hash,posting_text_hash,input_key,action_run_id,predecessor_id,status,stage) '
@@ -131,10 +139,11 @@ class SharedAssessments:
         generation = head['generation']
         if not existing:
             payload = {'shared': 'delivery', 'search_id': search, 'job_id': job, 'posting_revision': posting['revision'],
-                       'source_hash': posting['source_hash']}
-            receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
-                                        idempotency_key=_key('deliver', search, job))
-            p.checkpoints.add_handoff(payload, receipt['runId'], conn)
+                       'source_hash': posting['source_hash'], **bound_payload}
+            if not existing_delivery:
+                receipt = p.action_admitter('preparation.assess_discovered', payload, connection=conn,
+                                            idempotency_key=_key('deliver', search, job))
+                p.checkpoints.add_handoff(payload, receipt['runId'], conn)
             conn.execute('INSERT INTO preparation_assessment_requests VALUES(?,?,?,?,?,?)',
                          (search, job, job, profile, generation, disposition))
         else:
@@ -190,6 +199,7 @@ class SharedAssessments:
         row = self._head(conn, payload['vacancy_id'], payload['profile_id'])
         if row is None or row['action_run_id'] != owner or row['generation'] != payload['generation']:
             raise ConflictError('A newer generation owns this vacancy assessment.')
+        self.preparation.search_roles.assert_transferred_source(payload, conn)
         posting = self._vacancy(row['vacancy_id'], conn)
         if hashlib.sha256(posting['full_description'].encode()).hexdigest() != row['posting_text_hash']:
             raise ConflictError('The accepted vacancy or Profile inputs changed during this assessment.')
@@ -292,14 +302,16 @@ class SharedAssessments:
                                (status, code, owner)).rowcount
         if updated or status != 'succeeded':
             return
-        subscriber = conn.execute('SELECT r.search_id,r.job_id,g.action_run_id FROM preparation_assessment_requests r '
-                                  'JOIN preparation_search_jobs h USING(search_id,job_id) '
+        subscriber = conn.execute('SELECT r.search_id,r.job_id,g.action_run_id,a.payload_json::jsonb AS payload '
+                                  'FROM preparation_assessment_requests r JOIN preparation_search_jobs h USING(search_id,job_id) '
                                   'JOIN preparation_assessment_generations g USING(vacancy_id,profile_id,generation) '
+                                  'JOIN app_action_runs a ON a.run_id=h.action_run_id '
                                   "WHERE h.action_run_id=? AND h.status<>'redirected'", (owner,)).fetchone()
         if not subscriber:
             return
         p = self.preparation
         search, job = subscriber['search_id'], subscriber['job_id']
+        p.search_roles.assert_transferred_source(subscriber['payload'], conn)
         posting = p.jobs.get_posting_snapshot(job, connection=conn)
         if self._follow_verified_vacancy(search, job, posting, conn):
             return
@@ -330,13 +342,14 @@ class SharedAssessments:
         vacancy = posting.get('vacancy_id') or posting['job_id']
         if vacancy == member:
             return False
-        self._vacancy(vacancy, conn)
+        representative = self._vacancy(vacancy, conn)
+        role_binding = self.preparation.search_roles.bind_redirect_source(search, posting, representative, conn)
         changed = conn.execute("UPDATE preparation_search_jobs SET status='redirected' WHERE search_id=? AND job_id=? "
                                "AND status<>'redirected'", (search, member)).rowcount
         if changed:
             self.preparation.checkpoints.finish_step(search, member, 'vacancy_redirect', 'succeeded',
                 result={'vacancyId': vacancy}, connection=conn)
-            if not self.subscribe(search, posting, conn):
+            if not self.subscribe(search, representative, conn, role_binding=role_binding):
                 raise ConflictError('The verified opening could not take over this search request.')
             previous = conn.execute('SELECT request_json,targets_json FROM preparation_runs WHERE run_id=?', (search,)).fetchone()
             if previous['targets_json'] is not None:
@@ -358,19 +371,38 @@ class SharedAssessments:
         p = self.preparation
         changed = False
         rows = conn.execute('SELECT r.job_id, h.action_run_id, h.status, h.posting_revision, h.source_hash, '
-                            's.status AS fit_status, s.error_code AS fit_error_code, s.result_json '
+                            's.status AS fit_status, s.error_code AS fit_error_code, '
+                            's.result_json,a.payload_json::jsonb AS payload '
                             'FROM preparation_assessment_requests r JOIN preparation_search_jobs h USING(search_id,job_id) '
+                            'JOIN app_action_runs a ON a.run_id=h.action_run_id '
                             "JOIN preparation_steps s ON s.run_id=r.search_id AND s.job_id=r.job_id AND s.stage='fit' "
                             "WHERE r.search_id=? AND h.status IN ('failed','succeeded') AND s.result_json IS NOT NULL AND s.status IN ('skipped','succeeded','failed')",
                             (search,)).fetchall()
         for row in rows:
             job = row['job_id']
             previous = json.loads(row['result_json'])
-            posting = p.jobs.get_posting_snapshot(job, connection=conn)
-            if self._follow_verified_vacancy(search, job, posting, conn):
-                changed = True
-                continue
-            if not self.preparation.jobs.assessment_admissible(posting):
+            role_binding = row['payload'].get('role_binding')
+            try:
+                p.search_roles.assert_transferred_source(row['payload'], conn)
+                posting = p.jobs.get_posting_snapshot(job, connection=conn)
+                if self._follow_verified_vacancy(search, job, posting, conn):
+                    changed = True
+                    continue
+                if not p.jobs.assessment_admissible(posting):
+                    continue
+                if role_binding is None:
+                    # Even a replacement delivery belongs to the source this Search admitted.
+                    p.search_roles.assert_admitted_source(search, job, conn)
+            except AppError as error:
+                if error.code != 'posting_source_changed' and not (role_binding
+                        and error.code in {'vacancy_identity_changed', 'posting_assessment_inadmissible'}):
+                    raise
+                # Preserve the accepted Fit record and report this delivery
+                # refusal for its member without discarding other results.
+                if row['fit_status'] != 'failed' or row['fit_error_code'] != error.code:
+                    p.checkpoints.finish_step(search, job, 'fit', 'failed', result=previous, error_code=error.code, connection=conn)
+                if row['status'] != 'failed':
+                    conn.execute("UPDATE preparation_search_jobs SET status='failed' WHERE search_id=? AND job_id=?", (search, job))
                 continue
             if not previous.get('assessmentRunId'):
                 continue
@@ -392,6 +424,8 @@ class SharedAssessments:
                 continue
             payload = {'shared': 'delivery', 'search_id': search, 'job_id': job, 'posting_revision': posting['revision'],
                        'source_hash': posting['source_hash']}
+            if role_binding:
+                payload['role_binding'] = role_binding
             compose = p.checkpoints.step(search, job, 'compose', connection=conn)
             if compose and previous.get('revision') is not None:
                 prior = {'fit': {'result': previous}, 'requirements': p.checkpoints.step(search, job, 'requirements', connection=conn)}
@@ -404,7 +438,7 @@ class SharedAssessments:
             conn.execute("UPDATE preparation_search_jobs SET status='pending',action_run_id=?,posting_revision=?,source_hash=? "
                          'WHERE search_id=? AND job_id=?', (receipt['runId'], posting['revision'], posting['source_hash'], search, job))
             conn.execute("DELETE FROM preparation_steps WHERE run_id=? AND job_id=? AND stage IN ('compose','render')", (search, job))
-            self.subscribe(search, posting, conn)
+            self.subscribe(search, posting, conn, role_binding=role_binding)
             changed = True
         return changed
 
@@ -443,6 +477,7 @@ class SharedAssessments:
                                'USING(vacancy_id,profile_id,generation) WHERE r.search_id=? AND r.job_id=?', (search,job)).fetchone()
             if row is None:
                 raise ConflictError('The search has no shared assessment subscription.')
+            p.search_roles.assert_transferred_source(payload, conn)
             posting = p.jobs.get_posting_snapshot(job, connection=conn)
             if self._follow_verified_vacancy(search, job, posting, conn):
                 return {'done': True, 'result': {'searchId': search, 'jobId': job, 'vacancyId': posting['vacancy_id']}}
@@ -458,7 +493,7 @@ class SharedAssessments:
                 # A Profile/source edit between a provider call and its final
                 # CAS can reject that call. Advance every pending subscription
                 # under the same write fence without requiring a new sighting.
-                self.subscribe(search, posting, conn)
+                self.subscribe(search, posting, conn, role_binding=payload.get('role_binding'))
                 return _wait()
             if row['status'] != 'succeeded' and not current:
                 stage = row['stage']
@@ -500,6 +535,7 @@ class SharedAssessments:
                 raise
             if failed:
                 with self.database.transaction() as conn:
+                    p.search_roles.assert_transferred_source(payload, conn)
                     posting = p.jobs.get_posting_snapshot(job, connection=conn)
                     if self._follow_verified_vacancy(search, job, posting, conn):
                         return {'done': True, 'result': {'searchId': search, 'jobId': job, 'vacancyId': posting['vacancy_id']}}

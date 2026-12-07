@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from jobctrl.app.errors import AppError
+from jobctrl.app.model_custody import model_call_scope
 from jobctrl.app.model_shared_work import owned_validation_refusal, reject_shared_result
 
 from .domain import CONTRACT_VERSION, RequirementError, fingerprint
@@ -21,6 +22,20 @@ class RequirementModelAdapter:
 
     def receipt(self, receipt_id):
         return self.gateway.receipt(receipt_id)
+
+    def retained_search_role_request(self, attempt_id):
+        for owner in (attempt_id, f"requirements.extract:{attempt_id}"):
+            with model_call_scope(owner):
+                binding = self.gateway.owned_receipt_binding("requirements.extract")
+            if binding is None:
+                continue
+            cached = self.store.model_call(binding["input_fingerprint"]) or {}
+            provenance = cached.get("provenance") or {}
+            request = provenance.get("search_role_request")
+            if (cached.get("operation") == "requirements.extract" and provenance.get("receipt_id") == binding["receipt_id"]
+                    and request and request.get("input_fingerprint") == binding["input_fingerprint"]):
+                return request
+        raise RequirementError("requirements_search_role_recovery_unavailable")
 
     @staticmethod
     def refused_extraction_receipt(attempt_id, source_ids, code, connection):
@@ -45,7 +60,7 @@ class RequirementModelAdapter:
         self, *, kind, schema, prompt_version, instruction, sources, context,
         entity_id, validate, budget=None, publication_posting=None, source_binding=None, catalog_guard=None,
         retained_request=None, pin_request=None, refused_receipt_id=None, pin_refusal=None, frozen_execution=None,
-        admission_guard=None,
+        admission_guard=None, remember_search_role_request=False,
     ):
         arguments = dict(
             operation=kind,
@@ -80,6 +95,9 @@ class RequirementModelAdapter:
             if pin_request is not None:
                 pin_request({"selection": selection, "execution": execution.identity(),
                              "arguments_fingerprint": fingerprint(arguments), "input_fingerprint": input_fingerprint})
+        search_role_request = ({"selection": selection, "execution": execution.identity(),
+                                "arguments_fingerprint": fingerprint(arguments), "input_fingerprint": input_fingerprint}
+                               if remember_search_role_request and retained_request is None else None)
         cached = (self.store.normalization_model_call(input_fingerprint) if catalog_guard is not None
                   else self.store.model_call(input_fingerprint))
         if cached is not None and refused_receipt_id is None:
@@ -128,6 +146,8 @@ class RequirementModelAdapter:
                 )}
                 provenance["accepted_result_fingerprint"] = fingerprint(parsed.model_dump())
                 provenance["contract_version"] = CONTRACT_VERSION
+                if search_role_request is not None:
+                    provenance["search_role_request"] = search_role_request
                 if budget is not None:
                     budget.reused += 1
                 accepted = self._save(input_fingerprint, kind, context, parsed, provenance,
@@ -170,6 +190,8 @@ class RequirementModelAdapter:
         provenance["receipt_id"] = receipt_id
         provenance["accepted_result_fingerprint"] = fingerprint(parsed.model_dump())
         provenance["contract_version"] = CONTRACT_VERSION
+        if search_role_request is not None:
+            provenance["search_role_request"] = search_role_request
         if provenance.get("input_fingerprint") != input_fingerprint:
             raise RequirementError("model_cache_binding_invalid")
         accepted = self._save(input_fingerprint, kind, context, parsed, provenance,
@@ -194,6 +216,8 @@ class RequirementModelAdapter:
 
     @staticmethod
     def _bind(provenance, posting, source_binding):
+        if "search_role_request" in provenance:
+            provenance = {key: value for key, value in provenance.items() if key != "search_role_request"}
         if source_binding is None:
             return provenance
         if not isinstance(posting, dict):

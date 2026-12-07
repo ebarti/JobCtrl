@@ -24,7 +24,7 @@ for (const [name, refusal] of [
     laneConcurrency: { ...settings.laneConcurrency, scoring: 4 } });
   const first = { job_key: "owned-concurrent-a", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-a", title: "Synthetic First Engineer",
     company: "Synthetic Company", description: "Maintain durable workflow recovery.", location: "Madrid" };
-  const twin = { ...first, job_key: "owned-concurrent-b", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-b", title: "Synthetic Second Engineer" };
+  const twin = { ...first, job_key: "owned-concurrent-b", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-b", company: "Synthetic Second Employer" };
   const other = { ...first, job_key: "owned-concurrent-c", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-c",
     title: "Synthetic Third Engineer", description: "Design controlled supplier payments." };
   const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic Engineer"],
@@ -38,7 +38,8 @@ for (const [name, refusal] of [
   const sharedRequirement = qualificationBindings(held)[0]!.requirement_id;
 
   // Release two more real vacancies while the first qualification is still open.
-  // The twin reuses the extraction and the mapping. The independent job can finish.
+  // The twin has the same title, description and target scope, so it reuses
+  // the extraction and mapping. The independent job can finish.
   secondPage.respond(indeedPage({ jobs: [twin, other], cursor: null, complete: true }));
   await serveSearchAssessment(model, library, other.description, { qualificationExpected: false });
   const currentJobs = (await json<{ jobs: { url: string; job_id: string }[] }>(api, "get", "/v1/jobs")).jobs;

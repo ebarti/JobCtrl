@@ -23,16 +23,17 @@ escape hatch.
 - Profile target plans, explicit Discovery query controls and one-run overrides
   are distinct authorities. Model suggestions do not change Profile preferences.
   Unknown or invalid refreshes preserve the previous accepted plan.
-- New searches with an accepted authored role plan freeze their role policy.
-  For new LinkedIn units, the provider’s location and remote parameters govern
-  search scope. The listing’s reported location is retained. An exact literal
-  saved role can establish a title match. Other titles are screened in batches
-  against the frozen targets, with independent batches sharing worker capacity.
-  Only an ambiguous title proceeds to a description-based role decision.
-  Accepting a job for Requirements and Fit still needs complete posting content.
-  One-run exploratory queries keep their literal role scope. Explicit posting
-  rules still apply. Other boards and older frozen runs retain their policies.
-- Under the description-based role and work-location policies, searches with a
+- New searches on every board freeze `roleAdmissionPolicy=requirements-role-v1`.
+  Each term goes to its selected boards with their supported location, remote
+  and age filters. Intake obtains a complete posting and honors explicit operator
+  rules. Requirements reads the full description, title and applicable search
+  terms in its existing extraction call. A match carries extracted requirements.
+  A confirmed mismatch excludes the job from that search. An invalid or
+  inconclusive judgment is a separate assessment outcome. Completed role
+  judgments can be read by run, job and revision through the role-review API.
+  Searches frozen with the old title or description role policies can finish
+  and read their historical decisions.
+- Under the earlier description-based role and work-location policies, searches with a
   Remote preference use the same determination to check
   the work location against all frozen location rows. A fully remote result
   requires affirmative posting evidence. Local results can cite the posted
@@ -128,7 +129,9 @@ escape hatch.
   The quota-filling admission transaction returns its committed budget state.
   At capacity, Discovery inspects received cards for exact saved postings,
   records their eligible observations and marks the remaining cards
-  `beyond_limit`. It opens no further board pages.
+  `beyond_limit`. Paging pauses at capacity. If Requirements then confirms
+  that a new job is outside the search, active acquisition can use its freed
+  place and continue from the saved checkpoint.
   A completed empty source still constitutes completed acquisition. `partial`
   requires both fulfilled bounded work and a failed source; all-source failure
   remains `failed`, independently of how many jobs were accepted.
@@ -202,8 +205,10 @@ time of each returned posting.
 
 The complete application composes that existing action with Preparation's
 `search` recipe, using the same public run ID for source progress, checkpointed
-job stages and cancellation. Eligible new and duplicate sightings with a
-complete accepted posting subscribe to the vacancy assessment. The Jobs launch requests `prepareResumes: true`, which adds
+job stages and cancellation. For new searches, Requirements checks the role
+against the search terms while extracting requirements from a complete
+posting. Confirmed matches can then share the vacancy assessment. The Jobs
+launch requests `prepareResumes: true`, which adds
 composition and rendering for eligible jobs at the saved Fit threshold.
 Tailored draft admissions also run job-scoped wording preparation after factual
 Fit. Profile keeps any new proposal pending and composition uses approved wording.

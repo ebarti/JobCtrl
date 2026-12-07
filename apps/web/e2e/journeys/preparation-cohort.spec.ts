@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogMatching, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, catalogMatching, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -15,7 +15,7 @@ test.describe("accepted posting and run history migration", () => {
   test.use({ sqlitePredecessor: true });
 
   test("SQLite import retains accepted posting detail and original search history before rediscovery", async ({ api, app }) => {
-    const { posting, fit } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
+    const { posting, fit, library } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
     const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
     await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1 });
     const jobPath = `/v1/jobs/${posting.job_id}`;
@@ -71,13 +71,12 @@ test.describe("accepted posting and run history migration", () => {
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    const extraction = await modelCall(app, "requirements.extract");
-    expect(modelSources(extraction)[0]!.text).toBe(detail.description);
-    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: detail.description }] }));
-    const matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, {
-      capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
-    }));
+    await serveSearchAssessment(app, library, detail.description, {
+      catalogDecision: call => catalogMatching(call, {
+        capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
+      }),
+      qualificationExpected: false,
+    });
     expect((await completed(api, next.runId)).result).toMatchObject({
       newJobs: 0, observedJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 },
     });
@@ -88,10 +87,10 @@ test.describe("accepted posting and run history migration", () => {
       expect.objectContaining({ run_id: before.runId, posting_revision: detail.revision }),
       expect.objectContaining({ run_id: next.runId, posting_revision: detail.revision }),
     ]));
-    const history = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
-    expect(history.versions).toHaveLength(2);
-    expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
-    expect(history.versions[1]).toEqual(fit.score);
+    const fitHistory = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
+    expect(fitHistory.versions).toHaveLength(2);
+    expect(fitHistory.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
+    expect(fitHistory.versions[1]).toEqual(fit.score);
     expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
       "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
     ]);
@@ -174,7 +173,7 @@ test.describe("requirements refusal receipts across a source upgrade", () => {
       if (ordinal === 1) {
         respondProducer(await modelCall(app, "jobs.role_analysis"), [source]);
         const extract = await modelCall(app, "requirements.extract");
-        const selection = typedExtraction(extract, { status: "needs_review" });
+        const selection = authoredTypedExtraction(extract, { status: "needs_review" });
         extract.reply({ ...selection, unresolved: [{ question: "Which specification applies?",
           reason: "The posting refers to an absent appendix.", evidence_refs: selection.language.evidence_refs }] });
       }
@@ -209,7 +208,7 @@ test("a refused extraction and cancellation settle only the corresponding Requir
   const rejectedJob = await captureReusePosting(api, "refused-extraction", COMMON_DEMAND);
   const rejected = await refreshJob(api, rejectedJob);
   const extraction = await modelCall(app, "requirements.extract");
-  const decision = typedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
+  const decision = authoredTypedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] });
   decision.requirements[0]!.evidence_refs = ["not-in-the-quote-inventory"];
   extraction.reply(decision);
   expect(await terminal(api, rejected.runId)).toMatchObject({ status: "failed", errorCode: "foreign_or_duplicate_evidence_id" });
@@ -521,7 +520,7 @@ for (const firstFailed of [false, true]) {
       },
     } : {});
 
-    type VisibleRun = { jobIds: string[]; executionPolicy: unknown; sharedAssessments: { jobId: string; assessmentRunId: string }[]; steps: {
+    type VisibleRun = { jobIds: string[]; executionPolicy: unknown; steps: {
       jobId: string | null; stage: string; status: string; errorCode: string | null; result: unknown;
     }[] };
     const state = () => json<VisibleRun>(api, "get", `/v1/preparation/runs/${started.runId}`);
@@ -541,16 +540,15 @@ for (const firstFailed of [false, true]) {
     expect(sourcePage.body["query"]).toContain('cursor: "saved-sibling"');
     sourcePage.respond(indeedPage({ jobs: [second], cursor: null, complete: true }));
 
-    await expect.poll(async () => (await state()).sharedAssessments).toHaveLength(2);
-    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
-    const secondId = jobs.find(row => row.url === second.url)!.job_id;
-    const owner = (await state()).sharedAssessments.find(row => row.jobId === secondId)!;
-    const queue = new URLSearchParams({ aggregateId: owner.assessmentRunId, type: "PreparationWaitingForCapacity", stage: "requirements" });
+    const queue = new URLSearchParams({ aggregateId: started.runId, type: "PreparationWaitingForCapacity", stage: "requirements" });
     const waits = async () => {
       const { events } = await json<{ events: { payload: { reason: string; jobId: string } }[] }>(api, "get", `/v1/events?${queue}`);
       return events.filter(event => event.payload.reason === "model_lane_busy").map(event => event.payload.jobId);
     };
-    await expect.poll(waits).toEqual([secondId]);
+    await expect.poll(waits).toHaveLength(1);
+    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+    const secondId = jobs.find(row => row.url === second.url)!.job_id;
+    expect(await waits()).toEqual([secondId]);
     const before = await state();
     expect(before.jobIds).toEqual(expect.arrayContaining([firstId, secondId]));
     expect(before.jobIds).toHaveLength(2);
@@ -652,12 +650,15 @@ test.describe("per-job Fit receipt recovery", () => {
     const requirements = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${jobId}/requirements`);
     const requirementId = requirements.requirements[0]!.requirement_id;
     const peer = { ...posting(62), description: first.description };
-    const callsBeforePeer = app.external.calls.length;
     const second = await startSearch(peer);
+    // The second exact demand gets a new source-bound role decision for
+    // its distinct title and reuses the established catalog and Fit authority.
+    const extraction = await modelCall(app, "requirements.extract");
+    expect(modelSources(extraction).map(source => source.text)).toEqual(expect.arrayContaining([peer.description, peer.title]));
+    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: peer.description }] }));
     expect((await completed(api, second.runId)).result).toMatchObject({
       ok: true, status: "completed", preparation: { assessedJobs: 1, failedJobs: 0 },
     });
-    expect(app.external.calls.slice(callsBeforePeer).map(call => call.path)).toEqual(["/jobstreaming/indeed"]);
     const secondJobId = await savedJob(peer.url);
     expect(secondJobId).not.toBe(jobId);
     const peerRequirements = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondJobId}/requirements`);
