@@ -97,22 +97,33 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   if (Array.from(document.querySelectorAll<HTMLElement>(modal)).some(isVisiblePostingElement)) {
     return { outcome: "loading", reason: "modal_open" };
   }
-  let description =
-    document.querySelector<HTMLElement>(".jobs-description__content .jobs-box__html-content") ??
-    document.querySelector<HTMLElement>("#job-details") ??
-    document.querySelector<HTMLElement>(".description__text .show-more-less-html__markup");
-  let text = visiblePostingText(description);
-  const legacyDescription = Boolean(text);
-  let signedInHeading: string | undefined;
-  if (!text) {
-    description = readSignedInPostingDescription();
-    text = visiblePostingText(description);
-    if (description && text) signedInHeading = readSignedInPostingHeading(description, posting.jobId);
+  const legacyDescriptions = document.querySelectorAll<HTMLElement>(
+    ".jobs-description__content .jobs-box__html-content, #job-details, .description__text .show-more-less-html__markup",
+  );
+  let text = "";
+  let postingText: string | undefined;
+  for (const candidate of legacyDescriptions) {
+    if (candidate.closest(OUTSIDE_POSTING)) continue;
+    const candidateText = visiblePostingText(candidate);
+    if (!candidateText) continue;
+    if (candidate.closest("form") || candidate.querySelector(`form, ${OUTSIDE_POSTING}`) ||
+        hasConcealedPostingText(candidate) || (text && text !== candidateText)) {
+      return { outcome: "loading", reason: "description_not_ready" };
+    }
+    if (candidateText.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
+    const panel = readPostingPanel(candidate, candidateText, posting.jobId);
+    if (!text) postingText = panel;
+    else if (postingText !== panel) postingText = undefined;
+    text = candidateText;
   }
-  if (!description || !text) return { outcome: "loading", reason: "description_not_ready" };
-  if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
-  const postingText = legacyDescription ? readPostingPanel(description, text, posting.jobId)
-    : signedInHeading ? boundedPostingText(signedInHeading, text) : undefined;
+  if (!text) {
+    const description = readSignedInPostingDescription();
+    text = visiblePostingText(description);
+    if (!description || !text) return { outcome: "loading", reason: "description_not_ready" };
+    if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
+    const heading = readSignedInPostingHeading(description, posting.jobId);
+    if (heading) postingText = boundedPostingText(heading, text);
+  }
   return {
     outcome: "captured", capturedUrl: posting.url, description: text,
     ...(postingText ? { postingText } : {}),
