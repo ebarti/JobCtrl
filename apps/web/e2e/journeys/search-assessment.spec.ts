@@ -530,7 +530,10 @@ test.describe("approval after the Fit checkpoint", () => {
     }
     const coverage = await modelCall(app, "fit.wording-coverage-grouped");
     const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
-    expect((await json<{ resumes: Resume[] }>(api, "get", path)).resumes).toHaveLength(0);
+    const early = (await json<{ resumes: Resume[] }>(api, "get", path)).resumes;
+    expect(early).toHaveLength(1);
+    expect(current(early[0]!).selected_variants).toContainEqual(expect.objectContaining({ variant_id: pending.variant_id }));
+    expect(current(early[0]!).renders).toHaveLength(1);
     const decision = groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
       action: "reuse_approved", status: "covered", reusableVariantId: pending.variant_id,
     });
@@ -540,7 +543,7 @@ test.describe("approval after the Fit checkpoint", () => {
     const { resumes } = await json<{ resumes: Resume[] }>(api, "get", path);
     expect(resumes).toHaveLength(1);
     expect(current(resumes[0]!).selected_variants).toContainEqual(expect.objectContaining({ variant_id: pending.variant_id }));
-    expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+    expect(current(resumes[0]!).fixed_wording_coverage?.status).toBe("checked");
     expect(app.external.calls.filter((call) => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
   });
 
