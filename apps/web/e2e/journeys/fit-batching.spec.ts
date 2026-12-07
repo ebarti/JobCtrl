@@ -288,13 +288,13 @@ test("a new Job initially batches historical and unseen qualifications after a f
   expect(app.external.calls).toHaveLength(beforeExact);
 });
 
-test("the uncapped scoring lane admits independent Fit actions concurrently", async ({ api, app }) => {
+test("the configured scoring lane admits independent Fit actions concurrently", async ({ api, app }) => {
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 } });
   const jobs = [];
   for (const demand of definitions) {
-    const posting = await captureReusePosting(api, "uncapped-score-" + demand.localId, demand.text);
+    const posting = await captureReusePosting(api, "concurrent-score-" + demand.localId, demand.text);
     await acceptReuseRequirements(api, app, posting, [demand], { [demand.localId]: { verdict: "new" } });
     jobs.push(posting);
   }
@@ -302,7 +302,7 @@ test("the uncapped scoring lane admits independent Fit actions concurrently", as
   const held = await Promise.all(runs.map(() => modelCall(app, "fit.qualification-batch")));
   const telemetry = await json<{ modelLanes: unknown }>(api, "get", "/v1/telemetry/pipeline");
   expect(telemetry.modelLanes).toMatchObject({ lanes: expect.arrayContaining([
-    expect.objectContaining({ lane: "scoring", active: 2, capacity: null, unresolved: 0, availableCapacity: null }),
+    expect.objectContaining({ lane: "scoring", active: 2, capacity: 2, unresolved: 0, availableCapacity: 0 }),
   ]) });
   const achievement = library.roles[0]!.achievements[0]!;
   for (const call of held) {
