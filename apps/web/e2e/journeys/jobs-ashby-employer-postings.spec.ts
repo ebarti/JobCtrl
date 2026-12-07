@@ -1,10 +1,10 @@
 import { action, completed, expect, json, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, current } from "./core-data.js";
 import { acceptedPdf } from "./consolidation-data.js";
-import { typedExtraction } from "./requirements-data.js";
+import { modelSources, typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { posting } from "./preparation-cohort-data.js";
+import { posting, respondProducer } from "./preparation-cohort-data.js";
 
 const id = "00000000-0000-4000-8000-000000000311";
 const otherId = "00000000-0000-4000-8000-000000000312";
@@ -179,12 +179,19 @@ test("verified Ashby openings link regional saved jobs without changing either p
     boards: ["indeed"], queries: ["Synthetic Hardware Director"], locations: ["Madrid"], newJobLimit: 2, hoursOld: 0,
   });
   const boardCall = await app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
-  boardCall.respond(indeedPage({ jobs: [{ ...posting(32), description: required, title: "Synthetic Hardware Director", company: "Synthetic Hardware" }],
-    cursor: null, complete: true }));
-  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
+  const rediscovered = { ...posting(32), description: required, title: "Synthetic Hardware Director", company: "Synthetic Hardware" };
+  boardCall.respond(indeedPage({ jobs: [rediscovered], cursor: null, complete: true }));
+  const role = await modelCall(app, "jobs.role_analysis");
+  expect(modelSources(role)[0]!.text).toBe(required);
+  respondProducer(role, [rediscovered]);
+  expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
+    jobIds: [south.job_id], preparation: { assessedJobs: 1, failedJobs: 0 } });
   expect(await json(api, "get", `/v1/preparation/runs/${search.runId}`)).toMatchObject({
-    sharedAssessments: [{ disposition: "reused", status: "succeeded" }],
+    steps: expect.arrayContaining([expect.objectContaining({ jobId: south.job_id, stage: "role_analysis", status: "succeeded" })]),
   });
-  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(modelCount);
+  expect(await json(api, "get", fitPath)).toMatchObject({ current: true, score: scoreBefore });
+  expect(await acceptedPdf(api, submitted.resume_id)).toEqual(pdfBefore);
+  expect(app.external.calls.filter(call => call.path === "/model").slice(modelCount).map(call => call.body.operation))
+    .toEqual(["jobs.role_analysis"]);
 
 });
