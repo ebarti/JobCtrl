@@ -248,6 +248,12 @@ the board's acknowledged position in PostgreSQL. The progress strip shows how
 many listings were received, already saved, excluded or still pending. A newly
 saved job and its independent assessment enter the database together. The worker
 can begin checking that job while another page or query is still pending.
+**Start search** also prepares a reviewable PDF for each eligible new posting
+that meets the saved minimum Fit score. It uses the saved résumé mode and
+approved wording. Search progress counts ready résumés after rendering. Open a
+job’s **Resume** tab to review its draft. An incomplete assessment, a score below
+the threshold, or a recorded eligibility blocker skips this step.
+
 A previously saved job is counted as an observation and keeps its accepted Fit.
 If LinkedIn lists the same Ashby requisition under several cities, JobCtrl
 attaches each listing to the same job when the posting detail supplies the

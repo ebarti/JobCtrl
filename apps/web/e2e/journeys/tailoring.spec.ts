@@ -6,6 +6,7 @@ import {
   json,
   modelCall,
   completed,
+  action,
   type ExternalCall,
 } from "../harness/fixtures.js";
 import {
@@ -15,6 +16,7 @@ import {
   current,
   getResume,
   type Library,
+  type Profile,
   type Resume,
 } from "./core-data.js";
 import { catalogMatching, typedExtraction } from "./requirements-data.js";
@@ -34,6 +36,43 @@ type Fit = {
 const sources = (call: ExternalCall) => call.body["sources"] as Source[];
 const citations = (values: Source[]) =>
   values.map((source) => ({ source_id: source.source_id, quote: source.text }));
+
+test("Prepare resume retries a Profile change during grouped wording coverage", async ({ api, app }) => {
+  const { posting, library, fit } = await createScoredFit(api, app, "coverage-profile-retry");
+  const achievement = library.roles[0]!.achievements[0]!;
+  const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
+  const coverageCallsBefore = app.external.calls.length;
+  const run = await action(api, "preparation.run", {
+    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  });
+  const replyWithApprovedWording = (call: ExternalCall) => call.reply(groupedCoverageDecision(call, {
+    evidenceSourceId,
+    status: "covered",
+    action: "reuse_approved",
+    reusableVariantId: achievement.baseline_variant_id,
+  }));
+  const staleCoverage = await modelCall(app, "fit.wording-coverage-grouped");
+  const before = await json<Profile>(api, "get", "/v1/profile");
+  const languages = [{ id: "language-new", language: "English", proficiency: "Fluent" }];
+  const saved = await json<Profile>(api, "patch", "/v1/profile", {
+    expectedProfileVersion: before.profileVersion,
+    profile: { ...before.profile, resume: { ...before.profile.resume, language_entries: languages } },
+  });
+  expect(saved.profileVersion).toBe(before.profileVersion + 1);
+  replyWithApprovedWording(staleCoverage);
+  const freshCoverage = await modelCall(app, "fit.wording-coverage-grouped");
+  const binding = (freshCoverage.body["context"] as GroupedCoverageContext).binding;
+  expect(binding.requirements.map((row) => row.assessment_id)).toEqual(fit.score!.assessments.map((row) => row.assessment_id));
+  replyWithApprovedWording(freshCoverage);
+  await completed(api, run.runId);
+  expect(app.external.calls.slice(coverageCallsBefore).filter((call) => call.path === "/model")
+    .map((call) => call.body["operation"])).toEqual(["fit.wording-coverage-grouped", "fit.wording-coverage-grouped"]);
+  expect(await json(api, "get", `/v1/jobs/${posting.job_id}/fit`)).toMatchObject({ current: true, score: fit.score });
+  const { resumes } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${posting.job_id}`);
+  const composed = current(resumes[0]!);
+  expect(composed.document.languages).toEqual(languages);
+  expect(composed.renders).toHaveLength(1);
+});
 
 test("approved wording composes the full baseline and failed model or render refresh retains the accepted PDF", async ({
   page,

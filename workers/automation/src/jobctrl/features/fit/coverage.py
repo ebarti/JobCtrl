@@ -399,7 +399,8 @@ class Coverage:
         if (fact_fingerprint(actual) != fact_fingerprint(profile)
                 or sorted(variant_fingerprint(row) for row in actual["approved_variants"])
                 != sorted(variant_fingerprint(row) for row in profile["approved_variants"])):
-            raise ConflictError("The frozen factual or approved wording inventory changed during preparation.")
+            raise ConflictError("The frozen factual or approved wording inventory changed during preparation.",
+                                reason="stale_profile_version")
         return current
 
     async def _request_wording(self, profile_snapshot, requirements_snapshot, achievement, entries, record, *,

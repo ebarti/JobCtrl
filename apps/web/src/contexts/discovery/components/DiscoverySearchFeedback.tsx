@@ -11,7 +11,8 @@ import { useDiscoverySearchFeedback } from "../hooks/useDiscoverySearchFeedback.
 import "./discovery-search-feedback.css";
 
 export interface DiscoveryAssessmentProgress {
-  phase: "acquiring" | "assessing" | null;
+  phase: "acquiring" | "assessing" | "preparing" | null;
+  readyResumes: number | null;
   assessedJobs: number | null; failedJobs: number | null; totalJobs: number | null;
   checkpoint: { postingsChecked: number | null; requirementsChecked: number | null; phase: "checking" | "checking_each_job" | "normalizing" | "qualifying" } | null;
   postingRetryAt: number | null;
@@ -62,6 +63,7 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const needsReconciliation = Boolean(recovery.record && (["unconfirmed", "status-unavailable", "start_failed"].includes(status) || controller.hasUnconfirmedRequest));
   const accountingFailure = status === "failed" && action?.errorCode === "cost_accounting_unavailable";
   const assessedJobs = controller.assessment?.assessedJobs ?? assessmentProgress?.assessedJobs ?? null;
+  const readyResumes = controller.assessment?.readyResumes ?? assessmentProgress?.readyResumes ?? null;
   const failedJobs = controller.assessment?.failedJobs ?? assessmentProgress?.failedJobs ?? null;
   const skippedJobs = controller.assessment?.skippedJobs ?? assessmentProgress?.skippedJobs ?? null;
   const checkpoint = active && !action?.cancellationRequested && !controller.assessment && !assessmentProgress?.unavailable ? assessmentProgress?.checkpoint : null;
@@ -83,8 +85,11 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
   const assessmentFailures = controller.assessment?.failures ?? assessmentProgress?.failures ?? [];
   const weeklyBlock = [action?.errorCode, ...assessmentFailures.map((failure) => failure.code), ...controller.sourceFailures.map((failure) => failure.code)]
     .some((code) => code != null && WEEKLY_CODES.has(code));
+  const resumeFailures = assessmentFailures.some((failure) => failure.stage === "compose" || failure.stage === "render");
   const label = accountingFailure ? "Search stopped for missing cost tracking"
+    : active && assessmentProgress?.phase === "preparing" ? "Preparing résumés"
     : active && assessmentProgress?.phase === "assessing" ? "Assessing saved jobs"
+    : status === "partial" && resumeFailures ? "Search completed with résumé preparation issues"
     : status === "partial" && failedJobs !== null && failedJobs > 0 ? controller.sourceFailures.length ? "Search completed · source and fit assessment issues" : "Search completed · some fit assessments unavailable"
     : status === "partial" && !controller.sourceFailures.length ? "Search completed with issues"
     : STATUS_LABELS[status] ?? (controller.blockedReason ? "Search needs attention" : "Ready to search");
@@ -102,10 +107,11 @@ export function DiscoverySearchFeedback({ controller, spendingAction, assessment
     <div className="discovery-search-status">
       <div className="discovery-search-status-row" role="status" aria-atomic="true">
         <h2 data-typography="strong-body">{label}</h2>
-        {(counts || assessmentCount) ? <div className="discovery-search-counts">
+        {(counts || assessmentCount || readyResumes !== null) ? <div className="discovery-search-counts">
           {staleCounts ? <span>Last recorded</span> : null}
           {counts ? <StatusBadge tone={counts.newJobs > 0 ? "ok" : "muted"}>{counts.newJobs} new jobs</StatusBadge> : null}
           {assessmentCount ? <StatusBadge>{assessmentCount}</StatusBadge> : null}
+          {readyResumes !== null ? <StatusBadge tone={readyResumes > 0 ? "ok" : "muted"}>{readyResumes} {readyResumes === 1 ? "résumé" : "résumés"} ready</StatusBadge> : null}
           {failedJobs && failedJobs > 0 ? <StatusBadge tone="danger">{failedJobs} failed</StatusBadge> : null}
           {skippedJobs && skippedJobs > 0 ? <StatusBadge>{skippedJobs} skipped</StatusBadge> : null}
         </div> : null}

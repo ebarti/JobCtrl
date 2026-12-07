@@ -33,6 +33,7 @@ const stepSchema = z.object({
 const runSchema = z.object({
   runId: z.string(), status: z.string(), recipe: z.enum([...recipeSchema.options, "search", "assess"]), parentRunId: z.string().nullable(),
   cohortFrozen: z.boolean().optional(), targetRoute: z.string().optional(),
+  prepareSearchDrafts: z.literal(true).optional(),
   executionPolicy: z.object({ version: z.enum(["search-cohort-v1", "search-jobs-v1"]) }).optional(),
   pendingSearchAssessments: z.array(z.object({
     jobId: z.string(), postingRevision: z.number().int().positive(), sourceHash: z.string(),
@@ -143,8 +144,13 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
           sharedStage === "fit_qualify" ? "qualifying" as const : sharedStage === "requirements_normalize" ? "normalizing" as const : "checking" as const,
       } : null;
     const haveTargets = run.cohortFrozen === true || run.executionPolicy?.version === "search-jobs-v1";
-    return { phase: active ? discovered ? "assessing" as const : "acquiring" as const : null,
+    const renders = targetSteps.filter((step) => step.stage === "render");
+    const preparing = targetSteps.some((step) => ["compose", "render"].includes(step.stage) && step.status === "running");
+    const readyResumes = renders.length ? renders.filter((step) => step.status === "succeeded" ||
+      (step.status === "skipped" && step.result?.skip === "resume_already_rendered")).length : null;
+    return { phase: !active ? null : preparing ? "preparing" as const : discovered ? "assessing" as const : "acquiring" as const,
       checkpoint,
+      readyResumes,
       postingRetryAt,
       assessedJobs: haveTargets ? fits.size : null,
       failedJobs: haveTargets ? new Set(failures.map((failure) => failure.jobId)).size : null,

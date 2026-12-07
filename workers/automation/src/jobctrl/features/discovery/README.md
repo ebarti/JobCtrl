@@ -179,13 +179,14 @@ Saved posting previews disclose their ten-observation bound and the observation
 time of each returned posting.
 
 The complete application composes that existing action with Preparation's
-fit-only `search` recipe, using the same public run ID for source progress,
-checkpointed job stages and cancellation. Only newly committed `newJobIds` enter
-initial assessment; prior accepted scores are never implicitly refreshed.
-The action stays active through enrichment, role analysis, Requirements and Fit,
-with no wording coverage, authoring or resume generation. Its result adds
+`search` recipe, using the same public run ID for source progress, checkpointed
+job stages and cancellation. Only newly committed `newJobIds` enter initial
+assessment. The Jobs launch requests `prepareResumes: true`, which adds
+composition and rendering for eligible jobs at the saved Fit threshold. This
+uses approved wording and leaves the draft ready for review. Its result adds
 `preparationAvailable: true` and `preparation` with `status`, `assessedJobs`,
-`failedJobs` and per-job `{jobId, stage, code}` failures. Existing `failures`
+`failedJobs`, `readyResumes` for draft-enabled runs, and per-job
+`{jobId, stage, code}` failures. Existing `failures`
 contains source failures only. Either kind makes the overall result `partial`.
 The composite's `ok` is true only on complete success; `acquisitionStatus` retains
 the independent source status. `search_outcome(run_id)` returns that exact

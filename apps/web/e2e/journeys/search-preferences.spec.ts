@@ -515,6 +515,8 @@ function searchPosting(id: string) {
 
 test("Jobs starts saved searches directly, preserves live progress across navigation and tabs, and displays canonical completion", async ({ api, app, page }, testInfo) => {
   const profile = await savedSearch(api);
+  const runtime = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: runtime.revision, resumeMode: "baseline" });
   const library = await json<Library>(api, "get", "/v1/profile/wording");
   const platform = searchPosting("Platform");
   const infrastructure = searchPosting("Infrastructure");
@@ -535,7 +537,7 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
   await start.click();
   const receipt = await queued;
   expect(receipt.status()).toBe(202);
-  expect(receipt.request().postDataJSON()).toEqual({ queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+  expect(receipt.request().postDataJSON()).toEqual({ queries: [], locations: [], expectedProfileVersion: profile.profileVersion, prepareResumes: true });
   const { runId } = await receipt.json() as { runId: string };
   const first = await app.external.next();
   expect(first.path).toBe("/jobstreaming/indeed");

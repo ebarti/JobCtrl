@@ -298,12 +298,11 @@ case-folding; clients do not guess or re-normalize display text.
 
 ## What You Can See And Control
 
-Scoring runs inside Discover preparation. The ordinary **Start search** action
-keeps its durable search identity open
-through initial assessment of its newly saved jobs. It runs enrichment, role
-analysis, Requirements and Fit, with no wording preparation or resume generation.
-Source completion and source counts do not stand in for fit completion. An
-assessment failure is a per-job outcome; earlier accepted records remain.
+Scoring runs inside Discover preparation. **Start search** keeps the same run
+open through enrichment, role analysis, Requirements and Fit. Eligible new jobs
+then receive a draft PDF using approved wording. The run reports source results,
+Fit and résumé preparation separately. An assessment or render failure is a
+per-job outcome. Earlier accepted records remain available.
 The explicit `assess` preparation recipe applies those same prerequisites and
 person-fit work to selected saved Job IDs without another search. Existing scores
 that need updating require the manual affected-matches decision. Fit checks the

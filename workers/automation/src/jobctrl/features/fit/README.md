@@ -353,6 +353,13 @@ separately. Ordinary gateway lane/workspace spend preflight still applies; work
 limits are not a guaranteed monetary maximum. Reads, saves, approval and the
 refresh's own writes admit no additional work or cascades.
 
+After saving or reusing a job score, ordinary assessment can retry wording
+coverage once when a concurrent Profile save changes its inputs. Before the
+retry it checks that the original posting and Requirements remain current and
+that the same score and qualifications are still current. Coverage only
+publishes against the newly checked Profile and its exact authority. Another
+conflict or a change to the posting or qualifications needs review.
+
 ## Public surfaces and adapter boundary
 
 HTTP, CLI and durable actions call the same `FitService`; `bootstrap.build_feature`
