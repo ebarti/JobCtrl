@@ -74,13 +74,24 @@ if refresh_target.exists():
                      if line.strip().startswith("self.store.change(resume_id, state[")]
 
 
+def pause_at(boundary, line, *, thread_only=False):
+    arm.unlink()
+    marker = paused.with_suffix(".next")
+    marker.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary, "threadOnly": thread_only}))
+    marker.replace(paused)
+    if thread_only:
+        # Release this checkpoint when the test removes the marker.
+        while paused.exists():
+            sleep(0.01)
+    else:
+        os.kill(os.getpid(), signal.SIGSTOP)
+
+
 class CohortBoundary(pdb.Pdb):
     def user_line(self, frame):
         boundary = boundaries.get((frame.f_code.co_filename, frame.f_lineno))
         if boundary and arm.exists() and arm.read_text() == boundary:
-            arm.unlink()
-            paused.write_text(json.dumps({"pid": os.getpid(), "line": frame.f_lineno, "boundary": boundary}))
-            os.kill(os.getpid(), signal.SIGSTOP)
+            pause_at(boundary, frame.f_lineno)
         self.set_continue()
 
 
@@ -108,14 +119,9 @@ def observe_stage(_code, line):
             return
     if not arm.exists() or arm.read_text() != boundary:
         return
-    arm.unlink()
-    paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
-    if boundary in {"fit-result-saved", "wording-before-publication"}:
-        # Keep this stage held while other worker threads finish database activity.
-        while paused.exists():
-            sleep(0.01)
-    else:
-        os.kill(os.getpid(), signal.SIGSTOP)
+    pause_at(boundary, line, thread_only=boundary in {
+        "compose-inputs-frozen", "fit-result-saved", "wording-before-publication",
+    })
 
 
 # Per-job preparation runs on a DBOS execution thread, outside Pdb's trace.
