@@ -213,7 +213,14 @@ inventory. If another publisher changes the catalog again, affected proposals
 keep their source-bound local standards and the reason `catalog_advanced_after_delta`.
 Stable links remain usable. A positive suggestion with an unoffered or
 structurally incompatible target gets one scoped repair on that comparison.
-Repeatedly invalid links stay local and record both receipts. Fit can assess
+When that batch contains accepted sibling standards, the repair also sees their
+complete model-authored names, definitions, posting evidence and earlier
+receipt IDs. It can link to a sibling with `same_input`. An independent standard
+requires a source-bound distinction against the supplied sibling inventory.
+An unconfirmed distinction remains unresolved with its original priority and
+quotes. Fit counts confirmed siblings once and retains unresolved weight in the
+score range. Repeatedly invalid catalog links for otherwise independent criteria
+stay local and record both receipts. Fit can assess
 these sourced requirements independently. The accepted snapshot records the
 publication revision, checked inventories, candidate counts, fallback count,
 retrieval timing and cache reuse.

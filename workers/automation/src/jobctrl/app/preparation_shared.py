@@ -14,6 +14,7 @@ from jobctrl.app.contracts import ActionContext
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.app.model_custody import assert_retryable_owners, model_call_scope
+from jobctrl.features.requirements import RequirementError, raise_application_error
 
 SCHEMA = """
 CREATE TABLE preparation_assessment_generations (
@@ -265,6 +266,8 @@ class SharedAssessments:
                     else:
                         await self.preparation.fit.assess_job(job, profile_id=row['profile_id'], expected_revision=expected,
                             reassess_stale=True, prepare_wording=False, prepare_coverage=False, operation_id=op, cancelled=cancelled)
+        except RequirementError as failure:
+            raise_application_error(failure)
         except asyncio.CancelledError:
             if not context.cancelled():
                 with self.database.connect() as conn:
@@ -460,6 +463,8 @@ class SharedAssessments:
             if row['status'] != 'succeeded' and not current:
                 stage = row['stage']
                 code = row['error_code'] or 'assessment_failed'
+                failed_attempt = (p.requirements.refusal_receipt(job, _key(row['action_run_id'], stage), code, connection=conn)
+                                  if stage == 'requirements' else None)
                 if stage == 'requirements':
                     # The prior Fit remains in Job history. It is not a step
                     # of the replacement generation that failed Requirements.
@@ -468,11 +473,12 @@ class SharedAssessments:
                         "AND result_json::jsonb->>'assessmentRunId'<>?",
                         (search, job, row['action_run_id']),
                     )
-                    result = {'assessmentRunId': row['action_run_id'], 'generation': row['generation']}
+                    result = {**(failed_attempt or {}), 'assessmentRunId': row['action_run_id'],
+                              'generation': row['generation']}
                     p.checkpoints.project_shared_step(search, job, stage, 'failed',
                         {'expected_posting_revision': row['posting_revision']}, result, conn, error_code=code)
                 else:
-                    p.checkpoints.finish_step(search, job, stage, 'failed', error_code=code, connection=conn)
+                    p.checkpoints.finish_step(search, job, stage, 'failed', result=failed_attempt, error_code=code, connection=conn)
                 failed = True
             else:
                 failed = False

@@ -661,13 +661,14 @@ export function qualifiedCatalogContext(call: ExternalCall, promptVersions: read
   return call.body["context"] as {
     scope: "shortlist" | "full_catalog";
     candidate_scope: "per_item" | "all_supplied_candidates";
+    comparison_peer_set_id?: string;
     incoming: { local_id: string; model_source_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
     candidates: { source_id: string; requirement_id: string; revision: number }[];
   };
 }
 
 export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
-  const request = qualifiedCatalogContext(call, [QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1", "requirements-qualified-catalog-delta-v1"]);
+  const request = qualifiedCatalogContext(call, [QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1", "requirements-qualified-target-repair-v2-peers", "requirements-qualified-catalog-delta-v1"]);
   expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
   return { decisions: request.incoming.map(row => {
     const choice = choices[row.local_id]!;
@@ -680,6 +681,7 @@ export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<str
     if ("incomingLocalId" in choice) target = "incoming:" + choice.incomingLocalId;
     return { local_id: row.local_id, verdict: "incomingLocalId" in choice ? "same_input" :
       choice.verdict === "uncertain" ? "unresolved" : choice.verdict, target,
+      ...(request.comparison_peer_set_id ? {distinct_from_peer_set_id: "incomingLocalId" in choice ? null : request.comparison_peer_set_id} : {}),
       evidence_ref: row.evidence_refs[0]!, reason: "Authored comparison of the supplied standard and cited posting passage." };
   }) };
 }

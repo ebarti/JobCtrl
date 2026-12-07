@@ -26,6 +26,27 @@ class RequirementError(Exception):
         super().__init__(code)
 
 
+def raise_application_error(failure: RequirementError):
+    from jobctrl.app.errors import AppError
+
+    if failure.code in {"catalog_changed", "cancelled", "stale_catalog_revision", "retrieval_index_stale", "requirements_contract_changed",
+                         "requirements_correction_call_unsettled", "requirements_consolidation_call_unsettled",
+                         "requirements_cohort_interrupted"}:
+        status = 409
+    elif failure.code in {"model_provenance_missing", "requirements_catalog_unavailable", "catalog_snapshot_invalid"}:
+        status = 503
+    else:
+        status = 422
+    raise AppError(
+        failure.code,
+        ("The complete requirement catalog could not be assessed in one call. Accepted work remains available."
+         if failure.code == "requirements_catalog_unavailable" else
+         "Requirements were not replaced. Review the source or retry the blocked determination."),
+        status,
+        details=failure.details,
+    ) from None
+
+
 @dataclass
 class ModelCallBudget:
     """One refresh's bounded new work; exact accepted reuse consumes no call."""
