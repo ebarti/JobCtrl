@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect, json, modelCall, completed } from "../harness/fixtures.js";
 import { acceptBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, groupedCoverageDecision, qualificationBatchDecision, refreshPayload, startRefresh, type GroupedCoverageContext, type PendingRefresh } from "./fit-data.js";
-import { catalogContext, citeSources, modelSources } from "./requirements-data.js";
+import { citeSources, modelSources, qualifiedCatalogContext } from "./requirements-data.js";
 import { acceptReuseRequirements, captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
 
 type Meaning = { requirement_id: string; revision: number; name: string; definition: string };
@@ -20,8 +20,7 @@ test("Requirements library follows deleted and restored job roots while retainin
 
   const second = await captureReusePosting(api, "library-lifecycle-second", "Implement and maintain durable workflow recovery.");
   await acceptReuseRequirements(api, app, second,
-    [{ localId: "recovery", text: second.description }],
-    { recovery: { verdict: "equivalent", requirementId: shared.requirement_id } });
+    [{ localId: "recovery", text: second.description }], {}, { match: false });
   const achievement = seed.library.roles[0]!.achievements[1]!;
   const association = await json<{ association_id: string }>(api, "post", "/v1/fit/associations", {
     association_id: randomUUID(), profile_id: "default", expected_profile_revision: seed.profile.profileVersion,
@@ -109,15 +108,17 @@ test("Requirements library follows deleted and restored job roots while retainin
   await json(api, "post", `/v1/jobs/${seed.posting.job_id}/delete`, {});
   await json(api, "post", `/v1/jobs/${second.job_id}/delete`, {});
   await membership([]);
-  const later = await captureReusePosting(api, "library-lifecycle-later", "Establish explicit review ownership for operational changes.");
+  const later = await captureReusePosting(api, "library-lifecycle-later", "Assign clear review ownership for operational changes.");
   const reused = await acceptReuseRequirements(api, app, later,
     [{ localId: "ownership", text: later.description }],
     { ownership: { verdict: "equivalent", requirementId: unique.requirement_id } });
-  const matching = catalogContext(reused.matching!);
-  expect(matching.candidates.map((row) => row.requirement_id).sort()).toEqual([shared.requirement_id, unique.requirement_id].sort());
+  const matching = qualifiedCatalogContext(reused.matching!);
+  const offeredIds = matching.candidates.map((row) => row.requirement_id);
+  expect(offeredIds).toContain(unique.requirement_id);
+  if (matching.scope === "full_catalog") expect(offeredIds.sort()).toEqual([shared.requirement_id, unique.requirement_id].sort());
   expect(reused.snapshot.requirements[0]!.requirement_id).toBe(unique.requirement_id);
   const epochAfterRediscovery = (await json<Catalog>(api, "get", "/v1/requirements")).catalog_revision;
-  expect(epochAfterRediscovery).toBeGreaterThan(epochBeforeVisibility);
+  expect(epochAfterRediscovery).toBe(epochBeforeVisibility);
   await membership([unique.requirement_id], epochAfterRediscovery);
   await expect(library).toContainText(unique.name);
   expect(await json<Profile>(api, "get", "/v1/profile")).toEqual(profileBefore);
@@ -236,8 +237,7 @@ test("permanent job deletion removes only orphaned canonical meanings and Fit li
   await completed(api, prime.runId);
   const second = await captureReusePosting(api, "library-permanent-second", "Implement and maintain durable workflow recovery.");
   await acceptReuseRequirements(api, app, second,
-    [{ localId: "recovery", text: second.description }],
-    { recovery: { verdict: "equivalent", requirementId: sharedId } });
+    [{ localId: "recovery", text: second.description }], {}, { match: false });
   const achievement = seed.library.roles[0]!.achievements[1]!;
   const association = await json<{ association_id: string }>(api, "post", "/v1/fit/associations", {
     association_id: randomUUID(), profile_id: "default", expected_profile_revision: seed.profile.profileVersion,
@@ -289,9 +289,11 @@ test("permanent job deletion removes only orphaned canonical meanings and Fit li
   const replacement = await acceptReuseRequirements(api, app, later,
     [{ localId: "recovery", text: "Implement and maintain durable workflow recovery." },
       { localId: "ownership", text: "Establish explicit review ownership for operational changes." }],
-    { recovery: { verdict: "equivalent", requirementId: sharedId }, ownership: { verdict: "new" } }, { extract: false });
-  const matching = catalogContext(replacement.matching!);
+    { ownership: { verdict: "new" } }, { extract: false });
+  const matching = qualifiedCatalogContext(replacement.matching!);
+  expect(matching.incoming.map((row) => row.local_id)).toEqual(["ownership"]);
   expect(matching.candidates.map((row) => row.requirement_id)).toEqual([sharedId]);
+  expect(replacement.snapshot.requirements.find((row) => row.local_id === "recovery")!.requirement_id).toBe(sharedId);
   const replacementId = replacement.snapshot.requirements.find((row) => row.requirement_id !== sharedId)!.requirement_id;
   expect(replacementId).not.toBe(uniqueId);
   const replacementLibrary = await json<Library>(api, "get", "/v1/fit/requirement-library");

@@ -308,7 +308,8 @@ async function typedJob(api: APIRequestContext, app: ApplicationStack, slug: str
     ],
     education: [
       { text: texts[2]!, qualification: "Engineering degree", subjects: ["Engineering"] },
-      { text: texts[3]!, qualification: "Engineering degree", alternative: "Equivalent professional experience" },
+      { text: texts[3]!, qualification: "Engineering degree", alternative: "Equivalent professional experience",
+        alternatives: ["Equivalent professional experience"], acceptsEquivalentExperience: true },
     ],
     languages: [{ text: texts[4]!, language: "English", proficiency: "Professional working proficiency" }],
   }));
@@ -341,7 +342,7 @@ async function typedJob(api: APIRequestContext, app: ApplicationStack, slug: str
 test("typed qualifications share one batch, use permitted Profile sections and refresh only manually selected direct demands", async ({ api, app, page }, testInfo) => {
   const seed = await typedJob(api, app, "typed-sections");
   expect(seed.snapshot).toMatchObject({ contract_version: "requirements-v2", status: "complete", education: [{ category: "education" }, { category: "education" }], languages: [{ category: "language" }] });
-  expect(seed.fit.score).toMatchObject({ score: 9, formula_version: "requirement-fit-v3-equal", summary: { assessed_count: 5, supported_count: 5, qualification_coverage: 0.89 } });
+  expect(seed.fit.score).toMatchObject({ score: 9, formula_version: "requirement-fit-v4-priority", summary: { assessed_count: 5, supported_count: 5, qualification_coverage: 0.92 } });
   expect(seed.fit.score!.assessments.map((row) => row.contribution.max_points)).toEqual([1, 1, 1, 1, 1]);
   expect(seed.fit.score!.assessments.map((row) => row.wording_support)).toEqual(["section", "section", "section", "section", "section"]);
   expect(seed.fit.coverage.wording_gaps).toEqual([]);
@@ -394,8 +395,8 @@ test("typed qualifications share one batch, use permitted Profile sections and r
   expect(catalog.requirements.map((row) => row.category).sort()).toEqual(["professional_experience", "skill"]);
   for (const row of [...seed.snapshot.education, ...seed.snapshot.languages]) expect(row.requirement_id).toMatch(/^requirements-v2:direct:/);
 
-  // A second occurrence of an equivalent skill changes no arithmetic. Direct
-  // demands remain job-local, so only those three items need new qualification.
+  // The degree without the original subject condition needs a new judgment.
+  // The repeated skill and unchanged direct demands preserve their factual support.
   const duplicate = await captureReusePosting(api, "typed-duplicate", [...seed.texts, "Demonstrate the same Python programming skill."].join("\n"));
   const extracting = api.post(`/v1/jobs/${duplicate.job_id}/requirements`, { data: { expected_posting_revision: duplicate.revision, expected_revision: 0 } });
   const extraction = await modelCall(app, "requirements.extract");
@@ -405,7 +406,8 @@ test("typed qualifications share one batch, use permitted Profile sections and r
       { localId: "operations", text: seed.texts[1]!, category: "professional_experience" },
       { localId: "python-again", text: "Demonstrate the same Python programming skill.", category: "skill" },
     ],
-    education: [{ text: seed.texts[2]!, qualification: "Engineering degree" }, { text: seed.texts[3]!, qualification: "Engineering degree", alternative: "Equivalent professional experience" }],
+    education: [{ text: seed.texts[2]!, qualification: "Engineering degree" }, { text: seed.texts[3]!, qualification: "Engineering degree", alternative: "Equivalent professional experience",
+        alternatives: ["Equivalent professional experience"], acceptsEquivalentExperience: true }],
     languages: [{ text: seed.texts[4]!, language: "English", proficiency: "Professional working proficiency" }],
   }));
   const matching = await modelCall(app, "requirements.match_catalog");
@@ -419,16 +421,14 @@ test("typed qualifications share one batch, use permitted Profile sections and r
   const duplicateSnapshot = await duplicateResponse.json() as Snapshot;
   const assessing = api.post(`/v1/jobs/${duplicate.job_id}/fit/assess`, { data: assess });
   const directBatch = await modelCall(app, "fit.qualification-batch");
-  expect((directBatch.body["context"] as { requirements: QualificationBinding[] }).requirements.map((row) => row.category).sort()).toEqual(["education", "education", "language"]);
-  directBatch.reply(qualificationBatchDecision(directBatch, (binding) => binding.category === "language"
-    ? { evidenceSourceIds: [`evidence:${seed.evidence.language.source_id}`] }
-    : binding.requirement_id === duplicateSnapshot.education[0]!.requirement_id
-      ? { evidenceRoute: "education", evidenceSourceIds: [`evidence:${seed.evidence.education.source_id}`] }
-      : { kind: "transferable", evidenceRoute: "equivalent_experience", evidenceSourceIds: [`evidence:${seed.evidence.experience.source_id}`] }));
+  expect(qualificationBindings(directBatch).map(row => row.requirement_id)).toEqual([duplicateSnapshot.education[0]!.requirement_id]);
+  directBatch.reply(qualificationBatchDecision(directBatch, () => ({
+    evidenceRoute: "education", evidenceSourceIds: [`evidence:${seed.evidence.education.source_id}`],
+  })));
   const duplicateAccepted = await assessing;
   expect(duplicateAccepted.status(), await duplicateAccepted.text()).toBe(200);
   const duplicateFit = await duplicateAccepted.json() as Fit;
-  expect(duplicateFit.score).toMatchObject({ score: 9, summary: { assessed_count: 5, qualification_coverage: 0.89 } });
+  expect(duplicateFit.score).toMatchObject({ score: 9, summary: { assessed_count: 5, qualification_coverage: 0.92 } });
   const beforeSave = app.external.calls.length;
   const profile = await json<Profile>(api, "get", "/v1/profile");
   profile.profile.resume.language_entries[0]!.proficiency = "Elementary proficiency";
@@ -470,7 +470,7 @@ test("typed qualifications share one batch, use permitted Profile sections and r
     "exact_binding_reuse", "exact_binding_reuse", "exact_binding_reuse", "exact_binding_reuse", "mandatory_reassessment",
   ]);
   const refreshed = await json<Fit>(api, "get", `/v1/jobs/${seed.posting.job_id}/fit`);
-  expect(refreshed.score).toMatchObject({ score: 7, summary: { assessed_count: 5, qualification_coverage: 0.69 } });
+  expect(refreshed.score).toMatchObject({ score: 7, summary: { assessed_count: 5, qualification_coverage: 0.72 } });
   expect(refreshed.score!.assessments.find((row) => row.requirement_id === languageId)).toMatchObject({
     kind: "missing", impact_selection_kind: "mandatory_reassessment",
     impact_selection_provenance: { kind: "structural", selection_kind: "mandatory_reassessment" },

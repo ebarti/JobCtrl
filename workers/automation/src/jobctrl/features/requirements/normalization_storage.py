@@ -154,11 +154,11 @@ class NormalizationStore:
                            (operation_id, input_fingerprint, NORMALIZATION_VERSION, now()))
         return 1
 
-    def save_normalization_model_call(self, *, input_fingerprint, operation, catalog_revision, result, provenance, guard):
+    def save_normalization_model_call(self, *, input_fingerprint, operation, catalog_revision, result, provenance, guard, historical=False):
         with self.database.transaction() as connection:
             guard(connection)
             epoch = connection.execute("SELECT revision FROM requirements_catalog WHERE singleton=1").fetchone()[0]
-            if epoch != catalog_revision:
+            if not historical and epoch != catalog_revision:
                 raise RequirementError("catalog_changed")
             connection.execute("INSERT INTO requirements_normalization_cache VALUES (?,?,?,?,?,?) "
                                "ON CONFLICT(input_fingerprint) DO NOTHING",

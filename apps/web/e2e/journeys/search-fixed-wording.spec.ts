@@ -2,8 +2,8 @@ import { test, expect, action, completed, json, modelCall, type ApplicationStack
 import { createBaseline, current, type Library, type Resume } from "./core-data.js";
 import { groupedCoverageDecision, type FitState, type GroupedCoverageContext } from "./fit-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { catalogMatching, citeSources } from "./requirements-data.js";
-import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
+import { citeSources } from "./requirements-data.js";
+import { acceptReuseRequirements, captureReusePosting, type RequirementSnapshot } from "./reuse-data.js";
 import { servePostingAssessment, serveQualification } from "./search-assessment-data.js";
 
 const ownDemand = "Maintain durable workflow recovery.";
@@ -45,15 +45,14 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
     const acceptedPeer = await peerFit;
     expect(acceptedPeer.status(), await acceptedPeer.text()).toBe(200);
     const peerRequirement = peerRequirements.requirements[0]!.requirement_id;
-    const launch = async (label: string, profileLibrary: Library, requirementId?: string) => {
+    const launch = async (label: string, profileLibrary: Library, reuseRequirements = false) => {
       const search = await action(api, "discovery.search", { prepareResumes: true,
         boards: ["indeed"], queries: ["Synthetic systems engineer"], locations: ["Madrid"], newJobLimit: 1, hoursOld: 0 });
       const posting = { job_key: `fixed-wording-${label}`, url: `https://www.indeed.com/viewjob?jk=fixed-wording-${label}`,
         title: `Synthetic Systems Engineer ${label}`, company: `Synthetic Workflow ${label}`, description: ownDemand, location: "Madrid" };
       (await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" })).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-      await servePostingAssessment(app, profileLibrary, posting, requirementId ? {
-        analysisExpected: false, extractionExpected: false, qualificationExpected: false,
-        catalogDecision: (call) => catalogMatching(call, { capability: { verdict: "equivalent", requirementId } }),
+      await servePostingAssessment(app, profileLibrary, posting, reuseRequirements ? {
+        analysisExpected: false, extractionExpected: false, matchingExpected: false, qualificationExpected: false,
       } : {});
       return search;
     };
@@ -180,8 +179,17 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
     expect(await recorded.body()).toEqual(bytes);
 
     if (mode === "no gap") {
-      const later = await launch("equivalent", library, ownRequirement);
-      expect((await completed(api, later.runId)).result).toMatchObject({ status: "completed", preparation: { readyResumes: 1, wordingProposals: 0 } });
+      const providerReceipts = await app.fitProviderReceipts();
+      const later = await launch("equivalent", library, true);
+      const result = (await completed(api, later.runId)).result as { newJobIds: string[] };
+      expect(result).toMatchObject({ status: "completed", newJobs: 1, preparation: { readyResumes: 1, wordingProposals: 0 } });
+      const [laterJob] = result.newJobIds;
+      expect(laterJob).not.toBe(jobId);
+      const requirements = await json<RequirementSnapshot>(api, "get", `/v1/jobs/${laterJob}/requirements`);
+      expect(requirements.requirements).toMatchObject([{ requirement_id: ownRequirement }]);
+      const laterFit = await json<FitState>(api, "get", `/v1/jobs/${laterJob}/fit`);
+      expect(laterFit.score.assessments).toMatchObject([{ assessment_id: fit.score.assessments[0]!.assessment_id }]);
+      expect(await app.fitProviderReceipts()).toEqual(providerReceipts);
       expect(await app.wordingCoverageReceipts()).toHaveLength(1);
     }
   });

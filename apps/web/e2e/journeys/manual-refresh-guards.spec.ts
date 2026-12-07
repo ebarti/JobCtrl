@@ -17,7 +17,6 @@ import {
   type PendingRefresh,
   type RefreshOperation,
 } from "./fit-data.js";
-import { catalogMatching } from "./requirements-data.js";
 
 for (const defect of [
   "missing requirement",
@@ -163,19 +162,13 @@ test("a manual refresh publishes only its selected scored jobs while canonical q
   const extracting = api.post(`/v1/jobs/${second.job_id}/requirements`, {
     data: { expected_posting_revision: second.revision, expected_revision: 0 },
   });
-  // The exact saved body already has accepted extraction authority. The
-  // changed catalog epoch still needs one complete matching determination.
-  const matching = await modelCall(app, "requirements.match_catalog");
-  matching.reply(
-    catalogMatching(matching, {
-      recovery: {
-        verdict: "equivalent",
-        requirementId: seed.requirements.requirements[0]!.requirement_id,
-      },
-    }),
-  );
-  expect((await extracting).status()).toBe(200);
-  expect(app.external.calls.slice(beforeRequirements).map((call) => call.body["operation"])).toEqual(["requirements.match_catalog"]);
+  // The exact body and standard retain extraction and matching authority.
+  const requirements = await extracting;
+  expect(requirements.status(), await requirements.text()).toBe(200);
+  expect(await requirements.json()).toMatchObject({ requirements: seed.requirements.requirements.map(row => ({
+    requirement_id: row.requirement_id, requirement_revision: row.requirement_revision,
+  })) });
+  expect(app.external.calls).toHaveLength(beforeRequirements);
   const secondFit = await json<FitState>(
     api,
     "post",

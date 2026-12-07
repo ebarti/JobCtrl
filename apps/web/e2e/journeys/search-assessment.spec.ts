@@ -9,7 +9,7 @@ import { createScoredFit, groupedCoverageDecision, type FitState, type GroupedCo
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, citeSources, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, citeSources, modelSources, QUALIFIED_MATCH_PROMPT, typedExtraction } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 import { acceptReuseRequirements, captureReusePosting, type CapturedPosting } from "./reuse-data.js";
 
@@ -1424,10 +1424,10 @@ test("a durable wording refresh keeps its scoring turn ahead of identical Search
   const posting = { job_key: "wording-fifo-search", url: "https://www.indeed.com/viewjob?jk=wording-fifo-search",
     title: "Synthetic Recovery Engineer", company: "Synthetic Search Company", description: seed.posting.description, location: "Madrid" };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-  await servePostingAssessment(assessments(app), seed.library, posting, { extractionExpected: false, qualificationExpected: false,
-    catalogDecision: call => catalogMatching(call, { recovery: {
-      verdict: "equivalent", requirementId: seed.requirements.requirements[0]!.requirement_id,
-    } }) });
+  // This posting shares the seed's exact text and already accepted v14 standard.
+  await servePostingAssessment(assessments(app), seed.library, posting, {
+    extractionExpected: false, matchingExpected: false, qualificationExpected: false,
+  });
   await waitForAdmission({ aggregateId: search.runId, type: "PreparationWaitingForCapacity", stage: "wording" });
   expect(await app.wordingCoverageReceipts()).toEqual([]);
 
@@ -1436,6 +1436,11 @@ test("a durable wording refresh keeps its scoring turn ahead of identical Search
   const [, checked, found] = await Promise.all([completed(api, occupied.runId), completed(api, refresh.runId), completed(api, search.runId)]);
   expect(checked.result).toMatchObject({ coverage_preparation: { assessed_groups: 1, reused_groups: 0 } });
   expect(found.result).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+  const { newJobIds: [jobId] } = found.result as { newJobIds: string[] };
+  const snapshot = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${jobId}/requirements`);
+  expect(snapshot.requirements[0]!.requirement_id).toBe(seed.requirements.requirements[0]!.requirement_id);
+  for (const operation of ["requirements.extract", "requirements.match_catalog"])
+    expect(app.external.calls.filter(call => call.body["operation"] === operation), operation).toHaveLength(2);
   const preparation = await json<{ steps: { stage: string; status: string; result: unknown }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   expect(preparation.steps.find(row => row.stage === "wording")).toMatchObject({
     status: "succeeded", result: { assessedRelations: 0, reusedRelations: 1 },
@@ -2282,7 +2287,7 @@ test("explicit saved-job assessment recovers fit without acquisition and preserv
   await expect(runRows.nth(0).getByRole("button", { name: /^Assess selected jobs/ })).toHaveAttribute("aria-expanded", "false");
   expect(app.external.calls.some((call) => call.path === "/jobstreaming/indeed" || call.path === "/posting-page")).toBe(false);
   expect(app.external.calls.filter(call => call.body["operation"] === "requirements.match_catalog")
-    .map(call => call.body["prompt_version"])).toEqual([REFRESH_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION]);
+    .map(call => call.body["prompt_version"])).toEqual([QUALIFIED_MATCH_PROMPT, QUALIFIED_MATCH_PROMPT]);
   const operations = app.external.calls.filter((call) => call.path === "/model").map((call) => String(call.body["operation"]));
   expect(operations.filter((operation) => operation === "fit.qualification-batch")).toHaveLength(1);
   expect(operations.some((operation) => operation.startsWith("fit.coverage") || operation.startsWith("profile.wording") || operation.startsWith("resumes."))).toBe(false);
@@ -2417,8 +2422,6 @@ test("search reuses an already checked demand and reports a source edit before f
     expect(call.path === "/model" ? call.body["operation"] : call.path).toBe(expected);
     respondProducer(call, [second]);
   }
-  const matching = await modelCall(worker, "requirements.match_catalog");
-  matching.reply(catalogMatching(matching, { capability: { verdict: "equivalent", requirementId: requirement.requirement_id } }));
   const secondId = await saved(second.url);
   await expect.poll(async () => (await json<FitState>(api, "get", `/v1/jobs/${secondId}/fit`)).current).toBe(true);
   const peer = await json<FitState>(api, "get", `/v1/jobs/${secondId}/fit`);
@@ -2428,6 +2431,11 @@ test("search reuses an already checked demand and reports a source edit before f
   });
   const peerRequirement = (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondId}/requirements`)).requirements[0]!;
   expect(peerRequirement.requirement_id).toBe(requirement.requirement_id);
+  expect(peerRequirement.extraction_determination_id).toBe(requirement.extraction_determination_id);
+  expect(peerRequirement.equivalence_determination_ids).toEqual(requirement.equivalence_determination_ids);
+  expect(peerRequirement.spans).toContainEqual(expect.objectContaining({ quote: second.description }));
+  for (const operation of ["requirements.extract", "requirements.match_catalog"])
+    expect(app.external.calls.filter(call => call.body["operation"] === operation), operation).toHaveLength(1);
   expect(peerRequirement.normalized_demand.demand_fingerprint).toBe(requirement.normalized_demand.demand_fingerprint);
   await page.goto("/jobs");
   for (const posting of [first, second]) {

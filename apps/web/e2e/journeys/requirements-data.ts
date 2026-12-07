@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
-import { expect, type ExternalCall } from "../harness/fixtures.js";
+import { expect, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 
 export type ModelSource = { source_id: string; text: string };
 const V10_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
 const V11_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v11-undetermined";
 const V12_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v12-demand-scope";
-export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v13-source-passages";
+const V13_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v13-source-passages";
+export const EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v14-qualified-priorities";
 export const V6_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v6";
 export const NORMALIZATION_PROMPT_VERSION = V6_NORMALIZATION_PROMPT_VERSION + "-background-v1";
 export const BOUNDED_CONSOLIDATION_PROMPT_VERSION = NORMALIZATION_PROMPT_VERSION + "-bounded-segments-v1";
+export const QUALIFIED_CONSOLIDATION_PROMPT_VERSION = "requirements-qualified-consolidation-v1";
 export const SOURCE_DICTIONARY_PROMPT_VERSION = "requirements-capability-demand-partition-v8-sources";
 export const V9_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v9-tables";
 export const V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION = V9_NORMALIZATION_PROMPT_VERSION + "-background-v1";
@@ -44,7 +46,16 @@ export const NORMALIZATION_STORAGE_VERSION = "requirements-normalization-binding
 export const modelSources = (call: ExternalCall) =>
   call.body["sources"] as ModelSource[];
 
-export type ReusableDemand = {
+type CriterionSources = {
+  priority?: "must_have" | "nice_to_have" | "unspecified";
+  priorityText?: string;
+  otherPassages?: string[];
+  alternatives?: string[];
+  conditionsForQualification?: string[];
+  acceptsEquivalentExperience?: boolean;
+};
+
+export type ReusableDemand = CriterionSources & {
   localId: string;
   text: string;
   name?: string;
@@ -54,13 +65,13 @@ export type ReusableDemand = {
   rationale?: string | null;
   sourceNote?: string | null;
 };
-type EducationDemand = {
+type EducationDemand = CriterionSources & {
   text: string;
   qualification: string;
   subjects?: string[];
   alternative?: string | null;
 };
-type LanguageDemand = { text: string; language: string; proficiency?: string | null };
+type LanguageDemand = CriterionSources & { text: string; language: string; proficiency?: string | null };
 
 /** Authored decisions for this live external request. Literal quote binding is
  * shared plumbing; the caller supplies every meaning and language judgment. */
@@ -78,8 +89,8 @@ export function typedExtraction(
     requirements?: ReusableDemand[];
     education?: EducationDemand[];
     languages?: LanguageDemand[];
-    credentials?: { text: string; credential: string; conditions?: string }[];
-    undetermined?: { text: string; question: string; reason: string }[];
+    credentials?: (CriterionSources & { text: string; credential: string; conditions?: string })[];
+    undetermined?: (CriterionSources & { text: string; question: string; reason: string })[];
     classification?: "english" | "non_english" | "uncertain";
     status?: "complete" | "needs_review" | "unsupported_language";
   },
@@ -107,6 +118,21 @@ export function typedExtraction(
     }
     return [selected.evidence_id];
   };
+  const prioritized = call.body["prompt_version"] === EXTRACTION_PROMPT_VERSION;
+  const evidence = (row: CriterionSources & { text: string }) => {
+    const evidence_refs = refs(row.text);
+    if (!prioritized) return { evidence_refs };
+    const priority_evidence_refs = refs(row.priorityText ?? row.text);
+    return {
+      evidence_refs: [...new Set([...evidence_refs, ...(row.otherPassages ?? []).flatMap(refs), ...priority_evidence_refs])],
+      priority_evidence_refs, priority: row.priority ?? "unspecified",
+    };
+  };
+  const criterion = (row: CriterionSources & { text: string }) => ({
+    ...evidence(row),
+    ...(prioritized ? { alternatives: row.alternatives ?? [], qualification_conditions: row.conditionsForQualification ?? [],
+      accepts_equivalent_experience: row.acceptsEquivalentExperience ?? false } : {}),
+  });
   const reusable = requirements.map((row) => ({
     local_id: row.localId,
     category: row.category ?? "professional_experience",
@@ -115,25 +141,25 @@ export function typedExtraction(
     basis: row.basis ?? "explicit",
     rationale: row.rationale ?? null,
     source_note: row.sourceNote ?? null,
-    evidence_refs: refs(row.text),
+    ...criterion(row),
   }));
   const directEducation = education.map((row) => ({
     qualification: row.qualification,
     subjects: row.subjects ?? [],
     alternative: row.alternative ?? null,
     source_note: null,
-    evidence_refs: refs(row.text),
+    ...criterion(row),
   }));
   const directLanguages = languages.map((row) => ({
     language: row.language,
     proficiency: row.proficiency ?? null,
     source_note: null,
-    evidence_refs: refs(row.text),
+    ...criterion(row),
   }));
   const directCredentials = credentials.map((row) => ({
-    credential: row.credential, conditions: row.conditions ?? null, source_note: null, evidence_refs: refs(row.text),
+    credential: row.credential, conditions: row.conditions ?? null, source_note: null, ...criterion(row),
   }));
-  const unresolved = undetermined.map(({ text, question, reason }) => ({ question, reason, evidence_refs: refs(text) }));
+  const unresolved = undetermined.map((row) => ({ question: row.question, reason: row.reason, ...evidence(row) }));
   const languageRefs = passages ? [firstPassage ?? Object.keys(passages)[0]!] :
     quotes.length ? [quotes[0]!.evidence_id] : refs(source.text);
   return {
@@ -144,7 +170,7 @@ export function typedExtraction(
     education: directEducation,
     languages: directLanguages,
     ...([V10_EXTRACTION_PROMPT_VERSION, V11_EXTRACTION_PROMPT_VERSION, V12_EXTRACTION_PROMPT_VERSION,
-      EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
+      V13_EXTRACTION_PROMPT_VERSION, EXTRACTION_PROMPT_VERSION].includes(String(call.body["prompt_version"]))
       ? { credentials: directCredentials } : {}),
     unresolved,
   };
@@ -463,7 +489,7 @@ export const occurrenceRoots = (value: CatalogSlots) => Object.entries(value.dem
  * independent handles and verbatim citation selections are joined here. */
 export function catalogNormalization(call: ExternalCall, capabilities: CapabilityChoice[], demands: DemandChoice[]): CatalogSlots {
   const prompt = call.body["prompt_version"];
-  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, BOUNDED_CONSOLIDATION_PROMPT_VERSION,
+  if (typeof prompt !== "string" || ![V6_NORMALIZATION_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, BOUNDED_CONSOLIDATION_PROMPT_VERSION, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
     V9_NORMALIZATION_PROMPT_VERSION, V9_BACKGROUND_NORMALIZATION_PROMPT_VERSION, V10_NORMALIZATION_PROMPT_VERSION, ...CITED_OCCURRENCE_PROMPTS, SOURCE_DICTIONARY_PROMPT_VERSION,
     v7CohortPrompt, COHORT_NORMALIZATION_PROMPT_VERSION].includes(prompt)) throw new Error("Unexpected catalog partition version");
   return normalizationSlots(call, capabilities, demands, prompt);
@@ -628,8 +654,70 @@ function normalizationResponse<Citation>(call: ExternalCall, capabilities: Capab
  * use catalogNormalization with an authored group partition instead. Incoming
  * demands use their authored extraction definition unless the caller supplies
  * an explicit normalized/combined demandDefinition. No source text is matched. */
-export function catalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
+export const QUALIFIED_MATCH_PROMPT = "requirements-qualified-catalog-v1";
+
+export function qualifiedCatalogContext(call: ExternalCall) {
+  expect(call.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+  return call.body["context"] as {
+    scope: "shortlist" | "full_catalog";
+    candidate_scope: "per_item" | "all_supplied_candidates";
+    incoming: { local_id: string; model_source_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
+    candidates: { source_id: string; requirement_id: string; revision: number }[];
+  };
+}
+
+export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
+  const request = qualifiedCatalogContext(call);
+  expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
+  return { decisions: request.incoming.map(row => {
+    const choice = choices[row.local_id]!;
+    let target: string | null = null;
+    if ("requirementId" in choice) {
+      target = request.candidates.find(candidate => candidate.requirement_id === choice.requirementId)?.source_id ?? null;
+      expect(request.candidate_scope === "all_supplied_candidates"
+        ? request.candidates.map(item => item.source_id) : row.candidate_source_ids).toContain(target);
+    }
+    if ("incomingLocalId" in choice) target = "incoming:" + choice.incomingLocalId;
+    return { local_id: row.local_id, verdict: "incomingLocalId" in choice ? "same_input" :
+      choice.verdict === "uncertain" ? "unresolved" : choice.verdict, target,
+      evidence_ref: row.evidence_refs[0]!, reason: "Authored comparison of the supplied standard and cited posting passage." };
+  }) };
+}
+
+/** Answer the actually offered shortlist before authoring the full comparison.
+ * Choices determine meaning. The helper only checks versioned IDs and scope. */
+export async function replyQualifiedCatalogComparison(app: ApplicationStack, call: ExternalCall,
+  choices: Record<string, CatalogChoice>) {
+  const context = qualifiedCatalogContext(call);
+  if (context.scope !== "shortlist") {
+    call.reply(qualifiedCatalogMatching(call, choices));
+    return call;
+  }
+  const offeredChoices = { ...choices };
+  for (const row of context.incoming) {
+    const choice = choices[row.local_id]!;
+    if ("requirementId" in choice && !context.candidates.some(head =>
+      head.requirement_id === choice.requirementId && row.candidate_source_ids?.includes(head.source_id))) {
+      offeredChoices[row.local_id] = { verdict: "uncertain" };
+    }
+  }
+  call.reply(qualifiedCatalogMatching(call, offeredChoices));
+  if (!Object.values(offeredChoices).some(choice => choice.verdict === "uncertain" || choice.verdict === "new")) return call;
+  const fallback = await modelCall(app, "requirements.match_catalog");
+  const full = qualifiedCatalogContext(fallback);
+  expect(full.scope).toBe("full_catalog");
+  fallback.reply(qualifiedCatalogMatching(fallback, Object.fromEntries(full.incoming.map(row =>
+    [row.local_id, choices[row.local_id]!]))));
+  return fallback;
+}
+
+export function partitionCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
   return matchingSlots(call, choices, catalogNormalization);
+}
+
+export function catalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
+  return call.body["prompt_version"] === QUALIFIED_MATCH_PROMPT
+    ? qualifiedCatalogMatching(call, choices) : partitionCatalogMatching(call, choices);
 }
 
 export function legacyCatalogMatchingV5(call: ExternalCall, choices: Record<string, CatalogChoice>) {

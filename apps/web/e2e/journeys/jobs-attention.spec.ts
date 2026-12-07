@@ -4,7 +4,7 @@ import { observeSharedWorkerEventSource, sharedEventStreamTargets } from "../har
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { createBaseline, type Profile } from "./core-data.js";
 import { authoredPartition, readCatalog, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, typedExtraction } from "./requirements-data.js";
+import { replyQualifiedCatalogComparison, typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
 
@@ -60,7 +60,7 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   const consolidating = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalog.catalog_revision } });
   const catalogCall = await modelCall(app, "requirements.match_catalog");
   const { reuseRequirementId: _reuse, ...group } = retainedCapability(catalogCall, original.requirement_id, "recovery");
-  catalogCall.reply(authoredPartition(catalogCall, [{ ...group, name: "Operational workflow recovery", definition: "Maintain durable recovery for operational workflows." }],
+  catalogCall.reply(authoredPartition(catalogCall, [{ ...group, name: "Operational workflow recovery" }],
     [{ groupId: group.groupId, definition: original.normalized_demand.definition, jobIds: [posting.job_id] }]));
   const reconciled = await consolidating;
   expect(reconciled.status(), await reconciled.text()).toBe(200);
@@ -114,10 +114,7 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
     requirements: [{ localId: "recovery", text: posting.description }], languages: [{ text: added, language: "English", proficiency: "Working proficiency" }],
   }));
   const matching = await modelCall(app, "requirements.match_catalog");
-  const retained = retainedCapability(matching, original.requirement_id, "recovery");
-  retained.memberIds.push(...catalogContext(matching).incoming.map((row) => row.member_id));
-  matching.reply(authoredPartition(matching, [retained],
-    [{ groupId: retained.groupId, definition: original.normalized_demand.definition, jobIds: [posting.job_id] }]));
+  await replyQualifiedCatalogComparison(app, matching, { recovery: { verdict: "equivalent", requirementId: original.requirement_id } });
   const accepted = await extracting;
   expect(accepted.status(), await accepted.text()).toBe(200);
   await verify(["requirements_changed"], true, false);
@@ -159,9 +156,11 @@ test("Fit keeps the saved score when consolidation only regroups the job's origi
   const merge = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalog.catalog_revision } });
   const call = await modelCall(app, "requirements.match_catalog");
   const ids = snapshot.requirements.map((row) => row.requirement_id).sort();
-  const group = { ...retainedCapability(call, ids[0]!, "recovery"), memberIds: ids };
+  const combinedDefinition = "Implement durable workflow recovery and verify its operational readiness.";
+  const { reuseRequirementId: _reuse, ...originalGroup } = retainedCapability(call, ids[0]!, "recovery");
+  const group = { ...originalGroup, memberIds: ids, definition: combinedDefinition };
   call.reply(authoredPartition(call, [group], [{
-    groupId: group.groupId, definition: "Implement durable workflow recovery and verify its operational readiness.",
+    groupId: group.groupId, definition: combinedDefinition,
     jobIds: [posting.job_id],
   }]));
   const merged = await merge;

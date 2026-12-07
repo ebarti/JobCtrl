@@ -3,7 +3,7 @@ import { test, expect, json, modelCall, action, terminal, completed } from "../h
 import { baseline, createBaseline, type Profile } from "./core-data.js";
 import { authoredQualificationBatchDecision, qualificationBatchDecision, qualificationKey, qualificationWireDecision, type QualificationBinding } from "./qualification-data.js";
 import { captureReusePosting, acceptReuseRequirements, type CapturedPosting } from "./reuse-data.js";
-import { catalogMatching, modelSources, type CatalogContext } from "./requirements-data.js";
+import { catalogMatching, modelSources, qualifiedCatalogContext } from "./requirements-data.js";
 import { createScoredFit, groupedCoverageDecision, impactPartition, refreshPayload, startRefresh, type GroupedCoverageContext, type PendingRefresh, type RefreshOperation } from "./fit-data.js";
 
 const definitions = [
@@ -173,12 +173,11 @@ test("Fit batches cold requirements once, shares exact receipts and reuses only 
   expect(sameJob.current).toBe(true);
   expect(app.external.calls).toHaveLength(beforeSameJobReuse);
 
-  const equivalent = Object.fromEntries(definitions.map((row, index) => [row.localId, { verdict: "equivalent" as const, requirementId: seed.snapshot.requirements[index]!.requirement_id }]));
   const second = await captureReusePosting(api, "batch-exact-peer", definitions.map((row) => row.text).join("\n"));
-  // The peer needs current extraction authority. Its exact canonical demands
-  // can still reuse the accepted Fit qualifications.
-  const peerRequirements = await acceptReuseRequirements(api, app, second, definitions, equivalent, { extract: false });
-  expect(peerRequirements.extraction).toBeUndefined();
+  // The same body and exact standards reuse both accepted Requirements receipts.
+  const peerRequirements = await acceptReuseRequirements(api, app, second, definitions, {}, { extract: false, match: false });
+  expect(peerRequirements.snapshot.requirements.map(row => row.requirement_id).sort()).toEqual(
+    seed.snapshot.requirements.map(row => row.requirement_id).sort());
   const beforeExact = app.external.calls.length;
   const reused = await json<Fit>(api, "post", `${fitPath(second)}/assess`, assessBody);
   expect(reused.score!.assessments.map((row) => row.assessment_id).sort()).toEqual(first.score!.assessments.map((row) => row.assessment_id).sort());
@@ -188,7 +187,7 @@ test("Fit batches cold requirements once, shares exact receipts and reuses only 
   const extra = { localId: "import", text: "Build a versioned data import tool." };
   const mixedDefinitions = [...definitions, extra];
   const mixed = await captureReusePosting(api, "batch-mixed-peer", mixedDefinitions.map((row) => row.text).join("\n"));
-  const mixedRequirements = await acceptReuseRequirements(api, app, mixed, mixedDefinitions, { ...equivalent, import: { verdict: "new" } });
+  const mixedRequirements = await acceptReuseRequirements(api, app, mixed, mixedDefinitions, { import: { verdict: "new" } });
   const missingId = mixedRequirements.snapshot.requirements[2]!.requirement_id;
   const beforeMixed = app.external.calls.length;
   const assessingMixed = api.post(`${fitPath(mixed)}/assess`, { data: assessBody });
@@ -246,7 +245,7 @@ test("a new Job initially batches historical and unseen qualifications after a f
     { localId: "import", text: "Build a versioned data import tool." }];
   const newJob = await captureReusePosting(api, "historical-initial-new", incoming.map((row) => row.text).join("\n"));
   const requirements = await acceptReuseRequirements(api, app, newJob, incoming, {
-    recovery: { verdict: "equivalent", requirementId: sharedId }, import: { verdict: "new" },
+    import: { verdict: "new" },
   });
   expect((await json<Fit>(api, "get", fitPath(newJob))).score).toBeNull();
   const beforeInitial = app.external.calls.length;
@@ -300,7 +299,8 @@ test("concurrent initial Job fits share one paid qualification and preserve hist
   const jobs = [];
   for (const suffix of ["first", "second"]) {
     const posting = await captureReusePosting(api, `historical-head-${suffix}`, `${requirement[0]!.text}\nAuthored ${suffix} source context.`);
-    await acceptReuseRequirements(api, app, posting, requirement, { recovery: { verdict: "equivalent", requirementId: sharedId } });
+    const { snapshot } = await acceptReuseRequirements(api, app, posting, requirement, {}, { match: false });
+    expect(snapshot.requirements.map(row => row.requirement_id)).toEqual([sharedId]);
     jobs.push(posting);
   }
   const before = app.external.calls.length;
@@ -334,9 +334,8 @@ test("overlapping wording checks across two jobs share one accepted coverage rec
   const original = await captureReusePosting(api, "overlapping-wording", requirement.text);
   const { snapshot } = await acceptReuseRequirements(api, app, original, [requirement], { recovery: { verdict: "new" } });
   const other = await captureReusePosting(api, "overlapping-wording-other-job", `${requirement.text}\nA separate posting.`);
-  await acceptReuseRequirements(api, app, other, [requirement], {
-    recovery: { verdict: "equivalent", requirementId: snapshot.requirements[0]!.requirement_id },
-  });
+  const peer = await acceptReuseRequirements(api, app, other, [requirement], {}, { match: false });
+  expect(peer.snapshot.requirements[0]!.requirement_id).toBe(snapshot.requirements[0]!.requirement_id);
   const achievement = library.roles[0]!.achievements[0]!;
   const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
   const before = app.external.calls.length;
@@ -472,14 +471,19 @@ for (const changedSource of ["Profile", "requirement binding"] as const) {
         reason: "Explicitly confirm this occurrence's qualified canonical meaning.",
       } });
       const correction = await modelCall(app, "requirements.match_catalog");
-      const context = correction.body["context"] as CatalogContext & { guidance: { binding_correction: { occurrence_id: string; requested_requirement_id: string; authority: string } } };
-      expect(context.guidance.binding_correction).toMatchObject({ occurrence_id: occurrence.occurrence_id, requested_requirement_id: occurrence.requirement_id });
-      expect(context.guidance.binding_correction.authority.trim()).not.toBe("");
-      const postingSource = context.posting_sources.find((row) => row.job_id === seed.posting.job_id)!;
-      expect(postingSource).toMatchObject({ revision: seed.posting.revision, source_hash: seed.posting.source_hash });
-      expect(modelSources(correction).some((row) => row.source_id === postingSource.source_id)).toBe(true);
+      const context = qualifiedCatalogContext(correction);
+      expect(context.scope).toBe("full_catalog");
+      expect(context.candidates).toContainEqual(expect.objectContaining({
+        requirement_id: occurrence.requirement_id, revision: occurrence.requirement_revision,
+      }));
       expect(context.incoming).toHaveLength(1);
-      correction.reply(catalogMatching(correction, { [context.incoming[0]!.local_id]: { verdict: "equivalent", requirementId: occurrence.requirement_id } }));
+      const incoming = context.incoming[0]!;
+      const source = modelSources(correction).find(item => item.source_id === incoming.model_source_id)!;
+      const authority = JSON.parse(source.text);
+      expect(authority).toMatchObject({ posting_content_id: occurrence.model_source_id,
+        extraction_determination_id: occurrence.extraction_determination_id });
+      expect(Object.values(authority.posting_evidence)).toEqual(occurrence.spans);
+      correction.reply(catalogMatching(correction, { [incoming.local_id]: { verdict: "equivalent", requirementId: occurrence.requirement_id } }));
       const corrected = await correcting;
       expect(corrected.status(), await corrected.text()).toBe(200);
       expect((await corrected.json()).revision).toBe(seed.snapshot.revision + 1);

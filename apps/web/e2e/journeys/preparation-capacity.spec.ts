@@ -2,9 +2,8 @@ import { indeedPage } from "./indeed-data.js";
 import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, getJsonAfterIdle, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
-import { authoredPartition } from "./consolidation-data.js";
-import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
-import { catalogContext, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
+import { qualifiedCatalogContext, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { serveQualification } from "./search-assessment-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 
@@ -30,14 +29,17 @@ async function servePostingAndRole(app: ApplicationStack, target: CohortPosting)
 }
 
 function publishSingleDemand(matching: ExternalCall) {
-  expect(matching.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
-  const input = catalogContext(matching);
-  expect(input.incoming).toHaveLength(1);
-  const member = input.incoming[0]!;
-  matching.reply(authoredPartition(matching, [{ groupId: "recovery", memberIds: [member.member_id],
-    category: "professional_experience", name: COMMON_DEMAND, definition: COMMON_DEMAND }],
-  [{ groupId: "recovery", definition: COMMON_DEMAND, jobIds: [member.job_id] }]));
-  return member.job_id;
+  expect(qualifiedCatalogContext(matching)).toMatchObject({ scope: "full_catalog", incoming: [{
+    local_id: "r1", model_source_id: "incoming:r1", evidence_refs: expect.arrayContaining([expect.any(String)]),
+  }] });
+  matching.reply(qualifiedCatalogMatching(matching, { r1: { verdict: "new" } }));
+}
+
+async function savedJobId(api: APIRequestContext, url: string) {
+  const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+  const matches = jobs.filter(job => job.url === url);
+  expect(matches).toHaveLength(1);
+  return matches[0]!.job_id;
 }
 
 test("a search waiting for the Requirements lane survives worker replacement, cancellation of another waiter, and scores once", async ({ api, app }) => {
@@ -72,9 +74,10 @@ test("a search waiting for the Requirements lane survives worker replacement, ca
   held.reply(typedExtraction(held, { classification: "non_english", status: "unsupported_language" }));
   expect((await heldRequest).ok()).toBe(true);
   respondProducer(await modelCall(app, "requirements.extract"), [target]);
-  const jobId = publishSingleDemand(await modelCall(app, "requirements.match_catalog"));
+  publishSingleDemand(await modelCall(app, "requirements.match_catalog"));
   await serveQualification(app, library);
   expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 } });
+  const jobId = await savedJobId(api, target.url);
   expect(await json(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ current: true, score: { revision: 1 } });
   const operations = app.external.calls.map((call) => call.body?.["operation"]);
   expect(operations.filter((name) => name === "requirements.extract")).toHaveLength(2);
@@ -102,14 +105,14 @@ test("a large search completes every independently queued assessment without dep
     ({ job_key, url, title, company, description, location })), cursor: null, complete: true }));
 
   const result = completed(api, run.runId);
-  let assessedJobId: string | undefined;
+  let comparisons = 0;
   for (;;) {
     const call = await Promise.race([result.then(() => null), app.external.next()]);
     if (!call) break;
     const operation = call.body?.["operation"];
     if (operation === "requirements.match_catalog") {
-      expect(assessedJobId).toBeUndefined();
-      assessedJobId = publishSingleDemand(call);
+      expect(++comparisons).toBe(1);
+      publishSingleDemand(call);
     } else if (operation === "fit.qualification-batch") {
       const achievement = library.roles[0]!.achievements[0]!;
       call.reply(qualificationBatchDecision(call, () => ({
@@ -127,7 +130,9 @@ test("a large search completes every independently queued assessment without dep
   expect((await result).result).toMatchObject({
     newJobs: rows.length, preparation: { assessedJobs: 1, failedJobs: 0, skippedJobs: 10 },
   });
-  expect(assessedJobId).toBeTruthy();
+  expect(comparisons).toBe(1);
+  const assessedJobId = await savedJobId(api, rows[0]!.url);
+  expect(frozen.jobIds).toContain(assessedJobId);
   expect(await json(api, "get", `/v1/jobs/${assessedJobId}/fit`)).toMatchObject({ current: true });
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "requirements.extract")).toHaveLength(rows.length);
 });

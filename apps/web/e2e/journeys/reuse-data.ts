@@ -1,9 +1,9 @@
 import type { APIRequestContext } from "@playwright/test";
 import { expect, json, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { catalogMatching, typedExtraction, type CatalogChoice } from "./requirements-data.js";
+import { catalogMatching, QUALIFIED_MATCH_PROMPT, replyQualifiedCatalogComparison, typedExtraction, type CatalogChoice } from "./requirements-data.js";
 
 export type CapturedPosting = { job_id: string; revision: number; source_id: string; source_revision: number; source_hash: string; description: string };
-export type RequirementDefinition = { localId: string; text: string; definition?: string };
+export type RequirementDefinition = { localId: string; text: string; name?: string; definition?: string };
 export type RequirementSnapshot = {
   contract_version: "requirements-v2";
   job_id: string; revision: number; posting_revision: number; posting_hash: string; stale: boolean;
@@ -52,7 +52,11 @@ export async function acceptReuseRequirements(api: APIRequestContext, app: Appli
   }
   if (match) {
     matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, choices));
+    if (matching.body.prompt_version === QUALIFIED_MATCH_PROMPT) {
+      matching = await replyQualifiedCatalogComparison(app, matching, choices);
+    } else {
+      matching.reply(catalogMatching(matching, choices));
+    }
   }
   const response = await pending;
   expect(response.status(), await response.text()).toBe(200);

@@ -4,7 +4,7 @@ import { baseline, createBaseline, createPosting, type Library, type Profile } f
 import type { NormalizedSnapshot } from "./consolidation-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { qualificationBindings, qualificationKey } from "./qualification-data.js";
-import { catalogContext, catalogMatching } from "./requirements-data.js";
+import { catalogMatching, catalogSource, qualifiedCatalogContext } from "./requirements-data.js";
 import { roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 
 type LocationBinding = {
@@ -598,7 +598,9 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
     await servePostingAssessment(app, library, posting, {
       pageRequest: pages[index]!, kind: posting === infrastructure ? "missing" : "matched",
       catalogDecision(call) {
-        expect(catalogContext(call).incoming.map(row => row.job_id)).toEqual([jobId]);
+        const { incoming } = qualifiedCatalogContext(call);
+        expect(incoming).toHaveLength(1);
+        expect(catalogSource(call, incoming[0]!.model_source_id)).toMatchObject({ definition: posting.description });
         return catalogMatching(call, { capability: { verdict: "new", demandDefinition: posting.description } });
       },
       async beforeQualification(call) {
