@@ -1131,12 +1131,12 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
   listing.raw(linkedinCard(1234) + linkedinCard(1235) + linkedinCard(1236));
   await serveRoleTarget(roleTargetStream(app), "match");
-  await serveSavedAssessment(assessments(app), library);
+  await serveSavedAssessment(assessments(app), library, { analysisExpected: false });
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1235");
   detail.raw(`<div class="show-more-less-html__markup"><p>${newDescription}</p></div>`);
   await serveRoleTarget(roleTargetStream(app), "match");
-  await serveSavedAssessment(assessments(app), library);
+  await serveSavedAssessment(assessments(app), library, { analysisExpected: false });
 
   const result = (await completed(api, search.runId)).result as { newJobIds: string[] };
   expect(result).toMatchObject({
