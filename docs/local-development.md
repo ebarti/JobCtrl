@@ -503,7 +503,9 @@ posting ID is the numeric ID in the LinkedIn job URL.
 - Open `chrome-extension://EXTENSION_ID/posting-inspection.html#TAB_ID/POSTING_ID`
   and choose **Watch selected tab**. The page waits up to 90 seconds for that
   tab to show the matching document and gives the normal reader up to 12
-  seconds to decide. Navigate the selected tab yourself if needed.
+  seconds to decide. Navigate the selected tab yourself if needed. Use **Read
+  and expand selected posting** to explicitly authorize the reader to press
+  the About section’s visible **More** control once in that exact tab.
 - Open `chrome-extension://EXTENSION_ID/posting-inspection.html#POSTING_ID`
   and choose **Arm next capture**. The arm is valid for 10 minutes and applies
   once to JobCtrl's next owned acquisition of the exact posting. Trigger the
@@ -514,9 +516,14 @@ posting ID is the numeric ID in the LinkedIn job URL.
 pairs the finalized reader result with the rendered sample that contributed
 to that result, when Chrome provided one. The sample records time, navigation
 response status when available, viewport, and bounded posting geometry and
-text. An unreachable document may yield a result without a rendered sample.
-The inspection itself makes no source request and sends no diagnostic content
-to the local API. Keep downloads private and out of version control.
+text. Successful captures also include lengths and SHA-256 digests of the
+exact description and whitespace-normalized prose. The normalized word count
+and first and last 12-word digests can be compared with the expanded screen.
+When the extension pressed **More**, the evidence records the before-and-after
+layout and text lengths that proved expansion. An unreachable document may
+yield a result without a rendered sample. The inspection starts no navigation
+and sends no diagnostic content to the local API. Keep downloads private and
+out of version control.
 
 ## Docs Site
 

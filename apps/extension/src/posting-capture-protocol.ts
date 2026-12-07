@@ -18,6 +18,15 @@ export type PostingCaptureResult =
   | { outcome: "rate_limited" }
   | { outcome: "unavailable"; reason?: PostingUnavailableReason };
 
+export type DescriptionExpansion = {
+  mode: "text_revealed" | "clip_removed";
+  beforeLength: number;
+  afterLength: number;
+  beforeHeight: number;
+  afterHeight: number;
+  clicks: 1;
+};
+
 export type PostingCapturePageResponse = PostingCaptureResult | ({ outcome: "loading" } & PostingReadDelay);
 
 export function linkedinPosting(value: unknown): { jobId: string; url: string } | null {

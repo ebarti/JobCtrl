@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { signedInPostingHeader, withPackagedChrome, withPackagedChromePostingReader } from "./linkedin-chrome-browser.js";
 
@@ -147,6 +147,157 @@ test("the packaged Chrome worker reports why authorized navigation ended", async
       const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
       completions.push({ outcome: body["outcome"], reason: url.searchParams.get("reason"), stage: url.searchParams.get("stage"),
         bodyHasDiagnostics: "reason" in body || "stage" in body });
+      reply({ ok: true });
+    } else {
+      response.writeHead(403).end();
+    }
+  });
+});
+
+test("the packaged Chrome worker expands only the exact posting description and requires new prose", async ({ playwright }, testInfo) => {
+  const origin = "http://127.0.0.1:8766";
+  const token = `synthetic-pairing-token-${randomUUID()}`;
+  const databaseInstanceId = "a".repeat(64);
+  const lastLine = "Keep the release checklist current.";
+  const fullDescription = [description, requirement, lastLine].join("\n");
+  const claimed = { task: null as { taskId: string; leaseId: string; url: string; expiresAt: string } | null };
+  const completions: { query: string; body: Record<string, unknown> }[] = [];
+  const captured = { outcome: "captured", capturedUrl: postingUrl, description: fullDescription,
+    postingText: `${title}\n${company}\n\n${fullDescription}` };
+  const fixtures = [
+    { name: "painted aria-hidden disclosure reveals clipped prose", status: 200,
+      behavior: "unclip", clicked: ["description-more"], query: "", result: captured },
+    { name: "concealed prose remains excluded beside the painted disclosure", status: 200,
+      behavior: "unclip-with-hidden-prose", clicked: [],
+      query: "?reason=description_not_ready&stage=content_excluded", result: { outcome: "unavailable" } },
+    { name: "confirmed expansion", status: 200, behavior: "replace", clicked: ["description-more"], query: "", result: captured },
+    { name: "control state changes without new prose", status: 200, behavior: "none", clicked: ["description-more"],
+      query: "?reason=description_not_ready&stage=visible_prose_missing", result: { outcome: "unavailable" } },
+    { name: "HTTP 429", status: 429, behavior: "replace", clicked: [], query: "", result: { outcome: "rate_limited" } },
+  ] as const;
+
+  await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
+    const clicked: string[] = [];
+    await browser.exposeBinding("noteSyntheticDisclosureClick", (_source, control: string) => { clicked.push(control); });
+    const popup = await browser.newPage();
+    await popup.goto(`chrome-extension://${new URL(worker.url()).hostname}/popup.html`);
+    await popup.getByLabel("Local API address").fill(origin);
+
+    const routePosting = (status: number, behavior: typeof fixtures[number]["behavior"]) => {
+      const clip = behavior === "unclip" || behavior === "unclip-with-hidden-prose";
+      const wrapper = clip ? ' tabindex="-1" data-testid="expandable-text-box"' : "";
+      const disclosure = clip ? 'aria-hidden="true" data-testid="expandable-text-button"' : 'aria-expanded="false"';
+      const more = clip ? "<span>more</span>" : "more";
+      const concealed = behavior === "unclip-with-hidden-prose" ? '<span aria-hidden="true">Concealed unrelated prose.</span>' : "";
+      const prose = `${description}<br>${requirement}<br>${lastLine}`;
+      const preview = clip
+        ? `<span id="preview" style="display:block;max-height:20px;overflow:hidden">${prose}</span>`
+        : `<span id="preview">${description}...</span>`;
+      const less = '<button id="description-less" type="button" aria-expanded="true">less</button>';
+      const expanded = clip ? `<span id="expanded" hidden>${less}</span>` : `<span id="expanded" hidden>${prose} ${less}</span>`;
+      return browser.route(postingUrl, route => route.fulfill({ status, contentType: "text/html", body: `
+        <!doctype html><meta charset="utf-8"><title>${documentTitle}</title>
+        <main>${signedInPostingHeader(title, company)}
+          <div><div></div><div><h2>About the job</h2></div>
+            <p><span${wrapper}>${preview}${expanded}${concealed} <button id="description-more" type="button" ${disclosure}>${more}</button></span></p>
+          </div>
+          <div><h2>Other jobs</h2><p>Unrelated recommendation.</p><button id="unrelated-more" type="button" aria-expanded="false">more</button></div>
+        </main>
+        <script>
+          const more = document.getElementById("description-more");
+          const preview = document.getElementById("preview");
+          for (const button of document.querySelectorAll("button")) {
+            button.addEventListener("click", () => { void window.noteSyntheticDisclosureClick(button.id); });
+          }
+          more.addEventListener("click", () => {
+            more.setAttribute("aria-expanded", "true");
+            more.hidden = true;
+            if (${JSON.stringify(behavior)} !== "none") setTimeout(() => {
+              if (${clip}) {
+                preview.style.removeProperty("max-height");
+                preview.style.removeProperty("overflow");
+              } else {
+                preview.hidden = true;
+              }
+              document.getElementById("expanded").hidden = false;
+            }, 150);
+          });
+        </script>` }), { times: 1 });
+    };
+
+    for (const fixture of fixtures) {
+      await test.step(fixture.name, async () => {
+        clicked.length = 0;
+        await routePosting(fixture.status, fixture.behavior);
+        await popup.getByLabel("Pairing token").fill(token);
+        const taskId = randomUUID();
+        const leaseId = randomUUID();
+        claimed.task = { taskId, leaseId, url: postingUrl, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        await popup.getByRole("button", { name: "Save", exact: true }).click();
+        const completion = () => completions.find(row => row.body["taskId"] === taskId);
+        await expect.poll(completion, { timeout: 20_000 }).toBeDefined();
+        expect(completion()).toEqual({ query: fixture.query,
+          body: { taskId, leaseId, installationId: expect.any(String), ...fixture.result } });
+        expect(clicked).toEqual(fixture.clicked);
+      });
+    }
+
+    await test.step("read-only inspection and explicit opt-in", async () => {
+      clicked.length = 0;
+      await routePosting(200, "replace");
+      const posting = await browser.newPage();
+      await posting.goto(postingUrl);
+      await posting.bringToFront();
+      await expect(posting.locator("#description-more")).toBeVisible();
+      const tabId = await worker.evaluate(async () => {
+        const { chrome } = globalThis as unknown as {
+          chrome: { tabs: { query(options: object): Promise<{ id: number }[]> } };
+        };
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        return tab?.id;
+      });
+      expect(tabId).toBeDefined();
+      const inspection = await browser.newPage();
+      await inspection.goto(`chrome-extension://${new URL(worker.url()).hostname}/posting-inspection.html#${tabId}/917611`);
+      await inspection.getByRole("button", { name: "Watch selected tab" }).click();
+      await expect(inspection.getByRole("status")).toHaveText("Result: unavailable (visible_prose_missing).", { timeout: 20_000 });
+      expect(clicked).toEqual([]);
+      await expect(posting.locator("#description-more")).toBeVisible();
+      await expect(posting.locator("#expanded")).toBeHidden();
+
+      await inspection.reload();
+      await inspection.getByRole("button", { name: "Read and expand selected posting" }).click();
+      await expect(inspection.getByRole("status")).toHaveText("Result: captured.");
+      const evidence = JSON.parse(await inspection.getByLabel("Captured evidence").inputValue());
+      expect(evidence).toMatchObject({ jobId: "917611", tabId, result: {
+        outcome: "captured", capturedUrl: postingUrl,
+        descriptionLength: fullDescription.length,
+        descriptionSha256: createHash("sha256").update(fullDescription).digest("hex"),
+        expansion: { beforeLength: description.length, afterLength: fullDescription.length, clicks: 1 },
+      } });
+      await expect(posting.locator("#expanded")).toContainText(lastLine);
+      expect(clicked).toEqual(["description-more"]);
+      expect(posting.isClosed()).toBe(false);
+      expect(completions).toHaveLength(fixtures.length);
+    });
+  }, async (request, response) => {
+    const url = new URL(request.url ?? "/", origin);
+    if (url.origin !== origin || request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(403).end();
+      return;
+    }
+    const reply = (value: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (url.pathname === "/v1/extension/auth/status") {
+      reply({ ok: true, authenticated: true, capabilities: ["capture", "posting_capture"] });
+    } else if (url.pathname === "/v1/extension/posting-capture/claim") {
+      reply({ ok: true, databaseInstanceId, task: claimed.task, protocol: "posting-capture-v3" });
+      claimed.task = null;
+    } else if (url.pathname === "/v1/extension/posting-capture/dispatch") {
+      reply({ ok: true, authorized: true, dispatchExpiresAt: new Date(Date.now() + 5_000).toISOString() });
+    } else if (url.pathname === "/v1/extension/posting-capture/complete") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      completions.push({ query: url.search, body: JSON.parse(Buffer.concat(chunks).toString()) });
       reply({ ok: true });
     } else {
       response.writeHead(403).end();
