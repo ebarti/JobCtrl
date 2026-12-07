@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogSource, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -71,7 +71,22 @@ test.describe("accepted posting and run history migration", () => {
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
+    const analysis = await modelCall(app, "jobs.role_analysis");
+    expect(modelSources(analysis)[0]!.text).toBe(detail.description);
+    respondProducer(analysis, [{
+      job_key: "preserve-imported-detail", url: posting.url, title: posting.title, company: posting.company,
+      location: "Madrid", description: detail.description,
+    }]);
+    const extraction = await modelCall(app, "requirements.extract");
+    expect(modelSources(extraction)[0]!.text).toBe(detail.description);
+    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: detail.description }] }));
+    const matching = await modelCall(app, "requirements.match_catalog");
+    matching.reply(catalogMatching(matching, {
+      capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
+    }));
+    expect((await completed(api, next.runId)).result).toMatchObject({
+      newJobs: 0, observedJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 },
+    });
     expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
@@ -79,7 +94,13 @@ test.describe("accepted posting and run history migration", () => {
       expect.objectContaining({ run_id: before.runId, posting_revision: detail.revision }),
       expect.objectContaining({ run_id: next.runId, posting_revision: detail.revision }),
     ]));
-    expect(app.external.calls.slice(callsBeforeImport).map((call) => call.path)).toEqual(["/jobstreaming/indeed"]);
+    const history = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
+    expect(history.versions).toHaveLength(2);
+    expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v4-priority" });
+    expect(history.versions[1]).toEqual(fit.score);
+    expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
+      "/jobstreaming/indeed", "jobs.role_analysis", "requirements.extract", "requirements.match_catalog",
+    ]);
   });
 });
 
