@@ -7,7 +7,7 @@ import asyncio
 from jobctrl.app.errors import AppError, ConflictError
 
 from .contract import (CONTRACT_VERSION, current_contract, qualification_binding, qualification_key,
-                       reusable, wording_selection_inputs)
+                       reusable, wording_demands, wording_selection_inputs)
 from .coverage_groups import (
     GROUPED_COVERAGE_INSTRUCTIONS, GroupedCoverageDecision, coverage_record, group_sources,
     owned_support, relation_key, validate_group_decision,
@@ -36,7 +36,13 @@ class Coverage:
 
     async def refresh(self, profile_snapshot, requirements_snapshot, requirements: list[dict], *,
                       prepare_wording=True, cancelled=lambda: False, operation=None) -> dict:
+        if requirements_snapshot.get("status") == "partial":
+            self._check_cancelled(cancelled, operation)
+            return {"status": "skipped", "reason": "requirements_partial", **self._result([], operation)}
         requirements = [row for row in requirements if reusable(row)]
+        if "demands" in requirements_snapshot and requirements_snapshot.get("partial_job_ids"):
+            eligible = {qualification_key(row) for row in wording_demands(requirements_snapshot)}
+            requirements = [row for row in requirements if qualification_key(row) in eligible]
         if operation is not None and operation.retry_wording_proposal_ids:
             plans = prepare_wording_retries(self, profile_snapshot, requirements_snapshot, requirements, operation)
             proposals = []

@@ -23,8 +23,8 @@ from .cohort import RequirementsCohortService
 from .cohort_transport import REFRESH_CATALOG_PROMPT_VERSION
 from .catalog_transport import TABLE_CATALOG_PROMPT_VERSION
 from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT
-from .normalization_partitions import JOB_REFRESH_PROMPT
-from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION,
+from .normalization_partitions import JOB_PARTIAL_REFRESH_PROMPT
+from .extraction_wire import (EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION,
                               V6_EXTRACTION_VERSION, V7_EXTRACTION_VERSION, V8_EXTRACTION_VERSION,
                               V9_EXTRACTION_VERSION, extraction_wire)
 from .normalization_domain import (BACKGROUND_COHORT_PROMPT, BACKGROUND_MANUAL_PROMPT, BACKGROUND_REFRESH_PROMPT,
@@ -40,7 +40,7 @@ def _never_cancelled() -> bool:
 
 
 class RequirementsService(RequirementsCohortService, CatalogNormalizationService):
-    refresh_catalog_prompt_version = JOB_REFRESH_PROMPT
+    refresh_catalog_prompt_version = JOB_PARTIAL_REFRESH_PROMPT
     cohort_catalog_prompt_version = BACKGROUND_COHORT_PROMPT
 
     def admit_manual_catalog_prompt(self, operation_id, connection):
@@ -596,7 +596,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         self, job_id: str, *, expected_posting_revision: int, expected_revision: int,
         force: bool = False, cancelled: Callable[[], bool] = _never_cancelled,
         heartbeat: Callable[[dict], object] | None = None,
-        operation_id: str | None = None, catalog_prompt_version: str | None = JOB_REFRESH_PROMPT,
+        operation_id: str | None = None, catalog_prompt_version: str | None = JOB_PARTIAL_REFRESH_PROMPT,
     ) -> dict:
         self._validate_versions(expected_posting_revision, expected_revision)
         if type(force) is not bool:
@@ -630,9 +630,10 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
         elif retained == v9_fingerprint:
             version, action_fingerprint = V9_EXTRACTION_VERSION, v9_fingerprint
         else:
-            version = EXTRACTION_VERSION
+            version = PARTIAL_EXTRACTION_VERSION if catalog_prompt_version == JOB_PARTIAL_REFRESH_PROMPT else EXTRACTION_VERSION
             action_fingerprint = fingerprint({**request, "extraction_version": version})
         schema, instruction = extraction_wire(version)
+        allow_undetermined = version == PARTIAL_EXTRACTION_VERSION
         replay = self._replay_snapshot(operation_id, action_fingerprint)
         if replay is not None:
             return replay
@@ -642,7 +643,7 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
             raise ConflictError("The accepted requirement snapshot changed.")
         if previous is not None and not force:
             current = self.get_job_requirements(job_id)
-            if not current["stale"] and (version != EXTRACTION_VERSION or "credentials" in current):
+            if not current["stale"] and (version not in {EXTRACTION_VERSION, PARTIAL_EXTRACTION_VERSION} or "credentials" in current):
                 return current
         source_text = posting.get("text") or posting.get("description") or ""
         source_binding = self._content_source(source_text)
@@ -675,12 +676,13 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
                     kind="requirements.extract", schema=schema, prompt_version=version,
                     instruction=instruction, sources=sources,
                     context={"contract_version": CONTRACT_VERSION, "posting_content": source_binding, "refresh_binding": refresh_binding}, entity_id=None,
-                    validate=lambda result: validate_extraction_selection(result, source_id=source_id, text=source_text),
+                    validate=lambda result: validate_extraction_selection(result, source_id=source_id, text=source_text,
+                                                                          allow_undetermined=allow_undetermined),
                     budget=budget, publication_posting=self._publication_identity(posting), source_binding=source_binding,
                 )
                 if work is not None:
                     work.used(extraction_receipt["receipt_id"])
-            extraction = bind_extraction(selection, source_id=source_id, text=source_text)
+            extraction = bind_extraction(selection, source_id=source_id, text=source_text, allow_undetermined=allow_undetermined)
             catalog_keys = ["requirements.catalog"] if extraction.requirements else []
             async with self.model.coordinate_work(catalog_keys, cancelled):
                 await self._normalize_extraction(extraction, posting=posting, expected_revision=expected_revision,
@@ -699,8 +701,13 @@ class RequirementsService(RequirementsCohortService, CatalogNormalizationService
     def _extraction_fields(cls, extraction, posting, receipt, source_binding):
         quotes = {quote.evidence_id: quote for quote in extraction.quotes}
         fields = {
-            "status": extraction.status, "language": extraction.language.model_dump(),
-            "quotes": [quote.model_dump() for quote in extraction.quotes], "unresolved": [],
+            "status": "partial" if extraction.unresolved else extraction.status, "language": extraction.language.model_dump(),
+            "quotes": [quote.model_dump() for quote in extraction.quotes], "unresolved": [
+                {"name": item.question, "reason": item.reason, "stage": "extraction",
+                 "spans": [{key: getattr(quotes[ident], key) for key in ("start", "end", "quote")} for ident in item.evidence_refs],
+                 "provenance": {"receipt_id": receipt["receipt_id"], "evidence_refs": item.evidence_refs}}
+                for item in extraction.unresolved
+            ],
             "extraction_provenance": receipt,
         }
         for field, category in (("education", "education"), ("languages", "language"), ("credentials", "credential")):

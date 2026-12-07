@@ -5,14 +5,14 @@ from __future__ import annotations
 from jobctrl.app.errors import ConflictError
 
 from .coverage_groups import owned_support
-from .contract import current_contract, qualification_key
+from .contract import current_contract, qualification_key, wording_demands
 from .sources import fingerprint, qualification_fingerprint, wording_eligible
 
 
 def expand_groups(read, profile, groups, inventory, source_hash):
     """Join accepted catalog IDs, including supported bindings outside this job."""
     catalog = read.demand_catalog_snapshot(active_only=True)
-    meanings = {qualification_key(row): row for row in catalog["demands"]}
+    meanings = {qualification_key(row): row for row in wording_demands(catalog)}
     heads = [row for row in read.current_wordings(profile["profile_id"], achievement_ids=list(groups)) if current_contract(row)]
     # Old alias heads remain inspectable history. Only exact active root/demand
     # tuples can join the new group; an alias never supplies positive coverage.

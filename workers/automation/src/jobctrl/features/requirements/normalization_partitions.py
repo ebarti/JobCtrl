@@ -19,7 +19,9 @@ BOUND_CAPABILITY_REUSE_PROMPT = "requirements-capability-demand-partition-v14-bo
 SOURCE_SLOT_PROMPT = "requirements-capability-demand-partition-v15-source-slots"
 HISTORICAL_POSTING_PROMPT = "requirements-capability-demand-partition-v16-historical-postings"
 JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v17-job-refresh"
-SOURCE_SLOT_PROMPTS = (SOURCE_SLOT_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT)
+JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v18-job-refresh-undetermined"
+JOB_REFRESH_PROMPTS = (JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+SOURCE_SLOT_PROMPTS = (SOURCE_SLOT_PROMPT, HISTORICAL_POSTING_PROMPT, *JOB_REFRESH_PROMPTS)
 BOUND_CAPABILITY_REUSE_PROMPTS = (BOUND_CAPABILITY_REUSE_PROMPT, *SOURCE_SLOT_PROMPTS)
 
 
@@ -326,7 +328,7 @@ def bind_capability_reuse(raw, context, sources):
                      **{field: canonical[field] for field in ("category", "name", "definition")})
 
 
-def bind_partition_selection(selection, *, context, expanded=None):
+def bind_partition_selection(selection, *, context, expanded=None, allow_undetermined=False):
     """Join only declared assignments; never choose a representative or meaning."""
     raw = selection.model_dump() if expanded is None else expanded
     _nonblank(raw)
@@ -339,15 +341,15 @@ def bind_partition_selection(selection, *, context, expanded=None):
         raise RequirementError("requirements_consolidation_partition_invalid")
     if raw["catalog_revision"] != context["catalog_revision"]:
         raise RequirementError("stale_catalog_revision")
-    if raw["status"] != "complete" or any(slot["kind"] == "unresolved"
-            for slots in (raw["member_slots"], raw["occurrence_slots"]) for slot in slots.values()):
-        raise RequirementError("requirements_consolidation_uncertain")
-    member_groups = {ident: slot["capability_group_id"] for ident, slot in raw["member_slots"].items()}
-    occurrence_groups = {ident: slot["demand_group_id"] for ident, slot in raw["occurrence_slots"].items()}
+    unresolved = _bind_undetermined_slots(raw, context, members, occurrences, allow_undetermined=allow_undetermined)
+    member_groups = {ident: slot["capability_group_id"] for ident, slot in raw["member_slots"].items()
+                     if slot["kind"] != "unresolved"}
+    occurrence_groups = {ident: slot["demand_group_id"] for ident, slot in raw["occurrence_slots"].items()
+                         if slot["kind"] != "unresolved"}
     for assignments, definitions in ((member_groups, raw["capability_groups"]), (occurrence_groups, raw["demand_groups"])):
         if set(assignments.values()) != {ident for ident, definition in definitions.items() if definition is not None}:
             raise RequirementError("requirements_partition_reference_invalid")
-    capabilities = [{"group_id": ident, "member_ids": [member for member in members if member_groups[member] == ident],
+    capabilities = [{"group_id": ident, "member_ids": [member for member in members if member_groups.get(member) == ident],
         **{key: slot[key] for key in ("category", "name", "definition", "reuse_requirement_id", "reason", "citations")}}
         for ident, slot in raw["capability_groups"].items() if slot is not None]
     demand_capabilities, job_demands, bindings = {}, {}, {}
@@ -375,13 +377,57 @@ def bind_partition_selection(selection, *, context, expanded=None):
             "represented_by_group_id": member_groups[target],
             **{key: correction[key] for key in ("unsupported_claim", "reason", "citations")}})
     intermediate = {"status": raw["status"], "catalog_revision": raw["catalog_revision"],
-                    "capabilities": capabilities, "demands": demands, "corrections": corrections, "unresolved": []}
+                    "capabilities": capabilities, "demands": demands, "corrections": corrections, "unresolved": unresolved}
     binding = {"binder_version": PARTITION_BINDER_VERSION, "raw_selection_fingerprint": fingerprint(selection.model_dump()),
                "intermediate_fingerprint": fingerprint(intermediate), "member_groups": member_groups,
                "occurrence_groups": occurrence_groups, "demand_capabilities": demand_capabilities}
     if expanded is not None:
         binding["expanded_group_selection_fingerprint"] = fingerprint(expanded)
     return intermediate, binding
+
+
+def _bind_undetermined_slots(raw, context, members, occurrences, *, allow_undetermined):
+    member_slots = {ident: slot for ident, slot in raw["member_slots"].items() if slot["kind"] == "unresolved"}
+    occurrence_slots = {ident: slot for ident, slot in raw["occurrence_slots"].items() if slot["kind"] == "unresolved"}
+    has_undetermined = bool(member_slots or occurrence_slots)
+    if (has_undetermined and not allow_undetermined
+            or (raw["status"] == "needs_review") != has_undetermined):
+        raise RequirementError("requirements_consolidation_uncertain")
+    if not has_undetermined:
+        return []
+    affected = [(occurrence["member_id"], ident) for ident, occurrence in occurrences.items()
+                if occurrence["member_id"] in member_slots]
+    if (len(affected) != len(member_slots) or {member for member, _ in affected} != set(member_slots)
+            or {occurrence for _, occurrence in affected} != set(occurrence_slots)):
+        raise RequirementError("requirements_consolidation_partition_invalid")
+    inventory = context["catalog_inventory_source_id"]
+    result = []
+    for member_id, occurrence_id in affected:
+        occurrence = occurrences[occurrence_id]
+        member_slot = member_slots[member_id]
+        occurrence_slot = occurrence_slots[occurrence_id]
+        member_source = members[member_id]["source_id"]
+        occurrence_source = occurrence["source_id"]
+        allowed = {inventory, member_source, occurrence_source}
+        allowed.update(posting["source_id"] for posting in context["posting_sources"]
+                       if (posting["job_id"], posting["revision"], posting["source_hash"]) ==
+                       (occurrence["job_id"], occurrence["posting_revision"], occurrence["posting_hash"]))
+        for slot, own_source, prefix in ((member_slot, member_source, ["spans"]),
+                                         (occurrence_slot, occurrence_source, ["original", "spans"])):
+            cited = {row["source_id"] for row in slot["citations"]}
+            segments = context["citation_segments"][own_source]
+            selected = [segments[row["segment_id"]] for row in slot["citations"]
+                        if row["source_id"] == own_source and row["segment_id"] in segments]
+            paths = [segment if isinstance(segment, list) else segment["value_path"] for segment in selected]
+            cites_quote = any(len(path) == len(prefix) + 2 and path[:-2] == prefix
+                              and type(path[-2]) is int and path[-1] == "quote" for path in paths)
+            if not {inventory, own_source} <= cited <= allowed or not cites_quote:
+                raise RequirementError("requirements_undetermined_source_invalid")
+        citations = {(row["source_id"], row["segment_id"]): row
+                     for slot in (member_slot, occurrence_slot) for row in slot["citations"]}
+        result.append({"member_ids": [member_id], "reason": occurrence_slot["reason"],
+                       "citations": list(citations.values())})
+    return result
 
 
 def partition_binding_summary(binding):

@@ -409,6 +409,8 @@ class PreparationService:
                 expected_fit = (prior.get("fit", {}).get("result") or {}).get("revision")
                 if expected_fit is not None and score["revision"] != expected_fit:
                     raise ConflictError("Person fit changed before resume preparation.")
+                if score.get("undetermined_requirements"):
+                    return {"skip": "requirements_partial", "undeterminedCount": len(score["undetermined_requirements"])}
                 if score["score"] is None:
                     return {"skip": "no_extractable_requirements"}
                 if score["score"] < request["min_fit_score"] and not request["allow_below_threshold"]:
@@ -529,6 +531,8 @@ class PreparationService:
                 value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled)
             summary = {"revision": value["score"]["revision"], "score": value["score"]["score"],
                        "coverageFailureCode": value.get("coverage_failure_code")}
+            if count := value["score"]["summary"].get("undetermined_count"):
+                summary["undeterminedCount"] = count
             if value.get("coverage_failure_code") and request["resume_mode"] != "baseline":
                 self.checkpoints.finish_step(context.run_id, job_id, stage, "failed", result=summary,
                                   error_code=value["coverage_failure_code"])
@@ -1191,9 +1195,10 @@ class PreparationService:
         skipped = [{"jobId": step["jobId"], "reason": "unsupported_posting_language"}
                    for step in run["steps"] if step["stage"] == "fit" and step["status"] == "skipped"
                    and (step.get("result") or {}).get("skip") == "unsupported_posting_language"]
-        skipped.extend({"jobId": step["jobId"], "reason": "no_extractable_requirements"}
+        skipped.extend({"jobId": step["jobId"], "reason": ("requirements_undetermined" if step["result"].get("undeterminedCount")
+                                                        else "no_extractable_requirements")}
                        for step in run["steps"] if step["stage"] == "fit" and step["status"] == "succeeded"
-                       and (step.get("result") or {}).get("score") is None)
+                       and step.get("result") and step["result"].get("score") is None)
         preparation = {"status": "partial" if failures else "succeeded", "assessedJobs": assessed,
                        "failedJobs": len({failure["jobId"] for failure in failures}), "failures": failures,
                        "skippedJobs": len(skipped), "skipped": skipped}

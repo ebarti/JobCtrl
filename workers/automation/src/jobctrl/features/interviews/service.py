@@ -76,13 +76,8 @@ class PreparationRepository:
         self.service.jobs.assert_posting_current(job_id, self.job["revision"], self.job.get("source_hash"), connection=session.source_context)
         if self.requirements is not None:
             self.service.requirements.assert_current(self.requirements, connection=session.source_context)
-        elif self.service.requirements is not None:
-            try:
-                current = self.service.requirements.get_job_requirements(job_id, connection=session.source_context)
-            except NotFoundError:
-                current = None
-            if current is not None and not current.get("stale"):
-                raise ConflictError("Requirements appeared during interview preparation.")
+        elif self.service._complete_requirements(job_id, session.source_context) is not None:
+            raise ConflictError("Requirements appeared during interview preparation.")
         if self.fit_revision is not None:
             current_fit = self.service.fit.get_job_fit(job_id, connection=session.source_context, include_coverage=False)
             if not current_fit["qualifications_current"] or current_fit["score"]["revision"] != self.fit_revision:
@@ -227,6 +222,15 @@ class InterviewService:
                            status_code=400 if error.code == "invalid_selection" else 404) from None
         return {"ok": True, "catalogBinding": {"catalogRevision": catalog["catalogRevision"], "catalogDigest": catalog["catalogDigest"]}, "question": question}
 
+    def _complete_requirements(self, job_id, connection):
+        if self.requirements is None:
+            return None
+        try:
+            snapshot = self.requirements.get_job_requirements(job_id, connection=connection)
+        except NotFoundError:
+            return None
+        return snapshot if not snapshot.get("stale") and snapshot.get("status") == "complete" else None
+
     def _inputs(self, job_id, selection, *, connection=None):
         job = self.jobs.get_posting_snapshot(job_id, connection=connection)
         profile = self.profile.snapshot(connection=connection)
@@ -252,14 +256,7 @@ class InterviewService:
             fence_evidence_selection(selection, legacy, evidence)
         except InterviewSelectionError as error:
             raise AppError(error.code, "The selected questions or evidence have changed.", status_code=409) from None
-        requirement_snapshot = None
-        if self.requirements is not None:
-            try:
-                candidate = self.requirements.get_job_requirements(job_id, connection=connection)
-                if not candidate.get("stale") and candidate.get("status") == "complete":
-                    requirement_snapshot = candidate
-            except NotFoundError:
-                pass
+        requirement_snapshot = self._complete_requirements(job_id, connection)
         rows = []
         if requirement_snapshot:
             seen = set()
@@ -372,17 +369,12 @@ class InterviewService:
         except NotFoundError:
             reasons.append("job_changed")
         old_requirements = context.get("employerAnalysis")
-        if old_requirements is not None or self.requirements is not None:
-            try:
-                if self.requirements is None:
-                    raise NotFoundError()
-                current_requirements = self.requirements.get_job_requirements(job_id, connection=conn)
-                if (old_requirements is None or current_requirements.get("stale") or current_requirements["revision"] != old_requirements["generation"]
-                        or current_requirements["posting_hash"] != old_requirements["snapshotHash"]):
-                    reasons.append("employer_analysis_changed")
-            except NotFoundError:
-                if old_requirements is not None:
-                    reasons.append("employer_analysis_changed")
+        current_requirements = self._complete_requirements(job_id, conn)
+        if ((old_requirements is None) != (current_requirements is None)
+                or old_requirements is not None and current_requirements is not None and (
+                    current_requirements["revision"] != old_requirements["generation"]
+                    or current_requirements["posting_hash"] != old_requirements["snapshotHash"])):
+            reasons.append("employer_analysis_changed")
         old_materials = context.get("approvedMaterials", [])
         if self.resumes is not None:
             _snapshot, available, current_materials = self._material(job_id, conn)

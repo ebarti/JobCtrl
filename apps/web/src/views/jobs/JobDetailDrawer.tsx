@@ -79,6 +79,8 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
     ? `${latestResume.accepted_revision_id === latestResume.current_revision ? "Accepted copy available" : acceptedResumeAvailable ? "Draft available · accepted copy retained" : "Draft available"}${latestResume.composition_freshness?.current === false ? " · update needed" : ""}`
     : resumes.error ? "State unavailable" : resumes.isPending ? "Loading…" : "Not prepared";
   const score = fit.data?.score;
+  const undeterminedCount = score?.summary?.undetermined_count ?? score?.undetermined_requirements?.length ?? 0;
+  const provisional = undeterminedCount > 0;
   const unsupportedLanguage = currentRequirements?.status === "unsupported_language";
   const availability = posting?.active_state ?? "unknown";
   const availabilityLabel = POSTING_AVAILABILITY_LABELS[availability] ?? "Unverified";
@@ -87,11 +89,17 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
   if (!unsupportedLanguage) {
     if (fit.error || reason?.state === "failed") fitTone = "danger";
     else if (reason?.state === "progress") fitTone = "info";
-    else if (score && (!fit.data?.current || fit.data.requirements_current === false)) fitTone = "warn";
+    else if (provisional || (score && (!fit.data?.current || fit.data.requirements_current === false))) fitTone = "warn";
     else if (score?.fit_band === "excellent" || score?.fit_band === "strong") fitTone = "ok";
     else if (score?.fit_band === "poor") fitTone = "danger";
     else if (score?.fit_band === "stretch") fitTone = "warn";
   }
+  const fitFreshness = fit.data?.stale_reasons.includes("contract_changed") ? " · historical" : " · stale";
+  const fitLabel = unsupportedLanguage ? "Skipped · non-English posting" : score
+    ? provisional ? `${score.score === null ? "No score" : `${score.score}/10`} · Provisional${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
+      : score.score === null ? "No score · no eligible demands"
+        : `${score.score}/10${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
+    : fit.error ? "Unavailable" : fit.isPending ? "Loading…" : reason?.label ?? "Not assessed";
   const resumeTone = resumes.error ? "warn" : !latestResume ? "muted"
     : latestResume.composition_freshness?.current === false ? "warn"
     : latestResume.accepted_revision_id === latestResume.current_revision ? "ok" : "info";
@@ -119,7 +127,7 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
         <h1 data-typography="page-title" tabIndex={-1} ref={headingRef}>{posting.title}</h1><p data-typography="body" className="job-workspace-header__company">{[posting.company, posting.location].filter(Boolean).join(" · ") || "Employer and location not recorded"}</p>
         <dl className="job-workspace-state">
           <div><dt data-typography="metadata">Availability</dt><dd><StatusBadge tone={availabilityTone}>{availabilityLabel}</StatusBadge></dd></div>
-          <div><dt data-typography="metadata">Person fit</dt><dd><StatusBadge tone={fitTone}>{unsupportedLanguage ? "Skipped · non-English posting" : score ? score.score === null ? "No score · no eligible demands" : `${score.score}/10${fit.data?.current && fit.data.requirements_current !== false ? "" : fit.data?.stale_reasons.includes("contract_changed") ? " · historical" : " · stale"}${fit.error ? " · last saved" : ""}` : fit.error ? "Unavailable" : fit.isPending ? "Loading…" : reason?.label ?? "Not assessed"}</StatusBadge></dd></div>
+          <div><dt data-typography="metadata">Person fit</dt><dd><StatusBadge tone={fitTone}>{fitLabel}</StatusBadge></dd></div>
           <div><dt data-typography="metadata">Latest resume</dt><dd><StatusBadge tone={resumeTone}>{resumeState}</StatusBadge></dd></div>
         </dl>
         {preparationControls?.({ defaultMode: settings.data?.resumeMode ?? null, profileVersion: profile.error ? null : profile.data?.profileVersion ?? null, blockedByDraft: resumeDirty, onReviewReady: openResume })}
