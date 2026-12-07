@@ -246,7 +246,8 @@ class FitService(InitialCohortService):
     async def assess_job(self, job_id: str, *, expected_revision: int, profile_id="default", force=False,
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
                          operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
-                         restrict_citation_ids=True, use_citation_indices=True, expected_reassessment_sources=None) -> dict:
+                         restrict_citation_ids=True, use_citation_indices=True, use_requirement_indices=True,
+                         expected_reassessment_sources=None) -> dict:
         self._expected_revision(expected_revision)
         if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
@@ -290,6 +291,7 @@ class FitService(InitialCohortService):
                 profile_snapshot, rows, requirements_snapshot, force=force,
                 initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids,
                 restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices,
+                use_requirement_indices=use_requirement_indices,
                 reassessment=reassessment, cancelled=cancelled,
             )
         qualifications = []
@@ -441,6 +443,13 @@ class FitService(InitialCohortService):
 
     def history(self, job_id: str, connection=None) -> dict:
         return {"job_id": job_id, "versions": self.store.history(job_id, connection)}
+
+    @staticmethod
+    def wording_achievement_ids(score: dict) -> set[str]:
+        """Achievements that can enter wording coverage for this exact Fit score."""
+        return {ident for row in score["assessments"]
+                if row["kind"] in {"matched", "transferable"} and wording_eligible(row)
+                for ident in row["achievement_ids"]}
 
     def correct_score(self, job_id: str, *, expected_revision: int, score: int, rationale: str,
                       operation_id: str | None = None) -> dict:

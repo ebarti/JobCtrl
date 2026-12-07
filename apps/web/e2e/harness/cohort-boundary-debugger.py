@@ -15,6 +15,7 @@ import sys
 import jobctrl
 from jobctrl.app.preparation import PreparationService
 from jobctrl.app.worker import main
+from jobctrl.features.resumes.service import ResumesService
 
 arm = Path(sys.argv[1])
 paused = Path(sys.argv[2])
@@ -45,6 +46,11 @@ boundaries = {
     (str(guard_target), guard_matches[0]): "final-currentness-guard",
     (str(receipt_target), receipt_matches[-1]): "fit-receipt",
 }
+compose_target = root / "features/resumes/service.py"
+compose_matches = [index + 1 for index, line in enumerate(compose_target.read_text().splitlines())
+                   if line.strip().startswith('return self.repository.create(state, event="ResumeComposed"')]
+if len(compose_matches) != 1:
+    raise RuntimeError("The early resume publication boundary is ambiguous")
 
 
 class CohortBoundary(pdb.Pdb):
@@ -63,11 +69,18 @@ for target, line_number in boundaries:
     if error:
         raise RuntimeError(error)
 def observe_stage(_code, line):
-    target = stage_boundaries.get(line)
-    if target is None:
-        return
-    stage, boundary = target
-    if not arm.exists() or arm.read_text() != boundary or sys._getframe(1).f_locals.get("stage") != stage:
+    if _code is ResumesService.compose.__code__:
+        if line != compose_matches[0]:
+            return
+        boundary = "compose-before-publication"
+    else:
+        target = stage_boundaries.get(line)
+        if target is None:
+            return
+        stage, boundary = target
+        if sys._getframe(1).f_locals.get("stage") != stage:
+            return
+    if not arm.exists() or arm.read_text() != boundary:
         return
     arm.unlink()
     paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
@@ -81,8 +94,10 @@ code = PreparationService._run_job.__code__
 monitor.use_tool_id(tool, "jobctrl-preparation-checkpoint")
 monitor.register_callback(tool, monitor.events.LINE, observe_stage)
 monitor.set_local_events(tool, code, monitor.events.LINE)
+monitor.set_local_events(tool, ResumesService.compose.__code__, monitor.events.LINE)
 try:
     debugger.runcall(main)
 finally:
     monitor.set_local_events(tool, code, 0)
+    monitor.set_local_events(tool, ResumesService.compose.__code__, 0)
     monitor.free_tool_id(tool)

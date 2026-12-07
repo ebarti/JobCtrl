@@ -1,6 +1,9 @@
 """Explicit references to complete factual sources or exact lines in a cohort batch."""
 
-from pydantic import Field, StrictInt, StrictStr, ValidationError
+from functools import cache
+from typing import get_args
+
+from pydantic import Field, StrictInt, StrictStr, ValidationError, create_model
 
 from jobctrl.app.errors import AppError
 
@@ -10,6 +13,7 @@ from .sources import fingerprint
 RESPONSE_VERSION = "fit-qualification-citation-refs-v1"
 INDEX_VERSION = "fit-qualification-citation-indices-v1"
 ACHIEVEMENT_INDEX_VERSION = "fit-qualification-achievement-indices-v1"
+REQUIREMENT_INDEX_VERSION = "fit-qualification-requirement-indices-v1"
 RESPONSE_INSTRUCTIONS = """
 Cohort citation transport: use context.cohort_citation_sources to select an exact supplied source.
 In evidence or requirement_citations, {"source_ref":"sN","line":null} explicitly selects the complete
@@ -26,11 +30,14 @@ of the selected source. This only changes how citations identify the source."""
 INDEX_INSTRUCTIONS = _INDEX_CITATION_GUIDANCE + """ Keep all other IDs literal
 and apply every original source-role, permission, and citation rule unchanged.
 """
-ACHIEVEMENT_INDEX_INSTRUCTIONS = _INDEX_CITATION_GUIDANCE + """
+_ACHIEVEMENT_INDEX_GUIDANCE = """
 Achievement transport: in achievement_ids, use the one-based integer positions in context.achievements.
 Each position selects exactly that entry's achievement_id. A selected achievement still requires its own
-cited evidence. Keep all other IDs literal and apply all source-role, permission, and citation rules.
+cited evidence."""
+ACHIEVEMENT_INDEX_INSTRUCTIONS = _INDEX_CITATION_GUIDANCE + _ACHIEVEMENT_INDEX_GUIDANCE + """ Keep all other IDs literal and apply all source-role, permission, and citation rules.
 """
+SLOTTED_INDEX_INSTRUCTIONS = _INDEX_CITATION_GUIDANCE + "\n"
+SLOTTED_ACHIEVEMENT_INDEX_INSTRUCTIONS = _INDEX_CITATION_GUIDANCE + _ACHIEVEMENT_INDEX_GUIDANCE + "\n"
 INDEX_COHORT_INSTRUCTIONS = """
 The alternative {"source_ref": 1, "line": null} selects the complete text at the same one-based position.
 For a complete line, set line to its one-based line number, excluding line terminators from the quote.
@@ -94,15 +101,32 @@ class IndexedCohortAchievementQualificationBatch(Decision):
     requirements: list[IndexedCohortAchievementQualification] = Field(min_length=1)
 
 
+@cache
+def indexed_requirement_schema(schema):
+    row, = get_args(schema.model_fields["requirements"].annotation)
+    fields = {name: (field.annotation, field) for name, field in row.model_fields.items()
+              if name not in {"requirement_id", "requirement_revision", "demand_fingerprint"}}
+    indexed_row = create_model("Slotted" + row.__name__, __base__=Decision,
+                               requirement_index=(StrictInt, Field(ge=1)), **fields)
+    return create_model("Slotted" + schema.__name__, __base__=Decision,
+                        requirements=(list[indexed_row], Field(min_length=1)))
+
+
 def citation_inventory(sources):
     return {f"s{index}": row["source_id"] for index, row in enumerate(sources, 1)}
 
 
-def bind_citation_indices(result, sources, inventory, *, cohort, achievement_ids=None):
+def bind_citation_indices(result, sources, inventory, *, cohort, achievement_ids=None, requirement_bindings=None):
     if inventory != [row["source_id"] for row in sources]:
         raise AppError("fit_citation_index_invalid", "The qualification citation inventory changed.", 422)
     raw = result.model_dump()
     rows = result.model_dump()
+    if requirement_bindings is not None:
+        indices = [row["requirement_index"] for row in rows["requirements"]]
+        if len(indices) != len(requirement_bindings) or set(indices) != set(range(1, len(requirement_bindings) + 1)):
+            raise AppError("fit_qualification_partition_invalid", "The Fit response must assess every requested requirement slot exactly once.", 422)
+        for row in rows["requirements"]:
+            row.update(requirement_bindings[row.pop("requirement_index") - 1])
     for row in rows["requirements"]:
         for field, role in (("requirement_citations", "requirement:"), ("evidence", "evidence:")):
             for citation in row[field]:
@@ -125,6 +149,9 @@ def bind_citation_indices(result, sources, inventory, *, cohort, achievement_ids
     if achievement_ids is not None:
         common.update(achievement_index_version=ACHIEVEMENT_INDEX_VERSION,
                       achievement_inventory_fingerprint=fingerprint(achievement_ids))
+    if requirement_bindings is not None:
+        common.update(requirement_index_version=REQUIREMENT_INDEX_VERSION,
+                      requirement_inventory_fingerprint=fingerprint(requirement_bindings))
     return expanded, [{**common, "raw_row_fingerprint": fingerprint(row)} for row in raw["requirements"]]
 
 

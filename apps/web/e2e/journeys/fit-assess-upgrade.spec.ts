@@ -10,7 +10,7 @@ function offeredAchievements(call: ExternalCall) {
   const schema = call.body["response_schema"] as {
     $defs: Record<string, { properties: { achievement_ids?: { items: { enum?: string[] } } } }>;
   };
-  const row = schema.$defs["IndexedQualification"] ?? schema.$defs["QualificationDecision"];
+  const row = schema.$defs["SlottedIndexedQualification"] ?? schema.$defs["IndexedQualification"] ?? schema.$defs["QualificationDecision"];
   return row?.properties.achievement_ids?.items.enum;
 }
 

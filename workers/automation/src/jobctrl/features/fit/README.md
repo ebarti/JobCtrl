@@ -105,7 +105,7 @@ An all-current set makes zero qualification calls.
 Fresh requests use lossless `fit-permission-scopes-v1` context transport. Equal
 ordered permission-ID lists occur once in `permission_scopes`; each requirement
 references its own `permission_scope_id`. All original facts, canonical IDs,
-categories, alternatives and output fields remain unchanged. Exact inverse
+categories and alternatives are supplied. Exact inverse
 expansion and source/context hashes are checked before the model call. Version,
 hashes and counts are retained in opaque assessment provenance without fact text.
 The encoded-context hash/byte count excludes the binding itself to avoid a
@@ -113,8 +113,15 @@ circular identity. This transport tag changes the model input fingerprint, while
 v4 qualification policy, semantic/source fingerprints and currentness stay
 unchanged. Earlier accepted v4 assessments remain current and reusable.
 
-The strict response remains `{ requirements: QualificationDecision[] }`. It must
-contain every requested ID/revision/demand binding exactly once. Decisions retain `kind`,
+The strict response contains one decision for every requested demand. New
+Search and individual Fit steps use `fit-qualification-requirement-indices-v1`.
+Each decision selects a bounded one-based `requirement_index`. Fit restores its
+exact ID, revision and demand fingerprint from the frozen input before validating
+its own requirement citation. Incomplete, duplicate, or foreign selections cannot
+publish a score. Earlier in-flight steps and direct admissions use the response
+wire they pinned.
+
+Decisions retain `kind`,
 `strength`, confidence, rationale, exact citations, supported achievement IDs and
 model-supplied keyword labels. They also record `evidence_route` and
 `wording_support`. Only recorded authored or explicitly confirmed Profile sources
