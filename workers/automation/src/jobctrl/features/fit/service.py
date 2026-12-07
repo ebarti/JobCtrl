@@ -214,10 +214,39 @@ class FitService(InitialCohortService):
                 or not self._wording_inventory_current(read, profile, previous)):
             raise AppError("fit_refresh_required", "Saved inputs changed. Start a manual Fit refresh to update existing assessments.", 409)
 
+    @staticmethod
+    def _reassessment_sources(profile, requirements):
+        return {"profile_revision": profile["profile_revision"], **{
+            key: requirements[key] for key in ("revision", "posting_revision", "posting_hash", "status")
+        }}
+
+    def reassessment_sources(self, job_id, receipt, connection):
+        with self.store.read_snapshot(connection) as read:
+            profile_snapshot = read.profile_snapshot()
+            profile = dto(profile_snapshot)
+            requirements = read.job_requirements(job_id)
+            read.validate_sources(profile_snapshot, requirements)
+            rows = unique_requirements(requirements)
+            if read.latest_score(job_id) is not None or not rows:
+                raise AppError("fit_reassessment_unavailable", "This job does not need an initial Fit assessment.", 409)
+            facts = fact_sources(profile)
+            missing, keys = [], []
+            for row in rows:
+                source = qualification_fingerprint(profile, row, facts)
+                accepted = read.latest_assessment(profile["profile_id"], row["requirement_id"],
+                                                  row["requirement_revision"], source_fingerprint=source)
+                if not current_qualification(accepted):
+                    missing.append(row)
+                    keys.append(f"fit:{profile['profile_id']}:{source}")
+            if tuple(sorted(set(keys))) != receipt.keys:
+                raise AppError("fit_reassessment_changed", "The reviewed unresolved qualification scope changed.", 409)
+            self.qualification.assert_retired_request(receipt, profile, facts, missing)
+            return self._reassessment_sources(profile, requirements)
+
     async def assess_job(self, job_id: str, *, expected_revision: int, profile_id="default", force=False,
                          prepare_wording=True, prepare_coverage=True, cancelled: Callable[[], bool] = lambda: False,
                          operation_id: str | None = None, restrict_achievement_ids: bool | None = True,
-                         restrict_citation_ids=True, use_citation_indices=True) -> dict:
+                         restrict_citation_ids=True, use_citation_indices=True, expected_reassessment_sources=None) -> dict:
         self._expected_revision(expected_revision)
         if any(type(value) is not bool for value in (force, prepare_wording, prepare_coverage)):
             raise AppError("fit_invalid_option", "Fit options must be booleans.")
@@ -234,9 +263,13 @@ class FitService(InitialCohortService):
         profile_snapshot = self.qualification.snapshot(profile_id)
         profile = dto(profile_snapshot)
         requirements_snapshot = self.requirements.get_job_requirements(job_id)
+        reassessment = expected_reassessment_sources is not None
+        if (reassessment
+                and self._reassessment_sources(profile, requirements_snapshot) != expected_reassessment_sources):
+            raise AppError("fit_reassessment_changed", "The reviewed Profile or Requirements changed before reassessment.", 409)
         rows = unique_requirements(requirements_snapshot)
         with self.store.read_snapshot() as read:
-            read.validate_sources(profile_snapshot, requirements_snapshot)
+            read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=not reassessment)
             self._assert_score_revision(read, job_id, expected_revision)
             self._require_manual_refresh(read, job_id, profile_id, force=force)
             initial_assessment = read.latest_score(job_id) is None
@@ -256,7 +289,8 @@ class FitService(InitialCohortService):
             records, reused = await self.qualification.resolve_many(
                 profile_snapshot, rows, requirements_snapshot, force=force,
                 initial_assessment=initial_assessment, restrict_achievement_ids=restrict_achievement_ids,
-                restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices, cancelled=cancelled,
+                restrict_citation_ids=restrict_citation_ids, use_citation_indices=use_citation_indices,
+                reassessment=reassessment, cancelled=cancelled,
             )
         qualifications = []
         for requirement, record in zip(rows, records, strict=True):
@@ -282,7 +316,8 @@ class FitService(InitialCohortService):
                      "job_id": job_id, "revision": expected_revision + 1, "created_at": now(), "origin": "model",
                      "correction": None, "policy_version": FORMULA_VERSION}
         accepted = self.store.publish_score(candidate, profile_snapshot, requirements_snapshot,
-            expected_revision, qualifications, not force, operation_id, operation_fingerprint, cancelled=cancelled)
+            expected_revision, qualifications, not force, operation_id, operation_fingerprint,
+            full_profile=reassessment, cancelled=cancelled)
         # Expression preparation has separate authority and failure state. A
         # provider failure here never downgrades a successfully qualified person.
         coverage_result = None

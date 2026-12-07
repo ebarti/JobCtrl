@@ -94,13 +94,17 @@ for line in sys.stdin:
             "type": "invalid_request_error", "code": "invalid_json_schema",
             "param": "text.format.schema", "message": "fixture-private-message",
         }})
-        if kind in {"schema", "complementary_schema", "retryable_event", "foreign_event"}:
-            wrapped = body if kind == "complementary_schema" else (
+        specific_terminal = kind in {"schema_untagged_notice", "schema_generic_notice"}
+        if specific_terminal or kind in {"schema", "complementary_schema", "retryable_event", "foreign_event"}:
+            wrapped = body if specific_terminal or kind == "complementary_schema" else (
                 "unexpected status 400 Bad Request: " + body + ", url: https://fixture-private.example/"
             )
+            notice_error = {"message": wrapped}
+            if kind != "schema_untagged_notice":
+                notice_error["codexErrorInfo"] = "other"
             emit({"method": "error", "params": {
                 "threadId": foreign_thread_id if kind == "foreign_event" else thread_id, "turnId": turn_id,
-                "willRetry": kind == "retryable_event", "error": {"message": wrapped, "codexErrorInfo": "other"},
+                "willRetry": kind == "retryable_event", "error": notice_error,
             }})
         notice_codes = {
             "typed_context": "contextWindowExceeded", "typed_rate": "rateLimitExceeded",
@@ -126,10 +130,11 @@ for line in sys.stdin:
                 {"error": {"code": "fixture-private-code", "type": "invalid_request_error"}}
             ),
         }
-        failed = {
-            "message": terminal_messages.get(kind, ""),
-            "codexErrorInfo": "unauthorized" if kind == "typed_conflict" else "other",
-        }
+        terminal_code = "unauthorized" if kind == "typed_conflict" else "other"
+        if specific_terminal:
+            terminal_code = "badRequest"
+            terminal_messages[kind] = "unexpected status 400 Bad Request: Generic rejection"
+        failed = {"message": terminal_messages.get(kind, ""), "codexErrorInfo": terminal_code}
         emit({"method": "turn/completed", "params": {
             "threadId": thread_id, "turn": {**turn, "status": "failed", "error": failed},
         }})
@@ -146,9 +151,11 @@ async def check_terminal_diagnostics():
     with tempfile.TemporaryDirectory(prefix="jobctrl-codex-terminal-fixture-") as directory:
         server = Path(directory) / "native.py"
         server.write_text(_TERMINAL_APP_SERVER)
+        specific_terminal = {"schema_untagged_notice", "schema_generic_notice"}
         cases = (
             "schema", "embedded_schema", "complementary_schema", "retryable_event", "foreign_event", "upstream_stream",
             "empty_request_refusal", "private_unknown", "embedded_unknown", "notice_output_validation",
+            *sorted(specific_terminal),
         )
         typed_cases = {
             "typed_context": ("context_window_exceeded", False),
@@ -176,8 +183,8 @@ async def check_terminal_diagnostics():
                         assert envelope["retryable"] is retryable
                         assert "upstream_outcome" not in envelope
                     else:
-                        assert envelope["codex_error_code"] == "other"
-                    if case in {"schema", "embedded_schema", "complementary_schema"}:
+                        assert envelope["codex_error_code"] == ("bad_request" if case in specific_terminal else "other")
+                    if case in specific_terminal or case in {"schema", "embedded_schema", "complementary_schema"}:
                         assert envelope["code"] == "invalid_json_schema"
                         assert envelope["upstream_error_type"] == "invalid_request_error"
                         assert envelope["validation_layer"] == "output_schema_request"

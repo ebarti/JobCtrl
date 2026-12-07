@@ -83,6 +83,10 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             raise ConflictError("The saved Fit version has changed.", current_revision=revision)
         return current
 
+    def assert_initial_reassessment(self, profile_snapshot, requirements_snapshot, connection):
+        self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=True)
+        self._assert_score(connection, requirements_snapshot["job_id"], 0)
+
     @staticmethod
     def _check_cancelled(cancelled):
         if cancelled():
@@ -100,7 +104,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
 
     def publish_assessments(self, records, facts, profile_snapshot, requirements_snapshot,
                             expected_assessment_ids, *, expected_prior_assessment_ids=None, initial_job_id=None,
-                            cancelled=lambda: False):
+                            full_profile=False, cancelled=lambda: False):
         identifiers = [qualification_key(record) for record in records]
         if (len(identifiers) != len(set(identifiers)) or set(identifiers) != set(expected_assessment_ids)
                 or expected_prior_assessment_ids is not None and set(identifiers) != set(expected_prior_assessment_ids)
@@ -109,7 +113,7 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             raise AppError("fit_qualification_partition_invalid", "The Fit publication requires one expected head for every candidate.", 422)
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
-            self._assert_sources(connection, profile_snapshot, requirements_snapshot)
+            self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
             if initial_job_id is not None:
                 self._assert_score(connection, initial_job_id, 0)
             for record in records:
@@ -132,10 +136,10 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             return published
 
     def publish_score(self, candidate, profile_snapshot, requirements_snapshot, expected_revision,
-                      qualifications, reuse_if_unchanged, operation_id, input_fingerprint, *, cancelled=lambda: False):
+                      qualifications, reuse_if_unchanged, operation_id, input_fingerprint, *, full_profile=False, cancelled=lambda: False):
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
-            self._assert_sources(connection, profile_snapshot, requirements_snapshot)
+            self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=full_profile)
             previous = self._assert_score(connection, candidate["job_id"], expected_revision)
             for record in qualifications:
                 self._assert_assessment(connection, record)

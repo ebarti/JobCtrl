@@ -6,13 +6,14 @@ import { z } from "zod";
 
 import { canRequestStop } from "../../../shared/lib/actionStop.js";
 import { Button } from "../../../shared/ui/button.js";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../../../shared/ui/dialog.js";
 import { StatusBadge } from "../../../shared/ui/status-badge.js";
 import { ContextHelp } from "../../../shared/ui/context-help.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../shared/ui/tabs.js";
 import { usePorts } from "../../../shared/providers/PortsProvider.js";
 import { getApiCapabilityAvailability } from "../../../shared/lib/apiCapabilityAvailability.js";
 import { useRuntimeHealth } from "../../runtime/index.js";
-import { recipeSchema, type PreparationRecipe, type PreparationRequest, type PreparationResumeMode, type PreparationRun, usePreparationCommands, usePreparationExecution, usePreparationRun, usePreparationRuns, usePreviousPreparationRetry } from "../client.js";
+import { recipeSchema, recoverFitReassessment, type FitReassessment, type PreparationRecipe, type PreparationRequest, type PreparationResumeMode, type PreparationRun, useFitReassessmentPreview, usePreparationCommands, usePreparationExecution, usePreparationRun, usePreparationRuns, usePreviousPreparationRetry } from "../client.js";
 import "../../../styles/jobs-selection.css";
 
 const labels: Record<PreparationRecipe, string> = {
@@ -77,10 +78,12 @@ function PreparationRecoveryNotice({ commands, jobId }: { readonly commands: Pre
   if (!recovery.ready) return recovery.error ? <p role="alert">{recovery.error.message}</p> : null;
   const status = recovery.status;
   const retrying = recovery.record?.operation === "preparation.retry";
+  const reassessing = recovery.record?.operation === "preparation.reassess_fit";
   return <>
     {recovery.record && !submit.isPending ? <div role="alert">
       <p>{recovery.summary}</p>
-      {recovery.canRetry && !retrying ? <p>To retry, use the same selections as before.</p> : null}
+      {recovery.canRetry && !retrying && !reassessing ? <p>To retry, use the same selections as before.</p> : null}
+      {recovery.canRetry && reassessing ? <p>Open the original job to review the same reassessment before sending it again.</p> : null}
       {recovery.canRetry && retrying
         ? <PreviousPreparationRetry record={recovery.record} submit={submit} jobId={jobId} /> : null}
       <Button type="button" variant="outline" disabled={recovery.checking} onClick={() => void recovery.check()}>Check previous request</Button>
@@ -219,6 +222,8 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
   useEffect(() => { setChoice(initialMode); }, [initialMode]);
   const [allowBelow, setAllowBelow] = useState(false);
   const [startedRunId, setStartedRunId] = useState<string | null>(null);
+  const [newFitRunId, setNewFitRunId] = useState<string | null>(null);
+  const [reviewedFit, setReviewedFit] = useState<FitReassessment | null>(null);
   const revealed = useRef<string | null>(null);
   const mode = choice ?? defaultMode;
   const localBaseline = mode === "baseline" && baselineCapability.isDemo && baselineCapability.available;
@@ -232,7 +237,6 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     && !["succeeded", "failed", "cancelled"].includes(execution.data?.status ?? ""));
   const stopRunId = active?.runId ?? (waiting ? startedRunId : null);
   const stop = execution.data?.runId === stopRunId ? execution.data : cancel.data?.runId === stopRunId ? cancel.data : undefined;
-  const busy = submit.isPending || Boolean(active) || waiting;
   useEffect(() => {
     if (current && current.runId === startedRunId && ["succeeded", "partial", "failed"].includes(current.status)
         && current.steps.some((step) => step.jobId === jobId && step.stage === "compose" && step.result?.resume_id)
@@ -244,6 +248,24 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
   }, [current, startedRunId, onReviewReady, jobId]);
   const jobSteps = current?.steps.filter((step) => step.jobId === jobId) ?? [];
   const incomplete = jobSteps.find((step) => ["failed", "blocked", "cancelled"].includes(step.status));
+  const failedQualification = jobSteps.some((step) =>
+    step.stage === "fit" && step.status === "failed" && step.errorCode === "model_provider_failed");
+  const previewRunId = current && ["failed", "partial"].includes(current.status) && failedQualification ? current.runId : null;
+  const fitPreview = useFitReassessmentPreview(previewRunId, jobId);
+  const earlierFit = recovery.record?.operation === "preparation.reassess_fit" ? recovery.record.preparationReassessment : undefined;
+  const reconcileFit = earlierFit?.jobId === jobId ? earlierFit : undefined;
+  const reviewableFit = reconcileFit ? recoverFitReassessment(reconcileFit) : fitPreview.data?.eligible ? fitPreview.data : null;
+  const latestFit = fitPreview.data?.latestRun;
+  const currentFitRunId = newFitRunId ?? latestFit?.runId ?? null;
+  const newFit = usePreparationExecution(currentFitRunId);
+  const newFitStatus = newFit.data?.status ?? (latestFit?.runId === currentFitRunId ? latestFit?.status : undefined);
+  const newFitError = newFit.data?.errorCode ?? (latestFit?.runId === currentFitRunId ? latestFit?.errorCode : undefined);
+  const runningFit = Boolean(currentFitRunId && !["succeeded", "failed", "cancelled", "start_failed"].includes(newFitStatus ?? ""));
+  const busy = submit.isPending || Boolean(active) || waiting || runningFit;
+  const canReviewFit = Boolean(runtime.data?.worker.healthy) && !busy && recovery.permits("preparation.reassess_fit");
+  const reviewedInputsChanged = Boolean(reviewedFit && !reconcileFit && fitPreview.data?.eligible
+    && fitPreview.data.expected.fingerprint !== reviewedFit.expected.fingerprint);
+  const canSubmitFit = canReviewFit && (Boolean(reconcileFit) || fitPreview.data?.eligible === true) && !reviewedInputsChanged;
   const wordingFailed = incomplete?.stage === "fit" && typeof incomplete.result?.coverageFailureCode === "string";
   const belowThreshold = jobSteps.some((step) => step.result?.skip === "below_fit_threshold");
   const hasResume = jobSteps.some((step) => step.stage === "compose" && step.result?.resume_id);
@@ -273,7 +295,7 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
           || !ready || !recovery.permits("preparation.run")} onClick={() => {
           if (!mode) return;
           submit.mutate({ action: "preparation.run", body: { recipe: "prepare", job_ids: [jobId], scope: "selected", limit: 1, resume_mode: mode, allow_below_threshold: allowBelow } }, {
-            onSuccess: (receipt) => { setStartedRunId(receipt.runId); cancel.reset(); },
+            onSuccess: (receipt) => { setStartedRunId(receipt.runId); setNewFitRunId(null); cancel.reset(); },
           });
         }}>{activeAssessment ? jobAssessmentComplete ? "Fit assessed for this job" : "Assessing fit…" : submit.isPending ? "Starting preparation…" : busy ? "Preparing resume…" : recovery.record?.operation === "preparation.run" ? "Retry same preparation" : localBaseline ? "Prepare resume locally" : "Prepare resume"}</Button>
         <ContextHelp openOnHover label={activeAssessment ? "Fit assessment" : "Prepare resume"}
@@ -282,10 +304,46 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
             : "Composes a resume from approved wording. Any needed Fit and requirements checks use your saved model and limits."} />
       </div>
       {stopRunId && (!stop || canRequestStop(stop)) ? <Button type="button" variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate(stopRunId)}>{stop?.cancellationDelivery === "pending" ? "Retry stop" : active && active.jobIds.length > 1 ? `Stop ${activeAssessment ? "fit assessment" : "preparation"} for ${active.jobIds.length} jobs` : "Request stop"}</Button> : null}
-      {current && retryable && (failedHandoff || ["failed", "partial", "cancelled"].includes(current.status)) ? <Button type="button" variant="outline"
+      {(reviewableFit || reviewedFit) && newFitStatus !== "succeeded" ? <Dialog open={reviewedFit !== null} onOpenChange={(open) => {
+        setReviewedFit(open ? reviewableFit : null);
+      }}>
+        <DialogTrigger render={<Button type="button" variant="outline" disabled={!canReviewFit} />}>
+          {reconcileFit ? "Review same Fit assessment request" : "Review new Fit assessment"}
+        </DialogTrigger>
+        {reviewedFit ? <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{reconcileFit ? "Send the same Fit assessment request?" : "Start a new Fit assessment?"}</DialogTitle>
+            <DialogDescription>{reconcileFit
+              ? "JobCtrl will resend the same request ID and reviewed inputs. Provider usage for the earlier Fit request is still unknown."
+              : "Provider usage for the previous request is still unknown. This starts one new Fit assessment for this job using your saved model and limits. It may incur another charge."}</DialogDescription>
+          </DialogHeader>
+          <Link to="/runs/$runId" params={{ runId: reviewedFit.runId }}>View previous attempt</Link>
+          <details>
+            <summary>Reviewed revisions and receipt</summary>
+            <dl>
+              <div><dt>Posting revision</dt><dd>{reviewedFit.expected.sources.posting_revision}</dd></div>
+              <div><dt>Requirements revision</dt><dd>{reviewedFit.expected.sources.revision}</dd></div>
+              <div><dt>Profile version</dt><dd>{reviewedFit.expected.sources.profile_revision}</dd></div>
+              <div><dt>Previous receipt</dt><dd className="break-all">{reviewedFit.receiptId}</dd></div>
+            </dl>
+          </details>
+          {!canSubmitFit && !reconcileFit && !busy ? <p role="status">This review is unavailable. Close it and check the current assessment.</p> : null}
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+            <Button type="button" disabled={!canSubmitFit}
+              onClick={() => {
+                const { runId, jobId: reviewedJobId, receiptId, expected } = reviewedFit;
+                setReviewedFit(null);
+                submit.mutate({ action: "preparation.reassess_fit", body: {
+                  run_id: runId, job_id: reviewedJobId, receipt_id: receiptId, expected, acknowledge_unresolved_usage: true,
+                } }, { onSuccess: (receipt) => setNewFitRunId(receipt.runId) });
+              }}>{reconcileFit ? "Send same Fit assessment request" : "Start new Fit assessment"}</Button>
+          </DialogFooter>
+        </DialogContent> : null}
+      </Dialog> : !currentFitRunId && current && retryable && (failedHandoff || ["failed", "partial", "cancelled"].includes(current.status)) ? <Button type="button" variant="outline"
         disabled={submit.isPending || (busy && !failedHandoff) || blockedByDraft || !recovery.permits("preparation.retry")}
         onClick={() => submit.mutate({ action: "preparation.retry", body: { run_id: current.runId, ...(resumeSearch ? {} : { job_ids: [jobId] }) } }, {
-          onSuccess: (receipt) => { setStartedRunId(receipt.runId); cancel.reset(); },
+          onSuccess: (receipt) => { setStartedRunId(receipt.runId); setNewFitRunId(null); cancel.reset(); },
         })}>{retryLabel}</Button> : null}
     </div>
     {profileVersion === null ? <p role="status">Save your profile before preparing a resume. {renderProfileSetup?.(mode) ?? <Link to="/profile">Open My profile</Link>}</p> : null}
@@ -293,7 +351,9 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     {mode === "tailored" && !tailoring.available ? <p role="status">{tailoring.reason}</p> : null}
     {!ready ? <p role="status">{runtime.isPending ? "Checking preparation readiness…" : runtime.error ? "Preparation readiness could not be checked." : "Preparation is unavailable while the worker reconnects."} <Link to="/settings">Review connections</Link></p> : null}
     {localBaseline ? <p role="status">{baselineCapability.reason}</p> : null}
-    {busy ? <p role="status">{jobAssessmentComplete ? active?.prepareSearchDrafts ? "This job’s preparation is complete. The search is still running." : "This job’s fit assessment is complete. Other jobs in this run are still being assessed." : waiting ? `${statusTask} ${execution.error ? "status unavailable" : execution.data?.status ?? "queued"}.` : statusRun ? `${statusTask} ${statusRun.status}${statusSteps.find((step) => step.status === "running") ? ` · ${statusSteps.find((step) => step.status === "running")?.stage.replaceAll("_", " ")}` : ""}.` : "Starting preparation."}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {current.status === "succeeded" ? hasResume ? "ready for review" : "complete" : current.status}.{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
+    {currentFitRunId ? <p role="status">New Fit assessment {newFit.error ? "status unavailable" : newFitStatus === "succeeded" ? "completed" : newFitStatus ?? "queued"}.
+      {newFitError ? ` ${newFitError.replaceAll("_", " ")}.` : ""} <Link to="/runs/$runId" params={{ runId: currentFitRunId }}>View new Fit assessment</Link>
+    </p> : busy ? <p role="status">{jobAssessmentComplete ? active?.prepareSearchDrafts ? "This job’s preparation is complete. The search is still running." : "This job’s fit assessment is complete. Other jobs in this run are still being assessed." : waiting ? `${statusTask} ${execution.error ? "status unavailable" : execution.data?.status ?? "queued"}.` : statusRun ? `${statusTask} ${statusRun.status}${statusSteps.find((step) => step.status === "running") ? ` · ${statusSteps.find((step) => step.status === "running")?.stage.replaceAll("_", " ")}` : ""}.` : "Starting preparation."}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {current.status === "succeeded" ? hasResume ? "ready for review" : "complete" : current.status}.{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
     {belowThreshold ? <p role="status">This job is below your saved fit threshold. Choose the explicit exception below to prepare it.</p> : null}
     {jobSteps.some((step) => step.result?.skip === "requirements_partial") ? <p role="status">Fit is provisional. Tailored resume preparation needs a complete assessment.</p> : null}
     {stop?.cancellationRequested && ["pending", "queued", "running"].includes(stop.status) ? <p role="status">Stop requested. {stop.cancellationDelivery === "pending"
