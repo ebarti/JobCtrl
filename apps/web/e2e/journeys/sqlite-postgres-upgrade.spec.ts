@@ -1,9 +1,18 @@
 import { test, expect, json } from "../harness/fixtures.js";
-import { acceptBaseline, createBaseline, createPosting, getResume, type Library, type Profile } from "./core-data.js";
+import { acceptBaseline, createBaseline, createPosting, getResume, type Library, type Posting, type Profile } from "./core-data.js";
 
-// The runtime archives the exact current SQLite application revision, starts its
+// The runtime archives the pinned SQLite predecessor, starts its
 // real HTTP server without a workflow worker, and imports into an owned database.
 test.use({ sqlitePredecessor: true });
+
+type JobsQuery = {
+  query_revision: string;
+  rows: {
+    job: Posting;
+    fit: Record<string, unknown>;
+    revisions: { fit: { fingerprint: string } };
+  }[];
+};
 
 test("current SQLite workspace survives PostgreSQL import and an identical retry", async ({ api, app, page }, testInfo) => {
   const { profile, library } = await createBaseline(api);
@@ -34,7 +43,7 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
   expect(beforePdf.status(), await beforePdf.text()).toBe(200);
   const bytes = await beforePdf.body();
   expect(bytes.length).toBeGreaterThan(0);
-  const beforeJobs = await json<{ rows: { job: object }[] }>(api, "get", "/v1/jobs/query");
+  const beforeJobs = await json<JobsQuery>(api, "get", "/v1/jobs/query");
   const calls = app.external.calls.length;
 
   const result = await app.upgradeSqliteToPostgres();
@@ -43,13 +52,36 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
   expect(result.repeated).toEqual(result.first);
   expect(await json(api, "get", "/v1/profile")).toEqual(beforeProfile);
   expect(await json(api, "get", "/v1/profile/wording")).toEqual(beforeWording);
-  expect(await json(api, "get", "/v1/jobs/query")).toEqual({
+  const afterJobs = await json<JobsQuery>(api, "get", "/v1/jobs/query");
+  // These digests bind the read model, so adding the Fit selection projection
+  // changes both digests. Check the new pagination token on the actual endpoint.
+  expect(afterJobs.query_revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(afterJobs.query_revision).not.toBe(beforeJobs.query_revision);
+  expect(await json(api, "get", `/v1/jobs/query?query_revision=${afterJobs.query_revision}`)).toEqual(afterJobs);
+  expect(beforeJobs.rows).toHaveLength(1);
+  expect(afterJobs.rows).toHaveLength(1);
+  const oldRow = beforeJobs.rows[0]!;
+  const fitFingerprint = afterJobs.rows[0]!.revisions.fit.fingerprint;
+  expect(fitFingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(fitFingerprint).not.toBe(oldRow.revisions.fit.fingerprint);
+  expect(afterJobs).toEqual({
     ...beforeJobs,
-    rows: beforeJobs.rows.map((row) => ({
-      ...row,
+    query_revision: afterJobs.query_revision,
+    rows: [{
+      ...oldRow,
       current_role_analysis: null,
-      job: { ...row.job, vacancy_id: posting.job_id, vacancy_source_conflict: false },
-    })),
+      job: { ...oldRow.job, vacancy_id: posting.job_id, vacancy_source_conflict: false },
+      fit: {
+        ...oldRow.fit,
+        selection: {
+          min_fit_score: 7,
+          ready_for_materials: false,
+          score_range: { low: null, high: null },
+          status: "unscored",
+        },
+      },
+      revisions: { ...oldRow.revisions, fit: { ...oldRow.revisions.fit, fingerprint: fitFingerprint } },
+    }],
   });
   expect(await getResume(api, accepted.resume_id)).toEqual(beforeResume);
   const afterPdf = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);

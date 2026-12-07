@@ -64,9 +64,9 @@ test.describe("accepted posting and run history migration", () => {
     const importedDetail = { ...detail, vacancy_id: posting.job_id, vacancy_source_conflict: false };
     expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     expect(await json(api, "get", `${jobPath}/requirements`)).toEqual(savedRequirements);
-    expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({
-      current: true, requirements_current: true, stale_reasons: [], score: fit.score,
-    });
+    const importedFit = await json<FitState>(api, "get", `${jobPath}/fit`);
+    expect(importedFit).toMatchObject({ current: false, stale_reasons: ["contract_changed"] });
+    expect(importedFit.score).toEqual(fit.score);
     expect(app.external.calls).toHaveLength(callsBeforeImport);
 
     const next = await action(api, "discovery.search", payload);
