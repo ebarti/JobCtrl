@@ -21,6 +21,13 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
   previousSearchTest(`previously admitted fixed Search wording checks only the current job before ${mode}`, async ({ api, app, page }) => {
     test.setTimeout(60_000);
     const { library } = await createBaseline(api);
+    // The frozen predecessor renders the real PDF with its original audit.
+    const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+      api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
     const wantsProposal = mode.startsWith("promoted");
     const borrowed = mode === "borrowed authoring";
     const refusedBeforeAdmission = mode === "promoted refused restart";
