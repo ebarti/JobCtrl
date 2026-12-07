@@ -769,11 +769,6 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         if (!sourceRevision || upgraded || preflight)
           throw new Error("Only the fixed owned predecessor runtime can upgrade once.");
         const previous = worker.pid;
-        for (const marker of [recoveryPaused, modelReceiptPaused, cohortPaused]) {
-          try {
-            if (JSON.parse(await readFile(marker, "utf8")).pid === previous) worker.crash();
-          } catch (error) { if (error.code !== "ENOENT") throw error; }
-        }
         if (whileWorkerSuspended) {
           worker.assertRunning();
           process.kill(previous, "SIGSTOP");
@@ -781,6 +776,15 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
             await whileWorkerSuspended();
           } finally {
             worker.crash();
+          }
+        } else {
+          for (const marker of [recoveryPaused, modelReceiptPaused, cohortPaused]) {
+            try {
+              if (JSON.parse(await readFile(marker, "utf8")).pid === previous) {
+                worker.crash();
+                break;
+              }
+            } catch (error) { if (error.code !== "ENOENT") throw error; }
           }
         }
         for (const service of [worker, server]) {
