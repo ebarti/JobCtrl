@@ -1,6 +1,7 @@
-import { action, expect, json, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
+import { modelSources, typedExtraction } from "./requirements-data.js";
 
 test("Jobs shows active and queued Fit work while the search is still acquiring postings", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api);
@@ -25,8 +26,8 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
     description: `Operate synthetic service ${index + 1}.`,
   }));
   source.respond(indeedPage({ jobs: postings, cursor: "next-live-fit-page", complete: false }));
-  const postingCheck = await app.external.next({ match: (call) => call.body?.["operation"] === "requirements.extract" });
-  const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+  const nextPostingCheck = () => app.external.next({ match: (call) => call.body?.["operation"] === "requirements.extract" });
+  const postingCheck = await nextPostingCheck();
 
   const run = () => json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   await expect.poll(async () => (await run()).jobIds.length).toBe(4);
@@ -40,7 +41,21 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
   await running.first().getByRole("link", { name: /Synthetic Engineer/ }).click();
   await expect(page.getByRole("definition").filter({ hasText: "Checking the job" })).toBeVisible();
 
-  await json(api, "post", `/v1/action-runs/${search.runId}/cancel`, {});
-  if (!postingCheck.closed) postingCheck.respond({ error: "Synthetic work stopped" }, 503);
-  if (!nextPage.closed) nextPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  const pending = new Set(postings.map(posting => posting.description));
+  function reply(call: ExternalCall) {
+    expect(pending.delete(modelSources(call)[0]!.text)).toBe(true);
+    call.reply(typedExtraction(call, {}));
+  }
+
+  // Finish the held Requirements turn so the source can acquire a worker slot.
+  reply(postingCheck);
+  const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+  expect(nextPage.body["query"]).toContain('cursor: "next-live-fit-page"');
+  nextPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  while (pending.size) reply(await nextPostingCheck());
+
+  expect((await completed(api, search.runId)).result).toMatchObject({
+    status: "completed", newJobs: 4,
+  });
+  expect(await run()).toMatchObject({ cohortFrozen: true });
 });
