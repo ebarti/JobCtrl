@@ -50,12 +50,15 @@ const runSchema = z.object({
   })).optional(),
   jobIds: z.array(z.string()), retryableJobIds: z.array(z.string()).optional(), createdAt: z.string(), updatedAt: z.string(), steps: z.array(stepSchema),
 });
-const searchProgressSchema = runSchema.extend({ currentPreparation: z.object({
-  status: z.enum(["partial", "succeeded"]), assessedJobs: z.number().int(), failedJobs: z.number().int(),
-  readyResumes: z.number().int().optional(), skippedJobs: z.number().int(), belowCutoff: z.number().int(),
-  skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })),
-  failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })),
-}).optional() });
+const searchProgressSchema = runSchema.extend({
+  resumeProgress: z.record(z.string(), z.enum(["awaiting_wording", "resuming_wording", "retrying"])).optional(),
+  currentPreparation: z.object({
+    status: z.enum(["partial", "succeeded"]), assessedJobs: z.number().int(), failedJobs: z.number().int(),
+    readyResumes: z.number().int().optional(), skippedJobs: z.number().int(), belowCutoff: z.number().int(),
+    skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })),
+    failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })),
+  }).optional(),
+});
 const executionSchema = z.object({ runId: z.string(), status: z.string(), errorCode: z.string().nullable().optional(),
   cancellationRequested: z.boolean(), cancellationDelivery: cancellationDeliverySchema }).passthrough();
 const listSchema = z.object({ runs: z.array(runSchema) });
@@ -227,7 +230,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     return { phase: !active ? null : preparing ? "preparing" as const : discovered ? "assessing" as const : "acquiring" as const,
       checkpoint,
       readyResumes,
-      currentPreparation: run.currentPreparation,
+      currentPreparation: run.currentPreparation, resumeProgress: run.resumeProgress,
       joined: run.sharedAssessments?.filter((item) => item.disposition === "joined").length ?? 0,
       reused: run.sharedAssessments?.filter((item) => item.disposition === "reused").length ?? 0,
       belowCutoff: run.currentPreparation?.belowCutoff ?? targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
@@ -237,7 +240,7 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
       skippedJobs: haveTargets ? skipped.length : null, skipped,
       totalJobs: haveTargets ? targets.size : null, failures };
   }, [runQuery.data, runId, databaseInstanceId, enabled, active]);
-  return { data, isError: runQuery.isError, error: runQuery.error };
+  return { data, checkingCurrent: runQuery.isLoading, isError: runQuery.isError, error: runQuery.error };
 }
 
 /** Actions may be queued before Preparation has opened its own checkpoint row. */
@@ -364,9 +367,11 @@ export function usePreparationCommands() {
 }
 
 export const preparationInvalidation: FeatureEventHandler = {
-  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated", "ResumeRendered", "ResumeEdited", "FitCorrected", "FitRequirementCorrected", "ProfileWordingUpdated", "JobSourceObserved", "ActionCompleted"] as const,
+  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated", "ResumeRendered", "ResumeEdited", "FitCorrected", "FitRequirementCorrected", "ProfileWordingUpdated", "JobSourceObserved", "ResumeComposed",
+    "ApplicationSubmitted", "ApplicationOutcomeRecorded", "ApplicationOutcomeCorrected", "ActionCompleted", "ActionFailed"] as const,
   handle(event, invalidate) {
-    if (event.eventType === "ActionCompleted") {
+    // Cancelled actions also finish with ActionFailed, after the continuation status is committed.
+    if (event.eventType === "ActionCompleted" || event.eventType === "ActionFailed") {
       if (event.feature === "preparation") invalidate(preparationKeys.searchProgress(event.tenantId));
       return;
     }

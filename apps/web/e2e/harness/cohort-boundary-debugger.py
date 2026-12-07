@@ -110,9 +110,8 @@ def observe_stage(_code, line):
         return
     arm.unlink()
     paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
-    if boundary == "wording-before-publication":
-        # A concurrent worker thread can hold the application write lock.
-        # Hold only the refresh thread so user writes can finish before publication.
+    if boundary in {"fit-result-saved", "wording-before-publication"}:
+        # Keep this stage held while other worker threads finish database activity.
         while paused.exists():
             sleep(0.01)
     else:
