@@ -13,7 +13,8 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   const siblings = Array.from({ length: 10 }, (_, i) => posting(1201 + i));
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
-  source.respond(indeedPage({ jobs: [target, ...siblings], complete: true, cursor: null }));
+  // Stop before any sibling can occupy the model boundary while this role decision is pending.
+  source.respond(indeedPage({ jobs: [target], complete: false, cursor: "language-siblings" }));
   const decision = await app.external.next({ match: (item) => item.path === "/model" && item.body.operation === "requirements.extract"
     && modelSources(item).some(row => row.text === target.title) });
   decision.reply(typedExtraction(decision, { status: "unsupported_language", classification: "non_english" }));
@@ -47,7 +48,9 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   await page.goto("/jobs?fit_state=unassessed");
   const row = page.getByRole("row").filter({ hasText: target.title });
   await expect(row.getByRole("link", { name: "Skipped · non-English posting", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
-  // Other role decisions keep Search active while Jobs already reflects the target's accepted language.
+  const continuation = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+  expect(continuation.body["query"]).toContain('cursor: "language-siblings"');
+  continuation.respond(indeedPage({ jobs: siblings, complete: true, cursor: null }));
   const remaining = new Set(siblings.map(({ title }) => title));
   while (remaining.size > 0) {
     const sibling = await app.external.next({ match: (call) => call.path === "/model"
