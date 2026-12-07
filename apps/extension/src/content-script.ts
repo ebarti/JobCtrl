@@ -34,6 +34,7 @@ export type AutofillReviewResponse =
   | { ok: false; error: string; message: string };
 
 let capturedForm:{snapshot:FormSnapshot;targets:FieldTarget[]}|null=null;
+const OUTSIDE_POSTING = "aside, footer, nav, [role='complementary'], [role='contentinfo'], [role='navigation']";
 
 declare const chrome: {
   runtime: {
@@ -92,18 +93,103 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   }
   if (status === 429) return { outcome: "rate_limited" };
   if (status < 200 || status >= 300) return { outcome: "unavailable" };
-  const description =
+  const modal = "dialog:modal, [aria-modal='true']";
+  if (Array.from(document.querySelectorAll<HTMLElement>(modal)).some(isVisiblePostingElement)) return { outcome: "loading" };
+  let description =
     document.querySelector<HTMLElement>(".jobs-description__content .jobs-box__html-content") ??
     document.querySelector<HTMLElement>("#job-details") ??
     document.querySelector<HTMLElement>(".description__text .show-more-less-html__markup");
-  const text = visiblePostingText(description);
+  let text = visiblePostingText(description);
+  const legacyDescription = Boolean(text);
+  let signedInHeading: string | undefined;
+  if (!text) {
+    description = readSignedInPostingDescription();
+    text = visiblePostingText(description);
+    if (description && text) signedInHeading = readSignedInPostingHeading(description, posting.jobId);
+  }
   if (!description || !text) return { outcome: "loading" };
   if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
-  const postingText = readPostingPanel(description, text, posting.jobId);
+  const postingText = legacyDescription ? readPostingPanel(description, text, posting.jobId)
+    : signedInHeading ? boundedPostingText(signedInHeading, text) : undefined;
   return {
     outcome: "captured", capturedUrl: posting.url, description: text,
     ...(postingText ? { postingText } : {}),
   };
+}
+
+function readSignedInPostingDescription(): HTMLElement | null {
+  const mains = Array.from(document.querySelectorAll<HTMLElement>("main, [role='main']")).filter(isVisiblePostingElement);
+  if (mains.length > 1) return null;
+  const primary = mains[0] ?? document;
+  const headings = Array.from(primary.querySelectorAll<HTMLHeadingElement>("h2")).filter(heading =>
+    !heading.closest(OUTSIDE_POSTING) && visiblePostingText(heading).toLowerCase() === "about the job",
+  );
+  const [heading] = headings;
+  if (!heading || headings.length !== 1) return null;
+
+  // The signed-in page groups the wrapped heading and the description as
+  // siblings. A wider ancestor also contains unrelated posting sections.
+  const label = heading.parentElement;
+  const group = label?.parentElement;
+  const description = label?.nextElementSibling;
+  if (!(label instanceof HTMLDivElement) || label.childElementCount !== 1 ||
+      !(group instanceof HTMLDivElement) || group.firstElementChild !== label ||
+      group.querySelectorAll("h2").length !== 1 || !(description instanceof HTMLDivElement) ||
+      description.querySelector(`h1, h2, [role='heading'][aria-level='1'], [role='heading'][aria-level='2'], form, ${OUTSIDE_POSTING}`) ||
+      hasConcealedPostingText(description)) {
+    return null;
+  }
+  const prose = description.querySelectorAll<HTMLElement>("p, ol, ul, [role='paragraph'], [role='list']");
+  return Array.from(prose).some(isVisiblePostingElement) ? description : null;
+}
+
+function readSignedInPostingHeading(description: HTMLElement, jobId: string): string | undefined {
+  const main = description.closest("main, [role='main']");
+  const group = description.parentElement;
+  const titleParts = document.title.trim().split(" | ");
+  if (!main || !group || titleParts.pop() !== "LinkedIn") return undefined;
+  const employer = titleParts.pop()?.trim();
+  const expectedTitle = titleParts.join(" | ").trim();
+  if (!employer || !expectedTitle) return undefined;
+
+  const headings = Array.from(main.querySelectorAll<HTMLParagraphElement>("p")).flatMap(title => {
+    const titleText = visiblePostingText(title);
+    if (title.textContent?.trim() !== expectedTitle || title.closest(OUTSIDE_POSTING) ||
+        !(title.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+        titleText !== expectedTitle || hasConcealedPostingText(title)) return [];
+    const titleWrapper = title.parentElement;
+    const card = titleWrapper?.parentElement;
+    const company = titleWrapper?.previousElementSibling;
+    if (!(titleWrapper instanceof HTMLDivElement) || titleWrapper.childElementCount !== 1 ||
+        !(card instanceof HTMLDivElement) || card.contains(group) || card.querySelector("h2") ||
+        !(company instanceof HTMLDivElement)) return [];
+
+    // The title lives next to the named company links in the primary header
+    // card. A card linking to another job cannot corroborate this posting.
+    const jobLinks = Array.from(card.querySelectorAll<HTMLAnchorElement>("a[href]"))
+      .map(link => linkedinPosting(link.href)).filter(posting => posting !== null);
+    if (jobLinks.some(posting => posting.jobId !== jobId)) return [];
+    const companyLinks = Array.from(company.querySelectorAll<HTMLAnchorElement>("a[href]")).filter(link => {
+      if (!URL.canParse(link.href)) return false;
+      const url = new URL(link.href);
+      return url.origin === location.origin && url.pathname.startsWith("/company/") && isVisiblePostingElement(link) &&
+        !hasConcealedPostingText(link);
+    });
+    const visibleCompany = companyLinks.map(visiblePostingText).find(text => text === employer);
+    if (visibleCompany) return [`${titleText}\n${visibleCompany}`];
+    return companyLinks.some(link => link.getAttribute("aria-label") === `Company, ${employer}.`) ? [titleText] : [];
+  });
+  return headings.length === 1 ? headings[0] : undefined;
+}
+
+function hasConcealedPostingText(element: HTMLElement): boolean {
+  // innerText omits non-rendered text but can include text under opacity,
+  // inert or aria-hidden. Decline an ambiguous capture without changing the DOM.
+  return Array.from(element.querySelectorAll<HTMLElement>("*")).some(child => {
+    if (!(child instanceof HTMLElement) || !child.textContent?.trim() || isVisiblePostingElement(child)) return false;
+    return child.checkVisibility({ checkVisibilityCSS: true }) ||
+      (getComputedStyle(child).display === "contents" && Boolean(child.closest("[hidden], [inert], [aria-hidden='true']")));
+  });
 }
 
 function readPostingPanel(description: HTMLElement, text: string, jobId: string): string | undefined {
@@ -127,14 +213,21 @@ function readPostingPanel(description: HTMLElement, text: string, jobId: string)
     : ".top-card-layout .topcard__flavor--bullet");
   const heading = [titleText, visiblePostingText(employer), visiblePostingText(location)]
     .filter(Boolean).join("\n");
+  return boundedPostingText(heading, text);
+}
+
+function boundedPostingText(heading: string, text: string): string | undefined {
   const postingText = `${heading}\n\n${text}`;
   return postingText.length <= POSTING_CAPTURE_TEXT_LIMIT ? postingText : undefined;
 }
 
+function isVisiblePostingElement(element: HTMLElement | null): boolean {
+  return element !== null && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+    !element.closest("[hidden], [inert], [aria-hidden='true']");
+}
+
 function visiblePostingText(element: HTMLElement | null): string {
-  if (!element?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
-      element.closest("[hidden], [inert], [aria-hidden='true']")) return "";
-  return element.innerText.trim();
+  return element && isVisiblePostingElement(element) ? element.innerText.trim() : "";
 }
 
 export function showAutofillReview(
