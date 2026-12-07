@@ -10,6 +10,7 @@ import {
   catalogContext,
   catalogMatching,
   EXTRACTION_PROMPT_VERSION,
+  qualifiedCatalogContext,
   qualifiedCatalogMatching,
   replyQualifiedCatalogComparison,
   modelSources,
@@ -459,7 +460,7 @@ for (const defect of [
   "stale revision",
   "provider unavailable",
 ] as const) {
-  test(`catalog ${defect} preserves the accepted requirement IDs without fallback`, async ({
+  test(`catalog ${defect} preserves the accepted requirement IDs`, async ({
     api,
     app,
   }) => {
@@ -504,6 +505,15 @@ for (const defect of [
     if (defect === "uncertain") matching.reply(qualifiedCatalogMatching(matching, { leadership: { verdict: "uncertain" } }));
     if (defect === "stale revision") matching.reply({ decisions: [{ ...decision, target: decision.target!.replace(/:1$/, ":2") }] });
     if (defect === "provider unavailable") matching.respond({ error: "synthetic_provider_unavailable" }, 503);
+    const repairsTarget = defect === "incoming reuse ID" || defect === "stale revision";
+    if (repairsTarget) {
+      const repair = await modelCall(app, "requirements.match_catalog");
+      expect(repair.body.prompt_version).toBe("requirements-qualified-target-repair-v1");
+      expect(qualifiedCatalogContext(repair, ["requirements-qualified-target-repair-v1"]).incoming.map(row => row.local_id)).toEqual(["leadership"]);
+      const repeated = qualifiedCatalogMatching(repair, { leadership: { verdict: "uncertain" } }).decisions[0]!;
+      repair.reply({ decisions: [{ ...repeated, verdict: "equivalent", target: defect === "incoming reuse ID"
+        ? "incoming:leadership" : decision.target!.replace(/:1$/, ":2") }] });
+    }
     const result = await refresh;
     expect(result.status(), await result.text()).toBe(
       ["unknown field", "unknown category", "provider unavailable"].includes(defect) ? 502 : 422,
@@ -515,11 +525,9 @@ for (const defect of [
         state: "blocked", failure_code: error.code, failure_details: { receiptId: error.details.receiptId },
       });
     }
-    if (defect === "incoming reuse ID" || defect === "stale revision")
-      expect(await result.json()).toMatchObject({ error: { code: "invalid_matching_target" } });
     if (defect === "foreign segment")
       expect(await result.json()).toMatchObject({ error: { code: "missing_source_citation" } });
-    if (defect === "uncertain")
+    if (defect === "uncertain" || repairsTarget)
       expect(await result.json()).toMatchObject({ error: { code: "requirements_partial_preserves_complete" } });
     const retained = await json<Requirements>(
       api,
@@ -533,7 +541,7 @@ for (const defect of [
     ).toBe(1);
     expect(
       app.external.calls.slice(before).map((call) => call.body["operation"]),
-    ).toEqual(["requirements.extract", "requirements.match_catalog"]);
+    ).toEqual(["requirements.extract", "requirements.match_catalog", ...(repairsTarget ? ["requirements.match_catalog"] : [])]);
   });
 }
 

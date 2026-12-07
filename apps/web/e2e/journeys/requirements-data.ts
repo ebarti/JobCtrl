@@ -656,8 +656,8 @@ function normalizationResponse<Citation>(call: ExternalCall, capabilities: Capab
  * an explicit normalized/combined demandDefinition. No source text is matched. */
 export const QUALIFIED_MATCH_PROMPT = "requirements-qualified-catalog-v1";
 
-export function qualifiedCatalogContext(call: ExternalCall) {
-  expect(call.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+export function qualifiedCatalogContext(call: ExternalCall, promptVersions: readonly string[] = [QUALIFIED_MATCH_PROMPT]) {
+  expect(promptVersions).toContain(call.body["prompt_version"]);
   return call.body["context"] as {
     scope: "shortlist" | "full_catalog";
     candidate_scope: "per_item" | "all_supplied_candidates";
@@ -667,7 +667,7 @@ export function qualifiedCatalogContext(call: ExternalCall) {
 }
 
 export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
-  const request = qualifiedCatalogContext(call);
+  const request = qualifiedCatalogContext(call, [QUALIFIED_MATCH_PROMPT, "requirements-qualified-target-repair-v1", "requirements-qualified-catalog-delta-v1"]);
   expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
   return { decisions: request.incoming.map(row => {
     const choice = choices[row.local_id]!;
