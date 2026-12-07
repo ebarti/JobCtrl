@@ -371,10 +371,12 @@ test("typed qualifications share one batch, use permitted Profile sections and r
   await expect(page.getByRole("dialog", { name: "Person fit explanation", exact: true })).toBeVisible();
   const scoreHelp = fitPanel.getByRole("button", { name: "Help for Fit score", exact: true });
   await scoreHelp.hover();
-  const scoreExplanation = page.getByRole("dialog", { name: "Fit score explanation", exact: true });
-  await expect(scoreExplanation).toContainText("Must-haves determine the passing band starting at 7.");
+  const scoreDocs = page.getByRole("link", { name: "How JobCtrl calculates Fit", exact: true });
+  await expect(scoreDocs).toBeVisible();
+  await scoreDocs.hover();
+  await expect(scoreDocs).toHaveAttribute("href", /#how-the-score-is-calculated$/);
   await page.mouse.move(0, 0);
-  await expect(scoreExplanation).toBeHidden();
+  await expect(scoreDocs).toBeHidden();
   const firstAssessment = assessments.getByRole("article", { name: "Requirement 1", exact: true });
   await expect(firstAssessment.getByText("Requirement", { exact: true })).toBeVisible();
   await expect(firstAssessment.getByRole("heading", { name: "Assessment", exact: true })).toBeVisible();

@@ -310,7 +310,8 @@ function evidenceSection(source: EvidenceOption | undefined) {
 }
 
 // The website follows the public release. This guide documents the policy in this build.
-const FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/46f134c84fa4cd73798916f4816cb0809dd59c74/docs/user/scoring-and-employer-analysis.md#how-the-score-is-calculated";
+const FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/main/docs/user/scoring-and-employer-analysis.md#how-the-score-is-calculated";
+const HISTORICAL_FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/46f134c84fa4cd73798916f4816cb0809dd59c74/docs/user/scoring-and-employer-analysis.md#how-the-score-is-calculated";
 
 export function PersonFitPanel({ jobId, sources = [], achievements = [], defaultMode = null, managedPreparation = false, requirementsStatus, requirementSources, preparationNotice }: {
   jobId: string; sources?: readonly EvidenceOption[]; achievements?: readonly AchievementOption[]; defaultMode?: "baseline" | "tailored" | null;
@@ -382,7 +383,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
             {fit.score.correction ? <StatusBadge>Manual correction</StatusBadge> : provisional ? <StatusBadge tone="warn">Provisional</StatusBadge> : null}
             <ContextHelp openOnHover label="Fit score"
               description={historical ? `This assessment used ${fit.score.formula_version ?? "an earlier scoring policy"}.` : fit.score.core_status ? "Must-haves determine the passing band starting at 7. Preferred requirements refine the score. The range shows how unresolved evidence or unspecified priorities could change it." : provisional ? "Each assessed requirement contributes its recorded support credit. Undetermined requirements are excluded from the calculation." : "Each distinct role requirement contributes its recorded support credit to the score."}
-              {...(!fit.score.core_status ? { documentation: { href: FIT_SCORE_GUIDE, label: "How JobCtrl calculates Fit" } } : {})} />
+              documentation={{ href: fit.score.core_status ? FIT_SCORE_GUIDE : HISTORICAL_FIT_SCORE_GUIDE, label: "How JobCtrl calculates Fit" }} />
           </div>
         </div>
         <dl className="fit-score-summary__facts">
