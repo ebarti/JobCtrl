@@ -71,12 +71,6 @@ test.describe("accepted posting and run history migration", () => {
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    const analysis = await modelCall(app, "jobs.role_analysis");
-    expect(modelSources(analysis)[0]!.text).toBe(detail.description);
-    respondProducer(analysis, [{
-      job_key: "preserve-imported-detail", url: posting.url, title: posting.title, company: posting.company,
-      location: "Madrid", description: detail.description,
-    }]);
     const extraction = await modelCall(app, "requirements.extract");
     expect(modelSources(extraction)[0]!.text).toBe(detail.description);
     extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: detail.description }] }));
@@ -99,7 +93,7 @@ test.describe("accepted posting and run history migration", () => {
     expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v4-priority" });
     expect(history.versions[1]).toEqual(fit.score);
     expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
-      "/jobstreaming/indeed", "jobs.role_analysis", "requirements.extract", "requirements.match_catalog",
+      "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
     ]);
   });
 });
