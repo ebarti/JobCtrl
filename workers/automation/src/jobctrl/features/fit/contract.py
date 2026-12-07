@@ -10,6 +10,7 @@ from .serialization import encoded
 CONTRACT_VERSION = "requirements-v2"
 REUSABLE_CATEGORIES = frozenset({"skill", "professional_experience"})
 DIRECT_CATEGORIES = frozenset({"education", "language", "credential"})
+QUALIFIER_FIELDS = ("qualification_fingerprint", "alternatives", "qualification_conditions", "accepts_equivalent_experience")
 
 
 def initial_qualification_owner(operation_id: str) -> str:
@@ -83,6 +84,8 @@ def assessment_fields(requirement):
     return {key: requirement[key] for key in (
         "category", "name", "occurrence_ids", "source_note", "original", "capability_definition",
         "definition", "demand_fingerprint", "demand_provenance", "normalization_version",
+        "priority", "priority_evidence_refs", "priority_occurrences", "catalog_link_status", *QUALIFIER_FIELDS,
+        "qualification", "alternative", "subjects", "language", "proficiency", "credential", "conditions",
     ) if key in requirement} | {
         "text": requirement.get("text", requirement.get("name", requirement["definition"])),
         "posting_provenance": {key: requirement.get(key) for key in (

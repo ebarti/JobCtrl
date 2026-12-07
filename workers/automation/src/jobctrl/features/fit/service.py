@@ -58,12 +58,24 @@ def unique_requirements(snapshot: dict) -> list[dict]:
         row = deepcopy(occurrence)
         require_demand(row)
         ident = row["requirement_id"]
+        if "priority" in row:
+            row["priority_occurrences"] = [{k: row[k] for k in ("occurrence_id", "priority", "priority_evidence_refs", "spans")}]
         if ident in rows:
             previous = rows[ident]
             if any(previous.get(key) != row.get(key) for key in ("requirement_revision", "definition", "category", "name",
                                                                 "capability_definition", "demand_fingerprint", "normalization_version")):
                 raise AppError("fit_requirement_snapshot_invalid", "A canonical requirement has conflicting definitions.", 409)
             previous["occurrence_ids"].append(row["occurrence_id"])
+            if "priority" in row:
+                if "priority_occurrences" not in previous or any(previous.get(k) != row.get(k) for k in
+                        ("alternatives", "qualification_conditions", "accepts_equivalent_experience")):
+                    raise AppError("fit_requirement_snapshot_invalid", "Repeated occurrences have conflicting qualification inputs.", 409)
+                previous["priority_occurrences"].extend(row["priority_occurrences"])
+                priorities = {o["priority"] for o in previous["priority_occurrences"]} - {"unspecified"}
+                previous["priority"] = priorities.pop() if len(priorities) == 1 else "unspecified"
+                previous["priority_evidence_refs"] = list(dict.fromkeys([*previous["priority_evidence_refs"], *row["priority_evidence_refs"]]))
+                previous["evidence_refs"] = list(dict.fromkeys([*previous["evidence_refs"], *row["evidence_refs"]]))
+                previous["spans"].extend(span for span in row["spans"] if span not in previous["spans"])
         else:
             row["occurrence_ids"] = [row["occurrence_id"]]
             rows[ident] = row
@@ -76,8 +88,10 @@ def scored_demands(score):
     if any(not current_qualification(row) for row in score["assessments"]):
         return None
     binding = score["source_binding"]
+    policy_rows = [dict(row, priority=occurrence["priority"]) if occurrence else row for row in score["assessments"]
+                   for occurrence in (row.get("priority_occurrences") or [None])]
     return {"revision": binding["requirements_revision"], "posting_hash": binding["posting_hash"],
-            "job_demands": job_demand_fingerprints(score["assessments"]),
+            "job_demands": job_demand_fingerprints(policy_rows),
             "undetermined_fingerprint": binding.get("undetermined_fingerprint")}
 
 
