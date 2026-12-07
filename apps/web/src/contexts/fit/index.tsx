@@ -305,7 +305,7 @@ const FIT_SCORE_GUIDE = "https://github.com/ebarti/JobCtrl/blob/46f134c84fa4cd73
 
 export function PersonFitPanel({ jobId, sources = [], achievements = [], defaultMode = null, managedPreparation = false, requirementsStatus, preparationNotice }: {
   jobId: string; sources?: readonly EvidenceOption[]; achievements?: readonly AchievementOption[]; defaultMode?: "baseline" | "tailored" | null;
-  managedPreparation?: boolean; preparationNotice?: ReactNode; requirementsStatus?: "complete" | "partial" | "unsupported_language" | undefined;
+  managedPreparation?: boolean; preparationNotice?: ReactNode; requirementsStatus?: "complete" | "partial" | "unsupported_language" | "language_undetermined" | undefined;
 }) {
   const { featureFlags } = usePorts();
   const assessmentAvailability = getApiCapabilityAvailability(featureFlags, "rescoreJob");
@@ -313,7 +313,8 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
   const { assess, correct, correctRequirement } = useFitActions(jobId);
   const fit = query.data;
   const busy = assess.isPending || correct.isPending || correctRequirement.isPending;
-  const unsupportedLanguage = requirementsStatus === "unsupported_language";
+  const ambiguousLanguage = requirementsStatus === "language_undetermined";
+  const unsupportedLanguage = requirementsStatus === "unsupported_language" || ambiguousLanguage;
   const historical = Boolean(fit?.score && fit.stale_reasons.includes("contract_changed"));
   const qualificationsChanged = fit?.current === true && fit.qualifications_current === false;
   const requirementCorrectionReason = !assessmentAvailability.available ? assessmentAvailability.reason
@@ -346,7 +347,7 @@ export function PersonFitPanel({ jobId, sources = [], achievements = [], default
     {fit?.synthetic ? <p role="note">Synthetic illustration: these bundled examples show categories, source sections and equal-item arithmetic. No model assessment ran, and edits do not create new judgments.</p> : null}
     {query.isPending ? <p>Loading person fit…</p> : null}
     {query.error ? <p role="alert">{query.error.message} {fit?.score ? "The last accepted assessment remains below." : ""}</p> : null}
-    {unsupportedLanguage ? <p role="status">Person fit was skipped because this posting was identified as non-English. No zero score was assigned. Review the posting-language evidence in requirement details.</p> : null}
+    {ambiguousLanguage ? <p role="status">Fit is on hold because the posting language could not be established. Review the cited passages in posting details.</p> : unsupportedLanguage ? <p role="status">Person fit was skipped because this posting was identified as non-English. No zero score was assigned. Review the posting-language evidence in requirement details.</p> : null}
     {historical ? <p role="status">The requirements contract changed. This historical result cannot establish current fit or resume readiness. Refresh requirements, then manually update affected matches to obtain a current assessment.</p>
       : fit && !fit.current && fit.score ? <p role="status">This assessment is out of date. {fit.stale_reasons.map(fitStatusLabel).join(". ") || "A source changed"}. Update affected matches manually. The saved assessment stays in place until the update succeeds.</p> : null}
     {fit?.score && fit.current && fit.requirements_current === false ? <p role="status">This score reflects the last analyzed requirements. Analyze the current posting before preparing materials.</p> : null}

@@ -89,7 +89,8 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
   const score = fit.data?.score;
   const undeterminedCount = score?.summary?.undetermined_count ?? score?.undetermined_requirements?.length ?? 0;
   const provisional = undeterminedCount > 0;
-  const unsupportedLanguage = currentRequirements?.status === "unsupported_language";
+  const ambiguousLanguage = currentRequirements?.status === "language_undetermined";
+  const unsupportedLanguage = ambiguousLanguage || currentRequirements?.status === "unsupported_language";
   const availability = posting?.active_state ?? "unknown";
   const availabilityLabel = POSTING_AVAILABILITY_LABELS[availability] ?? "Unverified";
   const availabilityTone = availability === "active" ? "ok" : availabilityLabel === "Unverified" ? "warn" : "danger";
@@ -103,7 +104,7 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
     else if (score?.fit_band === "stretch") fitTone = "warn";
   }
   const fitFreshness = fit.data?.stale_reasons.includes("contract_changed") ? " · historical" : " · stale";
-  const fitLabel = unsupportedLanguage ? "Skipped · non-English posting" : score
+  const fitLabel = ambiguousLanguage ? "On hold · posting language uncertain" : unsupportedLanguage ? "Skipped · non-English posting" : score
     ? provisional ? `${score.score === null ? "No score" : `${score.score}/10`} · Provisional${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
       : score.score === null ? "No score · no eligible demands"
         : `${score.score}/10${fit.data?.current && fit.data.requirements_current !== false ? "" : fitFreshness}${fit.error ? " · last saved" : ""}`
@@ -150,8 +151,8 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
             ? <p>Credential demands were unchecked in the saved extraction. Refresh requirements to include certifications and licenses in Fit.</p>
             : null}
           <PersonFitPanel jobId={jobId} sources={sources.data?.sources ?? []} achievements={wording.data?.roles.flatMap((role) => role.achievements) ?? []} defaultMode={settings.data?.resumeMode ?? null} managedPreparation={Boolean(preparationControls)} requirementsStatus={currentRequirements?.status}
-            preparationNotice={reason && (currentRequirements?.status !== "unsupported_language" || reason.runId) ? <p role="status">
-              {currentRequirements?.status !== "unsupported_language" ? reason.detail + " " : null}
+            preparationNotice={reason && (!unsupportedLanguage || reason.runId) ? <p role="status">
+              {!unsupportedLanguage ? reason.detail + " " : null}
               {reason.runId ? <Link to="/runs/$runId" params={{ runId: reason.runId }}>View preparation run</Link> : null}
             </p> : null} />
           {overview.map(renderSection)}
