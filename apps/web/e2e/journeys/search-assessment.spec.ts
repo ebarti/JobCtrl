@@ -2037,6 +2037,7 @@ previousSearchTest("a posting transport throttle or another host's 429 cannot pa
 previousSearchTest("a parked Search posting leaves supplemental wording available with one assessment permit", async ({ api, app }) => {
   test.setTimeout(60_000);
   const { library } = await createBaseline(api);
+  await usePortableWordingTemplate(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 2 });
   const replacement = await app.restartWorker();
