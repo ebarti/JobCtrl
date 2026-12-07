@@ -1,7 +1,7 @@
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { requirementsPath, type NormalizedSnapshot } from "./consolidation-data.js";
 import { createBaseline } from "./core-data.js";
-import { catalogContext, catalogMatching, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, catalogSource, modelSources, QUALIFIED_MATCH_PROMPT, typedExtraction } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
 import { serveQualification } from "./search-assessment-data.js";
 
@@ -54,9 +54,14 @@ test("a mixed preparation retry updates only the refused Requirements wire and r
 
   const beforeRetry = app.external.calls.length;
   const retry = await action(api, "preparation.retry", { run_id: parent.runId, job_ids: [refusedJob.job_id, cancelledJob.job_id] });
+  const freshExtraction = await modelCall(app, "requirements.extract");
+  expect(modelSources(freshExtraction).map(source => source.text)).toEqual([rejectedText]);
+  expect(freshExtraction.body.prompt_version).not.toBe(refusedExtraction.body.prompt_version);
+  freshExtraction.reply(typedExtraction(freshExtraction, { requirements: [{ localId: "optics", text: rejectedText, category: "skill" }] }));
   const freshMatch = await modelCall(app, "requirements.match_catalog");
-  expect(freshMatch.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
-  expect(catalogContext(freshMatch).incoming.map((row) => row.job_id)).toEqual([refusedJob.job_id]);
+  expect(freshMatch.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+  expect(freshMatch.body.context).toMatchObject({ incoming: [{ local_id: "optics", model_source_id: "incoming:optics" }] });
+  expect(catalogSource(freshMatch, "incoming:optics")).toMatchObject({ definition: rejectedText });
   freshMatch.reply(catalogMatching(freshMatch, { optics: { verdict: "new" } }));
   await serveQualification(app, library, { kind: "missing" });
   await serveQualification(app, library, { kind: "missing" });
@@ -69,6 +74,6 @@ test("a mixed preparation retry updates only the refused Requirements wire and r
   expect(await json(api, "get", requirementsPath(cancelledJob.job_id))).toEqual(accepted);
   expect(await app.requirementsReconciliation(oldOperation)).toEqual(oldAudit);
   expect(app.external.calls.slice(beforeRetry).map((call) => call.body["operation"])).toEqual([
-    "requirements.match_catalog", "fit.qualification-batch", "fit.qualification-batch",
+    "requirements.extract", "requirements.match_catalog", "fit.qualification-batch", "fit.qualification-batch",
   ]);
 });

@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, memberRoots, normalizationFingerprint, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, catalogSource, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -236,32 +236,31 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
   const achievement = library.roles[0]!.achievements[0]!;
   const scores: FitState["score"][] = [];
   const requirements: NormalizedSnapshot["requirements"][number][] = [];
+  let comparisonFingerprint: string | undefined;
   for (const index of [1, 2, 3]) {
     const job = await captureReusePosting(api, `independent-demand-${index}`, posting(index).description);
     const started = await refreshJob(api, job);
     const extraction = await modelCall(app, "requirements.extract");
     extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] }));
-    const matching = await modelCall(app, "requirements.match_catalog");
-    const input = catalogContext(matching);
-    expect(input.incoming).toHaveLength(1);
-    expect(input.incoming[0]).toMatchObject({ job_id: job.job_id, local_id: "r1" });
     const retained = requirements[0];
-    const decision = catalogMatching(matching, {
-      r1: retained ? { verdict: "equivalent", requirementId: retained.requirement_id } : { verdict: "new" },
-    });
-    matching.reply(decision);
+    if (!retained) {
+      const matching = await modelCall(app, "requirements.match_catalog");
+      expect(matching.body.context).toMatchObject({ scope: "full_catalog", candidates: [],
+        incoming: [{ local_id: "r1", model_source_id: "incoming:r1" }] });
+      expect(catalogSource(matching, "incoming:r1")).toMatchObject({ definition: COMMON_DEMAND });
+      const selection = qualifiedCatalogMatching(matching, { r1: { verdict: "new" } });
+      comparisonFingerprint = normalizationFingerprint(selection);
+      matching.reply(selection);
+    }
     await completed(api, started.runId);
     const snapshot = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${job.job_id}/requirements`);
     const occurrence = snapshot.requirements[0]!;
     expect(snapshot.requirements).toHaveLength(1);
-    expect(occurrence).toMatchObject({ local_id: "r1", job_id: job.job_id, source_hash: job.source_hash });
+    expect(occurrence).toMatchObject({ local_id: "r1", job_id: job.job_id, source_hash: job.source_hash,
+      spans: [expect.objectContaining({ quote: COMMON_DEMAND })] });
     if (retained) expect(occurrence).toMatchObject({ requirement_id: retained.requirement_id,
       normalized_demand: { demand_fingerprint: retained.normalized_demand.demand_fingerprint } });
     requirements.push(occurrence);
-    const audit = await app.requirementsReconciliation(started.runId);
-    expect(audit.selection).toEqual(decision);
-    expect(audit.authority_receipt.value).toEqual(decision);
-    expect(audit.stored_report.partition_binding).toMatchObject({ raw_selection_fingerprint: normalizationFingerprint(decision) });
     const pending = firstFit(api, job.job_id);
     if (!retained) {
       const qualification = await modelCall(app, "fit.qualification-batch");
@@ -284,33 +283,43 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
   for (const [index, row] of requirements.entries()) {
     expect((await json<FitState>(api, "get", `/v1/jobs/${row.job_id}/fit`)).score).toEqual(scores[index]);
   }
-  expect(modelCount(app, "requirements.match_catalog")).toBe(3);
+  const [receiptId] = requirements[0]!.equivalence_determination_ids;
+  expect(receiptId).toBeTruthy();
+  for (const occurrence of requirements) {
+    expect(occurrence.equivalence_determination_ids).toEqual([receiptId]);
+    expect(occurrence.provenance.resolution).toMatchObject([{ receipt_id: receiptId,
+      prompt_version: "requirements-qualified-catalog-v1", accepted_result_fingerprint: comparisonFingerprint }]);
+  }
+  expect(modelCount(app, "requirements.extract")).toBe(3);
+  expect(modelCount(app, "requirements.match_catalog")).toBe(1);
   expect(modelCount(app, "fit.qualification-batch")).toBe(1);
 });
 
-for (const fault of ["missing member", "foreign member", "foreign citation", "worker interruption"] as const) {
+for (const fault of ["missing decision", "foreign decision", "foreign citation", "worker interruption"] as const) {
   const title = fault === "worker interruption" ? "worker interruption during normalization preserves accepted authority"
     : `per-job normalization refuses a ${fault} without publishing partial authority`;
   test(title, async ({ api, app }) => {
     const seed = await createScoredFit(api, app, `normalization-${fault.replaceAll(" ", "-")}`);
     const accepted = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${seed.posting.job_id}/requirements`);
     const catalogBefore = await readCatalog(api);
-    const job = await captureReusePosting(api, "normalization-refusal", COMMON_DEMAND);
+    const demands = [
+      { localId: "inspection", text: "Inspect hydraulic seals before restarting a pump." },
+      { localId: "log", text: "Record the pressure readings after each restart." },
+    ];
+    const job = await captureReusePosting(api, "normalization-refusal", demands.map(row => row.text).join("\n"));
     const started = await refreshJob(api, job);
     const extraction = await modelCall(app, "requirements.extract");
-    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "r1", text: COMMON_DEMAND }] }));
+    extraction.reply(typedExtraction(extraction, { requirements: demands }));
     const matching = await modelCall(app, "requirements.match_catalog");
-    const input = catalogContext(matching);
-    expect(input.incoming).toHaveLength(1);
-    expect(input.members).toEqual(expect.arrayContaining([expect.objectContaining({ requirement_id: accepted.requirements[0]!.requirement_id })]));
-    const incoming = input.incoming[0]!.model_source_id;
-    const invalid = catalogMatching(matching, { r1: { verdict: "new" } });
-    const assignment = invalid.member_slots[incoming];
-    expect(assignment).toBeDefined();
-    if (fault === "missing member") delete invalid.member_slots[incoming];
-    if (fault === "foreign member") invalid.member_slots["foreign:unrecorded-member"] = assignment!;
-    if (fault === "foreign citation") memberRoots(invalid)[0]!.slot.citations.push({ source_id: "foreign-source", segment_id: "foreign-segment" });
-    const refusal = fault === "worker interruption" ? "requirements_consolidation_call_unsettled" : "model_schema_violation";
+    expect(matching.body.context).toMatchObject({ scope: "full_catalog", candidates: [
+      expect.objectContaining({ requirement_id: accepted.requirements[0]!.requirement_id }),
+    ], incoming: [{ local_id: "inspection" }, { local_id: "log" }] });
+    const invalid = qualifiedCatalogMatching(matching, { inspection: { verdict: "new" }, log: { verdict: "new" } });
+    if (fault === "missing decision") invalid.decisions.pop();
+    if (fault === "foreign decision") invalid.decisions[1]!.local_id = "foreign:unrecorded-decision";
+    if (fault === "foreign citation") invalid.decisions[1]!.evidence_ref = "foreign:unrecorded-citation";
+    const refusal = fault === "worker interruption" ? "model_operation_unsettled"
+      : fault === "foreign citation" ? "missing_source_citation" : "incomplete_catalog_matching";
     if (fault === "worker interruption") {
       expect(await requirementsAttempt(api, job.job_id)).toMatchObject({ attempt_id: started.runId, state: "running" });
       const replacement = await app.restartWorker();
