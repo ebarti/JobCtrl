@@ -139,6 +139,7 @@ test("selected matches recover an unchanged pre-upgrade request under its origin
   expect(response.request().postDataJSON()).toEqual(body);
   const run = await response.json() as { runId: string };
   await completed(api, run.runId);
+  await page.unrouteAll({ behavior: "wait" });
   expect(lookupChecks.length).toBeGreaterThanOrEqual(2);
   expect((await Promise.all(lookupChecks)).filter(Boolean)).toEqual([]);
   expect(operations(app, before)).toEqual([]);
