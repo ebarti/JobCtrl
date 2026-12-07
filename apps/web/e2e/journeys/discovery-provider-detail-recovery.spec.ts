@@ -61,7 +61,8 @@ test("retained LinkedIn provider detail survives later listing receipts and a wo
   };
   const requirements = (job: Posting) => getJsonAfterIdle<LanguageDecision>(api, `/v1/jobs/${job.job_id}/requirements`);
   const search = (inputs: { queries: string[]; locations: string[]; expectedProfileVersion?: number }, board = "linkedin") =>
-    json(api, "post", "/v1/discovery/search", { ...controls, ...inputs, boards: [board] });
+    json<{ status: string; newJobs: number; observedJobs: number; newJobIds: string[] }>(api, "post", "/v1/discovery/search",
+      { ...controls, ...inputs, boards: [board] });
 
   const histories: { job: Posting; before: History; accepted: LanguageDecision; runId: string }[] = [];
   for (const [id, name, original, repeated] of [
@@ -157,16 +158,16 @@ test("retained LinkedIn provider detail survives later listing receipts and a wo
     jobs: [{ job_key: "synthetic-provider-listing", title, company: "Synthetic Board Company", description, location: "Madrid" }],
     cursor: null, complete: true,
   }));
-  expect(await copy).toMatchObject({ status: "completed", newJobs: 0, observedJobs: 1 });
-  const observed = await history(unchanged.job);
-  expect(observed.snapshots).toEqual(recovered.snapshots);
-  expect(observed.observations).toHaveLength(3);
-  expect(observed.observations[0]).toMatchObject({
-    posting_revision: 3, source_id: "jobstreaming:indeed", provenance: { sourceKind: "search_result" },
+  const independent = await copy;
+  expect(independent).toMatchObject({ status: "completed", newJobs: 1, observedJobs: 1 });
+  expect(independent.newJobIds[0]).not.toBe(unchanged.job.job_id);
+  expect(await history(unchanged.job)).toEqual(recovered);
+  expect(await json(api, "get", `/v1/jobs/${independent.newJobIds[0]}`)).toMatchObject({
+    revision: 1, source_id: "jobstreaming:indeed",
   });
 
   await page.goto("/jobs?grid=v1&fit_state=unassessed");
-  const jobRow = (job: Posting) => page.getByRole("row").filter({ has: page.getByRole("link", { name: job.title, exact: true }) });
+  const jobRow = (job: Posting) => page.getByRole("row").filter({ has: page.locator(`a[href^="/jobs/${job.job_id}"]`) });
   await expect(jobRow(unchanged.job).getByRole("link", { name: "Skipped · non-English posting", exact: true }))
     .toHaveAttribute("href", `/runs/${unchanged.runId}`);
   await expect(jobRow(revised.job).getByRole("link", { name: "Not assessed · posting changed", exact: true }))

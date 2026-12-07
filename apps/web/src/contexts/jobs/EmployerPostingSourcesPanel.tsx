@@ -20,6 +20,7 @@ const employerPostings = z.object({
     storedSource.extend({ provider: z.literal("greenhouse").default("greenhouse"), internal_job_id: z.string(), requisition_id: z.string().nullable() }),
     storedSource.extend({ provider: z.literal("ashby"), application_url: exactUrl, evidence_hash: z.string() }),
   ])),
+  source_conflicts: z.array(z.object({ observation_id: z.string(), observed_url: z.string(), accepted_url: z.string() })).optional(),
   related_jobs: z.array(z.object({ job_id: z.string(), title: z.string(), company: z.string(), location: z.string().nullish() })),
 });
 
@@ -79,6 +80,13 @@ export function EmployerPostingSourcesPanel({ jobId, postingRevision }: {
     <div className="mt-2 grid gap-3">
       {sources.isFetching && !sources.data ? <p>Loading verified sources…</p> : null}
       {sources.error ? <p role="alert">{sources.error.message}</p> : null}
+      {sources.data?.source_conflicts?.length ? <div role="status">
+        <p>These postings describe the same verified opening differently. JobCtrl kept the accepted description.</p>
+        <p className="break-all">Accepted posting · {sources.data.source_conflicts[0]?.accepted_url}</p>
+        <ul aria-label="Conflicting posting observations">
+          {sources.data.source_conflicts.map(source => <li className="break-all" key={source.observation_id}>{source.observed_url}</li>)}
+        </ul>
+      </div> : null}
       {greenhouse.length ? <div>
         <p>Greenhouse vacancy {greenhouse[0]?.internal_job_id}</p>
         <ul aria-label="Verified Greenhouse posts">

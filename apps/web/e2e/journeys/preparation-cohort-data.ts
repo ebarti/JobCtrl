@@ -2,7 +2,7 @@ import { expect, type ApplicationStack, type ExternalCall } from "../harness/fix
 import { citeSources, modelSources, typedExtraction } from "./requirements-data.js";
 
 export const COMMON_DEMAND = "Maintain durable workflow recovery.";
-export type CohortPosting = { job_key: string; url: string; title: string; company: string; description: string; location: string; unsupported?: boolean; demand?: string; foreignExtractionSource?: boolean };
+export type CohortPosting = { job_key: string; url: string; title: string; company: string; description: string; location: string; applicationUrl?: string; unsupported?: boolean; demand?: string; foreignExtractionSource?: boolean };
 export const posting = (index: number): CohortPosting => ({ job_key: `cohort-source-${index}`,
   url: `https://www.indeed.com/viewjob?jk=cohort-source-${index}`, title: `Synthetic Cohort Source ${index} Engineer`,
   company: "Synthetic Cohort Company", description: `${COMMON_DEMAND}\nDocument the distinct synthetic handover ${index}.`, location: "Madrid" });
@@ -16,7 +16,7 @@ export function respondProducer(call: ExternalCall, postings: CohortPosting[]) {
     expect(row, "The page request belongs to this declared cohort").toBeTruthy();
     expect(call.body).toEqual({ url: row!.url });
     call.respond({ finalUrl: row!.url,
-      html: `<html><body><h1>${row!.title}</h1><p>${row!.company}</p><p>${row!.description}</p><a href="${row!.url}/apply">Apply</a></body></html>`,
+      html: `<html><body><h1>${row!.title}</h1><p>${row!.company}</p><p>${row!.description}</p><a href="${row!.applicationUrl ?? `${row!.url}/apply`}">Apply</a></body></html>`,
       jsonLd: [{ "@context": "https://schema.org", "@type": "JobPosting", url: row!.url, title: row!.title,
         description: row!.description, hiringOrganization: { "@type": "Organization", name: row!.company }, jobLocationType: "TELECOMMUTE" }],
       statusCode: 200, evidenceComplete: true, visibilityVerified: true });
@@ -44,7 +44,7 @@ export function respondProducer(call: ExternalCall, postings: CohortPosting[]) {
         description: { source_id: inventory.source_id, first_line_id: inventory.lines[0]!.line_id, last_line_id: inventory.lines.at(-1)!.line_id,
           rationale: "Select this complete authored description.", value: null, citations: [] },
         location: copied("posting:0:location", "Remote"), salary: { value: "", citations: [], rationale: "No salary was authored." },
-        application_url: copied("link:0:url", `${row.url}/apply`), source_origins: [] });
+        application_url: copied("link:0:url", row.applicationUrl ?? `${row.url}/apply`), source_origins: [] });
       break;
     }
     case "description_quality": {

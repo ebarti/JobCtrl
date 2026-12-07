@@ -8,3 +8,4 @@ export { RoleAnalysisPanel, useJobRoleAnalysis } from "./RoleAnalysisPanel.js";
 export { PostingAvailabilityPanel } from "./PostingAvailabilityPanel.js";
 export { JobReviewQueue } from "./JobReviewQueue.js";
 export { EmployerPostingSourcesPanel } from "./EmployerPostingSourcesPanel.js";
+export { RelatedPostings } from "./RelatedPostings.js";

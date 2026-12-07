@@ -1,7 +1,5 @@
 """Employer-side role context; qualified requirement identities belong elsewhere."""
 
-from typing import Literal
-
 from pydantic import Field, StrictStr
 
 from jobctrl.semantic import Citation, DeterminationModel
@@ -33,9 +31,3 @@ class RoleAnalysis(DeterminationModel):
     inferred_seniority: RoleSeniority
     ideal_candidate_narrative: RoleStatement
     keywords: list[RoleKeyword] = Field(max_length=100)
-
-
-class RefreshIdentity(DeterminationModel):
-    verdict: Literal["same_posting", "different_posting", "unknown"]
-    citations: list[Citation] = Field(min_length=2, max_length=20)
-    rationale: StrictStr = Field(min_length=1, max_length=4000)

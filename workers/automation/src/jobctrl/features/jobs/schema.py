@@ -233,3 +233,58 @@ SELECT 'JobPostingDetailRecovered','jobs',job_id,
 FROM jobs_provider_detail_recovery;
 DROP TABLE jobs_provider_detail_recovery;
 """
+
+# Scoped provider proof attaches a historical job to a representative. Neither
+# changing that association nor ingesting a new sighting rewrites past artifacts.
+VERIFIED_VACANCIES = """
+CREATE TABLE jobs_vacancy_aliases (
+    provider TEXT NOT NULL,
+    board TEXT NOT NULL,
+    opening_id TEXT NOT NULL,
+    vacancy_id TEXT NOT NULL UNIQUE REFERENCES jobs_jobs(job_id) ON DELETE CASCADE,
+    PRIMARY KEY(provider,board,opening_id)
+);
+CREATE TABLE jobs_vacancy_members (
+    job_id TEXT PRIMARY KEY REFERENCES jobs_jobs(job_id) ON DELETE CASCADE,
+    vacancy_id TEXT NOT NULL REFERENCES jobs_vacancy_aliases(vacancy_id) ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX jobs_vacancy_members_owner ON jobs_vacancy_members(vacancy_id);
+CREATE TABLE jobs_observation_postings (
+    observation_id TEXT PRIMARY KEY REFERENCES jobs_observations(observation_id) ON DELETE CASCADE,
+    data_json TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    verified_record_url TEXT,
+    verified_direct BOOLEAN NOT NULL
+);
+CREATE TABLE jobs_verified_employer_heads (
+    job_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    observation_id TEXT NOT NULL REFERENCES jobs_observations(observation_id) ON DELETE CASCADE,
+    PRIMARY KEY(job_id,revision),
+    FOREIGN KEY(job_id,revision) REFERENCES jobs_postings(job_id,revision) ON DELETE CASCADE
+);
+CREATE TABLE jobs_vacancy_conflicts (
+    observation_id TEXT PRIMARY KEY REFERENCES jobs_observation_postings(observation_id) ON DELETE CASCADE,
+    vacancy_id TEXT NOT NULL REFERENCES jobs_jobs(job_id) ON DELETE CASCADE,
+    resolved_at TEXT
+);
+CREATE INDEX jobs_open_vacancy_conflicts ON jobs_vacancy_conflicts(vacancy_id) WHERE resolved_at IS NULL;
+CREATE INDEX jobs_observed_native ON jobs_observations(source_id,source_native_id);
+CREATE TEMP TABLE jobs_prior_verified_openings AS
+SELECT job_id,provider,board,opening_id,min(observed_at) AS first_seen FROM (
+    SELECT job_id,'greenhouse' AS provider,board,internal_job_id::text AS opening_id,observed_at
+    FROM jobs_greenhouse_sources
+    UNION ALL SELECT job_id,'ashby',board,post_id::text,observed_at FROM jobs_ashby_sources
+) sources GROUP BY job_id,provider,board,opening_id;
+DELETE FROM jobs_prior_verified_openings WHERE job_id IN (
+    SELECT job_id FROM jobs_prior_verified_openings GROUP BY job_id HAVING count(*)>1
+);
+INSERT INTO jobs_vacancy_aliases
+SELECT DISTINCT ON (provider,board,opening_id) provider,board,opening_id,p.job_id
+FROM jobs_prior_verified_openings p JOIN jobs_jobs j USING(job_id)
+ORDER BY provider,board,opening_id,(j.deleted_at IS NOT NULL),first_seen,p.job_id;
+INSERT INTO jobs_vacancy_members
+SELECT p.job_id,a.vacancy_id FROM jobs_prior_verified_openings p
+JOIN jobs_vacancy_aliases a USING(provider,board,opening_id);
+DROP TABLE jobs_prior_verified_openings;
+"""

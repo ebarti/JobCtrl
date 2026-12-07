@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { jobFitPreparation, usePreparationRuns } from "../../contexts/pipeline/index.js";
 import { PersonFitPanel, useJobFit } from "../../contexts/fit/index.js";
-import { EmployerPostingSourcesPanel, PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions, useJobRoleAnalysis } from "../../contexts/jobs/index.js";
+import { EmployerPostingSourcesPanel, RelatedPostings, PostingAvailabilityPanel, RoleAnalysisPanel, useJob, useJobActions, useJobRoleAnalysis } from "../../contexts/jobs/index.js";
 import { useProfileQuery, useProfileSources, useWordingLibrary } from "../../contexts/profile/index.js";
 import { RequirementsPanel, useJobRequirements } from "../../contexts/requirements/index.js";
 import { ResumePanel, useResumeDraftStatus, useResumes } from "../../contexts/resumes/index.js";
@@ -156,6 +156,7 @@ export function JobDetailDrawer({ jobId, onClose, returnLabel = "Back to jobs", 
             </p> : null} />
           {overview.map(renderSection)}
           <PostingAvailabilityPanel posting={posting} />
+          <RelatedPostings key={jobId} jobId={jobId} postingRevision={posting.revision} />
           <details className="job-workspace-inspection"><summary>Posting, availability and requirement details</summary>
             <JobDescription text={posting.description} />
             <RoleAnalysisPanel jobId={jobId} postingRevision={posting.revision} />

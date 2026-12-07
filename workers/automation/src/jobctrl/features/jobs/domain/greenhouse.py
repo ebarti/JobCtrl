@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 
 _API_HOST = "boards-api.greenhouse.io"
@@ -32,6 +32,11 @@ def greenhouse_post(url: str) -> GreenhousePost | None:
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc not in _BOARD_HOSTS | {_API_HOST}:
         return None
+    # Other parameters can select a different resource. Keep them as exact
+    # listing locators without interpreting them as a provider alias.
+    if parsed.fragment or any(not key.startswith("utm_") and key != "gh_src" for key, _ in
+                              parse_qsl(parsed.query, keep_blank_values=True)):
+        return None
     path = parsed.path.removeprefix("/v1/boards") if parsed.netloc == _API_HOST else parsed.path
     match = _POST_PATH.fullmatch(path)
     if not match or (parsed.netloc == _API_HOST and not parsed.path.startswith("/v1/boards/")):
@@ -54,6 +59,17 @@ class VerifiedGreenhousePost:
     def from_record(cls, locator: GreenhousePost, record, observed_at: str) -> VerifiedGreenhousePost | None:
         if not isinstance(record, dict) or type(record.get("id")) is not int or record["id"] != locator.post_id:
             return None
+        absolute = record.get("absolute_url")
+        if absolute:
+            if not isinstance(absolute, str):
+                return None
+            try:
+                target_host = urlsplit(absolute).hostname
+                target = greenhouse_post(absolute)
+            except ValueError:
+                return None
+            if target_host in _BOARD_HOSTS | {_API_HOST} and (target is None or target.record_url != locator.record_url):
+                return None
         job_id, requisition_id = record.get("internal_job_id"), record.get("requisition_id")
         if type(job_id) is not int or not 0 < job_id <= _MAX_ID:
             return None

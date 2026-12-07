@@ -50,7 +50,18 @@ class RepeatApplicationService:
 
     @staticmethod
     def _posting(value):
-        return {k: value.get(k) for k in ("job_id", "revision", "source_hash", "source_id", "company", "title", "url", "application_url", "description", "text")}
+        posting = {k: value.get(k) for k in ("job_id", "revision", "source_hash", "source_id", "company", "title", "url", "application_url", "description", "text")}
+        # Unlinked jobs retain their existing evidence fingerprint. A verified
+        # association changes authority without rewriting the original outcome.
+        if value.get("vacancy_id") and value["vacancy_id"] != value["job_id"]:
+            posting["vacancy_id"] = value["vacancy_id"]
+        return posting
+
+    @staticmethod
+    def _confirmed_opening(evidence):
+        vacancy = evidence["current"].get("vacancy_id") or evidence["current"]["job_id"]
+        return [item["jobId"] for item in evidence["confirmedApplications"]
+                if (item["posting"].get("vacancy_id") or item["jobId"]) == vacancy]
 
     def read(self, job, tenant_id="local"):
         with self.store.read() as session:
@@ -58,9 +69,9 @@ class RepeatApplicationService:
 
     def _read(self, session: RepeatSession, tenant_id, job):
         evidence, fingerprint = self._evidence(session, job, tenant_id)
-        if any(item["jobId"] == job for item in evidence["confirmedApplications"]):
+        if matches := self._confirmed_opening(evidence):
             return {"ok": True, "jobId": job, "status": "same_opening", "evidenceSha256": fingerprint,
-                    "checkId": None, "matchedApplications": [job], "override": None, "blockReason": "application_already_confirmed"}
+                    "checkId": None, "matchedApplications": matches, "override": None, "blockReason": "application_already_confirmed"}
         if not evidence["confirmedApplications"]:
             return {"ok": True, "jobId": job, "status": "clear", "evidenceSha256": fingerprint,
                     "checkId": None, "matchedApplications": [], "override": None, "blockReason": None}
@@ -101,7 +112,7 @@ class RepeatApplicationService:
     async def _check(self, job, tenant_id="local"):
         with self.store.read() as session:
             evidence, fingerprint = self._evidence(session, job, tenant_id)
-        if not evidence["confirmedApplications"] or any(item["jobId"] == job for item in evidence["confirmedApplications"]):
+        if not evidence["confirmedApplications"] or self._confirmed_opening(evidence):
             return self.read(job, tenant_id)
         batches = [evidence["confirmedApplications"][offset:offset + 50] for offset in range(0, len(evidence["confirmedApplications"]), 50)]
         decisions, ids = [], []
