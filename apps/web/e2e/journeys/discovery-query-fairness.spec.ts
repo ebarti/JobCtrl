@@ -1,5 +1,5 @@
 import { indeedPage } from "./indeed-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinDescription } from "./linkedin-data.js";
 import { action, completed, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
 
 test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery" });
@@ -130,6 +130,9 @@ test("a LinkedIn cooldown allows another board to finish and then resumes the re
     expect(resumed.pathname).toBe(url.pathname);
     resumedLocations.push(resumed.searchParams.get("location"));
     call.raw(linkedinCard(7650 + index));
+    const detail = await app.external.next();
+    expect(detail.path).toBe(`/jobstreaming/linkedin/jobs/view/${7650 + index}`);
+    detail.raw(linkedinDescription(`Maintain synthetic services in ${resumed.searchParams.get("location")}.`));
   }
   expect(resumedLocations.sort()).toEqual(["Barcelona", "Madrid"]);
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 2, failures: [] });
