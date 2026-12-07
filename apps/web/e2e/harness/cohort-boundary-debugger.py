@@ -11,6 +11,7 @@ from pathlib import Path
 import pdb
 import signal
 import sys
+from time import sleep
 
 import jobctrl
 from jobctrl.app.preparation import PreparationService
@@ -97,7 +98,13 @@ def observe_stage(_code, line):
         return
     arm.unlink()
     paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
-    os.kill(os.getpid(), signal.SIGSTOP)
+    if boundary == "wording-before-publication":
+        # A concurrent worker thread can hold the application write lock.
+        # Hold only the refresh thread so user writes can finish before publication.
+        while paused.exists():
+            sleep(0.01)
+    else:
+        os.kill(os.getpid(), signal.SIGSTOP)
 
 
 # Per-job preparation runs on a DBOS execution thread, outside Pdb's trace.
