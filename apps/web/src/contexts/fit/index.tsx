@@ -158,8 +158,8 @@ function fitStatusLabel(value: string): string {
   return labels[value] ?? (words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words);
 }
 
-const educationDefinitionSchema = z.object({ qualification: z.string(), subjects: z.array(z.string()), alternative: z.string().nullable(), source_note: z.string().nullable() });
-const languageDefinitionSchema = z.object({ language: z.string(), proficiency: z.string().nullable(), source_note: z.string().nullable() });
+const educationDefinitionSchema = z.object({ qualification: z.string(), subjects: z.array(z.string()), alternative: z.string().nullable(), source_note: z.string().nullish() });
+const languageDefinitionSchema = z.object({ language: z.string(), proficiency: z.string().nullable(), source_note: z.string().nullish() });
 function requirementDefinitionText(assessment: z.infer<typeof assessmentSchema>): string {
   if (assessment.category !== "education" && assessment.category !== "language" && assessment.category !== "credential") return assessment.definition;
   let value: unknown;
