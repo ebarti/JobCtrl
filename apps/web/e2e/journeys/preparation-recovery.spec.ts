@@ -205,16 +205,11 @@ test("the job pane recovers a dropped selected-job retry without changing its si
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   source.respond(indeedPage({ jobs: postings, cursor: null, complete: true }));
-  const links = async () => (await json<{ sharedAssessments: { jobId: string; assessmentRunId: string }[] }>(
-    api, "get", `/v1/preparation/runs/${started.runId}`)).sharedAssessments;
-  await expect.poll(links).toHaveLength(2);
-  const owners = await links();
-  const waitingJobs = async () => (await Promise.all(owners.map(async owner => {
-    const queue = new URLSearchParams({ aggregateId: owner.assessmentRunId, type: "PreparationWaitingForCapacity", stage: "requirements" });
+  const queue = new URLSearchParams({ aggregateId: started.runId, type: "PreparationWaitingForCapacity", stage: "requirements" });
+  const waitingJobs = async () => {
     const { events } = await json<{ events: { payload: { reason: string; jobId: string } }[] }>(api, "get", `/v1/events?${queue}`);
-    return events.some(event => event.payload.reason === "model_lane_busy" && event.payload.jobId === owner.jobId)
-      ? [owner.jobId] : [];
-  }))).flat().sort();
+    return [...new Set(events.filter(event => event.payload.reason === "model_lane_busy").map(event => event.payload.jobId))].sort();
+  };
   await expect.poll(waitingJobs).toHaveLength(2);
   await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
   const cancelled = await terminal(api, started.runId);

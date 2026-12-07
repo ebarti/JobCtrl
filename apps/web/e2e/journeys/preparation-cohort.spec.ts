@@ -506,7 +506,7 @@ for (const firstFailed of [false, true]) {
       },
     } : {});
 
-    type VisibleRun = { jobIds: string[]; executionPolicy: unknown; sharedAssessments: { jobId: string; assessmentRunId: string }[]; steps: {
+    type VisibleRun = { jobIds: string[]; executionPolicy: unknown; steps: {
       jobId: string | null; stage: string; status: string; errorCode: string | null; result: unknown;
     }[] };
     const state = () => json<VisibleRun>(api, "get", `/v1/preparation/runs/${started.runId}`);
@@ -526,16 +526,15 @@ for (const firstFailed of [false, true]) {
     expect(sourcePage.body["query"]).toContain('cursor: "saved-sibling"');
     sourcePage.respond(indeedPage({ jobs: [second], cursor: null, complete: true }));
 
-    await expect.poll(async () => (await state()).sharedAssessments).toHaveLength(2);
-    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
-    const secondId = jobs.find(row => row.url === second.url)!.job_id;
-    const owner = (await state()).sharedAssessments.find(row => row.jobId === secondId)!;
-    const queue = new URLSearchParams({ aggregateId: owner.assessmentRunId, type: "PreparationWaitingForCapacity", stage: "requirements" });
+    const queue = new URLSearchParams({ aggregateId: started.runId, type: "PreparationWaitingForCapacity", stage: "requirements" });
     const waits = async () => {
       const { events } = await json<{ events: { payload: { reason: string; jobId: string } }[] }>(api, "get", `/v1/events?${queue}`);
       return events.filter(event => event.payload.reason === "model_lane_busy").map(event => event.payload.jobId);
     };
-    await expect.poll(waits).toEqual([secondId]);
+    await expect.poll(waits).toHaveLength(1);
+    const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+    const secondId = jobs.find(row => row.url === second.url)!.job_id;
+    expect(await waits()).toEqual([secondId]);
     const before = await state();
     expect(before.jobIds).toEqual(expect.arrayContaining([firstId, secondId]));
     expect(before.jobIds).toHaveLength(2);
@@ -637,12 +636,15 @@ test.describe("per-job Fit receipt recovery", () => {
     const requirements = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${jobId}/requirements`);
     const requirementId = requirements.requirements[0]!.requirement_id;
     const peer = { ...posting(62), description: first.description };
-    const callsBeforePeer = app.external.calls.length;
     const second = await startSearch(peer);
+    // The second exact demand gets a new source-bound role decision for
+    // its distinct title and reuses the established catalog and Fit authority.
+    const extraction = await modelCall(app, "requirements.extract");
+    expect(modelSources(extraction).map(source => source.text)).toEqual(expect.arrayContaining([peer.description, peer.title]));
+    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: peer.description }] }));
     expect((await completed(api, second.runId)).result).toMatchObject({
       ok: true, status: "completed", preparation: { assessedJobs: 1, failedJobs: 0 },
     });
-    expect(app.external.calls.slice(callsBeforePeer).map(call => call.path)).toEqual(["/jobstreaming/indeed"]);
     const secondJobId = await savedJob(peer.url);
     expect(secondJobId).not.toBe(jobId);
     const peerRequirements = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondJobId}/requirements`);
