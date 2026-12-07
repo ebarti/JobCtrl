@@ -1513,6 +1513,16 @@ test("search restart retains the first wording receipt and refuses to retry a se
   expect(spend).toMatchObject({ costStatus: "unresolved", unresolvedCalls: 1, costUsd: null });
 });
 
+async function usePortableWordingTemplate(api: Parameters<typeof json>[0]) {
+  // The archived renderer verifies exact PDF text with this template on Linux.
+  const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+    api, "post", "/v1/resume-templates", { displayName: "Archived serif résumé", theme: { fontFamily: "serif" } },
+  );
+  await json(api, "post", "/v1/resume-templates/default", {
+    templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+  });
+}
+
 test.describe("legacy grouped Search wording", () => {
   test.use({ sourceRevision: groupedSearchWordingPredecessor });
 
@@ -1520,6 +1530,7 @@ test.describe("legacy grouped Search wording", () => {
     test(`Search revalidates related wording demand changes ${mode}`, async ({ api, app, page }) => {
       test.setTimeout(75_000);
       const { library } = await createBaseline(api);
+      await usePortableWordingTemplate(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const choose = () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`] });
       const configure = async (cap: number) => {
@@ -1647,6 +1658,7 @@ test.describe("wording recheck recovery", () => {
     ? "search retains the paid wording recheck when related inputs change before recovery"
     : "search recovers the paid wording recheck after worker restart", async ({ api, app }) => {
     const { library } = await createBaseline(api);
+    await usePortableWordingTemplate(api);
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", {
       expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 },
