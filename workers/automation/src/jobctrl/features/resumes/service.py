@@ -180,10 +180,15 @@ class ResumesService:
                 try:
                     if fixed := revision.get("fixed_wording_coverage"):
                         self._assert_fixed_fit(fixed, connection, revision["requirements_snapshot"])
+                    elif binding:
+                        # Search admits the approved document against a factual score.
+                        # Supplemental wording coverage does not select its text.
+                        if "vacancy_inadmissible" not in reasons:
+                            self._draft_fit(binding, binding["job_id"], connection)
                     else:
                         self.fit.assert_current(revision["fit_snapshot"], connection=connection)
                 except Exception:
-                    reasons.append("fit_changed" if revision.get("fixed_wording_coverage") else "fit_coverage_changed")
+                    reasons.append("fit_changed" if fixed or binding else "fit_coverage_changed")
         return {"current": not reasons, "stale_reasons": reasons, "revision_id": revision["revision_id"]}
 
     def job_summaries(self, job_ids, connection=None):
@@ -303,7 +308,7 @@ class ResumesService:
                     raise ResumeError("approved_wording_choices_changed")
                 if not self._document_profile_current(revision, snapshot, connection):
                     raise ResumeError("profile_revision_conflict")
-        elif revision["fit_snapshot"] is not None:
+        elif not revision.get("draft_fit_binding") and revision["fit_snapshot"] is not None:
             self.fit.assert_current(revision["fit_snapshot"], connection=connection)
 
     @staticmethod
