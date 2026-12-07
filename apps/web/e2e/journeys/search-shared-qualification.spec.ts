@@ -1,7 +1,6 @@
 import { action, completed, expect, json, modelCall, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { catalogMatching } from "./requirements-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
@@ -38,32 +37,40 @@ for (const [name, refusal] of [
   const id = (url: string) => currentJobs.find((job) => job.url === url)!.job_id;
   const readFit = (url: string) => json<FitState>(api, "get", `/v1/jobs/${id(url)}/fit`);
   const readRequirement = async (url: string) =>
-    (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${id(url)}/requirements`)).requirements[0]!.requirement_id;
+    (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${id(url)}/requirements`)).requirements[0]!;
 
   // All three jobs are admitted. Hold the first actual provider call open.
   await servePostingAssessment(model, library, first, { pageRequest: pages[0]!, qualificationExpected: false });
   const held = await modelCall(app, "fit.qualification-batch");
-  const sharedRequirement = await readRequirement(first.url);
+  const firstRequirement = await readRequirement(first.url);
+  const sharedRequirement = firstRequirement.requirement_id;
   expect(qualificationBindings(held)[0]!.requirement_id).toBe(sharedRequirement);
 
+  const beforeTwin = app.external.calls.length;
   respondProducer(pages[1]!, [twin]);
   for (const operation of ["page_interpretation", "posting_extraction", "description_quality"]) {
     respondProducer(await modelCall(model, operation), [twin]);
   }
-  const catalog = await modelCall(model, "requirements.match_catalog");
-  catalog.reply(catalogMatching(catalog, { capability: { verdict: "equivalent", requirementId: sharedRequirement } }));
   const twinRunning = async () => {
     const run = await json<{ steps: { jobId: string; stage: string; status: string }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
     return run.steps.find((step) => step.jobId === id(twin.url) && step.stage === "fit")?.status;
   };
   await expect.poll(twinRunning).toBe("running");
+  const twinRequirement = await readRequirement(twin.url);
+  expect(twinRequirement).toMatchObject({ job_id: id(twin.url), requirement_id: sharedRequirement,
+    requirement_revision: firstRequirement.requirement_revision,
+    extraction_determination_id: firstRequirement.extraction_determination_id,
+    equivalence_determination_ids: firstRequirement.equivalence_determination_ids });
+  expect(twinRequirement.occurrence_id).not.toBe(firstRequirement.occurrence_id);
+  expect(app.external.calls.slice(beforeTwin).filter(call => call.path === "/model").map(call => call.body["operation"]))
+    .toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
 
   // An unrelated, independent scoring call must complete while the equivalent
   // job waits. This establishes real overlap and excludes a global Fit lock.
   await servePostingAssessment(model, library, other, { pageRequest: pages[2]!, qualificationExpected: false });
   const otherCall = await app.external.next({ match: (call) => call.body["operation"] === "fit.qualification-batch"
     && qualificationBindings(call)[0]?.requirement_id !== sharedRequirement });
-  expect(qualificationBindings(otherCall)[0]!.requirement_id).toBe(await readRequirement(other.url));
+  expect(qualificationBindings(otherCall)[0]!.requirement_id).toBe((await readRequirement(other.url)).requirement_id);
   const achievement = library.roles[0]!.achievements[0]!;
   const answer = (call: ExternalCall) => call.reply(qualificationBatchDecision(call, () => ({
     achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`],
