@@ -1295,6 +1295,8 @@ previousSearchTest("posting checks show the later shared cooldown after acquisit
   }
   await expect(waiting).toContainText("(estimated)");
   await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
+  // The source upgrade deliberately stops the API. Close this document's polls before the outage.
+  await page.goto("about:blank");
   await app.upgradeSource();
   expect((await sourceThrottles(api, runId)).map(row => row.retryAtEpochSeconds))
     .toContain(Date.parse(latestDeadline) / 1000);
@@ -1762,8 +1764,10 @@ previousSearchTest("LinkedIn posting checks release the assessment slot and retr
     api, "patch", `/v1/jobs/${secondJob}`, { expectedRevision: 1, description: "Maintain the independently edited posting." },
   );
   expect(Date.now()).toBeLessThan(deadline * 1000);
+  await page.goto("about:blank");
   const replacement = await app.upgradeSource();
   expect(replacement.current).not.toBe(replacement.previous);
+  await page.goto("/jobs");
 
   const retry = await app.external.next({ timeout: 28_000 });
   expect(retry.path).toBe("/posting-page");
