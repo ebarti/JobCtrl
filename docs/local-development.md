@@ -562,8 +562,8 @@ the built site does not resolve to a built page or asset (this catches links
 to pages relocated by `rewrites`, which VitePress's source-level dead-link
 check cannot see). Together they are the docs link-integrity gate. The docs
 workflow (`.github/workflows/docs-site.yml`) runs these checks and the rendered
-Chromium regression gate on matching pull requests and pushes to `main`, before
-uploading the site artifact. It also supports manual runs. Mermaid diagrams render client-side in
+Chromium regression gate before uploading the site artifact on matching pushes
+to `main` or manual runs. The Support job runs the same checks for pull requests. Mermaid diagrams render client-side in
 the browser, so a build that passes can still contain a diagram that fails to
 parse. `corepack pnpm docs:check:runtime` starts a fresh preview and checks hydration,
 images, navigation, responsive diagrams, search, the comparison screenshot-carousel

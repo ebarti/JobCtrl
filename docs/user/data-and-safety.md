@@ -267,14 +267,15 @@ refuses to activate that physical clone; do not point the original workspace
 at it. Native verified recovery is a separate operation. PostgreSQL tools come
 from `JOBCTRL_POSTGRES_BIN_DIR` or PATH.
 
-The current Python SQLite workspace can be imported explicitly into PostgreSQL.
+The v0.6.0 installer imports the supported v0.5.0 Python SQLite workspace.
 Keep its source database, companions, predecessor workflow history and owned
-artifacts. Rehearse into an isolated target first; stop old writers and drain
-outstanding work before the final snapshot. Validation covers content and file
-bindings before activation. Temporal histories are not replayed. Restoring a
-pre-upgrade snapshot after later writes loses those later writes unless they are
-separately reconciled. See [Local Development](../local-development.md#schema-migrations-and-source-updates)
-and the [migration plan](../plans/2026-11-25-postgres-dbos.md).
+artifacts. Stop old writers and drain outstanding work before the final snapshot.
+Validation covers content and file bindings before activation. Temporal history
+remains with the predecessor workspace. Restoring a pre-upgrade snapshot after
+later writes loses those later writes unless they are separately reconciled.
+See [Updating a v0.5.0 workspace](getting-started.md#updating-a-v0-5-0-workspace-to-v0-6-0)
+for installer steps and [Local Development](../local-development.md#schema-migrations-and-source-updates)
+for rehearsing a source import in an isolated target.
 
 <a id="typed-requirements-upgrade"></a>
 

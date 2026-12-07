@@ -34,9 +34,10 @@ identifiers, verbatim quotations, exact values, schemas and versions. Semantic
 judgments use recorded source-bound model determinations; words in a line do not
 create evidence. Failed refreshes preserve the last accepted material.
 
-The [accepted transformation target](../user/materials-and-tailoring.md#how-jobctrl-chooses-a-resume)
-retains the full approved baseline and separates factual fit from document
-coverage. It is an implementation target pending integration verification.
+Choose **Tailored resume** for approved achievements selected against this job’s
+requirements, or **Full baseline** for the complete approved profile. Your
+factual Fit and the requirements covered by a particular document remain
+separate. [How JobCtrl chooses a resume](../user/materials-and-tailoring.md#how-jobctrl-chooses-a-resume)
 
 ## Reuse Approved Expression Deliberately
 
@@ -52,10 +53,11 @@ never enter achievement authoring. Language proficiency comes only from authored
 Language / Proficiency records, and an explicitly offered education experience
 route does not assert a degree.
 
-Saving Profile facts, sources or wording approval starts no follow-on work.
-After saving, choose **Update affected matches** when you want those changes
-reviewed. Fit considers an achievement's relevant requirement set together and
-prepares a grouped proposal only for meaningful supported expression gaps.
+After saving Profile facts or sources, choose **Update affected matches** when
+you want to reassess affected jobs. Fit considers an achievement's relevant
+requirement set together and prepares a grouped proposal only for supported
+expression gaps. Approving a new current wording can queue a refresh of an
+affected unapplied draft. Its last verified PDF stays available during refresh.
 It reuses approved expression and does not rewrite already covered content for
 stylistic variation. New wording needs an actual unsupported expression need
 and factual achievement support.
@@ -72,10 +74,11 @@ composition, rendering and acceptance remain separate actions with their own
 recorded inputs. Source behavior and the synthetic walkthrough do not establish
 installed-release availability or a hosted deployment.
 The complete baseline retains every section, including structured Language /
-Proficiency through Plate and supported exports. Tailoring changes only approved
-achievement wording. Each eligible canonical meaning receives one internal
-composition policy point, followed by complementary depth and stable ties;
-those points are not importance attributed to the posting.
+Proficiency through Plate and supported exports. A tailored résumé selects
+achievements across the job using Fit’s evidence and the posting’s priorities.
+It prints each selected achievement’s current approved wording in authored
+order. You can inspect the selected achievements and their supporting
+requirements in the job’s **Resume** tab.
 
 ## Missing Evidence Stays Missing
 

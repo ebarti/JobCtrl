@@ -121,11 +121,11 @@ wording and document selection. A completed learning activity proves no skill.
 For `requirements-v2`, exercise the source-bound English-language gate before
 extraction: a non-English posting is skipped without translation or a score.
 Verify complete-batch Skills/Professional Experience matching, reuse of ordinary
-facets and separation of materially different capabilities. Education and
-Languages remain direct job-local demands. One missing-qualification batch
-covers all four categories, with section-specific evidence validation and the
-explicit equivalent-experience Education route recorded without claiming a
-degree. Reject language support from Skills, achievements or attachments.
+facets and separation of materially different capabilities. Education, languages,
+certifications and licenses remain direct job-local demands. One
+missing-qualification batch covers all categories with section-specific evidence
+validation. Record an explicit equivalent-experience Education route without
+claiming a degree. Reject language support from Skills, achievements or attachments.
 Current section-backed matches create no achievement-wording gap; supported
 Skills and direct demands must not trigger unnecessary achievement rewrites.
 Inspect `requirement-fit-v5-weighted` with mandatory, unlabelled and preferred

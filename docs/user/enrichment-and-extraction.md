@@ -363,8 +363,8 @@ inside **About the job** once and then verify the expanded prose. The reader
 preserves visible text, paragraph breaks, and lists inside the marked job
 description, including text split across formatting elements. If the page
 still shows a clipped preview or hides the control needed to expand it,
-JobCtrl leaves the description unavailable. Automatic reads of existing tabs
-remain read-only. See
+JobCtrl leaves the description unavailable. A partial HTTP response also
+leaves it unavailable. Automatic reads of existing tabs remain read-only. See
 [Discovery](discovery.md#crawl-politeness).
 
 While an import is being checked, its capture remains read-only. If its outcome

@@ -291,23 +291,36 @@ Updates and rollbacks preserve `~/.jobctrl/`. Uninstall also preserves your
 data unless you explicitly request and confirm removal with
 `jobctrl uninstall --remove-data`.
 
-Run `jobctrl update` to acquire a new published release. JobCtrl does not
-currently install updates in the background or display an update-available
-notification; check GitHub Releases for new versions. Homebrew installations
-use the updated formula, while bundled-installer installations use their signed
-release channel. Pulling source changes does not publish an update to installed
-users.
+Run `jobctrl update` for compatible installed updates. For the database
+transition from v0.5.0, use the acquisition steps below. Check GitHub Releases
+for new versions and release-specific instructions. JobCtrl uses explicit updates
+and has no in-app update notification.
 
-The PostgreSQL/DBOS source candidate supports an explicit migration of the
-current Python SQLite workspace. It preserves the source and owned files, stages
-and verifies a destination, and does not replay predecessor workflow history.
-Stop and drain old writers before the final snapshot; rehearse in an isolated
-target first. See [workspace compatibility](../local-development.md#schema-migrations-and-source-updates).
-This source candidate is not evidence of a published installed upgrade.
+### Updating a v0.5.0 workspace to v0.6.0
 
-For compatible Homebrew updates, `brew upgrade ebarti/tap/jobctrl` updates the
-formula and retains the workspace. Moving from v0.4.x to v0.5.0 follows the
-Profile transfer below.
+This upgrade moves the supported Python workspace from SQLite to PostgreSQL and
+from Temporal to DBOS. Finish or resolve outstanding work, stop v0.5.0, and
+back up the stopped workspace, its workflow history and owned files. Use these
+steps when v0.6.0 is the latest stable release.
+
+- **Bundled installer**. Rerun the installation with the same workspace and
+  runtime home. The v0.6.0 bootstrap starts the new installer to migrate the
+  workspace.
+
+  ```bash
+  curl -fsSL https://github.com/ebarti/JobCtrl/releases/download/v0.6.0/install.sh | sh
+  ```
+
+- **Homebrew**. Run `brew upgrade ebarti/tap/jobctrl`, then use
+  `"$(brew --prefix ebarti/tap/jobctrl)/bin/jobctrl" start` to start the
+  upgraded formula’s launcher and complete the migration.
+
+The installer verifies the import before activating PostgreSQL. It preserves
+the SQLite source and Temporal history. Old workflows stay in that history.
+After activation, JobCtrl refuses rollback to the SQLite release. See
+[Back Up And Restore](data-and-safety.md#back-up-and-restore) and
+[workspace compatibility](../local-development.md#schema-migrations-and-source-updates)
+for recovery and source rehearsal.
 
 ::: warning Moving from v0.4.x to the Python workspace
 JobCtrl v0.5.0 uses a fresh workspace and transfers the full Profile and
@@ -326,7 +339,9 @@ active release selection. Preserve both the old workspace and its native runtime
 home. The authenticated candidate installer must first stage into the new runtime
 home; its bundled Python performs the transfer, and the same installer then makes
 the first selection with `JOBCTRL_DIR` pointing to the new workspace. Use the
-signed v0.5.0 or later assets for that operation.
+signed v0.5.0 assets and the [v0.5.0 transfer instructions](https://github.com/ebarti/JobCtrl/blob/v0.5.0/docs/user/getting-started.md#update-roll-back-or-remove-jobctrl)
+for that operation. Start and stop the verified v0.5.0 installation before using
+the v0.6.0 path above.
 The native installer supports `--stage-only --home`; the public install shell does
 not forward `--stage-only`.
 
