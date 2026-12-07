@@ -1,9 +1,12 @@
-import { action, expect, json, test } from "../harness/fixtures.js";
+import { action, expect, json, terminal, test } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 
 test("Jobs shows active and queued Fit work while the search is still acquiring postings", async ({ api, app, page }) => {
   const { profile } = await createBaseline(api);
+  const capacity = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: capacity.revision, workerActivitySlots: 2 });
+  await app.restartWorker();
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings",
     { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 5 });
@@ -22,7 +25,6 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
   }));
   source.respond(indeedPage({ jobs: postings, cursor: "next-live-fit-page", complete: false }));
   const postingCheck = await app.external.next({ match: (call) => call.path === "/posting-page" });
-  const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
 
   const run = () => json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   await expect.poll(async () => (await run()).jobIds.length).toBe(4);
@@ -36,7 +38,11 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
   await running.first().getByRole("link", { name: /Synthetic Engineer/ }).click();
   await expect(page.getByRole("definition").filter({ hasText: "Checking the job" })).toBeVisible();
 
+  // The held page read must finish before the next page can take its slot.
+  postingCheck.raw("Synthetic posting unavailable", { status: 404 });
+  const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
+  expect(nextPage.body["query"]).toContain('cursor: "next-live-fit-page"');
   await json(api, "post", `/v1/action-runs/${search.runId}/cancel`, {});
-  if (!postingCheck.closed) postingCheck.respond({ error: "Synthetic work stopped" }, 503);
+  expect((await terminal(api, search.runId)).status).toBe("cancelled");
   if (!nextPage.closed) nextPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
 });
