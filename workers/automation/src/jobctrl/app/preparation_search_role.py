@@ -165,6 +165,11 @@ class SearchRoleAdmission:
         ).fetchone()
         return origin["pin"] if origin else None
 
+    def assert_admitted_source(self, search, job, conn):
+        if pin := self._admitted_pin(search, job, conn):
+            self.p.jobs.assert_assessment_source(job, posting_revision=pin["posting_revision"],
+                                                 posting_hash=pin["source_hash"], connection=conn)
+
     def _role_decision(self, pin, conn):
         return self.p.discovery.requirements_role_verdict(pin["acquisition"], pin["job_id"], pin["posting_revision"],
                                                           connection=conn)

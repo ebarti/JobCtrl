@@ -381,14 +381,20 @@ class SharedAssessments:
         for row in rows:
             job = row['job_id']
             previous = json.loads(row['result_json'])
+            role_binding = row['payload'].get('role_binding')
             try:
                 p.search_roles.assert_transferred_source(row['payload'], conn)
                 posting = p.jobs.get_posting_snapshot(job, connection=conn)
                 if self._follow_verified_vacancy(search, job, posting, conn):
                     changed = True
                     continue
+                if not p.jobs.assessment_admissible(posting):
+                    continue
+                if role_binding is None:
+                    # Even a replacement delivery belongs to the source this Search admitted.
+                    p.search_roles.assert_admitted_source(search, job, conn)
             except AppError as error:
-                if error.code != 'posting_source_changed' and not (row['payload'].get('role_binding')
+                if error.code != 'posting_source_changed' and not (role_binding
                         and error.code in {'vacancy_identity_changed', 'posting_assessment_inadmissible'}):
                     raise
                 # Preserve the accepted Fit record and report this delivery
@@ -397,8 +403,6 @@ class SharedAssessments:
                     p.checkpoints.finish_step(search, job, 'fit', 'failed', result=previous, error_code=error.code, connection=conn)
                 if row['status'] != 'failed':
                     conn.execute("UPDATE preparation_search_jobs SET status='failed' WHERE search_id=? AND job_id=?", (search, job))
-                continue
-            if not self.preparation.jobs.assessment_admissible(posting):
                 continue
             if not previous.get('assessmentRunId'):
                 continue
@@ -420,7 +424,7 @@ class SharedAssessments:
                 continue
             payload = {'shared': 'delivery', 'search_id': search, 'job_id': job, 'posting_revision': posting['revision'],
                        'source_hash': posting['source_hash']}
-            if role_binding := row['payload'].get('role_binding'):
+            if role_binding:
                 payload['role_binding'] = role_binding
             compose = p.checkpoints.step(search, job, 'compose', connection=conn)
             if compose and previous.get('revision') is not None:
