@@ -19,8 +19,13 @@ its title, description and the role terms used in the search. The
 extraction call returns a cited relevance verdict. For a relevant role the same
 response supplies its requirements. A confirmed mismatch frees its place in
 the active search and skips catalog matching, Fit and résumé preparation.
-Separate searches retain their own verdicts. The acquisition can finish while
-scoring and résumé preparation continue. Earlier frozen cohort runs consolidate
+Separate searches retain their own verdicts. A subscribed assessment can follow
+a newly verified representative when its exact title and full description match
+the posting checked for that search. The successor remains bound to that source
+and the recorded role decision through delivery. A later source change requires
+a new role check. The acquisition can finish while scoring and résumé preparation
+continue.
+Earlier frozen cohort runs consolidate
 their catalog before Fit. Pending Fit inputs
 then pin each job's final requirement and posting versions. Only accepted
 normalization operations from this same cohort may advance its earlier

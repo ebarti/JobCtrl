@@ -81,14 +81,14 @@ class SearchRoleAdmission:
         elif old_pin.get("role_target_retry"):
             pin["role_target_recovery"] = _key(prior["action_run_id"], "requirements")
 
-    def _guard(self, owner, pin, conn):
+    def _guard(self, owner, pin, conn, *, subscribed=False):
         p = self.p
         if not p.checkpoints.owns_handoff(owner, pin, pending_only=True, connection=conn):
             raise ConflictError("This search no longer owns the posting.")
         if p.run_reader(pin["search_id"], connection=conn)["cancellationRequested"]:
             raise AppError("search_cancelled", "The search was stopped.", 409)
-        posting = p.jobs.assert_assessment_source(pin["job_id"], vacancy_id=pin["job_id"], posting_revision=pin["posting_revision"],
-                                                  posting_hash=pin["source_hash"], connection=conn)
+        posting = p.jobs.assert_assessment_source(pin["job_id"], vacancy_id=None if subscribed else pin["job_id"],
+                                                  posting_revision=pin["posting_revision"], posting_hash=pin["source_hash"], connection=conn)
         plan = p.discovery.requirements_role_targets(pin["acquisition"], pin["job_id"], connection=conn)
         if not plan or plan["planId"] != pin["plan_id"]:
             raise ConflictError("The search role targets changed.")
@@ -100,9 +100,9 @@ class SearchRoleAdmission:
         def guard(conn):
             self._guard(context.run_id, pin, conn)
         with self.database.transaction() as conn:
-            posting, plan = self._guard(context.run_id, pin, conn)
             subscribed = conn.execute("SELECT 1 FROM preparation_assessment_requests WHERE search_id=? AND job_id=?",
-                                      (search, job)).fetchone()
+                                      (search, job)).fetchone() is not None
+            posting, plan = self._guard(context.run_id, pin, conn, subscribed=subscribed)
             if not subscribed:
                 request = p.checkpoints.request(search, connection=conn)
                 prior = p.discovery.requirements_role_verdict(acquisition, job, pin["posting_revision"], connection=conn)
@@ -156,6 +156,57 @@ class SearchRoleAdmission:
             if not p.shared.subscribe(search, posting, conn, existing_delivery=True):
                 raise ConflictError("The matching posting is no longer available for assessment.")
         return await p.shared.deliver(context, pin)
+
+    @staticmethod
+    def _admitted_pin(search, job, conn):
+        origin = conn.execute(
+            "SELECT payload_json::jsonb AS pin FROM app_action_runs WHERE action='preparation.assess_discovered' AND idempotency_key=?",
+            (_key("role-delivery", search, job),),
+        ).fetchone()
+        return origin["pin"] if origin else None
+
+    def _role_decision(self, pin, conn):
+        return self.p.discovery.requirements_role_verdict(pin["acquisition"], pin["job_id"], pin["posting_revision"],
+                                                          connection=conn)
+
+    def bind_redirect_source(self, search, member, representative, conn):
+        pin = self._admitted_pin(search, member["job_id"], conn)
+        if pin is None:
+            return None
+        decision = self._role_decision(pin, conn)
+        if (not decision or decision["verdict"] != "match"
+                or (member["revision"], member["source_hash"]) != (pin["posting_revision"], pin["source_hash"])
+                or (member["title"], member["full_description"]) != (representative["title"], representative["full_description"])):
+            raise AppError("posting_source_changed",
+                           "The verified representative has different role evidence from the posting checked by this search.", 409)
+        return {"job_id": representative["job_id"], "posting_revision": representative["revision"],
+                "source_hash": representative["source_hash"],
+                "origin": {key: pin[key] for key in ("acquisition", "job_id", "posting_revision", "plan_id")},
+                "receipt_id": decision["receipt_id"]}
+
+    def assert_transferred_source(self, payload, conn):
+        binding = payload.get("role_binding")
+        if binding is None:
+            if payload.get("shared") != "delivery":
+                return
+            members = conn.execute(
+                "SELECT job_id FROM preparation_steps WHERE run_id=? AND stage='vacancy_redirect' AND status='succeeded' "
+                "AND result_json::jsonb->>'vacancyId'=?",
+                (payload["search_id"], payload["job_id"]),
+            )
+            if any(self._admitted_pin(payload["search_id"], row["job_id"], conn) for row in members):
+                raise AppError("posting_source_changed", "The earlier vacancy transfer has no pinned role evidence.", 409)
+            return
+        job = binding["job_id"]
+        if job != payload.get("job_id", payload.get("vacancy_id")):
+            raise ConflictError("The role evidence belongs to a different verified vacancy.")
+        self.p.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=binding["posting_revision"],
+                                             posting_hash=binding["source_hash"], connection=conn)
+        origin = binding["origin"]
+        decision = self._role_decision(origin, conn)
+        if (not decision or decision["verdict"] != "match" or decision["receipt_id"] != binding["receipt_id"]
+                or decision["target_plan"]["plan_id"] != origin["plan_id"]):
+            raise AppError("posting_source_changed", "The role evidence for the verified vacancy transfer is unavailable.", 409)
 
     def verify_skip(self, job, result, conn):
         self.p.jobs.assert_assessment_source(job, vacancy_id=job, posting_revision=result["postingRevision"],
