@@ -1,10 +1,11 @@
 import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
+import { respondProducer } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
 
-test("Repeated Search preserves a source-bound occurrence correction and uses its corrected priority in Fit", async ({ api, app }) => {
+test("Repeated Search preserves a source-bound occurrence correction and flags its corrected priority in Fit", async ({ api, app }) => {
   await createBaseline(api);
   const preference = "Mentoring was a preference in the previous role.";
   const mandatory = "This opening requires mentoring engineering managers.";
@@ -19,6 +20,10 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
     return run.runId;
   };
   const first = await search("Synthetic engineering manager");
+  const sourcePosting = { ...posting, url: `https://www.indeed.com/viewjob?jk=${posting.job_key}` };
+  respondProducer(await app.external.next(), [sourcePosting]);
+  for (const operation of ["page_interpretation", "posting_extraction", "description_quality", "jobs.role_analysis"])
+    respondProducer(await modelCall(app, operation), [sourcePosting]);
   const extracting = await modelCall(app, "requirements.extract");
   const name = "Mentor engineering managers";
   extracting.reply(typedExtraction(extracting, {
@@ -38,6 +43,8 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   const route = `/v1/jobs/${job}/requirements`;
   const prior = await json<Snapshot>(api, "get", route);
   const original = prior.requirements[0]!;
+  const fitPath = `/v1/jobs/${job}/fit`;
+  const initialFit = await json<{ score: unknown }>(api, "get", fitPath);
   const request = await action(api, "requirements.correct_occurrences", { job_id: job, expected_revision: prior.revision,
     expected_posting_revision: prior.posting_revision, corrections: [{ occurrence_id: original.occurrence_id,
       reason: "Use the requirement in the current opening." }] });
@@ -61,12 +68,12 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
     .toMatchObject([{ quote: mandatory, job_id: job }]);
   const before = app.external.calls.filter(row => row.path === "/model").length;
   const second = await search("Synthetic engineering leadership");
-  expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 1, failedJobs: 0 } });
+  expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 0, failedJobs: 0, failures: [] } });
   const reused = await json<Snapshot>(api, "get", route);
   expect(reused.revision).toBe(corrected.revision);
   expect(reused.requirements).toEqual(corrected.requirements);
   expect(reused.correction_history).toEqual(corrected.correction_history);
-  expect(await json(api, "get", `/v1/jobs/${job}/fit`)).toMatchObject({current: true, score: {core_status: "unmet"}});
+  expect(await json(api, "get", fitPath)).toMatchObject({ current: false, stale_reasons: ["requirements_changed"], score: initialFit.score });
   expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(before);
 
   const changed = await json<{revision: number; source_hash: string}>(api, "patch", `/v1/jobs/${job}`,
