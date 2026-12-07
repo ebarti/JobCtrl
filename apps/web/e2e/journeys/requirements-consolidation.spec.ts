@@ -1,5 +1,6 @@
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { test, expect, json, modelCall, action, completed, terminal, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
+import { partitionRefreshPredecessor, partitionSourceSlotsPredecessor } from "../harness/upgrade-revisions.mjs";
 import { createBaseline, acceptBaseline, getResume } from "./core-data.js";
 import { catalogMatching, partitionCatalogMatching, catalogOccurrenceEvidence, citationSelections, CITATION_BINDER_VERSION, memberRoots, occurrenceRoots,
   PARTITION_BINDER_VERSION, NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
@@ -36,7 +37,9 @@ async function captureDetailTop(page: Page, testInfo: TestInfo, name: string) {
   await testInfo.attach(name, { contentType: "image/png", body: await page.screenshot() });
 }
 
-test("one capability preserves distinct job demands, reuses identical demand receipts and counts duplicate occurrences once", async ({ api, app, page }, testInfo) => {
+const predecessor = test.extend({ sourceRevision: partitionRefreshPredecessor });
+
+predecessor("one capability preserves distinct job demands, reuses identical demand receipts and counts duplicate occurrences once", async ({ api, app, page }, testInfo) => {
   const { profile, library } = await createBaseline(api);
   const clauses = ["Implement durable workflow recovery.", "Maintain durable workflow recovery."];
   const sharedDemand = "Implement and maintain durable workflow recovery.";
@@ -150,6 +153,12 @@ test("one capability preserves distinct job demands, reuses identical demand rec
   await json(api, "get", "/v1/fit/requirement-library");
   await json(api, "get", "/v1/fit/refresh/pending");
   expect(await json(api, "get", "/v1/action-runs?action=fit.refresh")).toEqual(runsBefore);
+
+  await app.upgradeSource();
+  expect(await json(api, "get", requirementsPath(first.job_id))).toMatchObject({ requirements: requirements.requirements });
+  expect(await json(api, "get", requirementsPath(second.job_id))).toMatchObject({ requirements: secondRequirements.requirements });
+  expect(await json(api, "get", fitPath(first.job_id))).toMatchObject({ score: firstFit.score });
+  expect(await json(api, "get", fitPath(second.job_id))).toMatchObject({ score: secondFit.score });
   expect(app.external.calls).toHaveLength(callsBeforeSave);
 });
 
@@ -300,7 +309,8 @@ test.describe("retained capability authority", () => {
     expect(app.external.calls.slice(beforeConsolidation).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog"]);
   });
 
-  test("a historical correction witness publishes complete source-bound capabilities without losing current independent demands", async ({ api, app }) => {
+  const sourceSlots = test.extend({ sourceRevision: partitionSourceSlotsPredecessor });
+  sourceSlots("a historical correction witness publishes complete source-bound capabilities without losing current independent demands", async ({ api, app }) => {
     const notesDefinition = "Prepare release notes.";
     const accessDefinition = "Operate access controls.";
     const compositeDefinition = "Prepare release notes and operate access controls.";
@@ -320,6 +330,7 @@ test.describe("retained capability authority", () => {
     const access = await acceptNormalizedRequirements(api, app, accessJob, [{ localId: "access", text: accessDefinition,
       category: "skill", name: "Access control operation", definition: accessDefinition }], { access: { verdict: "new" } });
     const accessId = access.requirements[0]!.requirement_id;
+    await app.upgradeSource();
     const oldMeaning = await json<Record<string, unknown>>(api, "get", `/v1/requirements/${obsoleteId}?revision=1`);
     const witnessResponse = (request: ExternalCall) => {
       const input = request.body["context"] as CatalogContext;
@@ -413,7 +424,7 @@ test.describe("retained capability authority", () => {
     expect(app.external.calls.slice(callsBeforeConsolidation).map((row) => row.body["operation"])).toEqual(["requirements.match_catalog", "requirements.match_catalog"]);
   });
 
-  test("redirects preserve earlier coverage and scores without inheriting their authority, and refused partitions preserve accepted snapshots and PDF bytes", async ({ api, app, page }, testInfo) => {
+  predecessor("redirects preserve earlier coverage and scores without inheriting their authority, and refused partitions preserve accepted snapshots and PDF bytes", async ({ api, app, page }, testInfo) => {
     const { profile, library } = await createBaseline(api);
     const clauses = ["Improve engineering processes through \"delivery\\review\"\nand assess delivery outcomes.", "Assess engineering process outcomes."];
     const core = "Improve engineering processes.";
@@ -422,6 +433,7 @@ test.describe("retained capability authority", () => {
     const accepted = await acceptNormalizedRequirements(api, app, posting, clauses.map((text, index) => ({
       localId: ["delivery", "outcomes"][index]!, text, category: "skill", name: "Engineering process improvement", definition: core,
     })), { delivery: { verdict: "new" }, outcomes: { verdict: "new" } });
+    await app.upgradeSource();
     const delivery = accepted.requirements.find((row) => row.local_id === "delivery")!;
     expect(delivery.spans.map((span) => span.quote)).toEqual(clauses[0]!.split("\n"));
     const achievement = library.roles[0]!.achievements[0]!;

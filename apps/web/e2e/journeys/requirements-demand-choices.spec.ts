@@ -1,4 +1,5 @@
 import { expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
+import { partitionRefreshPredecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { authoredPartition, requirementsPath, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
@@ -6,7 +7,9 @@ import { catalogContext, catalogMatching, catalogMemberMeaning, normalizationFin
   typedExtraction, type CatalogChoice, type OccurrenceRootSlot, type ReusableDemand } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
 
-test("table comparisons bind each retained demand once and refuse foreign or ambiguous selections before publishing and assessing Fit", async ({ api, app }, info) => {
+const predecessor = test.extend({ sourceRevision: partitionRefreshPredecessor });
+
+predecessor("table comparisons bind each retained demand once and refuse foreign or ambiguous selections before publishing and assessing Fit", async ({ api, app }, info) => {
   await createBaseline(api, structuredClone(baseline));
   const repair = "Overhaul the pump assemblies.";
   const otherWording = "Perform overhauls on the pump assemblies.";
@@ -179,11 +182,14 @@ test("table comparisons bind each retained demand once and refuse foreign or amb
     expect(assessed.status(), await assessed.text()).toBe(200);
     expect(await json(api, "get", `/v1/jobs/${third.job_id}/fit`)).toMatchObject({ current: true, qualifications_current: true,
       score: { summary: { assessed_count: 2 }, assessments: [{ contribution: { max_points: 1 } }, { contribution: { max_points: 1 } }] } });
+    await app.upgradeSource();
+    expect(await json(api, "get", target)).toMatchObject({ requirements: saved.requirements });
+    expect(await app.requirementsReconciliation(reused.normalized_demand.provenance.reconciliation_id)).toEqual(audit);
   }
 });
 
 
-test("an interrupted demand-choice comparison keeps its original run and never dispatches a replacement decision", async ({ api, app }) => {
+predecessor("an interrupted demand-choice comparison keeps its original run and never dispatches a replacement decision", async ({ api, app }) => {
   const description = "Inspect the completed work before a workshop reopens.";
   const job = await captureReusePosting(api, "interrupted-demand-choice", description);
   const data = { job_id: job.job_id, expected_posting_revision: job.revision, expected_revision: 0 };
@@ -198,6 +204,7 @@ test("an interrupted demand-choice comparison keeps its original run and never d
   const count = app.external.calls.length;
   await app.restartWorker();
   expect(await terminal(api, runId)).toMatchObject({ status: "failed", errorCode: "requirements_consolidation_call_unsettled" });
+  await app.upgradeSource();
   const replay = await start();
   expect(await replay.json()).toMatchObject({ runId, status: "failed" });
   expect(app.external.calls).toHaveLength(count);

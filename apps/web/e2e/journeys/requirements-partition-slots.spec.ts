@@ -1,8 +1,11 @@
 import { test, expect, json, modelCall } from "../harness/fixtures.js";
+import { partitionRefreshPredecessor } from "../harness/upgrade-revisions.mjs";
 import { captureReusePosting } from "./reuse-data.js";
 import { authoredPartition, requirementsPath, type NormalizedSnapshot, type ReconciliationReport } from "./consolidation-data.js";
 import { catalogContext, demandCitationPaths, NORMALIZATION_STORAGE_VERSION, PARTITION_BINDER_VERSION, normalizationFingerprint, typedExtraction,
   type CapabilityChoice, type legacyCatalogNormalizationV3 } from "./requirements-data.js";
+
+test.use({ sourceRevision: partitionRefreshPredecessor });
 
 // The same source clauses receive two opposing, explicitly authored identity
 // choices in fresh workspaces. No helper decides their semantic relationship.
@@ -96,7 +99,10 @@ for (const partition of ["separate", "merged"] as const) {
       expect(demand.bindings).toEqual([{ job_id: posting.job_id, occurrence_ids: context.occurrences
         .filter((row) => group.memberIds.includes(row.member_id)).map((row) => row.occurrence_id) }]);
     }
-    expect(await json(api, "get", requirementsPath(posting.job_id))).toEqual(accepted);
+    await app.upgradeSource();
+    expect(await json(api, "get", requirementsPath(posting.job_id))).toMatchObject({
+      revision: accepted.revision, requirements: accepted.requirements,
+    });
     expect(await app.requirementsReconciliation(reconciliationId)).toEqual(audit);
     expect(app.external.calls.map((call) => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
   });

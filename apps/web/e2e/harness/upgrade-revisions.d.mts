@@ -1,4 +1,5 @@
 export const requirementsRetryPredecessor: string;
+export const partitionSourceSlotsPredecessor: string;
 export const standaloneFitReceiptPredecessor: string;
 export const partitionRefreshPredecessor: string;
 export const postingV13Predecessor: string;
