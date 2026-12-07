@@ -51,12 +51,14 @@ const lockPath = path.join(root, "workers/automation/uv.lock");
 const lockDigest = createHash("sha256")
   .update(await readFile(lockPath))
   .digest("hex");
-const parent =
+const parent = process.env.JOBCTRL_E2E_PARENT_DIR ?? (
   process.platform === "darwin"
     ? "/private/tmp/jobctrl-transform-1428"
-    : path.join(os.tmpdir(), "jobctrl-transform-1428");
+    : path.join(os.tmpdir(), "jobctrl-transform-1428")
+);
+if (!path.isAbsolute(parent)) throw new Error("JOBCTRL_E2E_PARENT_DIR must be an absolute path");
 await mkdir(parent, { recursive: true, mode: 0o700 });
-const evidence = await mkdtemp(path.join(parent, "e2e-"));
+const evidence = await mkdtemp(path.join(await realpath(parent), "e2e-"));
 const token = randomBytes(32).toString("hex");
 const identity = await lstat(evidence, { bigint: true });
 await writeFile(

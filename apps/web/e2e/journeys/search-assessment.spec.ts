@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { indeedPage } from "./indeed-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline, createPosting, current, type Library, type Profile, type Resume } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
@@ -46,12 +47,12 @@ test("Jobs Start search delivers an approved PDF before an explicit wording chec
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1937");
   detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
-  await serveRoleTarget(app, "match");
   await serveSearchAssessment(app, library, "Maintain durable workflow recovery in Madrid.");
   const search = (await completed(api, runId)).result as { newJobIds: string[] };
   expect(search).toMatchObject({ newJobs: 1, preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
   expect(app.external.calls.filter(call => call.body?.["operation"] === "fit.wording-coverage-grouped"
-    || call.body?.["operation"] === "jobs.role_analysis")).toHaveLength(0);
+    || call.body?.["operation"] === "jobs.role_analysis" || call.body?.["operation"] === "discovery.title_screen"
+    || call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(0);
 
   const achievement = library.roles[0]!.achievements[0]!;
   const { jobs } = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
@@ -178,7 +179,6 @@ test("search selects approved current wording and retries a failed PDF without r
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1938");
   detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
-  await serveRoleTarget(app, "match");
   await serveSearchAssessment(app, approved, "Maintain durable workflow recovery in Madrid.");
   const first = (await completed(api, search.runId)).result as { newJobIds: string[] };
   expect(first).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 0,
@@ -1094,12 +1094,10 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
   listing.raw(linkedinCard(1234) + linkedinCard(1235) + linkedinCard(1236));
-  await serveRoleTarget(roleTargetStream(app), "match");
   await serveSearchAssessment(assessments(app), library, "Maintain reliability for synthetic systems in Madrid.");
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1235");
   detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery.</p></div>');
-  await serveRoleTarget(roleTargetStream(app), "match");
   await serveSearchAssessment(assessments(app), library, "Maintain durable workflow recovery.");
 
   const result = (await completed(api, search.runId)).result as { newJobIds: string[] };
@@ -1118,7 +1116,7 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   expect((await app.discoveryCheckpoint(search.runId)).receipts).toEqual({ accepted: 2 });
   expect(app.external.calls.filter((call) => call.path.includes("/jobstreaming/linkedin/jobs/view/")).map((call) => call.path))
     .toEqual(["/jobstreaming/linkedin/jobs/view/1235"]);
-  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(2);
+  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(0);
 });
 
 test("explicit LinkedIn search assesses exact provider detail acquired during duplicate review", async ({ api, app }) => {
@@ -1164,7 +1162,8 @@ test("search assesses the exact saved LinkedIn detail after a later posting is t
   const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
-  listing.raw(linkedinCard(1234) + linkedinCard(1235));
+  listing.raw(linkedinLocatedCard(1234, "", "Synthetic position A") + linkedinLocatedCard(1235, "", "Synthetic position B"));
+  await serveTitleBatch(app, "ambiguous");
   const firstDetail = await app.external.next();
   expect(firstDetail.path).toBe("/jobstreaming/linkedin/jobs/view/1234");
   const description = "Maintain durable workflow recovery.";
@@ -1229,7 +1228,8 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   expect(listingParams.get("keywords")).toBe("Synthetic systems engineer");
   expect(listingParams.get("location")).toBe("Madrid");
   expect(listingParams.get("f_WT")).toBe("2");
-  listing.raw(linkedinCard(1237) + linkedinCard(1238) + '<div class="base-search-card"></div>'.repeat(8));
+  listing.raw(linkedinLocatedCard(1237, "", "Synthetic position A") + linkedinLocatedCard(1238, "", "Synthetic position B") + '<div class="base-search-card"></div>'.repeat(8));
+  await serveTitleBatch(app, "ambiguous");
   const detail = await app.external.next();
   const detailStart = performance.now();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1237");
@@ -1255,7 +1255,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   await scoring;
   const resumed = await app.external.next({ match: (call) => call.path.includes("/seeMoreJobPostings/search") });
   expect(resumed.path).toBe(continuation.path);
-  resumed.raw(linkedinCard(1237));
+  resumed.raw(linkedinLocatedCard(1237, "", "Synthetic position A"));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1,
     roleTargetObservations: { match: 1, mismatch: 1 },
     failures: [], preparation: { assessedJobs: 1 } });

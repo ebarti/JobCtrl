@@ -84,7 +84,9 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
   for (const [stage, label] of stages) {
     const step = steps.get(stage);
     if (step?.status !== "failed" && step?.status !== "cancelled") continue;
-    const revision = step.postingRevision ?? recorded?.postingRevision ?? upstreamRevision;
+    const sharedFailure = run.sharedAssessments?.find(item => item.jobId === job.job_id &&
+      item.stage === stage && item.status === step.status && item.assessmentStatus === step.status);
+    const revision = step.postingRevision ?? sharedFailure?.postingRevision ?? recorded?.postingRevision ?? upstreamRevision;
     if (revision !== job.revision || (recorded?.postingHash && !matchesPosting)) {
       if (earlierRevision(revision)) earlierPosting = true;
       continue;
@@ -99,8 +101,8 @@ function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPrepar
       return { state: "cancelled", label: label + " cancelled",
         detail: `${label} was cancelled in this preparation run, before a Fit score was saved.`, runId: run.runId };
     }
-    if (stage === "role_analysis" && step.errorCode === "ai_disabled") {
-      return { state: "failed", label: "Role analysis · AI off",
+    if (step.errorCode === "ai_disabled") {
+      return { state: "failed", label: label + " · AI off",
         detail: "AI actions were turned off. Enable AI actions in Settings, then retry this job.", runId: run.runId };
     }
     return { state: "failed", label: label + " failed", detail: `${label} failed${step.errorCode ? ` (${step.errorCode})` : ""}.`, runId: run.runId };

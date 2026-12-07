@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
-import { postingV13Predecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
-import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
-import { serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
+import { previousSearchTest, serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
 
 const claimRoute = "/v1/extension/posting-capture/claim";
 const dispatchRoute = "/v1/extension/posting-capture/dispatch";
@@ -156,7 +154,6 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
       }
       native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
     }
-    await serveRoleTarget(app, "match");
     await serveSearchAssessment(app, library, description);
     expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
@@ -209,7 +206,6 @@ for (const existing of ["captured", "unavailable"] as const) {
       expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...freshLease, outcome: "captured",
         capturedUrl: postingUrl, description } })).json()).toEqual({ ok: true });
     }
-    await serveRoleTarget(app, "match");
     await serveSearchAssessment(app, library, description);
     expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1 });
     if (existing === "captured") expect(Date.now() / 1000).toBeLessThan(limit.retryAtEpochSeconds);
@@ -220,9 +216,6 @@ for (const existing of ["captured", "unavailable"] as const) {
     expect((await throttles(api, search.runId)).map(event => event.captureTransport)).toEqual([undefined]);
   });
 }
-
-// Older Search runs can already own saved-posting rechecks when the application upgrades.
-const previousSearchTest = test.extend({ sourceRevision: postingV13Predecessor });
 
 for (const existingPage of [false, true]) {
 previousSearchTest(existingPage ? "a paired Chrome existing-page assessment receipt refreshes the same saved posting before the cutoff" :

@@ -1,19 +1,20 @@
 import { action, completed, expect, json, modelCall, terminal, test, type ExternalCall } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { replyRoleTarget, roleTargetStream } from "./discovery-role-scope-data.js";
+import { serveTitleBatch } from "./linkedin-title-screen-data.js";
 import { linkedinCard } from "./linkedin-data.js";
-import { modelSources } from "./requirements-data.js";
 
 for (const detailInFlight of [false, true]) {
   test(`stop during role review ${detailInFlight ? "retains no jobs after an in-flight detail" : "prevents a paced detail from starting"}`, async ({ api, app }) => {
     const { profile } = await createBaseline(api, { ...baseline, experience: {
-      target_role: "Synthetic systems engineer", target_locations: "Madrid",
+      target_role: "Synthetic infrastructure engineer", target_locations: "Madrid",
     } });
     const saved = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
     await json(api, "patch", "/v1/discovery/settings", { expectedRevision: saved.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 3 });
     const { runId } = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
     const listing = await app.external.next();
     listing.raw(linkedinCard(1280) + linkedinCard(1281) + linkedinCard(1282));
+    await serveTitleBatch(app, "ambiguous");
     const firstDetail = await app.external.next();
     expect(firstDetail.path).toBe("/jobstreaming/linkedin/jobs/view/1280");
     const detailBody = '<div class="show-more-less-html__markup"><p>Build reliable synthetic systems.</p></div>';
@@ -50,7 +51,6 @@ test.describe("LinkedIn posting eligibility", () => {
       const detail = await app.external.next();
       expect(detail.path).toBe(`/jobstreaming/linkedin/jobs/view/${id}`);
       detail.raw(`<div class="show-more-less-html__markup"><p>Maintain systems ${id}.</p></div>`);
-      await serveRoleTarget(roleTargetStream(app), "match");
     }
     expect((await completed(api, runId)).result).toMatchObject({ newJobs: 2, status: "partial",
       failures: [expect.objectContaining({ code: "invalid_posting" })] });
@@ -73,15 +73,6 @@ test.describe("LinkedIn posting eligibility", () => {
       const detail = await app.external.next();
       expect(detail.path).toBe(`/jobstreaming/linkedin/jobs/view/${id}`);
       detail.raw(`<div class="show-more-less-html__markup"><p>Maintain synthetic workflow ${id}.</p></div>`);
-      await serveRoleTarget(roleTargetStream(app), "match");
-      if (id === 1283) {
-        const accepted = await modelCall(roleTargetStream(app), "discovery.role_target_match");
-        expect(modelSources(accepted)).toEqual(expect.arrayContaining([
-          expect.objectContaining({ source_id: expect.stringMatching(/^posting:description(?:$|:passage-)/u),
-            text: "Previously accepted description." }),
-        ]));
-        replyRoleTarget(accepted, "match");
-      }
     }
     expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 2, observedJobs: 3,
       postings: { received: 4, saved: 2, duplicate: 1, excluded: 1 } });
