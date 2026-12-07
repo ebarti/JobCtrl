@@ -2130,12 +2130,22 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   }
   throttlePosting(first, "120");
   await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "enrich")?.status).toBe("pending");
-  const parked = (await sourceThrottles(api, runId)).find(event => event.phase === "assessment");
+  const [parked] = await sourceThrottles(api, runId);
+  expect(parked).toMatchObject({ phase: "assessment", retryAfterSeconds: 120, jobId: expect.any(String) });
+  const parkedJobId = parked!.jobId;
   const posting = { job_key: "parked-wording-peer", url: "https://www.indeed.com/viewjob?jk=parked-wording-peer", title: "Synthetic Recovery Engineer",
     company: "Synthetic Search Company", location: "Madrid", description: "Maintain durable workflow recovery." };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
   const second = await app.external.next({ match: call => call.path === "/posting-page" && call.body["url"] === posting.url });
   await servePostingAssessment(assessments(app), library, posting, { pageRequest: second });
+  const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+  const peer = jobs.find(job => job.url === posting.url);
+  expect(peer).toBeDefined();
+  const peerJobId = peer!.job_id;
+  await expect.poll(async () => {
+    const run = await assessmentRun(api, runId);
+    return run.steps.filter(step => step.jobId === peerJobId && step.stage === "render");
+  }).toEqual([expect.objectContaining({ status: "succeeded", result: expect.objectContaining({ artifact_id: expect.any(String) }) })]);
   replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
   const wholeGroup = await modelCall(app, "fit.wording-coverage-grouped");
   expect(wholeGroup.body["prompt_version"]).toBe("fit-wording-coverage-demand-v1");
@@ -2151,7 +2161,10 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   authoring.reply({ support: "supported", text, rationale: "Use the recorded workflow achievement.",
     citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
 
-  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "wording")?.status).toBe("succeeded");
+  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.jobId === peerJobId && step.stage === "wording")?.status).toBe("succeeded");
+  expect((await assessmentRun(api, runId)).steps).toContainEqual(expect.objectContaining({
+    jobId: parkedJobId, stage: "enrich", status: "pending",
+  }));
   const coverageReceipts = await app.wordingCoverageReceipts();
   expect(coverageReceipts).toHaveLength(2);
   expect(coverageReceipts.every(receipt => receipt.status === "succeeded")).toBe(true);
@@ -2162,9 +2175,9 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
   expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
   expect((await assessmentRun(api, runId)).steps).toEqual(expect.arrayContaining([
-    expect.objectContaining({ jobId: parked!.jobId, stage: "enrich", status: "cancelled" }),
-    expect.objectContaining({ stage: "render", status: "succeeded" }),
-    expect.objectContaining({ stage: "wording", status: "succeeded" }),
+    expect.objectContaining({ jobId: parkedJobId, stage: "enrich", status: "cancelled" }),
+    expect.objectContaining({ jobId: peerJobId, stage: "render", status: "succeeded" }),
+    expect.objectContaining({ jobId: peerJobId, stage: "wording", status: "succeeded" }),
   ]));
   expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toContainEqual(expect.objectContaining({ text, status: "pending" }));
   expect(await app.wordingCoverageReceipts()).toEqual(coverageReceipts);
