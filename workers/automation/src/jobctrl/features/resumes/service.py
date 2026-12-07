@@ -396,7 +396,8 @@ class ResumesService:
                 raise ResumeError("resume_version_conflict")
             if "refresh_presentation" in inputs:
                 stage = "refresh_presentation"
-            revision = self._assert_search_revision(state, job_id, receipt["current_revision"], _draft_fit_binding, conn)
+            revision = self._assert_search_revision(state, job_id, receipt["current_revision"], _draft_fit_binding, conn,
+                                                    verifying_file=stage in {"render", "refresh_presentation"})
             if stage in {"render", "refresh_presentation"}:
                 recorded = current(receipt)
                 if stage == "render":
@@ -856,9 +857,9 @@ class ResumesService:
                                    {**review, "recovered": True}, claim.get("operation"))
 
     @staticmethod
-    def render_key(revision):
+    def render_key(revision, *, renderer="approved-resume-html-v2"):
         from .pdf_audit import POLICY
-        return digest({"renderer": "approved-resume-html-v1", "audit": POLICY, "mode": revision["mode"],
+        return digest({"renderer": renderer, "audit": POLICY, "mode": revision["mode"],
                        "document": revision["document"], "selected_variants": revision["selected_variants"],
                        "theme": revision["theme"], "template": revision.get("template"),
                        "plate_document": (revision.get("edit_draft") or {}).get("plate_document")})
@@ -872,24 +873,31 @@ class ResumesService:
         artifact["render_inputs_sha256"] = self.render_key(revision)
         return artifact
 
-    def _assert_search_revision(self, state, job_id, revision_id, binding, connection):
+    def _assert_search_revision(self, state, job_id, revision_id, binding, connection, *, verifying_file=False):
         if not binding:
             raise ResumeError("search_resume_binding_missing")
         binding = self._draft_fit(binding, job_id, connection)
         if self.frozen(job_id, connection):
             raise ResumeError("application_submission_frozen")
         revision = current(state)
+        reasons = set(self._composition_freshness(revision, connection,
+                                                  verified_fit=binding)["stale_reasons"])
+        if verifying_file:
+            reasons.discard("renderer_changed")  # The exact file is independently checked before delivery.
         if (state["job_id"] != job_id or revision["revision_id"] != revision_id
-                or revision["mechanical"]["status"] != "valid"
-                or not self._composition_freshness(revision, connection, verified_fit=binding)["current"]):
+                or revision["mechanical"]["status"] != "valid" or reasons):
             raise ResumeError("search_resume_not_current")
         return revision
 
     def _verify_search_file(self, state, revision, artifact_id):
         artifact = self._artifact(state, artifact_id, revision_id=revision["revision_id"])
-        if (not artifact.get("text_verified") or artifact.get("layout_conflicts")
-                or artifact.get("render_inputs_sha256") != self.render_key(revision)):
+        if not artifact.get("text_verified") or artifact.get("layout_conflicts"):
             raise ResumeError("search_resume_not_verified")
+        if artifact.get("render_inputs_sha256") != self.render_key(revision):
+            if artifact.get("render_inputs_sha256") != self.render_key(revision, renderer="approved-resume-html-v1"):
+                raise ResumeError("search_resume_not_verified")
+            # Verify the original bytes with today's audit before delivering a predecessor's file.
+            artifact.pop("pdf_audit", None)
         self.renderer.verify_for_acceptance(artifact, revision)
 
     def assert_search_composition_current(self, job_id, resume_id, revision_id, binding):
@@ -899,7 +907,7 @@ class ResumesService:
 
     def assert_draft_reusable(self, job_id, resume_id, revision_id, artifact_id, *, _draft_fit_binding, connection):
         state = self.repository.get(resume_id, connection=connection)
-        revision = self._assert_search_revision(state, job_id, revision_id, _draft_fit_binding, connection)
+        revision = self._assert_search_revision(state, job_id, revision_id, _draft_fit_binding, connection, verifying_file=True)
         self._verify_search_file(state, revision, artifact_id)
 
     def refresh_presentation_for_search(self, resume_id, *, expected_version, _draft_fit_binding, cancelled=lambda: False,
