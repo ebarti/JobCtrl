@@ -1332,6 +1332,27 @@ async function confirmSearchWordingGap(app: ApplicationStack, library: Library) 
   return wholeGroup;
 }
 
+async function selectBothSearchAchievements(app: ApplicationStack, library: Library) {
+  const call = await modelCall(app, "resumes.select_achievements");
+  const { requirements } = call.body["context"] as {
+    requirements: { requirement_id: string; source_id: string; candidate_achievement_ids: string[] }[];
+  };
+  expect(requirements).toHaveLength(1);
+  const [requirement] = requirements;
+  const achievements = library.roles[0]!.achievements;
+  expect(requirement!.candidate_achievement_ids.toSorted()).toEqual(achievements.map(row => row.achievement_id).toSorted());
+  const sources = modelSources(call);
+  call.reply({ decisions: [{
+    requirement_id: requirement!.requirement_id,
+    requirement_quote: sources.find(row => row.source_id === requirement!.source_id)!.text,
+    evidence: achievements.map(({ achievement_id, baseline_variant_id }) => {
+      const wording = library.variants.find(row => row.variant_id === baseline_variant_id)!;
+      expect(sources).toContainEqual({ source_id: `wording:${baseline_variant_id}`, text: wording.text });
+      return { achievement_id, variant_id: wording.variant_id, quote: wording.text };
+    }),
+  }] });
+}
+
 for (const weekly of [false, true]) {
   previousSearchTest(`first-time Fit gets the next scoring slot between two search wording checks${weekly ? " under the Codex weekly allowance" : ""}`, async ({ api, app }) => {
     const { library } = await createBaseline(api);
@@ -1346,6 +1367,7 @@ for (const weekly of [false, true]) {
       audit: { verdict: "new" },
     });
     await acquireSearchDraft(app, library, "matched", 2);
+    await selectBothSearchAchievements(app, library);
     const firstCoverage = await modelCall(app, "fit.wording-coverage-grouped");
     if (weekly) {
       const saved = await json<{ revision: number }>(api, "get", "/v1/settings");
@@ -1442,6 +1464,7 @@ previousSearchTest("search owns separate coverage and authoring receipts for two
   const { library } = await createBaseline(api);
   const started = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
   await acquireSearchDraft(app, library, "matched", 2);
+  await selectBothSearchAchievements(app, library);
 
   const first = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
   const second = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
@@ -1485,6 +1508,7 @@ previousSearchTest("search restart retains the first wording receipt and refuses
   const { library } = await createBaseline(api);
   const started = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
   await acquireSearchDraft(app, library, "matched", 2);
+  await selectBothSearchAchievements(app, library);
   const first = replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library, true);
   const held = await modelCall(app, "fit.wording-coverage-grouped");
   const calls = app.external.calls.length;
