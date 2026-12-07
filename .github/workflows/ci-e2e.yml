@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     env:
       UV_PYTHON: '3.12'
       UV_LOCKED: '1'
@@ -72,7 +72,8 @@ jobs:
       - name: Build once and run this shard of real application journeys
         # Reserve two minutes beyond the suite ceiling for build and owned cleanup.
         timeout-minutes: 14
-        run: corepack pnpm e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2
+        # Partition individual isolated journeys so large spec files do not consume a shard.
+        run: corepack pnpm e2e -- --fully-parallel --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2
       - name: Require unchanged dependency locks
         if: always()
         run: git diff --exit-code -- pnpm-lock.yaml workers/automation/uv.lock
