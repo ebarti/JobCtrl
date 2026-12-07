@@ -13,6 +13,9 @@ import { catalogContext, catalogMatching, citeSources, modelSources, QUALIFIED_M
 import { respondProducer } from "./preparation-cohort-data.js";
 import { acceptReuseRequirements, captureReusePosting, type CapturedPosting } from "./reuse-data.js";
 
+// Only predecessor-admitted Search can own browser posting checks after complete intake.
+const previousSearchTest = test.extend({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
+
 // Source pages and independent Fit actions may be at external boundaries simultaneously.
 function externalStream(app: ApplicationStack, match: (call: ExternalCall) => boolean): ApplicationStack {
   return { ...app, external: { ...app.external, next: (options) => app.external.next({ ...options, match }) } };
@@ -1319,7 +1322,7 @@ const sourceThrottles = async (api: Parameters<typeof json>[0], runId: string) =
     `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
 const postingChecks = (app: ApplicationStack) => app.external.calls.filter(call => call.path === "/posting-page");
 
-test("posting checks show the later shared cooldown after acquisition completes", async ({ api, app, page }) => {
+previousSearchTest("posting checks show the later shared cooldown after acquisition completes", async ({ api, app, page }) => {
   await createBaseline(api);
   const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
     boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
@@ -1373,6 +1376,10 @@ test("posting checks show the later shared cooldown after acquisition completes"
   }
   await expect(waiting).toContainText("(estimated)");
   await expect(waiting.locator("time")).toHaveAttribute("datetime", latestDeadline);
+  await page.goto("about:blank");
+  await app.upgradeSource();
+  expect((await sourceThrottles(api, runId)).map(row => row.retryAtEpochSeconds))
+    .toContain(Date.parse(latestDeadline) / 1000);
   await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
   expect((await terminal(api, runId)).status).toBe("cancelled");
   expect(postingChecks(app)).toHaveLength(2);
@@ -1852,7 +1859,7 @@ test.describe("wording recheck recovery", () => {
   });
 });
 
-test("LinkedIn posting checks release the assessment slot and retry the exact posting after restart", async ({ api, app, page }, testInfo) => {
+previousSearchTest("LinkedIn posting checks release the assessment slot and retry the exact posting after restart", async ({ api, app, page }, testInfo) => {
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 1 });
@@ -1896,8 +1903,10 @@ test("LinkedIn posting checks release the assessment slot and retry the exact po
     api, "patch", `/v1/jobs/${secondJob}`, { expectedRevision: 1, description: "Maintain the independently edited posting." },
   );
   expect(Date.now()).toBeLessThan(deadline * 1000);
-  const replacement = await app.restartWorker();
+  await page.goto("about:blank");
+  const replacement = await app.upgradeSource();
   expect(replacement.current).not.toBe(replacement.previous);
+  await page.goto("/jobs");
 
   const retry = await app.external.next({ timeout: 28_000 });
   expect(retry.path).toBe("/posting-page");
@@ -1950,12 +1959,13 @@ async function failedLinkedInChecks(api: Parameters<typeof json>[0], app: Applic
   return { search, original };
 }
 
-test("a selected LinkedIn retry resumes the exact posting after cooldown and worker restart", async ({ api, app, page }) => {
+previousSearchTest("a selected LinkedIn retry resumes the exact posting after cooldown and worker restart", async ({ api, app, page }) => {
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 1 });
   await app.restartWorker();
   const { search, original } = await failedLinkedInChecks(api, app, 2);
+  await app.upgradeSource();
   const [jobId, sibling] = original.jobIds as [string, string];
   const posting = await json<{ url: string; title: string; company: string }>(api, "get", `/v1/jobs/${jobId}`);
   const siblingBefore = await json(api, "get", `/v1/jobs/${sibling}/snapshots`);
@@ -2005,8 +2015,9 @@ test("a selected LinkedIn retry resumes the exact posting after cooldown and wor
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
 });
 
-test("stopping a selected LinkedIn retry cancels a paused check of a revised listing", async ({ api, app, page }, testInfo) => {
+previousSearchTest("stopping a selected LinkedIn retry cancels a paused check of a revised listing", async ({ api, app, page }, testInfo) => {
   const { search, original } = await failedLinkedInChecks(api, app, 1);
+  await app.upgradeSource();
   const jobId = original.jobIds[0]!;
   const revised = await json<{ revision: number; url: string }>(api, "patch", `/v1/jobs/${jobId}`,
     { expectedRevision: 1, title: "Synthetic Revised Posting" });
@@ -2059,7 +2070,7 @@ test("stopping a selected LinkedIn retry cancels a paused check of a revised lis
 });
 
 for (const { retryAfter, minimumSeconds } of [{ retryAfter: "120", minimumSeconds: 120 }, { retryAfter: null, minimumSeconds: 60 }]) {
-  test(`stopping LinkedIn posting cooldown cancels the original assessment promptly (${retryAfter ?? "no header"})`, async ({ api, app }) => {
+  previousSearchTest(`stopping LinkedIn posting cooldown cancels the original assessment promptly (${retryAfter ?? "no header"})`, async ({ api, app }) => {
     const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
       boards: ["linkedin"], hoursOld: 0, newJobLimit: 1 });
     (await app.external.next()).raw(linkedinCard(1236));
@@ -2073,6 +2084,7 @@ for (const { retryAfter, minimumSeconds } of [{ retryAfter: "120", minimumSecond
     const [throttle] = await sourceThrottles(api, runId);
     expect(throttle!.retryAtEpochSeconds).toBeGreaterThanOrEqual(Date.parse(throttle!.receivedAt) / 1000 + minimumSeconds);
     expect(throttle!.retryAfterSeconds).toBe(retryAfter === null ? null : Number(retryAfter));
+    await app.upgradeSource();
     await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
     expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
     expect(await terminal(api, child!.runId)).toMatchObject({ status: "cancelled", workflowId: child!.workflowId });
@@ -2084,30 +2096,30 @@ for (const { retryAfter, minimumSeconds } of [{ retryAfter: "120", minimumSecond
   });
 }
 
-test("a posting transport throttle or another host's 429 cannot pause LinkedIn assessment", async ({ api, app }) => {
-  const { runId } = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
-    boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
-  (await app.external.next()).raw(linkedinCard(1236) + linkedinCard(1237).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+previousSearchTest("a posting transport throttle or another host's 429 cannot pause LinkedIn assessment", async ({ api, app }) => {
+  const { search, original } = await failedLinkedInChecks(api, app, 2);
+  await app.upgradeSource();
+  const callsBefore = postingChecks(app).length;
+  const { runId } = await action(api, "preparation.retry", { run_id: search.runId, job_ids: original.jobIds });
   const transport = await app.external.next();
   expect(transport.path).toBe("/posting-page");
   transport.respond({}, 429);
   const crossOrigin = await app.external.next({ timeout: 18_000 });
   expect(crossOrigin.path).toBe("/posting-page");
   throttlePosting(crossOrigin, "120", "https://example.com/redirected-posting");
-  const result = await completed(api, runId);
-  expect(result.result).toMatchObject({ status: "partial", acquisitionStatus: "completed", failures: [], newJobs: 2,
-    preparation: { assessedJobs: 0, failedJobs: 2 } });
+  expect(await terminal(api, runId)).toMatchObject({ status: "failed" });
   const run = await assessmentRun(api, runId);
   expect(run.steps.filter(step => step.stage === "enrich")).toEqual(Array(2).fill(expect.objectContaining({
     status: "failed", errorCode: "posting_fetch_blocked", postingRevision: 1,
   })));
-  expect(await sourceThrottles(api, runId)).toEqual([]);
-  expect(postingChecks(app)).toHaveLength(2);
+  expect(await sourceThrottles(api, search.runId)).toEqual([]);
+  expect(postingChecks(app)).toHaveLength(callsBefore + 2);
 });
 
-test("a parked Search posting leaves supplemental wording available with one assessment permit", async ({ api, app }) => {
+previousSearchTest("a parked Search posting leaves supplemental wording available with one assessment permit", async ({ api, app }) => {
   test.setTimeout(60_000);
   const { library } = await createBaseline(api);
+  await usePortableWordingTemplate(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 2 });
   const replacement = await app.restartWorker();
@@ -2148,6 +2160,7 @@ test("a parked Search posting leaves supplemental wording available with one ass
 
   await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "wording")?.status).toBe("succeeded");
   expect(Date.now()).toBeLessThan(parked!.retryAtEpochSeconds * 1000);
+  await app.upgradeSource();
   await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
   expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
   expect((await assessmentRun(api, runId)).steps).toEqual(expect.arrayContaining([
