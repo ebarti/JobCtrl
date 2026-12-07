@@ -94,7 +94,9 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   if (status === 429) return { outcome: "rate_limited" };
   if (status < 200 || status >= 300) return { outcome: "unavailable" };
   const modal = "dialog:modal, [aria-modal='true']";
-  if (Array.from(document.querySelectorAll<HTMLElement>(modal)).some(isVisiblePostingElement)) return { outcome: "loading" };
+  if (Array.from(document.querySelectorAll<HTMLElement>(modal)).some(isVisiblePostingElement)) {
+    return { outcome: "loading", reason: "modal_open" };
+  }
   let description =
     document.querySelector<HTMLElement>(".jobs-description__content .jobs-box__html-content") ??
     document.querySelector<HTMLElement>("#job-details") ??
@@ -107,7 +109,7 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
     text = visiblePostingText(description);
     if (description && text) signedInHeading = readSignedInPostingHeading(description, posting.jobId);
   }
-  if (!description || !text) return { outcome: "loading" };
+  if (!description || !text) return { outcome: "loading", reason: "description_not_ready" };
   if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
   const postingText = legacyDescription ? readPostingPanel(description, text, posting.jobId)
     : signedInHeading ? boundedPostingText(signedInHeading, text) : undefined;

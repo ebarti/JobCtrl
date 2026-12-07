@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { baseline, createBaseline } from "./core-data.js";
-import { signedInPostingHeader, withPackagedChromePostingReader } from "./linkedin-chrome-browser.js";
+import { signedInPostingHeader, withPackagedChrome, withPackagedChromePostingReader } from "./linkedin-chrome-browser.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { citeSources, modelSources } from "./requirements-data.js";
 import { previousSearchTest, serveSavedAssessment, serveSearchAssessment } from "./search-assessment-data.js";
@@ -15,7 +15,7 @@ const detailPath = "/jobstreaming/linkedin/jobs/view/917611";
 const description = "Maintain durable workflow recovery.";
 type Task = { taskId: string; leaseId: string; url: string; expiresAt: string; mode?: "existing_page" };
 type Lease = { installationId: string; taskId: string; leaseId: string };
-type Claim = { ok: true; databaseInstanceId: string; task: Task | null };
+type Claim = { ok: true; databaseInstanceId: string; task: Task | null; protocol?: string };
 type Throttle = {
   captureTransport?: string;
   phase: string;
@@ -41,8 +41,9 @@ async function pairChrome(api: Parameters<typeof json>[0], existingPage = false)
   const { token } = await pairing.json() as { token: string };
   const headers = { Authorization: `Bearer ${token}`, Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
   const installationId = randomUUID();
-  const claim = async (id = installationId): Promise<Claim> => {
-    const response = await api.post(existingPage ? `${claimRoute}?existingPage=1` : claimRoute, { headers, data: { installationId: id } });
+  const claim = async (id = installationId, diagnostics = false): Promise<Claim> => {
+    const query = diagnostics ? "?existingPage=1&protocol=posting-capture-v3" : existingPage ? "?existingPage=1" : "";
+    const response = await api.post(`${claimRoute}${query}`, { headers, data: { installationId: id } });
     expect(response.status()).toBe(200);
     return response.json();
   };
@@ -67,6 +68,114 @@ async function authorizeDispatch(api: Parameters<typeof json>[0], headers: Recor
   expect(Date.parse(authorization.dispatchExpiresAt)).toBeGreaterThan(started);
 }
 
+test("the paired Chrome popup recovers a throttled detail into the same saved posting", async ({ api, app, playwright }, testInfo) => {
+  const { profile, library } = await createBaseline(api, { ...baseline,
+    experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
+  const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
+  await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], newJobLimit: 1, hoursOld: 0 });
+  const pairing = await api.get("/v1/extension/pairing-token", { headers: { "Sec-Fetch-Site": "same-origin" } });
+  expect(pairing.ok()).toBe(true);
+  const { token } = await pairing.json() as { token: string };
+  const origin = new URL(app.baseURL).origin;
+  const exchanges: { path: string; status: number; taskId: string | null }[] = [];
+  const navigations: number[] = [];
+
+  await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
+    const title = "Synthetic Systems Engineer";
+    const company = "Synthetic Board Company";
+    await browser.route(postingUrl, async route => {
+      expect(route.request().isNavigationRequest()).toBe(true);
+      navigations.push(Date.now());
+      await route.fulfill({ contentType: "text/html", body: `
+        <!doctype html><meta charset="utf-8"><title>${title} | ${company} | LinkedIn</title>
+        <main>${signedInPostingHeader(title, company)}
+          <div><div><h2>About the job</h2></div><div><p>${description}</p></div><p>Unrelated sibling.</p></div>
+          <div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></main>` });
+    });
+
+    const popup = await browser.newPage();
+    await popup.goto(`chrome-extension://${new URL(worker.url()).hostname}/popup.html`);
+    await popup.getByLabel("Local API address").fill(origin);
+    await popup.getByLabel("Pairing token").fill(token);
+    await popup.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(popup.getByText("Pairing token saved.", { exact: true })).toBeVisible();
+    await expect.poll(() => exchanges.some(call => call.path === claimRoute && call.status === 200 && call.taskId === null)).toBe(true);
+
+    const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+    const listing = await app.external.next({ match: call => call.path.includes("/seeMoreJobPostings/search?") });
+    listing.raw(linkedinCard(917611));
+    const detail = await app.external.next({ match: call => call.path === detailPath });
+    detail.raw("Synthetic posting detail throttle", { status: 429, headers: { "Retry-After": "6" } });
+    await expect.poll(async () => (await throttles(api, started.runId)).find(event => event.phase === "detail"))
+      .toMatchObject({ httpStatus: 429, receiptKey: expect.any(String) });
+    const cutoff = (await throttles(api, started.runId)).find(event => event.phase === "detail")!.retryAtEpochSeconds;
+    await expect.poll(async () => (await app.chromeCaptureReceipts(started.runId)).tasks.find(task => task.outcome === "captured"),
+      { timeout: 43_000 }).toBeDefined();
+    const { readerProtocol, tasks } = await app.chromeCaptureReceipts(started.runId);
+    expect(readerProtocol).toBe("posting-capture-v3");
+    const captured = tasks.find(task => task.outcome === "captured")!;
+    expect(captured).toMatchObject({ state: "succeeded", authorized: true, reason: null });
+    expect(exchanges.filter(call => call.taskId === captured.taskId)).toEqual([
+      { path: claimRoute, status: 200, taskId: captured.taskId },
+      { path: dispatchRoute, status: 200, taskId: captured.taskId },
+      { path: completeRoute, status: 200, taskId: captured.taskId },
+    ]);
+    expect(navigations).toHaveLength(1);
+    expect(navigations[0]!).toBeGreaterThanOrEqual(cutoff * 1_000);
+
+    await serveSearchAssessment(app, library, description);
+    expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
+    expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{
+      title, company, full_description: description,
+      provenance: { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: captured.taskId, url: postingUrl } },
+    }] });
+    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
+    expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
+  }, async (request, response) => {
+    try {
+      const url = new URL(request.url ?? "/", origin);
+      const authRoute = url.pathname === "/v1/extension/auth/status" && request.method === "GET";
+      const postingRoute = [claimRoute, dispatchRoute, completeRoute].includes(url.pathname) &&
+        ["OPTIONS", "POST"].includes(request.method ?? "");
+      if (url.origin !== origin || (!authRoute && !postingRoute)) {
+        response.writeHead(403).end();
+        return;
+      }
+      const allowed = ["authorization", "origin", "sec-fetch-site", "content-type", "expected-database-instance-id",
+        "access-control-request-method", "access-control-request-headers"];
+      const headers = Object.fromEntries(Object.entries(request.headers).filter(
+        ([key, value]) => typeof value === "string" && allowed.includes(key),
+      )) as Record<string, string>;
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of request) {
+        bytes += chunk.length;
+        if (bytes > 80_000) {
+          response.writeHead(413).end();
+          return;
+        }
+        chunks.push(Buffer.from(chunk));
+      }
+      const body = Buffer.concat(chunks);
+      const forwarded = await api.fetch(url.pathname + url.search, {
+        method: request.method!, headers, ...(bytes ? { data: body } : {}), maxRedirects: 0,
+      });
+      const reply = await forwarded.body();
+      if (request.method === "POST") {
+        const requestJson = JSON.parse(body.toString()) as { taskId?: string };
+        const result = JSON.parse(reply.toString()) as { task?: { taskId: string } };
+        exchanges.push({ path: url.pathname, status: forwarded.status(), taskId: result.task?.taskId ?? requestJson.taskId ?? null });
+      }
+      const responseHeaders = Object.fromEntries(Object.entries(forwarded.headers()).filter(
+        ([key]) => key.startsWith("access-control-") || ["content-type", "cache-control"].includes(key),
+      ));
+      response.writeHead(forwarded.status(), responseHeaders).end(reply);
+    } catch {
+      response.writeHead(502).end();
+    }
+  });
+});
+
 for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] as const) {
   test(`a paired Chrome ${outcome} receipt settles only the exact due LinkedIn detail`, async ({ api, app }) => {
     const { profile, library } = await createBaseline(api, { ...baseline,
@@ -84,6 +193,10 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
     expect(await outsideOrigin.json()).toMatchObject({ error: { code: "cross_site_request" } });
     const { databaseInstanceId, task: idle } = await claim();
     expect(idle).toBeNull();
+    const claimCurrent = (id = installationId) => claim(id, outcome === "unavailable");
+    if (outcome === "unavailable") {
+      expect((await claimCurrent()).protocol).toBe("posting-capture-v3");
+    }
 
     const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
     const listing = await app.external.next();
@@ -102,17 +215,25 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
     await expect.poll(observed).toBeDefined();
     const nativeThrottle = (await observed())!;
     const deadline = nativeThrottle.retryAtEpochSeconds;
-    expect((await claim()).task).toBeNull();
+    const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
+    if (outcome === "unavailable") {
+      const read = await claimPosting(claimCurrent);
+      expect(read.mode).toBe("existing_page");
+      const local = { installationId, taskId: read.taskId, leaseId: read.leaseId, outcome: "unavailable" };
+      expect(await (await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: local })).json()).toEqual({ ok: true });
+      expect(await (await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: local })).json()).toEqual({ ok: true });
+    } else {
+      expect((await claim()).task).toBeNull();
+    }
 
-    const task = await claimPosting(claim);
+    const task = await claimPosting(claimCurrent);
     expect(Date.now() / 1000).toBeGreaterThanOrEqual(deadline);
     expect(Date.parse(task.expiresAt) - Date.now()).toBeGreaterThan(60_000);
-    expect((await claim(randomUUID())).task).toBeNull();
-    expect((await claim()).task).toBeNull();
+    expect((await claimCurrent(randomUUID())).task).toBeNull();
+    expect((await claimCurrent()).task).toBeNull();
     const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
     const data = { ...lease, outcome: outcome === "cancelled" ? "unavailable" : outcome,
       ...(outcome === "captured" ? { capturedUrl: "https://www.linkedin.com/jobs/view/synthetic-role-917611", description } : {}) };
-    const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
     if (outcome === "cancelled") {
       await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
       expect((await terminal(api, started.runId)).status).toBe("cancelled");
@@ -129,12 +250,37 @@ for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] a
       expect((await api.post(completeRoute, { headers: boundHeaders, data })).status()).toBe(409);
     }
     await authorizeDispatch(api, boundHeaders, lease);
+    if (outcome === "unavailable") {
+      const before = await app.chromeCaptureReceipts(started.runId);
+      expect(before).toMatchObject({ protocol: "posting-capture-v2", readerProtocol: "posting-capture-v3", tasks: [
+        { authorized: false, outcome: "unavailable", reason: null, diagnosticsInReceipt: false },
+        { taskId: task.taskId, authorized: true, outcome: null, reason: null, diagnosticsInReceipt: false },
+      ] });
+      expect(Date.now() - before.lastSeen * 1000).toBeLessThan(75_000);
+      expect((await api.post(`${completeRoute}?reason=free-form`, { headers: boundHeaders, data })).status()).toBe(400);
+      expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data: { ...data, outcome: "rate_limited" } })).status()).toBe(400);
+    }
     expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
     if (outcome === "captured") {
       expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, capturedUrl: "https://www.linkedin.com/jobs/view/917612" } })).status()).toBe(409);
     }
-    expect(await (await api.post(completeRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
-    expect(await (await api.post(completeRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
+    const completionRoute = outcome === "unavailable" ? `${completeRoute}?reason=no_content_script_reply` : completeRoute;
+    expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
+    expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
+    if (outcome === "unavailable") {
+      expect((await api.post(`${completeRoute}?reason=reader_unavailable`, { headers: boundHeaders, data })).status()).toBe(409);
+      expect((await app.chromeCaptureReceipts(started.runId)).tasks.filter(row => row.authorized)).toEqual([
+        { taskId: task.taskId, state: "failed", authorized: true, outcome: "unavailable", reason: "no_content_script_reply",
+          diagnosticsInReceipt: false },
+      ]);
+      expect((await claim()).protocol).toBeUndefined();
+      expect(await app.chromeCaptureReceipts(started.runId)).toMatchObject({ protocol: "posting-capture-v1", readerProtocol: null });
+    } else {
+      expect((await app.chromeCaptureReceipts(started.runId)).tasks).toEqual([
+        { taskId: task.taskId, state: outcome === "captured" ? "succeeded" : "failed", authorized: false, outcome, reason: null,
+          diagnosticsInReceipt: false },
+      ]);
+    }
 
     const browserThrottle = outcome === "rate_limited"
       ? (await throttles(api, started.runId)).filter(event => event.captureTransport === "paired_chrome")
