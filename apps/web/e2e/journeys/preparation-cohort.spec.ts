@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { authoredTypedExtraction, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { authoredTypedExtraction, catalogMatching, catalogSource, modelSources, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -15,7 +15,7 @@ test.describe("accepted posting and run history migration", () => {
   test.use({ sqlitePredecessor: true });
 
   test("SQLite import retains accepted posting detail and original search history before rediscovery", async ({ api, app }) => {
-    const { posting, fit } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
+    const { posting, fit, library } = await createScoredFit(api, app, "preserve-imported-detail", { postingUrl: "https://www.indeed.com/viewjob?jk=preserve-imported-detail" });
     const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
     await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 1 });
     const jobPath = `/v1/jobs/${posting.job_id}`;
@@ -71,7 +71,15 @@ test.describe("accepted posting and run history migration", () => {
 
     const next = await action(api, "discovery.search", payload);
     await serveListing();
-    expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
+    await serveSearchAssessment(app, library, detail.description, {
+      catalogDecision: call => catalogMatching(call, {
+        capability: { verdict: "equivalent", requirementId: savedRequirements.requirements[0]!.requirement_id },
+      }),
+      qualificationExpected: false,
+    });
+    expect((await completed(api, next.runId)).result).toMatchObject({
+      newJobs: 0, observedJobs: 1, preparation: { assessedJobs: 1, failedJobs: 0 },
+    });
     expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
@@ -79,7 +87,13 @@ test.describe("accepted posting and run history migration", () => {
       expect.objectContaining({ run_id: before.runId, posting_revision: detail.revision }),
       expect.objectContaining({ run_id: next.runId, posting_revision: detail.revision }),
     ]));
-    expect(app.external.calls.slice(callsBeforeImport).map((call) => call.path)).toEqual(["/jobstreaming/indeed"]);
+    const fitHistory = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
+    expect(fitHistory.versions).toHaveLength(2);
+    expect(fitHistory.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
+    expect(fitHistory.versions[1]).toEqual(fit.score);
+    expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
+      "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
+    ]);
   });
 });
 
