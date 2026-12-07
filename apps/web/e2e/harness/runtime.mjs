@@ -633,9 +633,10 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         }, `owned cohort ${boundary} pause`);
       },
       async resumeCohortBoundary() {
-        if (!cohortBoundaryDebugger || JSON.parse(await readFile(cohortPaused, "utf8")).pid !== worker.pid)
-          throw new Error("The paused cohort worker identity did not match.");
-        process.kill(worker.pid, "SIGCONT");
+        if (!cohortBoundaryDebugger) throw new Error("The cohort guard debugger is not enabled.");
+        const pause = JSON.parse(await readFile(cohortPaused, "utf8"));
+        if (pause.pid !== worker.pid) throw new Error("The paused cohort worker identity did not match.");
+        if (pause.boundary !== "wording-before-publication") process.kill(worker.pid, "SIGCONT");
         await rm(cohortPaused);
       },
       async armModelReceiptPause(operation = "fit.qualification-batch") {

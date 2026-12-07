@@ -63,7 +63,7 @@ const job = {
     calibrationAdjustment: 0,
     policyAnchorCount: 1,
     resolvedFitBand: "strong",
-    resolutionReason: "Historical authored tour trace. Current Fit uses the separately recorded requirement-fit-v3-equal illustration.",
+    resolutionReason: "Historical authored tour trace. The separately recorded Fit example also illustrates an earlier scoring policy.",
     parserWarnings: [],
     correctionHistory: [],
   },

@@ -1,4 +1,5 @@
 import { useForm } from "@tanstack/react-form";
+import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { z } from "zod";
 
@@ -32,7 +33,7 @@ const preparationSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
+export function ApplicationPanel({ jobId, canOpenPdf = false }: { readonly jobId: string; readonly canOpenPdf?: boolean }) {
   const session = useApplyReviewSession(jobId);
   const application = session.application;
   const [copyStatus, setCopyStatus] = useState("");
@@ -63,6 +64,12 @@ export function ApplicationPanel({ jobId }: { readonly jobId: string }) {
       {application ? (
         <>
           <ApplicationReviewSummary application={application} session={session} />
+          {application.submittedAttachment?.status === "known" ? <details>
+            <summary>Submitted résumé</summary>
+            {canOpenPdf ? <Link className="underline underline-offset-4" to="/artifacts/$artifactId" params={{ artifactId: application.submittedAttachment.artifactId }}>Open submitted PDF</Link> : null}
+            <p>Résumé {application.submittedAttachment.resumeId} · revision {application.submittedAttachment.revisionId}</p>
+            <p>PDF {application.submittedAttachment.artifactId}</p><p>SHA-256 <code className="break-all">{application.submittedAttachment.sha256}</code></p>
+          </details> : application.submittedAttachment?.status === "unknown" ? <p>Submitted attachment unknown.</p> : null}
           {session.externallyBound ? (
             <div role="alert" className="status-line">
               <strong>

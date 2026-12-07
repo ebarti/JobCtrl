@@ -9,6 +9,8 @@ export const postingV13Predecessor = "34a953268a20a8c1e01a1897a166d9647b3d0ac2";
 
 export const groupedSearchWordingPredecessor = "06d51a734e127f9be448fffd57c71812347ac9b8";
 
+export const sharedSearchPredecessor = "34a953268a20a8c1e01a1897a166d9647b3d0ac2";
+
 export const upgradeRevisions = Object.freeze([
   "db8043d5f86389e1427d5335e3da336dc35437f6",
   "8ab86e9232d66fff9795906e061d208e7a057d8b",
@@ -34,5 +36,6 @@ export const upgradeRevisions = Object.freeze([
   partitionRefreshPredecessor,
   postingV13Predecessor,
   groupedSearchWordingPredecessor,
+  sharedSearchPredecessor,
   "e23c0c3ca2d1c6d473a44b54c367ddc16343cbee",
 ]);

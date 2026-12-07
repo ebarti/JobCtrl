@@ -11,6 +11,7 @@ from pathlib import Path
 import pdb
 import signal
 import sys
+from time import sleep
 
 import jobctrl
 from jobctrl.app.preparation import PreparationService
@@ -53,6 +54,15 @@ if len(compose_matches) != 1:
     raise RuntimeError("The early resume publication boundary is ambiguous")
 
 
+refresh_target = root / "features/resumes/wording_refresh.py"
+refresh_code, refresh_line = None, None
+if refresh_target.exists():
+    from jobctrl.features.resumes.wording_refresh import WordingRefresh
+    refresh_code = WordingRefresh.run.__code__
+    refresh_line, = [index + 1 for index, line in enumerate(refresh_target.read_text().splitlines())
+                     if line.strip().startswith("self.store.change(resume_id, state[")]
+
+
 class CohortBoundary(pdb.Pdb):
     def user_line(self, frame):
         boundary = boundaries.get((frame.f_code.co_filename, frame.f_lineno))
@@ -69,7 +79,11 @@ for target, line_number in boundaries:
     if error:
         raise RuntimeError(error)
 def observe_stage(_code, line):
-    if _code is ResumesService.compose.__code__:
+    if _code is refresh_code:
+        if line != refresh_line:
+            return
+        boundary = "wording-before-publication"
+    elif _code is ResumesService.compose.__code__:
         if line != compose_matches[0]:
             return
         boundary = "compose-before-publication"
@@ -84,7 +98,13 @@ def observe_stage(_code, line):
         return
     arm.unlink()
     paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": boundary}))
-    os.kill(os.getpid(), signal.SIGSTOP)
+    if boundary == "wording-before-publication":
+        # A concurrent worker thread can hold the application write lock.
+        # Hold only the refresh thread so user writes can finish before publication.
+        while paused.exists():
+            sleep(0.01)
+    else:
+        os.kill(os.getpid(), signal.SIGSTOP)
 
 
 # Per-job preparation runs on a DBOS execution thread, outside Pdb's trace.
@@ -95,9 +115,13 @@ monitor.use_tool_id(tool, "jobctrl-preparation-checkpoint")
 monitor.register_callback(tool, monitor.events.LINE, observe_stage)
 monitor.set_local_events(tool, code, monitor.events.LINE)
 monitor.set_local_events(tool, ResumesService.compose.__code__, monitor.events.LINE)
+if refresh_code:
+    monitor.set_local_events(tool, refresh_code, monitor.events.LINE)
 try:
     debugger.runcall(main)
 finally:
     monitor.set_local_events(tool, code, 0)
     monitor.set_local_events(tool, ResumesService.compose.__code__, 0)
+    if refresh_code:
+        monitor.set_local_events(tool, refresh_code, 0)
     monitor.free_tool_id(tool)
