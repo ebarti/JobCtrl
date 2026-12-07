@@ -138,7 +138,7 @@ class ResumesService:
                     reasons.append("requirements_changed")
                 try:
                     if fixed := revision.get("fixed_wording_coverage"):
-                        self._assert_fixed_fit(fixed, connection)
+                        self._assert_fixed_fit(fixed, connection, revision["requirements_snapshot"])
                     else:
                         self.fit.assert_current(revision["fit_snapshot"], connection=connection)
                 except Exception:
@@ -204,13 +204,16 @@ class ResumesService:
         except (NotFoundError, ResumeError):
             return False
 
-    def _assert_fixed_fit(self, binding, connection):
+    def _assert_fixed_fit(self, binding, connection, requirements=None):
         fit = self.fit.get_job_fit(binding["job_id"], connection=connection, include_coverage=False)
         score = fit.get("score")
         if (not fit["requirements_current"] or not fit["qualifications_current"] or not score
                 or score["revision"] != binding["fit_revision"] or score["score"] is None
                 or score.get("undetermined_requirements") or score["eligibility"]["status"] == "blocked"):
             raise ResumeError("fit_not_current")
+        if requirements is not None and any(
+                requirements[key] != score["source_binding"][key] for key in ("posting_revision", "posting_hash")):
+            raise ResumeError("requirements_source_changed")
 
     def _document_profile_current(self, revision, latest, connection):
         previous = composition_inputs(revision["profile_snapshot"])
@@ -238,8 +241,9 @@ class ResumesService:
         snapshot = self._snapshot(revision["profile_snapshot"]["profile_id"], connection)
         if not self._document_profile_current(revision, snapshot, connection):
             raise ResumeError("profile_revision_conflict")
-        self.requirements.assert_current(revision["requirements_snapshot"], connection=connection)
-        self._assert_fixed_fit(fixed, connection)
+        requirements = revision["requirements_snapshot"]
+        self.requirements.assert_current(requirements, connection=connection)
+        self._assert_fixed_fit(fixed, connection, requirements)
 
     @staticmethod
     def _operation(operation_id, payload):
@@ -313,8 +317,9 @@ class ResumesService:
             if mode != "tailored" or not self._fixed_choices(snapshot):
                 raise ResumeError("approved_wording_choices_changed")
             fixed = {"job_id": job_id, "fit_revision": _fixed_fit_revision, "status": "pending"}
-            self._assert_fixed_fit(fixed, None)
         requirements, coverage = (None, None) if mode == "baseline_copy" else self._coverage(job_id, snapshot)
+        if fixed:
+            self._assert_fixed_fit(fixed, None, requirements)
         try:
             prepared = compose(snapshot, coverage or {}, mode=mode, cancelled=cancelled)
         except ResumeError as exc:

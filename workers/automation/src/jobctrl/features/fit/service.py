@@ -558,7 +558,7 @@ class FitService(InitialCohortService):
 
     async def prepare_job_wording(self, job_id: str, *, expected_score_revision: int,
                                   expected_requirements_revision: int, cancelled=lambda: False,
-                                  model_owner: str | None = None) -> dict:
+                                  model_owner: str | None = None, use_current_approved_inventory=False) -> dict:
         """Prepare expression coverage for an already admitted, factual Fit result."""
         with self.store.read_snapshot() as read:
             fit = self._get_job_fit(read, job_id, include_coverage=False)
@@ -568,9 +568,16 @@ class FitService(InitialCohortService):
                     or score.get("undetermined_requirements") or score["eligibility"]["status"] == "blocked"):
                 raise ConflictError("The exact eligible Fit result is required before preparing wording.")
             profile_id = score["source_binding"]["profile_id"]
-            self._require_manual_refresh(read, job_id, profile_id)
+            # New Search admissions explicitly prepare the current approved
+            # wording for this exact factual Fit. A same-run wording approval
+            # must not invalidate or rerun that already accepted qualification.
+            if not use_current_approved_inventory:
+                self._require_manual_refresh(read, job_id, profile_id)
             profile = read.profile_snapshot(profile_id)
             requirements = read.job_requirements(job_id)
+            binding = score["source_binding"]
+            if use_current_approved_inventory and any(requirements[key] != binding[key] for key in ("posting_revision", "posting_hash")):
+                raise ConflictError("The posting changed after the Search Fit was recorded.", reason="search_fit_posting_changed")
             if requirements["revision"] != expected_requirements_revision:
                 raise ConflictError("The requirement snapshot changed before preparing wording.")
         return await self._prepare_assessed_coverage(

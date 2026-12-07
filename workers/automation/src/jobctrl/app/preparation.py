@@ -505,6 +505,7 @@ class PreparationService:
             draft = ({key: composed[key] for key in ("resume_id", "revision_id")} if composed.get("fixedWording")
                      else self._current_fixed_draft(job_id, gate["expected_score_revision"]) if request.get("approved_text_first") else None)
             return {**gate, "expected_requirements_revision": requirements["revision"], "_grouped_model_owners": True,
+                    **({"use_current_approved_inventory": True} if request.get("approved_text_first") else {}),
                     **({"_fixed_draft": draft} if draft else {})}
         if stage == "compose":
             if not baseline_only:

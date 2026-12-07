@@ -107,6 +107,7 @@ test("Profile manually updates the previously missing match, reuses unaffected a
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   const coveragePanel = fitPanel.getByRole("region", { name: "Approved wording coverage", exact: true });
+  await expect(coveragePanel.getByText("Status: 0 recorded wording relations · 1 wording gap", { exact: true })).toBeVisible();
   const gapDetails = coveragePanel.locator("summary").filter({ hasText: /^Wording gap details/ });
   await gapDetails.click();
   await expect(coveragePanel.getByText("Current wording not selected", { exact: true })).toBeVisible();
@@ -153,6 +154,8 @@ test("Profile manually updates the previously missing match, reuses unaffected a
     }),
   );
   expect((await preparing).status()).toBe(200);
+  await page.reload();
+  await expect(coveragePanel.getByText("Status: Current", { exact: true })).toBeVisible();
   const beforeEdits = app.external.calls.length;
   await saveOwnership(api);
 
@@ -366,6 +369,16 @@ test("Profile manually updates the previously missing match, reuses unaffected a
   await testInfo.attach("manual-refresh-profile-completed-mobile", {
     contentType: "image/png",
     body: await page.screenshot(),
+  });
+  await page.goto(`/jobs/${seed.posting.job_id}`);
+  await expect(coveragePanel.getByText("Status: 1 recorded wording relation · 1 wording gap", { exact: true })).toBeVisible();
+  await coveragePanel.getByText("Recorded wording relations", { exact: true }).click();
+  await expect(coveragePanel.getByText(`Requirement ${recoveryId}: Covered`, { exact: false })).toBeVisible();
+  await gapDetails.click();
+  await expect(coveragePanel.getByText("Current wording not selected · Proposal Pending", { exact: true })).toBeVisible();
+  await testInfo.attach("mixed-wording-coverage", {
+    contentType: "image/png",
+    body: await coveragePanel.screenshot(),
   });
 
   const beforeRetry = app.external.calls.length;
