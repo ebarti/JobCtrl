@@ -34,7 +34,7 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
   expect(beforePdf.status(), await beforePdf.text()).toBe(200);
   const bytes = await beforePdf.body();
   expect(bytes.length).toBeGreaterThan(0);
-  const beforeJobs = await json<{ rows: object[] }>(api, "get", "/v1/jobs/query");
+  const beforeJobs = await json<{ rows: { job: object }[] }>(api, "get", "/v1/jobs/query");
   const calls = app.external.calls.length;
 
   const result = await app.upgradeSqliteToPostgres();
@@ -45,7 +45,11 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
   expect(await json(api, "get", "/v1/profile/wording")).toEqual(beforeWording);
   expect(await json(api, "get", "/v1/jobs/query")).toEqual({
     ...beforeJobs,
-    rows: beforeJobs.rows.map((row) => ({ ...row, current_role_analysis: null })),
+    rows: beforeJobs.rows.map((row) => ({
+      ...row,
+      current_role_analysis: null,
+      job: { ...row.job, vacancy_id: posting.job_id, vacancy_source_conflict: false },
+    })),
   });
   expect(await getResume(api, accepted.resume_id)).toEqual(beforeResume);
   const afterPdf = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);

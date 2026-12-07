@@ -61,7 +61,8 @@ test.describe("accepted posting and run history migration", () => {
     expect(await json(api, "get", `${jobPath}/snapshots`)).toEqual({
       ...lastObservations, employer_postings: { related_jobs: [], sources: [] },
     });
-    expect(await json(api, "get", jobPath)).toEqual(detail);
+    const importedDetail = { ...detail, vacancy_id: posting.job_id, vacancy_source_conflict: false };
+    expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     expect(await json(api, "get", `${jobPath}/requirements`)).toEqual(savedRequirements);
     expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({
       current: true, requirements_current: true, stale_reasons: [], score: fit.score,
@@ -71,7 +72,7 @@ test.describe("accepted posting and run history migration", () => {
     const next = await action(api, "discovery.search", payload);
     await serveListing();
     expect((await completed(api, next.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1 });
-    expect(await json(api, "get", jobPath)).toEqual(detail);
+    expect(await json(api, "get", jobPath)).toEqual(importedDetail);
     const observed = await json<typeof lastObservations>(api, "get", `${jobPath}/snapshots`);
     expect(observed.snapshots).toEqual(lastObservations.snapshots);
     expect(observed.observations.filter((row) => row.run_id !== null)).toEqual(expect.arrayContaining([
