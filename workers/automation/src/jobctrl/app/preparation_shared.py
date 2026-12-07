@@ -334,7 +334,8 @@ class SharedAssessments:
         """
         p = self.preparation
         changed = False
-        rows = conn.execute('SELECT r.job_id, h.action_run_id, h.status, s.status AS fit_status, s.result_json '
+        rows = conn.execute('SELECT r.job_id, h.action_run_id, h.status, h.posting_revision, h.source_hash, '
+                            's.status AS fit_status, s.error_code AS fit_error_code, s.result_json '
                             'FROM preparation_assessment_requests r JOIN preparation_search_jobs h USING(search_id,job_id) '
                             "JOIN preparation_steps s ON s.run_id=r.search_id AND s.job_id=r.job_id AND s.stage='fit' "
                             "WHERE r.search_id=? AND h.status IN ('failed','succeeded') AND s.result_json IS NOT NULL AND s.status IN ('skipped','succeeded','failed')",
@@ -348,9 +349,18 @@ class SharedAssessments:
                 continue
             if not self.preparation.jobs.assessment_admissible(posting):
                 continue
-            requirements, score = self._accepted(job, conn)
             if not previous.get('assessmentRunId'):
                 continue
+            # A settled delivery can revisit a score or cutoff for its admitted
+            # source. A manually edited posting needs its own assessment request.
+            if (posting['revision'], posting['source_hash']) != (row['posting_revision'], row['source_hash']):
+                if row['fit_status'] != 'failed' or row['fit_error_code'] != 'revision_conflict':
+                    p.checkpoints.finish_step(search, job, 'fit', 'failed', result=previous,
+                                             error_code='revision_conflict', connection=conn)
+                if row['status'] != 'failed':
+                    conn.execute("UPDATE preparation_search_jobs SET status='failed' WHERE search_id=? AND job_id=?", (search, job))
+                continue
+            requirements, score = self._accepted(job, conn)
             if score is not None and previous.get('revision') == score['revision']:
                 continue
             if requirements is not None and previous.get('skip') == LANGUAGE_SKIPS.get(requirements['status']) and previous.get('requirements_revision') == requirements['revision']:
