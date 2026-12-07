@@ -423,7 +423,19 @@ class SharedAssessments:
             if row['status'] != 'succeeded' and not current:
                 stage = row['stage']
                 code = row['error_code'] or 'assessment_failed'
-                p.checkpoints.finish_step(search, job, stage, 'failed', error_code=code, connection=conn)
+                if stage == 'requirements':
+                    # The prior Fit remains in Job history. It is not a step
+                    # of the replacement generation that failed Requirements.
+                    conn.execute(
+                        "DELETE FROM preparation_steps WHERE run_id=? AND job_id=? AND stage='fit' "
+                        "AND result_json::jsonb->>'assessmentRunId'<>?",
+                        (search, job, row['action_run_id']),
+                    )
+                    result = {'assessmentRunId': row['action_run_id'], 'generation': row['generation']}
+                    p.checkpoints.project_shared_step(search, job, stage, 'failed',
+                        {'expected_posting_revision': row['posting_revision']}, result, conn, error_code=code)
+                else:
+                    p.checkpoints.finish_step(search, job, stage, 'failed', error_code=code, connection=conn)
                 failed = True
             else:
                 failed = False

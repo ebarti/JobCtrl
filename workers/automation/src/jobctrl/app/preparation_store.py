@@ -128,14 +128,14 @@ class PreparationStore:
         with self.database.connect() as conn:
             return [row[0] for row in conn.execute("SELECT job_id FROM preparation_search_jobs WHERE search_id=? AND status<>'redirected' ORDER BY admitted_order", (run_id,))]
 
-    def project_shared_step(self, run_id, job_id, stage, status, inputs, result, connection):
+    def project_shared_step(self, run_id, job_id, stage, status, inputs, result, connection, *, error_code=None):
         changed = connection.execute(
             'INSERT INTO preparation_steps(run_id,job_id,stage,status,input_json,result_json,error_code,updated_at) '
-            'VALUES(?,?,?,?,?,?,NULL,?) ON CONFLICT(run_id,job_id,stage) DO UPDATE SET status=EXCLUDED.status, '
-            'input_json=EXCLUDED.input_json,result_json=EXCLUDED.result_json,error_code=NULL,updated_at=EXCLUDED.updated_at '
-            'WHERE (preparation_steps.status,preparation_steps.input_json,preparation_steps.result_json) '
-            'IS DISTINCT FROM (EXCLUDED.status,EXCLUDED.input_json,EXCLUDED.result_json)',
-            (run_id, job_id, stage, status, _json(inputs), _json(result), now()),
+            'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(run_id,job_id,stage) DO UPDATE SET status=EXCLUDED.status, '
+            'input_json=EXCLUDED.input_json,result_json=EXCLUDED.result_json,error_code=EXCLUDED.error_code,updated_at=EXCLUDED.updated_at '
+            'WHERE (preparation_steps.status,preparation_steps.input_json,preparation_steps.result_json,preparation_steps.error_code) '
+            'IS DISTINCT FROM (EXCLUDED.status,EXCLUDED.input_json,EXCLUDED.result_json,EXCLUDED.error_code)',
+            (run_id, job_id, stage, status, _json(inputs), _json(result), error_code, now()),
         ).rowcount
         if changed:
             self._event(connection, run_id, status, job_id=job_id, stage=stage)
