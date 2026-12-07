@@ -22,15 +22,15 @@ test.describe("Search rendering authority", () => {
   for (const race of ["verified alias after automatic compose", "verified alias on a manual revision", "corrected Fit on a manual revision"] as const) {
     test("Search prevents PDF publication after " + race, async ({ api, app }) => {
       const { profile } = await createBaseline(api);
-      async function search(query: string, prepareResumes: boolean) {
-        const run = await action(api, "discovery.search", { queries: [query], locations: ["Madrid"], boards: ["indeed"],
+      async function search(prepareResumes: boolean) {
+        const run = await action(api, "discovery.search", { queries: [posting.title], locations: ["Madrid"], boards: ["indeed"],
           newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes, minFitScore: 7,
           allowBelowThreshold: race.startsWith("verified alias") });
         (await app.external.next({ match: call => call.path === "/jobstreaming/indeed" }))
           .respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
         return run.runId;
       }
-      const initial = await search("Synthetic systems engineer", false);
+      const initial = await search(false);
       answerAssessment(await modelCall(app, "requirements.extract"));
       answerAssessment(await modelCall(app, "fit.qualification-batch"));
       const [job] = ((await completed(api, initial)).result as { newJobIds: string[] }).newJobIds;
@@ -68,7 +68,7 @@ test.describe("Search rendering authority", () => {
         await verify(canonical!);
       }
       await app.armCohortBoundaryPause("render-before-publication");
-      const rerun = await search("Systems engineering", true);
+      const rerun = await search(true);
       await app.waitForCohortBoundaryPause("render-before-publication");
       let rendering!: Resume;
       try {
