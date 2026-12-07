@@ -1,5 +1,23 @@
 """Jobs owns posting identity, immutable observations and capture receipts."""
 
+GREENHOUSE_SOURCES = """
+CREATE TABLE jobs_greenhouse_sources (
+    job_id TEXT NOT NULL REFERENCES jobs_jobs(job_id) ON DELETE CASCADE,
+    posting_revision BIGINT NOT NULL,
+    board TEXT NOT NULL,
+    post_id BIGINT NOT NULL,
+    internal_job_id BIGINT NOT NULL,
+    requisition_id TEXT,
+    url TEXT NOT NULL,
+    record_url TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (job_id, board, post_id),
+    FOREIGN KEY (job_id, posting_revision) REFERENCES jobs_postings(job_id, revision) ON DELETE CASCADE
+);
+CREATE INDEX jobs_greenhouse_vacancy ON jobs_greenhouse_sources(internal_job_id, job_id);
+CREATE INDEX jobs_greenhouse_post ON jobs_greenhouse_sources(board, post_id);
+"""
+
 SCHEMA = """
 CREATE TABLE jobs_jobs (
     job_id TEXT PRIMARY KEY,

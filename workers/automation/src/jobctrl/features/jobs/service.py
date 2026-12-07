@@ -9,6 +9,7 @@ from typing import Protocol
 from jobctrl.app.errors import AppError
 from jobctrl.semantic import DeterminationFailure
 from jobctrl.features.jobs.domain.capture import navigation_observer
+from jobctrl.features.jobs.domain.greenhouse import GreenhousePost, VerifiedGreenhousePost, greenhouse_post
 from jobctrl.features.jobs.domain.postings import digest, posting_url
 
 
@@ -26,6 +27,8 @@ class PostingRepository(Protocol):
     def assert_current(self, job_id, revision, source_hash=None, *, connection=None): ...
     def list(self, filters=None, *, connection=None, ids_only=False): ...
     def history(self, job_id): ...
+    def employer_postings(self, job_id, *, connection=None): ...
+    def attach_greenhouse_post(self, job_id, expected_revision, source: VerifiedGreenhousePost): ...
     def record_attempt(self, **data): ...
     def quarantine(self, data, **options): ...
     def list_quarantine(self): ...
@@ -46,6 +49,7 @@ class PostingAcquirer(Protocol):
     async def source_page(self, url, *, session=None, captured=None, cancelled=None): ...
     async def availability(self, posting, *, cancelled=None): ...
     async def verify_refresh_identity(self, previous, candidate, *, import_calls=None): ...
+    async def verify_greenhouse_post(self, locator: GreenhousePost) -> VerifiedGreenhousePost: ...
 
 
 def _capture_failure_evidence(error):
@@ -262,6 +266,7 @@ class JobsService:
         connection=None,
         discovery_observation=False,
         existing_only=False,
+        greenhouse_source: VerifiedGreenhousePost | None = None,
     ) -> dict:
         # Authored fields are an explicit user source. This path does not invent
         # availability, employer identity, quality or semantic equivalence.
@@ -283,6 +288,7 @@ class JobsService:
                 connection=connection,
                 discovery_observation=discovery_observation,
                 existing_only=existing_only,
+                greenhouse_source=greenhouse_source,
             )
             if result and result.get("deleted") and not discovery_observation:
                 raise AppError("job_deleted", "Restore the saved job before capturing or refreshing this locator.", 409)
@@ -314,6 +320,7 @@ class JobsService:
         except (ValueError, TypeError):
             raise AppError("invalid_posting_url", "Supply a public HTTP(S) posting URL.") from None
         existing = self.resolve_url(url) if url else None
+        employer_locator = greenhouse_post(url)
         if existing is not None and existing.get("deleted"):
             raise AppError("job_deleted", "Restore the saved job before capturing or refreshing this locator.", 409)
         expected = payload.get("expectedRevision", payload.get("expected_revision"))
@@ -323,7 +330,7 @@ class JobsService:
             posting = await self.acquire_posting(payload, cancelled=cancelled, import_calls=import_calls)
             if expected_description is not None and posting["description"] != expected_description:
                 raise AppError("chrome_posting_description_mismatch", "The parser could not bind the exact captured LinkedIn description.", 409)
-            if existing is not None:
+            if existing is not None and employer_locator is None:
                 posting = await self.acquirer.verify_refresh_identity(existing, posting, import_calls=import_calls)
             if cancelled and cancelled():
                 raise AppError("action_cancelled", "Capture was cancelled.", 409)
@@ -341,6 +348,14 @@ class JobsService:
                     409,
                     {"quarantineId": quarantine_id},
                 )
+            greenhouse_source = None
+            if employer_locator is not None:
+                captured = greenhouse_post(posting["canonical_url"])
+                if captured is None or captured.record_url != employer_locator.record_url:
+                    raise AppError("employer_posting_unverified", "The captured page points to a different Greenhouse posting.", 409)
+                greenhouse_source = await self.acquirer.verify_greenhouse_post(employer_locator)
+                if cancelled and cancelled():
+                    raise AppError("action_cancelled", "Capture was cancelled.", 409)
             result = self.capture(
                 posting,
                 job_id=existing["job_id"] if existing else None,
@@ -349,6 +364,7 @@ class JobsService:
                 receipt_fingerprint=receipt_fingerprint,
                 guard=guard,
                 on_accepted=on_accepted,
+                greenhouse_source=greenhouse_source,
             )
             self.repository.record_attempt(job_id=result["job_id"], url=url, state="accepted")
             return result
@@ -475,6 +491,20 @@ class JobsService:
 
     def history(self, job_id):
         return self.repository.history(job_id)
+
+    def employer_postings(self, job_id):
+        return self.repository.employer_postings(job_id)
+
+    async def verify_employer_posting(self, job_id, payload):
+        expected = payload.get("expectedRevision")
+        if type(expected) is not int or expected < 1:
+            raise AppError("expected_revision_required", "Supply the saved posting revision.")
+        locator = greenhouse_post(self.validate_posting_url(payload.get("url")))
+        if locator is None:
+            raise AppError("unsupported_employer_posting", "Enter the exact HTTPS URL of a Greenhouse job post.")
+        self.assert_posting_current(job_id, expected)
+        source = await self.acquirer.verify_greenhouse_post(locator)
+        return self.repository.attach_greenhouse_post(job_id, expected, source)
 
     def set_visibility(self, job_ids, action, **options):
         return self.repository.set_visibility(job_ids, action, **options)

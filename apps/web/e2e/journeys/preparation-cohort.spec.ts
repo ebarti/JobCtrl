@@ -58,7 +58,9 @@ test.describe("accepted posting and run history migration", () => {
       jobIds: previousPreparation.jobIds,
       steps: previousPreparation.steps,
     });
-    expect(await json(api, "get", `${jobPath}/snapshots`)).toEqual(lastObservations);
+    expect(await json(api, "get", `${jobPath}/snapshots`)).toEqual({
+      ...lastObservations, employer_postings: { related_jobs: [], sources: [] },
+    });
     expect(await json(api, "get", jobPath)).toEqual(detail);
     expect(await json(api, "get", `${jobPath}/requirements`)).toEqual(savedRequirements);
     expect(await json<FitState>(api, "get", `${jobPath}/fit`)).toMatchObject({

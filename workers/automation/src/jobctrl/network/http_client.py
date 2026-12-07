@@ -12,6 +12,7 @@ the limiter) rather than surfaced as a failure.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import math
 import urllib.error
@@ -108,10 +109,11 @@ class GatewayHttpClient:
         *,
         default_timeout: float = 20.0,
         opener: urllib.request.OpenerDirector | None = None,
+        follow_redirects: bool = True,
     ) -> None:
         self._session = session
         self._default_timeout = default_timeout
-        self._opener = opener or build_public_http_opener()
+        self._opener = opener or build_public_http_opener(follow_redirects=follow_redirects)
 
     def fetch_json(
         self,
@@ -120,6 +122,7 @@ class GatewayHttpClient:
         method: str = "GET",
         json_body: dict[str, Any] | None = None,
         timeout: float | None = None,
+        max_bytes: int | None = None,
     ) -> Any:
         raw = self._request(
             url,
@@ -127,6 +130,7 @@ class GatewayHttpClient:
             json_body=json_body,
             timeout=timeout,
             accept="application/json",
+            max_bytes=max_bytes,
         )
         return None if raw is None else json.loads(raw.decode("utf-8"))
 
@@ -156,6 +160,7 @@ class GatewayHttpClient:
         timeout: float | None,
         accept: str,
         extra_headers: Mapping[str, str] | None = None,
+        max_bytes: int | None = None,
     ) -> bytes | None:
         with self._session.guard(url) as decision:
             if not decision.allowed:
@@ -172,10 +177,20 @@ class GatewayHttpClient:
                 request.add_header(key, value)
             try:
                 with self._opener.open(request, timeout=timeout or self._default_timeout) as response:
-                    raw = response.read()
+                    raw = response.read() if max_bytes is None else response.read(max_bytes + 1)
+                    if max_bytes is not None and len(raw) > max_bytes:
+                        raise ValueError("The HTTP response exceeds the requested size limit.")
                     headers = getattr(response, "headers", None)
                     content_encoding = headers.get("Content-Encoding") if headers is not None else None
-                    return gzip.decompress(raw) if str(content_encoding or "").casefold() == "gzip" else raw
+                    if str(content_encoding or "").casefold() != "gzip":
+                        return raw
+                    if max_bytes is None:
+                        return gzip.decompress(raw)
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as archive:
+                        decoded = archive.read(max_bytes + 1)
+                    if len(decoded) > max_bytes:
+                        raise ValueError("The HTTP response exceeds the requested size limit.")
+                    return decoded
             except UnsafePublicDestinationError:
                 return None
             except urllib.error.HTTPError as exc:
