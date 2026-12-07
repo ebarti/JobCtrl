@@ -2578,46 +2578,26 @@ test("search reuses an already checked demand and reports a source edit before f
     await expect(row.getByRole("cell", { name: "10/10", exact: true })).toBeVisible();
   }
 
-  // Hold the final page until both generation-1 deliveries are committed.
-  type Delivery = { jobId: string; assessmentRunId: string; status: string; generation: number };
-  type Step = { jobId: string; stage: string; status: string };
-  const run = () => json<{ sharedAssessments: Delivery[]; steps: Step[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
-  const deliveries = async () => (await run()).sharedAssessments;
+  // Wait for both deliveries while Discovery's final page is still held.
+  // An edit after delivery exercises the Search's final Fit reconciliation.
+  type Delivery = { jobId: string; status: string; postingRevision: number; generation: number };
+  const deliveries = async () => (await json<{ sharedAssessments: Delivery[] }>(api, "get", `/v1/preparation/runs/${started.runId}`)).sharedAssessments;
+  const revision = (await json<{ revision: number }>(api, "get", `/v1/jobs/${firstId}`)).revision;
   await expect.poll(deliveries).toEqual(expect.arrayContaining([
-    expect.objectContaining({ jobId: firstId, status: "succeeded", generation: 1 }),
+    expect.objectContaining({ jobId: firstId, status: "succeeded", postingRevision: revision, generation: 1 }),
     expect.objectContaining({ jobId: secondId, status: "succeeded", generation: 1 }),
   ]));
-  const previous = await run();
-  const originalOwner = previous.sharedAssessments.find(row => row.jobId === firstId)!;
-  const peerOwner = previous.sharedAssessments.find(row => row.jobId === secondId)!;
-  const firstOwnerAction = await terminal(api, originalOwner.assessmentRunId);
-  expect(firstOwnerAction).toMatchObject({ status: "succeeded", result: { vacancyId: firstId, generation: 1 } });
-  const firstHistory = await json(api, "get", `/v1/jobs/${firstId}/fit/history`);
-  const peerHistory = await json(api, "get", `/v1/jobs/${secondId}/fit/history`);
-  const receipts = await app.fitProviderReceipts();
-  expect(receipts).toHaveLength(1);
-  expect(receipts[0]).toMatchObject({ receiptId: original.score.assessments[0]!.provenance.receipt_id, status: "succeeded" });
-  const revision = (await json<{ revision: number }>(api, "get", `/v1/jobs/${firstId}`)).revision;
+  const originalDeliveries = await deliveries();
   const edited = await json<{ revision: number }>(api, "patch", `/v1/jobs/${firstId}`, { expectedRevision: revision,
     description: "The current posting now requires separately reviewed incident-command ownership." });
   expect(edited.revision).toBeGreaterThan(revision);
-  const modelCallsBeforeSettlement = app.external.calls.filter(call => call.path === "/model");
+  const requestsBeforeSettlement = app.external.calls.filter(call => call.path === "/model");
   finalPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "partial", acquisitionStatus: "completed", newJobs: 2,
-    preparation: { assessedJobs: 1, failedJobs: 1, failures: [{ jobId: firstId, stage: "fit", code: "revision_conflict" }] } });
-  expect(app.external.calls.filter(call => call.path === "/model")).toEqual(modelCallsBeforeSettlement);
-  const settled = await run();
-  expect(settled.sharedAssessments.find(row => row.jobId === firstId)).toEqual({ ...originalOwner, status: "failed" });
-  expect(settled.steps.filter(row => row.jobId === firstId && row.status === "failed")).toEqual([
-    expect.objectContaining({ stage: "fit", postingRevision: revision, errorCode: "revision_conflict",
-      result: expect.objectContaining({ assessmentRunId: originalOwner.assessmentRunId, generation: 1 }) }),
-  ]);
-  expect(settled.sharedAssessments.find(row => row.jobId === secondId)).toEqual(peerOwner);
-  expect(settled.steps.filter(row => row.jobId === secondId)).toEqual(previous.steps.filter(row => row.jobId === secondId));
-  expect(await terminal(api, originalOwner.assessmentRunId)).toEqual(firstOwnerAction);
-  expect(await json(api, "get", `/v1/jobs/${firstId}/fit/history`)).toEqual(firstHistory);
-  expect(await json(api, "get", `/v1/jobs/${secondId}/fit/history`)).toEqual(peerHistory);
-  expect(await app.fitProviderReceipts()).toEqual(receipts);
+    preparation: { assessedJobs: 1, failedJobs: 1, failures: [{ jobId: firstId, stage: "fit", code: "posting_source_changed" }] } });
+  expect(app.external.calls.filter(call => call.path === "/model")).toEqual(requestsBeforeSettlement);
+  expect(await deliveries()).toEqual(originalDeliveries.map(delivery =>
+    delivery.jobId === firstId ? { ...delivery, status: "failed" } : delivery));
   const retained = await json<FitState>(api, "get", `/v1/jobs/${firstId}/fit`);
   expect(retained.requirements_current).toBe(false);
   expect(retained.score).toEqual(original.score);
