@@ -1,9 +1,12 @@
-import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
+import { resumeSelectionPredecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { extractionBody, typedExtraction } from "./requirements-data.js";
-import { reusableModelCatalog } from "./reuse-data.js";
+import { extractionBody, modelSources, typedExtraction } from "./requirements-data.js";
+import { captureReusePosting, reusableModelCatalog } from "./reuse-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
+import type { FitState } from "./fit-data.js";
 
 const posting = {
   job_key: "shared-cutoff-vacancy", title: "Synthetic systems engineer", company: "Synthetic employer", location: "Madrid",
@@ -327,4 +330,99 @@ test("Search role admission reports its exact rejected requirement receipt", asy
   const admissions = await json<{ runs: unknown[] }>(api, "get", "/v1/action-runs?action=preparation.assess_discovered");
   expect(admissions.runs).toMatchObject([{ status: "failed", errorCode: "foreign_or_duplicate_evidence_id" }]);
   expect(await json(api, "get", path)).toBeNull();
+});
+
+const preRoleSearchTest = test.extend({ sourceRevision: resumeSelectionPredecessor });
+
+preRoleSearchTest("An upgraded Search reports only the Requirements refusal of its admitted replacement assessment", async ({ api, app }) => {
+  const { library } = await createBaseline(api);
+  const primary = { ...posting, job_key: "redelivery-upgrade", title: "Synthetic Primary Engineer",
+    description: "Maintain durable workflow recovery." };
+  const sibling = { ...primary, job_key: "redelivery-upgrade-peer", title: "Synthetic Secondary Engineer" };
+  const search = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"],
+    boards: ["indeed"], hoursOld: 0, newJobLimit: 3 });
+  const boardPage = () => app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
+  const model = { ...app, external: { ...app.external, next: () => app.external.next({ match: call => call.path === "/model" }) } };
+  (await boardPage()).respond(indeedPage({ jobs: [primary], cursor: "upgrade-peer", complete: false }));
+  const peerPage = await boardPage();
+  await serveSearchAssessment(model, library, primary.description);
+
+  type Delivery = { jobId: string; assessmentRunId: string; postingRevision: number; generation: number };
+  const run = () => json<{ sharedAssessments: Delivery[]; steps: { jobId: string; stage: string }[] }>(
+    api, "get", `/v1/preparation/runs/${search.runId}`);
+  const deliveries = async () => (await run()).sharedAssessments;
+  const accepted = { generation: 1, status: "succeeded" };
+  await expect.poll(deliveries).toMatchObject([accepted]);
+  peerPage.respond(indeedPage({ jobs: [sibling], cursor: "upgrade-final", complete: false }));
+  const finalPage = await boardPage();
+  await expect.poll(deliveries).toMatchObject([accepted, accepted]);
+  const before = await run();
+  const [first, peer] = before.sharedAssessments as [Delivery, Delivery];
+  const fitPath = (row: Delivery) => `/v1/jobs/${row.jobId}/fit`;
+  const original = await json<FitState>(api, "get", fitPath(first));
+  const peerFit = await json<FitState>(api, "get", fitPath(peer));
+  const histories = () => Promise.all([first, peer].map(row => json(api, "get", `${fitPath(row)}/history`)));
+  const history = await histories();
+  const receipts = await app.fitProviderReceipts();
+  const owner = await terminal(api, first.assessmentRunId);
+  expect(owner).toMatchObject({ status: "succeeded", result: { vacancyId: first.jobId, generation: 1 } });
+  expect(receipts).toEqual([expect.objectContaining({ receiptId: original.score.assessments[0]!.provenance.receipt_id, status: "succeeded" })]);
+  expect(original.current).toBe(true);
+  expect(peerFit).toMatchObject({ current: true, score: { assessments: [expect.objectContaining({
+    assessment_id: original.score.assessments[0]!.assessment_id,
+  })] } });
+
+  const description = "The edited posting requires separately reviewed incident-command ownership.";
+  const edited = await json<{ revision: number }>(api, "patch", `/v1/jobs/${first.jobId}`, {
+    expectedRevision: first.postingRevision, description,
+  });
+  const capacity = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: capacity.revision, dailyBudgetUsd: 0, laneConcurrency: { requirements: 1 } });
+  // An independent extraction holds the lane until the predecessor has pinned generation 2.
+  const blocker = await captureReusePosting(api, "requirements-lane-blocker", "Este puesto exige experiencia en mantenimiento ferroviario.");
+  const blockingRequest = api.post(`/v1/jobs/${blocker.job_id}/requirements`, {
+    data: { expected_posting_revision: blocker.revision, expected_revision: 0 },
+  });
+  const held = await modelCall(model, "requirements.extract");
+  finalPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  await expect.poll(deliveries).toMatchObject([
+    { jobId: first.jobId, generation: 2, postingRevision: edited.revision, assessmentStatus: "running", stage: "requirements" }, peer,
+  ]);
+  const [replacement] = await deliveries();
+  expect(replacement!.assessmentRunId).not.toBe(first.assessmentRunId);
+  const extractions = () => app.external.calls.filter(call => call.body["operation"] === "requirements.extract");
+  expect(extractions()).toHaveLength(2);
+  await app.upgradeSource({ whileWorkerSuspended: async () => {
+    held.reply(typedExtraction(held, { classification: "non_english", status: "unsupported_language" }));
+    const response = await blockingRequest;
+    expect(response.status(), await response.text()).toBe(200);
+  } });
+  const extraction = await modelCall(model, "requirements.extract");
+  expect(modelSources(extraction)[0]!.text).toBe(description);
+  extraction.reply({});
+
+  const code = "model_schema_violation";
+  expect((await completed(api, search.runId)).result).toMatchObject({
+    status: "partial", acquisitionStatus: "completed", preparation: { assessedJobs: 1, failedJobs: 1,
+      failures: [{ jobId: first.jobId, stage: "requirements", code }] },
+  });
+  const settled = await run();
+  const refusal = await json<{ attempt_id: string; failure_details: { receiptId: string } }>(
+    api, "get", `/v1/jobs/${first.jobId}/requirements/attempts/latest`);
+  expect(refusal.failure_details.receiptId).toBeTruthy();
+  expect(settled.sharedAssessments).toEqual([{ ...replacement, status: "failed", assessmentStatus: "failed" }, peer]);
+  expect(settled.steps.filter(step => step.jobId === first.jobId)).toEqual([
+    expect.objectContaining({ stage: "requirements", status: "failed", errorCode: code, postingRevision: edited.revision,
+      result: { assessmentRunId: replacement!.assessmentRunId, generation: 2,
+        attemptId: refusal.attempt_id, receiptId: refusal.failure_details.receiptId } }),
+  ]);
+  expect(await terminal(api, replacement!.assessmentRunId)).toMatchObject({ status: "failed", errorCode: code });
+  expect(await terminal(api, first.assessmentRunId)).toEqual(owner);
+  expect(settled.steps.filter(step => step.jobId === peer.jobId)).toEqual(before.steps.filter(step => step.jobId === peer.jobId));
+  expect(await json<FitState>(api, "get", fitPath(first))).toMatchObject({ current: false, score: original.score });
+  expect(await json<FitState>(api, "get", fitPath(peer))).toMatchObject({ current: true, score: peerFit.score });
+  expect(await histories()).toEqual(history);
+  expect(await app.fitProviderReceipts()).toEqual(receipts);
+  expect(extractions()).toHaveLength(3);
+  expect(app.external.calls.filter(call => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
