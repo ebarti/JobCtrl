@@ -580,7 +580,9 @@ class PreparationService:
                         "expected_version": documents[-1]["version"], "_draft_fit_binding": fit_binding,
                         **({"_verify_committed_pdf": committed["artifact_id"]} if committed.get("artifact_id")
                            else {"_verify_committed_compose": True})}
-            compatible = bool(existing_revision and existing_revision["mode"] == requested_mode
+            upgrade_selection = bool(requested_mode == "tailored" and existing_revision and existing_revision["mode"] == "tailored"
+                                     and not existing_revision.get("achievement_selection"))
+            compatible = bool(not upgrade_selection and existing_revision and existing_revision["mode"] == requested_mode
                               and documents[-1]["composition_freshness"]["current"])
             if documents and not request["force"] and compatible:
                 existing = documents[-1]
@@ -588,12 +590,12 @@ class PreparationService:
                     return {"skip": "resume_already_accepted", "resume_id": existing["resume_id"]}
                 return {"reuse_resume_id": existing["resume_id"], "expected_version": existing["version"],
                         "revision_id": existing["current_revision"], **({"_draft_fit_binding": fit_binding} if fit_binding else {})}
-            if existing_revision and request.get("_shared_delivery") and existing_revision["mode"] == requested_mode:
+            if not upgrade_selection and existing_revision and request.get("_shared_delivery") and existing_revision["mode"] == requested_mode:
                 reasons = set(documents[-1]["composition_freshness"].get("stale_reasons", []))
                 if reasons and reasons <= {"template_changed", "renderer_changed"}:
                     return {"refresh_presentation": documents[-1]["resume_id"], "expected_version": documents[-1]["version"],
                             "_draft_fit_binding": fit_binding}
-            if documents and (request.get("prepare_search_drafts") or fit_binding and existing_revision and existing_revision.get("edit_draft")):
+            if documents and not upgrade_selection and (request.get("prepare_search_drafts") or fit_binding and existing_revision and existing_revision.get("edit_draft")):
                 raise AppError("search_resume_not_current", "Review the existing resume before preparing it again.", 409)
             early = fixed_wording and "wording" not in prior
             args = {"job_id": job_id, **self.resumes.preparation_profile_pin(early_wording=early), "mode": request["resume_mode"]}
@@ -767,6 +769,7 @@ class PreparationService:
             recovered = self.resumes.recover_search_draft_operation(stage, original_draft_inputs, job_id,
                                                                     _draft_fit_binding=inputs["_draft_fit_binding"])
         if stage == "compose":
+            refreshed_presentation = "refresh_presentation" in inputs
             if recovered is not None:
                 value = recovered
             elif "refresh_presentation" in inputs:
@@ -789,9 +792,10 @@ class PreparationService:
             else:
                 value = await asyncio.to_thread(self.resumes.compose, **inputs, operation_id=op, cancelled=cancelled)
             revision = next(item for item in value["revisions"] if item["revision_id"] == value["current_revision"])
+            artifact_id = revision["renders"][-1]["artifact_id"] if refreshed_presentation else inputs.get("_verify_committed_pdf")
             return {"resume_id": value["resume_id"], "version": value["version"], "revision_id": value["current_revision"],
                     "mode": revision["mode"],
-                    **({"artifact_id": inputs["_verify_committed_pdf"]} if inputs.get("_verify_committed_pdf") else {}),
+                    **({"artifact_id": artifact_id} if artifact_id else {}),
                     **({"fixedWording": True} if revision.get("fixed_wording_coverage") and revision["mechanical"]["status"] == "valid" else {})}
         if stage == "review":
             value = await self.resumes.review(**inputs, operation_id=op)
@@ -1171,7 +1175,7 @@ class PreparationService:
                          or (compose.get("result") or {}).get("fixedWording"))
         fit_revision = (fit.get("result") or {}).get("revision")
         if started_fixed or (fit_revision is not None and not self.checkpoints.step(run_id, job_id, "wording")
-                             and self.resumes.has_fixed_wording_choices(job_id, fit_revision)):
+                             and self.resumes.can_compose_before_wording_coverage(job_id, fit_revision)):
             yield "compose"
             compose = self.checkpoints.step(run_id, job_id, "compose") or {}
             if (compose.get("result") or {}).get("wordingFirst"):
@@ -1330,7 +1334,8 @@ class PreparationService:
                     if stage == "wording":
                         await self._finish_fixed_wording_failure(previous, code, draft=(inputs or {}).get("_fixed_draft"))
                     current = self.checkpoints.step(context.run_id, job_id, stage)
-                    if stage == "compose" and code == "wording_choice_required" and self.wording_drafts.record(context.run_id, job_id, inputs, previous):
+                    if stage == "compose" and code == "wording_choice_required" and self.wording_drafts.record(
+                            context.run_id, job_id, inputs, previous, achievement_ids=(getattr(error, "details", None) or {}).get("achievement_ids")):
                         blocked = True
                         continue
                     if not current or current["status"] != "failed":

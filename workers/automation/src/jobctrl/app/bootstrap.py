@@ -145,6 +145,7 @@ def create_application(workspace: Path | str, *, enabled_features: Collection[st
     application = Application(runtime, features)
     if "resumes" in services:
         services["resumes"].wording_refresh.admit = application.admit
+        services["fit"].bind_score_publication(services["resumes"].wording_refresh.fit_published)
         def wording_changed(profile_id, achievement_id, approval_id, *, connection):
             services["resumes"].wording_refresh.enqueue(profile_id, achievement_id, approval_id, connection=connection)
             if "preparation" in services:

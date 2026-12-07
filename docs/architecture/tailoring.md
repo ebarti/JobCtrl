@@ -22,18 +22,29 @@ immediately. When multiple approvals exist without an explicit choice, Profile
 shows them for confirmation and composition identifies the affected achievement.
 Previously saved documents retain their chosen wording and approval IDs.
 
-## Deterministic composition
+## Achievement selection and document composition
 
-Each document includes every authored role, achievement and approved section,
-including structured education, languages and credentials. Its selected entries
-carry the achievement, variant, approval, exact wording and source revisions.
-Tailored composition joins already-recorded Fit coverage to those entries. A
-search may produce a PDF with no recorded wording-coverage judgments. An explicit
-improvement request can produce a proposal for human review.
+The global résumé and baseline copies include every achievement. All modes
+retain every role and baseline section, including education and languages.
+For a tailored résumé, JobCtrl joins the job's assessed requirements to
+achievement IDs cited by Fit and current approved wording relations. A generic
+Profile citation cannot select unrelated bullets. Missing and blocked
+qualifications create no bullet. When several achievements could support the same requirement or achievement links are missing,
+one request compares the offered examples across all affected Skills and Professional
+Experience requirements. It prefers the strongest distinct evidence and can reuse one
+example across requirements.
+Each decision cites the offered requirement and exact wording. An empty decision
+is valid. Selection has no page target, bullet quota or effect on the Fit score.
+The workspace reuses a validated receipt for identical inputs.
+
+The revision records each decision, its Fit or model authority, and the selected
+and omitted achievement IDs. Composition displays selected bullets in Profile
+order using their current approved wording. Optional wording coverage remains
+a separate claim. Older revisions retain their stored selection and files.
 
 Confirming a wording and recording draft work share a PostgreSQL transaction.
-A GIN index on the current document's selected achievements identifies dependent
-drafts. The worker coalesces pending approvals for each draft, reads the latest
+Selected achievements, newly available ones, and changed wording that previously
+needed model selection identify potentially affected drafts. The worker coalesces pending approvals for each draft, reads the latest
 Profile choices, retains the draft's presentation settings and verifies the PDF
 before publishing its new revision. A change touching an edited field identifies the conflicting section for review.
 When edits affect other fields, the current editor retains them and points to a
@@ -51,7 +62,7 @@ writer lock serializes submission and publication.
 ## Review and acceptance
 
 Exact approved wording, source identity, revision and structural checks are
-mechanical and mandatory. When the inputs are current, preparation assembles
+mechanical and mandatory. When existing evidence resolves the selection, preparation assembles
 the approved wording and renders the PDF without a model call. The user can
 accept a mechanically valid, source-bound PDF directly. They can also request
 one advisory coherence review of the assembled document. Its findings leave

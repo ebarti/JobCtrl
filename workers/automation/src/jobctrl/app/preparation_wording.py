@@ -70,7 +70,17 @@ class InitialWordingDrafts:
         conn.execute("UPDATE preparation_wording_waits SET status=?,reason=? WHERE run_id=? AND job_id=?",
                      (status, reason, row["run_id"], row["job_id"]))
 
+    @staticmethod
+    def _required_choices(row, current):
+        # Older waits predate per-job selection and retain their original scope.
+        required = json.loads(row["inputs_json"]).get("_choice_achievement_ids")
+        if required is None or current is None:
+            return current
+        return {**current, **{key: [ident for ident in current[key] if ident in required]
+                              for key in ("choice_ids", "missing_ids")}}
+
     def _schedule(self, row, current, conn):
+        current = self._required_choices(row, current)
         if current["fact_version"] != row["fact_version"]:
             self._set(row, conn, "superseded", "profile_revision_conflict")
             return
@@ -97,6 +107,7 @@ class InitialWordingDrafts:
         inputs = json.loads(row["inputs_json"])
         p = self.preparation.profile
         pinned = p.resume_wording_status(row["profile_id"], revision=inputs["expected_profile_revision"], connection=conn)
+        pinned = self._required_choices(row, pinned)
         if not pinned or not pinned["choice_ids"] or pinned["missing_ids"]:
             self._set(row, conn, "superseded", "wording_choice_unverified")
             return []
@@ -112,12 +123,14 @@ class InitialWordingDrafts:
             for row in conn.execute("SELECT * FROM preparation_wording_waits WHERE status='inspect'"):
                 self._register(row, conn)
 
-    def record(self, run_id, job_id, inputs, prior):
-        if not inputs or not inputs.get("_draft_fit_binding") or inputs.get("resume_id") or inputs.get("_fixed_fit_revision"):
+    def record(self, run_id, job_id, inputs, prior, *, achievement_ids=None):
+        if not inputs or not inputs.get("_draft_fit_binding") or inputs.get("resume_id"):
             return False
         requirement = (prior.get("requirements") or {}).get("result") or {}
         if requirement.get("revision") is None:
             return False
+        if achievement_ids is not None:
+            inputs = {**inputs, "_choice_achievement_ids": list(achievement_ids)}
         with self.database.transaction() as conn:
             row = conn.execute("INSERT INTO preparation_wording_waits(run_id,job_id,profile_id,inputs_json,requirements_revision,status) "
                 "VALUES(?,?,?,?,?,'inspect') ON CONFLICT DO NOTHING RETURNING *",
@@ -147,7 +160,7 @@ class InitialWordingDrafts:
                 raise AppError("wording_wait_not_owned", "This action has no pending wording choice request.", 409)
             if row["status"] != "queued":
                 return self._public(row)
-            current = p.profile.resume_wording_status(row["profile_id"], connection=conn)
+            current = self._required_choices(row, p.profile.resume_wording_status(row["profile_id"], connection=conn))
             binding = self._decide(row, conn, current)
             if current["choice_ids"]:
                 self._set(row, conn, "waiting")
@@ -170,7 +183,7 @@ class InitialWordingDrafts:
         try:
             state = p.resumes.compose(job_id=row["job_id"], profile_id=row["profile_id"],
                                       expected_profile_revision=current["profile_revision"], mode=inputs["mode"],
-                                      _draft_fit_binding=binding, cancelled=context.cancelled, _initial_draft_guard=published)
+                                      _draft_fit_binding=binding, operation_id=context.run_id, cancelled=context.cancelled, _initial_draft_guard=published)
         except ResumeError as error:
             if error.code == "profile_revision_conflict" and not context.cancelled():
                 # A second approval can arrive while the PDF is rendered. Recheck the

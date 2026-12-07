@@ -333,7 +333,7 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
         <ContextHelp openOnHover label={activeAssessment ? "Fit assessment" : "Prepare resume"}
           description={activeAssessment ? "Checks the posting’s requirements and scores Fit using your saved model and limits."
             : mode === "baseline" ? "Renders a copy of your saved profile for you to review and accept."
-            : "Composes a resume from approved wording. Any needed Fit and requirements checks use your saved model and limits."} />
+            : "Composes a resume from approved wording. When needed, achievement selection, Fit and requirements checks use your saved model and spending limits."} />
       </div>
       {stopRunId && (!stop || canRequestStop(stop)) ? <Button type="button" variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate(stopRunId)}>{stop?.cancellationDelivery === "pending" ? "Retry stop" : active && active.jobIds.length > 1 ? `Stop ${activeAssessment ? "fit assessment" : "preparation"} for ${active.jobIds.length} jobs` : "Request stop"}</Button> : null}
       {(reviewableFit || reviewedFit) && newFitStatus !== "succeeded" ? <Dialog open={reviewedFit !== null} onOpenChange={(open) => {

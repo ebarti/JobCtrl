@@ -100,6 +100,15 @@ accepted Fit. Resumes publishes the initial revision, verified PDF and delivery
 receipt together behind the application and existing-document guards. A
 restart can read that receipt. The original preparation steps stay sealed.
 
+When a Search worker restarts after committing a draft or PDF, its recovery uses
+the exact résumé revision already produced for that job and search. A recalculated
+Fit must still clear the search cutoff. If the renderer changed, Resumes checks
+the historical file's source binding and audits its original bytes before
+delivery. A new Prepare can select achievements again. An explicit baseline
+copy uses the current approved Profile, while older accepted files keep their
+revision. Tailored refreshes merge compatible editor formatting with updated
+source text. A conflicting edit leaves the previous document available for review.
+
 ## Professional positioning drafts
 
 Resumes owns individual headline, About and pitch drafts in a separate

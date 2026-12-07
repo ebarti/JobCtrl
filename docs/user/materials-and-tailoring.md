@@ -62,20 +62,18 @@ Preparation binds the resume to saved profile and job sources. You can inspect
 its evidence, coverage, review findings, and accepted artifact before use. A
 failed refresh preserves the last accepted resume.
 
-::: info Accepted transformation target
-The [Python transformation plan](../plans/2026-11-06-python-transformation.md)
-specifies a full-baseline resume: retain every approved role and achievement,
-retain the other baseline sections including Language / Proficiency, select one
-approved wording per achievement, and report layout conflicts rather
-than silently dropping content. Person fit remains separate from document
-coverage. Every document goes through mechanical source and approval checks.
-You can ask for one advisory coherence review of a tailored resume. If that
-review has findings, fails or times out, you can inspect the result and
-explicitly accept a mechanically valid PDF with a review override.
-Baseline-copy mode makes no resume model calls.
-This guide describes the source workflow. Installed-release qualification
-and integration verification are in progress.
-:::
+**Tailored resume** keeps your work history and Profile sections. Under each role,
+it includes approved achievements that support this job’s requirements. It uses
+the evidence already recorded by Fit. If several bullets show the same skill, JobCtrl selects the strongest examples
+together, taking account of the job’s priorities. It also checks requirements
+that have no achievement links. A role can
+appear with no bullets. You can have as many relevant achievements as the job
+calls for. Open **Achievement selection** in the job’s **Resume** tab to see
+which bullets were included and the requirements they support.
+
+**Full baseline** includes all your achievements and uses no model calls. Neither
+mode changes your global résumé. You can request a separate coherence review
+before accepting the PDF.
 
 Search prepares a résumé when the current displayed Fit meets or exceeds the
 search’s cutoff and eligibility is clear of hard blockers. A displayed 7/10
@@ -102,8 +100,8 @@ the available choices.
 
 The job-level **Prepare resume** action offers **Tailored resume** and **Full
 baseline**. With current requirements, Fit and approved wording, it assembles
-and renders the PDF locally. Assessment work needed to refresh those inputs
-uses your saved model and spending limits. You review and accept the rendered
+and renders the PDF locally. When selection needs a comparison of approved
+achievements, or the job needs assessment, JobCtrl uses your saved model and spending limits. You review and accept the rendered
 result. Choose **Review coherence** in the document tools to request model
 feedback. **Request stop**, unfinished-work recovery and task-local progress
 keep the same job and durable request identity. The
@@ -114,7 +112,7 @@ Focused **Re-tailor** and other maintenance recipes remain in **Preparation
 options and history** and supported bounded bulk work. They use their own
 explicit scope. Saving a factual Profile edit leaves preparation under your
 control. Approving a new current wording queues an update for each unapplied
-draft that uses that achievement.
+draft that uses that achievement or needs its relevance reconsidered.
 Your accepted materials stay available until a replacement is accepted,
 including when refresh fails. Manual document drafts are preserved before new
 preparation is admitted.

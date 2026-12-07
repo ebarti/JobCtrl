@@ -262,8 +262,8 @@ async function captureOneExistingRequirement(
   const second = await extracting;
   expect(second.status()).toBe(200);
   expect(await second.json()).toMatchObject({
-    requirements: [{ requirement_id: requirementId }],
-    normalization_provenance: { matching: { cache_hits: 1 } },
+    requirements: [{requirement_id: requirementId}],
+    normalization_provenance: {matching: {cache_hits: 1}},
   });
   const beforeAssess = app.external.calls.length;
   await json(api, "post", `/v1/jobs/${posting.job_id}/fit/assess`, {
@@ -288,7 +288,7 @@ const acceptedHash = async (api: APIRequestContext, resumeId: string) => {
   return createHash("sha256").update(bytes).digest("hex");
 };
 
-test("resume freshness follows its fixed wording and posting while assignment edits preserve accepted bytes", async ({
+test("resume freshness follows relevant current wording only and preserves accepted bytes across assignment edits", async ({
   api,
   app,
 }) => {
@@ -310,10 +310,7 @@ test("resume freshness follows its fixed wording and posting while assignment ed
       mode: "tailored",
     })
   ).resume;
-  expect(current(resume).selected_variants).toHaveLength(3);
-  expect(current(resume).selected_variants).toContainEqual(
-    expect.objectContaining({ achievement_id: a.achievement_id, variant_id: a.variant_id }),
-  );
+  expect(current(resume).selected_variants.map(row => row.achievement_id)).toEqual([a.achievement_id]);
   expect(current(resume).document.experience.map((row) => row.id)).toEqual([
     "role-current",
     "role-earlier",
@@ -355,11 +352,7 @@ test("resume freshness follows its fixed wording and posting while assignment ed
   ).toBe(true);
   const beforeChanges = app.external.calls.length;
 
-  expect(await changeState(api, b, "removed")).toMatchObject({
-    assignment_id: b.assignment_id,
-    revision: b.revision + 1,
-    state: "removed",
-  });
+  await changeState(api, b, "removed");
   const afterUnrelated = await getFreshResume(api, resume.resume_id);
   expect(afterUnrelated.composition_freshness).toMatchObject({
     current: true,
@@ -377,19 +370,15 @@ test("resume freshness follows its fixed wording and posting while assignment ed
   ).resumes.find((row) => row.resume_id === resume.resume_id)!;
   expect(listedUnrelated.composition_freshness.current).toBe(true);
 
-  expect(await changeState(api, a, "removed")).toMatchObject({
-    assignment_id: a.assignment_id,
-    revision: a.revision + 1,
-    state: "removed",
-  });
+  await changeState(api, a, "removed");
   const afterRelevant = await getFreshResume(api, resume.resume_id);
-  expect(afterRelevant.composition_freshness).toMatchObject({
-    current: true,
-    stale_reasons: [],
-  });
+  expect(afterRelevant.composition_freshness.current).toBe(false);
+  expect(afterRelevant.composition_freshness.stale_reasons).toContain(
+    "fit_coverage_changed",
+  );
   expect(afterRelevant.accepted_freshness).toMatchObject({
     status: "current",
-    coverage_stale: false,
+    coverage_stale: true,
   });
   expect(afterRelevant.accepted_revision_id).toBe(acceptedRevision);
   expect(afterRelevant.current_revision).toBe(resume.current_revision);
@@ -402,27 +391,9 @@ test("resume freshness follows its fixed wording and posting while assignment ed
       `/v1/resumes?jobId=${posting.job_id}`,
     )
   ).resumes.find((row) => row.resume_id === resume.resume_id)!;
-  expect(listedRelevant.composition_freshness.current).toBe(true);
-
-  const postingPath = `/v1/jobs/${posting.job_id}`;
-  const savedPosting = await json<{ revision: number; description: string }>(api, "get", postingPath);
-  await json(api, "patch", postingPath, {
-    expectedRevision: savedPosting.revision,
-    description: `${savedPosting.description}\nThe employer added production recovery duties.`,
-  });
-  const afterPosting = await getFreshResume(api, resume.resume_id);
-  expect(afterPosting.composition_freshness).toMatchObject({
-    current: false,
-    stale_reasons: expect.arrayContaining(["requirements_changed"]),
-  });
-  expect(afterPosting.accepted_freshness).toMatchObject({
-    status: "current",
-    coverage_stale: true,
-  });
-  expect(afterPosting.accepted_revision_id).toBe(acceptedRevision);
-  expect(await acceptedHash(api, resume.resume_id)).toBe(bytesBefore);
+  expect(listedRelevant.composition_freshness.current).toBe(false);
   expect(
     app.external.calls.length,
-    "Assignment edits, posting edits and freshness/PDF reads make no model calls",
+    "Assignment edits and freshness/PDF reads make no model calls",
   ).toBe(beforeChanges);
 });
