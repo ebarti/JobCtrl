@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 CONTRACT_VERSION = "requirements-v2"
 MEANING_KEYS = ("contract_version", "category", "name", "definition")
+QUALIFIED_MATCH_PROMPT = "requirements-qualified-catalog-v1"
+QUALIFIERS = ("alternatives", "qualification_conditions", "accepts_equivalent_experience")
 Category = Literal["skill", "professional_experience"]
 
 
@@ -237,7 +239,7 @@ def _snapshot_items(snapshot: dict):
     if snapshot.get("normalization_version") != NORMALIZATION_VERSION:
         raise AppError("requirements_consolidation_required", "Consolidate the retained requirement catalog before using these demands.", 409)
     normalized_bindings = {}
-    for occurrence in snapshot["requirements"]:
+    for occurrence in (*snapshot["requirements"], *snapshot.get("local_requirements", [])):
         if not current_contract(occurrence) or not current_contract(occurrence.get("canonical")):
             raise RequirementError("requirements_contract_changed")
         original = {key: occurrence[key] for key in (
@@ -264,8 +266,15 @@ def _snapshot_items(snapshot: dict):
         for item in snapshot.get(field, []):
             if not current_contract(item) or item.get("category") != category:
                 raise RequirementError("requirements_contract_changed")
+            if "qualification_fingerprint" in item:
+                from .posting_criteria import direct_definition, direct_fingerprint
+                if item["qualification_fingerprint"] != direct_fingerprint(category, item):
+                    raise RequirementError("direct_qualification_binding_invalid")
+                definition = direct_definition(category, item)
+            else:
+                definition = canonical_json({key: item[key] for key in keys})
             yield {**item, "occurrence_id": item["requirement_id"], "requirement_revision": item["revision"],
-                   "name": item[name], "definition": canonical_json({key: item[key] for key in keys})}
+                   "name": item[name], "definition": definition}
 
 
 def job_demand_fingerprints(items):
@@ -283,10 +292,17 @@ def job_demand_fingerprints(items):
             meaning = [item["credential"], item["conditions"]]
         else:
             raise RequirementError("requirements_contract_changed")
-        demands[item["requirement_id"]] = fingerprint([category, meaning])
+        if "priority" in item:
+            policy = [item["priority"], sorted(item.get("alternatives", [])),
+                      sorted(item.get("qualification_conditions", [])), item.get("accepts_equivalent_experience", False)]
+            signature = fingerprint([category, meaning, policy])
+            # Repeated mentions can independently carry priority evidence; preserve the distinct policies.
+            demands.setdefault(item["requirement_id"], set()).add(signature)
+        else:
+            demands[item["requirement_id"]] = {fingerprint([category, meaning])}
     # Deduplicate occurrences of one capability, while preserving the number
     # of distinct score items in a merge or split.
-    return sorted(demands.values())
+    return sorted(next(iter(values)) if len(values) == 1 else fingerprint(sorted(values)) for values in demands.values())
 
 
 def snapshot_demand_fingerprints(snapshot: dict):
@@ -302,6 +318,9 @@ def _original_demand_partition(snapshot):
             row["local_id"], row["category"], row["definition"], row["basis"], row["source_note"],
             row["extraction_determination_id"], row["evidence_refs"], row["spans"], row["canonical"]["category"],
         ])
+        if "priority" in row:
+            source = fingerprint([source, row["priority"], row.get("alternatives"), row.get("qualification_conditions"),
+                                  row.get("accepts_equivalent_experience")])
         sources.append(source)
         groups.setdefault(row["requirement_id"], []).append(source)
         bindings[row["requirement_id"]] = row["normalized_demand"]["demand_fingerprint"]
@@ -311,7 +330,7 @@ def _original_demand_partition(snapshot):
 
 def regrouped_original_demands(scored, current):
     """Compare two validated snapshots from the same original extraction."""
-    if any(scored.get(field) != current.get(field) for field in ("education", "languages", "credentials", "unresolved")):
+    if any(scored.get(field) != current.get(field) for field in ("education", "languages", "credentials", "unresolved", "local_requirements")):
         return False
     earlier_sources, earlier_groups = _original_demand_partition(scored)
     current_sources, current_groups = _original_demand_partition(current)
@@ -362,7 +381,8 @@ def _bind_quotes(values, source_id, text):
 
 
 def bind_occurrence_correction(value: OccurrenceCorrectionSelection, *, source_id: str, text: str,
-                               occurrence_ids: list[str]) -> OccurrenceCorrection:
+                               occurrence_ids: list[str], row_type=ExtractedRequirement,
+                               correction_type=OccurrenceCorrection) -> OccurrenceCorrection:
     _nonblank(value.model_dump())
     actual = [row.local_id for row in value.requirements]
     if len(actual) != len(set(actual)) or set(actual) != set(occurrence_ids):
@@ -379,8 +399,8 @@ def bind_occurrence_correction(value: OccurrenceCorrectionSelection, *, source_i
         used.update(row.evidence_refs)
     if used != set(evidence):
         raise RequirementError("unused_evidence")
-    return OccurrenceCorrection(status=value.status, quotes=quotes, requirements=[
-        ExtractedRequirement(**row.model_dump(), spans=[
+    return correction_type(status=value.status, quotes=quotes, requirements=[
+        row_type(**row.model_dump(), spans=[
             Span(start=evidence[ref].start, end=evidence[ref].end, quote=evidence[ref].quote)
             for ref in row.evidence_refs
         ]) for row in value.requirements
@@ -399,16 +419,18 @@ def _extraction_entries(value):
             *getattr(value, "credentials", []), *value.unresolved]
 
 
-def bind_extraction_passages(value, passages: dict[str, BoundQuote]) -> Extraction:
+def bind_extraction_passages(value, passages: dict[str, BoundQuote], *, extraction_type=Extraction, row_type=ExtractedRequirement, allow_uncertain_language=False) -> Extraction:
     _nonblank(value.model_dump())
     refs = dict.fromkeys(ref for row in _extraction_entries(value) for ref in row.evidence_refs)
     if not set(refs).issubset(passages):
         raise RequirementError("foreign_or_duplicate_evidence_id")
     evidence = {ref: passages[ref] for ref in refs}
-    return _finish_extraction(value, evidence, list(evidence.values()), True)
+    return _finish_extraction(value, evidence, list(evidence.values()), True, extraction_type=extraction_type, row_type=row_type,
+                              allow_uncertain_language=allow_uncertain_language)
 
 
-def _finish_extraction(value, evidence, quotes, allow_undetermined):
+def _finish_extraction(value, evidence, quotes, allow_undetermined, *, extraction_type=Extraction, row_type=ExtractedRequirement,
+                       allow_uncertain_language=False):
     used = set()
     credentials = getattr(value, "credentials", [])
     for row in _extraction_entries(value):
@@ -423,8 +445,10 @@ def _finish_extraction(value, evidence, quotes, allow_undetermined):
     if any(row.basis != "explicit" and row.rationale is None for row in value.requirements):
         raise RequirementError("inference_rationale_missing")
     if value.language.classification == "uncertain":
-        raise RequirementError("posting_language_uncertain")
-    if value.status == "unsupported_language":
+        if (not allow_uncertain_language or value.status != "needs_review" or value.requirements or value.education
+                or value.languages or credentials or value.unresolved):
+            raise RequirementError("posting_language_uncertain")
+    elif value.status == "unsupported_language":
         if (value.language.classification != "non_english" or value.requirements or value.education
                 or value.languages or credentials or value.unresolved):
             raise RequirementError("invalid_language_exclusion")
@@ -432,11 +456,11 @@ def _finish_extraction(value, evidence, quotes, allow_undetermined):
         raise RequirementError("invalid_language_exclusion")
     elif (value.status == "needs_review") != bool(value.unresolved) or value.unresolved and not allow_undetermined:
         raise RequirementError("extraction_uncertain")
-    requirements = [ExtractedRequirement(**row.model_dump(), spans=[
+    requirements = [row_type(**row.model_dump(), spans=[
         Span(start=evidence[ident].start, end=evidence[ident].end, quote=evidence[ident].quote)
         for ident in row.evidence_refs
     ]) for row in value.requirements]
-    return Extraction(**value.model_dump(exclude={"requirements", "quotes"}), requirements=requirements, quotes=quotes)
+    return extraction_type(**value.model_dump(exclude={"requirements", "quotes"}), requirements=requirements, quotes=quotes)
 
 
 def validate_extraction_selection(value: ExtractionSelection, *, source_id: str, text: str, allow_undetermined=False) -> None:
