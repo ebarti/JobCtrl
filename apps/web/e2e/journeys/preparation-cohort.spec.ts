@@ -7,7 +7,7 @@ import { createBaseline, type Profile } from "./core-data.js";
 import { createScoredFit, type FitState } from "./fit-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
 import { readCatalog, type NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogMatching, catalogSource, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { catalogSource, normalizationFingerprint, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
 import { COMMON_DEMAND, posting, respondProducer, type CohortPosting } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
 
@@ -494,7 +494,11 @@ for (const firstFailed of [false, true]) {
     const held = await app.external.next({ match: (call) => call.path === "/posting-page" && call.body["url"] === second.url });
     await servePostingAssessment(app, library, first, firstFailed ? {
       qualificationExpected: false,
-      catalogDecision: (call) => catalogMatching(call, { capability: { verdict: "uncertain" } }),
+      catalogDecision: call => {
+        const refused = qualifiedCatalogMatching(call, { capability: { verdict: "new" } });
+        refused.decisions[0]!.evidence_ref = "foreign:unrecorded-citation";
+        return refused;
+      },
     } : {});
 
     type VisibleRun = { jobIds: string[]; executionPolicy: unknown; steps: {
@@ -607,14 +611,16 @@ test.describe("per-job Fit receipt recovery", () => {
       expect(call.path === "/model" ? call.body["operation"] : call.path).toBe(expected);
       respondProducer(call, [peer]);
     }
-    // The matching retained inputs also allow the new job to reuse role analysis
-    // and requirement extraction. The catalog decision still binds its occurrences.
-    const matching = await modelCall(app, "requirements.match_catalog");
-    matching.reply(catalogMatching(matching, { capability: { verdict: "equivalent", requirementId } }));
     expect((await completed(api, second.runId)).result).toMatchObject({
       ok: true, status: "completed", preparation: { assessedJobs: 1, failedJobs: 0 },
     });
     const secondJobId = await savedJob(peer.url);
+    expect(secondJobId).not.toBe(jobId);
+    const peerRequirements = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondJobId}/requirements`);
+    expect(peerRequirements.requirements).toMatchObject([{ job_id: secondJobId, requirement_id: requirementId }]);
+    expect(peerRequirements.requirements[0]!.occurrence_id).not.toBe(requirements.requirements[0]!.occurrence_id);
+    expect(modelCount(app, "requirements.extract")).toBe(1);
+    expect(modelCount(app, "requirements.match_catalog")).toBe(1);
     const secondFit = await json<FitState>(api, "get", `/v1/jobs/${secondJobId}/fit`);
     expect(secondFit).toMatchObject({ current: true, score: { score: 10 } });
     expect(secondFit.score.assessments[0]!.assessment_id).toBe(firstFit.score.assessments[0]!.assessment_id);
