@@ -141,6 +141,15 @@ export async function serveSavedAssessment(
     ...(qualificationAchievement ? { qualificationAchievement } : {}), ...(beforeQualification ? { beforeQualification } : {}) });
 }
 
+/** Discovery has already persisted the exact full description on current Search admissions. */
+export async function serveSearchAssessment(app: ApplicationStack, library: Library, description: string,
+  options: Omit<NonNullable<Parameters<typeof serveSavedAssessment>[2]>, "analysisExpected" | "extractionExpected"> = {}) {
+  const extraction = await modelCall(app, "requirements.extract");
+  expect(modelSources(extraction)[0]!.text).toBe(description);
+  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: description }] }));
+  return serveSavedAssessment(app, library, { ...options, analysisExpected: false, extractionExpected: false });
+}
+
 export async function serveQualification(app: ApplicationStack, library: Library,
   { kind = "matched", invalidEvidence = false, beforeQualification, achievementCount = 1, qualificationAchievement }: {
     kind?: "matched" | "missing";
