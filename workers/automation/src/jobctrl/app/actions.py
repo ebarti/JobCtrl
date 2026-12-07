@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from collections.abc import Collection
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from dbos import DBOSClient, DBOSPortableJSONSerializer
@@ -338,7 +339,8 @@ class Application:
                                        feature=action.split(".")[0],
                                        level="info" if status == "succeeded" else "warn" if status == "cancelled" else "error")
 
-    async def execute_turn(self, run_id: str, workflow_id: str, *, search: bool, assessment: bool = False, stopping) -> dict:
+    async def execute_turn(self, run_id: str, workflow_id: str, *, search: bool, assessment: bool = False,
+                           stopping, source_activity=nullcontext, source_transport=None) -> dict:
         """Run one checkpointed turn. Only the DBOS worker invokes a feature."""
         if workflow_id != f"{self.identity['taskQueue']}-{run_id}":
             raise AppError("worker_workspace_mismatch", "This workspace does not own this workflow.", 409)
@@ -379,7 +381,8 @@ class Application:
             def cancelled():
                 return stopping() or not custody.owned or user_cancelled()
 
-            context = ActionContext(run_id, row["request_id"], cancelled, user_cancelled=user_cancelled)
+            context = ActionContext(run_id, row["request_id"], cancelled, user_cancelled=user_cancelled,
+                                    source_activity=source_activity, source_transport=source_transport)
             try:
                 if stopping():
                     raise asyncio.CancelledError()

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     import asyncio
     from collections.abc import Callable
     from jobctrl.app.actions import Application
+    from jobctrl.app.worker_activity import WorkerActivity
 
 
 class WorkerBinding:
@@ -25,8 +26,7 @@ class WorkerBinding:
     application: Application
     registration: str
     stopping: Callable[[], bool]
-    action_slots: asyncio.Semaphore
-    assessment_slots: asyncio.Semaphore
+    activity: WorkerActivity
     supplemental_wording_slot: asyncio.Semaphore
 
 
@@ -42,8 +42,7 @@ def worker_ready():
 async def action_step(run_id: str):
     # Already-enrolled assessments retain the original one-step workflow.
     is_legacy_assessment = binding.application.action_run(run_id)["action"] == ASSESSMENT_ACTION
-    assessment_capacity = binding.assessment_slots if is_legacy_assessment else nullcontext()
-    async with assessment_capacity, binding.action_slots:
+    async with binding.activity.hold("assessment" if is_legacy_assessment else "action"):
         return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, stopping=binding.stopping)
 
 
@@ -61,7 +60,7 @@ async def assessment_step(run_id: str):
     async with wording_capacity:
         if supplemental:
             await preparation.wait_for_supplemental_wording(run_id, binding.stopping)
-        async with binding.assessment_slots, binding.action_slots:
+        async with binding.activity.hold("assessment"):
             return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=False, assessment=True, stopping=binding.stopping)
 
 
@@ -78,7 +77,8 @@ async def run_assessment(run_id: str):
 
 @DBOS.step(name="jobctrl.search.turn.v1", preemptible=True)
 async def search_step(run_id: str):
-    return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=True, stopping=binding.stopping)
+    return await binding.application.execute_turn(run_id, DBOS.workflow_id, search=True, stopping=binding.stopping,
+                                                  source_activity=binding.activity.source, source_transport=binding.activity.source_transport)
 
 
 @DBOS.workflow(name=SEARCH_WORKFLOW)
