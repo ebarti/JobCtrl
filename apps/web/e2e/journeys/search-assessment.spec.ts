@@ -254,7 +254,9 @@ const groupedSearchWordingPredecessor = "06d51a734e127f9be448fffd57c71812347ac9b
 const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
   queries: ["Synthetic recovery engineer"], locations: ["Madrid"] };
 
-previousSearchTest("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }) => {
+const previousSearchWithRenderCheckpoint = previousSearchTest.extend({ cohortBoundaryDebugger: true });
+
+previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }, testInfo) => {
   test.setTimeout(60_000);
   const { library } = await createBaseline(api);
   const text = ["Implement durable workflow recovery.", "Maintain the service recovery documentation.",
@@ -277,7 +279,7 @@ previousSearchTest("Search releases approved PDF slots to saved jobs before supp
   await serve(occupied[0]!);
   const saved = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
   const firstJob = saved.jobs.find(row => row.url === occupied[0]!.body["url"])!;
-  const drafts = () => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${firstJob.job_id}`);
+  const drafts = (jobId = firstJob.job_id) => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
   await expect.poll(async () => (await drafts()).resumes.flatMap(row => current(row).renders).length).toBe(1);
   const firstDraft = (await drafts()).resumes[0]!;
   const artifact = current(firstDraft).renders[0]!.artifact_id;
@@ -294,20 +296,36 @@ previousSearchTest("Search releases approved PDF slots to saved jobs before supp
   expect(worker.current).not.toBe(worker.previous);
   const resumed = await Promise.all([nextPosting(), nextPosting(), nextPosting()]);
   expect(resumed.map(call => call.body["url"]).sort()).toEqual(pendingUrls);
-  for (const call of resumed) await serve(call);
+  const jobFor = (call: ExternalCall) => saved.jobs.find(row => row.url === call.body["url"])!.job_id;
+  for (const call of resumed.slice(0, -1)) {
+    await serve(call);
+    await expect.poll(async () => (await drafts(jobFor(call))).resumes.flatMap(row => current(row).renders).length).toBe(1);
+  }
+  const last = resumed[resumed.length - 1]!;
+  await app.armCohortBoundaryPause("render-before-publication");
+  await serve(last);
+  await app.waitForCohortBoundaryPause("render-before-publication");
 
-  const wording = await modelCall(app, "fit.wording-coverage-grouped");
-  const binding = (wording.body["context"] as GroupedCoverageContext).binding;
-  expect(binding.requirements).toHaveLength(1);
-  replyWordingGroup(wording, library);
-  const protectedGroup = await confirmSearchWordingGap(app, library);
-  expect((protectedGroup.body["context"] as GroupedCoverageContext).binding.requirements).toHaveLength(postings.length);
-  const authoring = await modelCall(app, "profile.wording_authoring");
+  let authoring: ExternalCall;
+  try {
+    const draft = current((await drafts(jobFor(last))).resumes[0]!);
+    expect(draft.renders).toHaveLength(0);
+    const wording = await modelCall(app, "fit.wording-coverage-grouped");
+    const binding = (wording.body["context"] as GroupedCoverageContext).binding;
+    expect(binding.requirements).toHaveLength(1);
+    replyWordingGroup(wording, library);
+    const protectedGroup = await confirmSearchWordingGap(app, library);
+    expect((protectedGroup.body["context"] as GroupedCoverageContext).binding.requirements).toHaveLength(postings.length);
+    authoring = await modelCall(app, "profile.wording_authoring");
+    expect(current((await drafts(jobFor(last))).resumes[0]!).selected_variants).toEqual(draft.selected_variants);
+  } finally {
+    await app.resumeCohortBoundary();
+  }
   const achievement = library.roles[0]!.achievements[0]!;
   authoring.reply({ support: "supported", text: "Documented the recovery process for the durable workflow service I implemented.",
     rationale: "Only the recorded recovery work is expressed.", citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
   for (const _posting of postings.slice(1)) {
-    const local = await modelCall(app, "fit.wording-coverage-grouped");
+    const local = await searchWordingCall(api, app, search.runId, testInfo);
     const binding = (local.body["context"] as GroupedCoverageContext).binding;
     expect(binding.requirements).toHaveLength(1);
     expect((local.body["context"] as GroupedCoverageContext).missing_relations.every(row =>
