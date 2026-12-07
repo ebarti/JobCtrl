@@ -1344,7 +1344,9 @@ test("a refused first posting check explains unassessed Fit only for the revisio
   });
   expect(revised.job_id).toBe(id);
   expect(revised.revision).toBeGreaterThan(1);
-  await expect(panel).toContainText("No person-fit assessment has been recorded yet.");
+  await expect(panel).toContainText("This preparation run checked an earlier posting revision. The current posting has no saved Fit score.");
+  await expect(panel.getByRole("link", { name: "View preparation run" })).toHaveAttribute("href", `/runs/${started.runId}`);
+  await expect(panel).not.toContainText("Posting check failed");
   expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(0);
 });
 
