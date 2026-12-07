@@ -70,6 +70,16 @@ retained optional capabilities. Their owners validate input and publish exact
 DTOs. Missing optional features remove their routes; unknown API paths return an
 explicit 404, including when static frontend assets are served.
 
+`GET /v1/jobs/{job_id}/neighbors?limit=5` compares the current accepted full
+description with visible, accepted postings in the workspace. The limit is 1–20.
+Each result gives the job ID, posting revision, title, company, and cosine similarity.
+The response includes the source revision, encoder and index versions, document
+count, vector-cache hits, and retrieval time in milliseconds. An unavailable
+local model returns `model_unavailable`. If it cannot encode every supplied text,
+the status is `index_incomplete`. Both return an empty list. A hidden, quarantined,
+or incomplete source returns `posting_unavailable`; a deleted source returns 404.
+These advisory results grant no identity, assessment, or extraction reuse.
+
 The Jobs URL form submits `POST /v1/actions/jobs.capture_url` with `{ "url": "…" }`,
 an `Idempotency-Key` and `Expected-Database-Instance-Id`. The 202 response
 identifies the durable run. `GET /v1/jobs/url-imports` returns its source URL,
@@ -140,11 +150,10 @@ operation receipt in the same transaction as the action transition. See the
 [Fit reference](../workers/automation/src/jobctrl/features/fit/README.md) for
 scope, progress and limit fields.
 
-`discovery.search` also registers one active admission scope per workspace.
-The scope check and insertion share the PostgreSQL write transaction, including
-`pending`, `start_failed`, `queued` and `running`. A competing new identity gets
-409 `action_scope_busy` with the existing `runId`; exact same-key/same-body
-retries return their original run before this check. A lost acknowledgement
+`discovery.search` registers its command fingerprint within the workspace.
+Distinct searches can run concurrently. A second launch of the same active
+command with a different key receives 409 `action_scope_busy` and its existing
+`runId`. An exact same-key, same-body retry returns its original run. A lost acknowledgement
 retains its key until exact reconciliation. The Jobs launch pins both the saved
 Profile revision and the database incarnation used to read its preferences.
 
@@ -327,8 +336,11 @@ recorded decision or failure. An in-flight or interrupted role call returns
 
 In the complete product, `discovery.search` stays active through initial Fit
 assessment. The Jobs launch passes `prepareResumes: true`, which also composes
-and renders drafts for eligible new jobs using the saved Fit threshold and
-résumé mode. Its `preparation.readyResumes` count reflects recorded renders.
+and renders drafts for eligible postings using approved wording and the saved
+résumé mode. Callers may supply `minFitScore` (an integer from 1 through 10)
+and `allowBelowThreshold` (boolean). Admission freezes that search's cutoff and
+override, and continuation retains both. Two searches can use the same Fit and
+reach different draft decisions. Its `preparation.readyResumes` count reflects recorded renders.
 Scheduled searches omit this option. Source status remains independent: the composite result exposes `acquisitionStatus` and its own
 `status`, with `ok: false` for a partial outcome. If acquisition failed after
 committing new jobs, those exact retained jobs are still assessed and the
@@ -349,7 +361,8 @@ For a newer saved revision, the event belongs to the retry and records the
 current revision without an intake receipt key. Cancelling the retry stops its
 outstanding children and preserves completed stages.
 
-After Search registers a current PDF from fixed approved wording, any
+Older searches that were admitted with a supplemental wording step retain the
+following recovery behavior. After such a search registers a current PDF from fixed approved wording, any
 supplemental wording check can remain pending while runnable saved jobs still
 need factual Fit. It resumes under the same assessment action and the existing
 worker and model limits. Cancelling the action preserves the registered PDF
@@ -411,6 +424,14 @@ qualification threshold/guidance, resume mode and AI execution policy. Tailored
 resume composition is the default. Explicit baseline mode remains available and
 requires no resume model call. Automatic approved-Applications execution is off
 by default and still requires exact existing approvals when enabled.
+
+`laneConcurrency` entries are explicit positive limits. Unconfigured
+`requirements` and `scoring` lanes have no lane cap. Other unconfigured lanes
+default to one. In `GET /v1/telemetry/pipeline`, uncapped lane rows have
+`capacity: null` and `availableCapacity: null`. A row's `tokenSerialization`
+indicates that an uncapped lane waits for explicitly limited token usage to
+settle. `defaultCapacity` applies to unlisted lanes, and
+`monetarySerialization` describes the separate cross-lane budget policy.
 
 Requests must have a loopback Host and actual loopback peer. Browser mutations
 require a configured first-party local origin; native clients use the private

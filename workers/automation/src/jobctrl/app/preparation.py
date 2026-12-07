@@ -216,6 +216,8 @@ class PreparationService:
                 raise AppError("nothing_to_retry", "No unfinished assessments remain in this search.", 409)
             assert_retryable_owners((_operation(parent, job, stage) for job in selected
                                      for stage in self._search_job_stages(original)), connection)
+            if original.get("shared_assessment") and self.shared is not None:
+                self.shared.assert_retry_admissible(parent, selected, connection)
             request = {**original, "recipe": "assess", "scope": "selected", "discovery": {}, "job_ids": selected,
                        "limit": len(selected), "search_retry": True,
                        "refresh_catalog_prompt_version": self.requirements.refresh_catalog_prompt_version}

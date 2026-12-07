@@ -5,7 +5,7 @@ import { baseline, createBaseline } from "./core-data.js";
 import { serveRoleTarget } from "./discovery-role-scope-data.js";
 import type { FitState } from "./fit-data.js";
 import { linkedinCard } from "./linkedin-data.js";
-import { serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
+import { serveQualification, serveSearchAssessment } from "./search-assessment-data.js";
 
 const targetRole = "Synthetic systems engineer";
 const searchPath = "/v1/actions/discovery.search";
@@ -68,8 +68,10 @@ async function detailFor(app: ApplicationStack, id: number) {
   return call;
 }
 
+const postingText = (text: string) => "This role is fully remote from Madrid, Spain. " + text;
+
 function description(text: string) {
-  return `<div class="show-more-less-html__markup"><p>This role is fully remote from Madrid, Spain. ${text}</p></div>`;
+  return `<div class="show-more-less-html__markup"><p>${postingText(text)}</p></div>`;
 }
 
 type Throttle = { receivedAt: string; retryAtEpochSeconds: number; retryAfterSeconds: number | null; phase: string;
@@ -99,7 +101,7 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   (await listingAt(app, 0)).raw(listingCards([7611, 7612], true));
   (await detailFor(app, 7611)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
-  const assessment = serveSavedAssessment(assessmentModel(app), library);
+  const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
   (await detailFor(app, 7612)).raw(description("Audit supplier contracts."));
   await serveRoleTarget(roleModel(app), "mismatch");
   (await listingAt(app, 10)).raw("Too many requests", { status: 429 });
@@ -128,7 +130,7 @@ test("LinkedIn automatically resumes a throttled page with the original exclusio
   (await listingAt(app, 10)).raw(listingCards([7611, 7612, 7613, 7614]));
   (await detailFor(app, 7613)).raw(description("Design systems for controlled operations."));
   await serveRoleTarget(roleModel(app), "match");
-  await serveSavedAssessment(assessmentModel(app), library);
+  await serveSearchAssessment(assessmentModel(app), library, postingText("Design systems for controlled operations."));
   const finished = (await completed(api, original.runId)).result as { newJobIds: string[] };
   expect(finished).toMatchObject({ status: "completed", newJobs: 2, failures: [],
     roleTargetObservations: { match: 2, mismatch: 1 }, preparation: { status: "succeeded", assessedJobs: 2 } });
@@ -164,7 +166,7 @@ test("a short positive LinkedIn Retry-After resumes the same detail automaticall
   expect(performance.now() - throttledAt).toBeGreaterThanOrEqual(5_900);
   retry.raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
-  await serveSavedAssessment(assessmentModel(app), library);
+  await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
 
   expect((await completed(api, search.runId)).result).toMatchObject({ status: "completed", newJobs: 1,
     preparation: { status: "succeeded", assessedJobs: 1 } });
@@ -182,7 +184,7 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   (await listingAt(app, 0)).raw(listingCards([7631, 7632, 7633, 7634]));
   (await detailFor(app, 7631)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
-  const assessment = serveSavedAssessment(assessmentModel(app), library);
+  const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
   (await detailFor(app, 7632)).raw(description("Audit supplier contracts."));
   await serveRoleTarget(roleModel(app), "mismatch");
   const blocked = await detailFor(app, 7633);
@@ -208,7 +210,7 @@ test("repeated LinkedIn detail throttles back off across worker replacement with
   const freshRetry = await detailFor(app, 7634);
   freshRetry.raw(description("Maintain durable workflow recovery for another team."));
   await serveRoleTarget(roleModel(app), "match");
-  await serveSavedAssessment(assessmentModel(app), library);
+  await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery for another team."));
   const finished = (await completed(api, first.runId)).result as { newJobIds: string[] };
   expect(finished).toMatchObject({ status: "completed", failures: [], newJobs: 2, preparation: { status: "succeeded", assessedJobs: 2 } });
   expect(new Set(finished.newJobIds).size).toBe(2);
@@ -244,7 +246,7 @@ test("a long source cooldown survives worker replacement while one failed Fit ca
   (await listingAt(app, 0)).raw(listingCards([7641, 7642]));
   (await detailFor(app, 7641)).raw(description("Maintain durable workflow recovery."));
   await serveRoleTarget(roleModel(app), "match");
-  const assessment = serveSavedAssessment(assessmentModel(app), library, { invalidEvidence: true });
+  const assessment = serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."), { invalidEvidence: true });
   (await detailFor(app, 7642)).raw("Too many requests", { status: 429, headers: { "Retry-After": "601" } });
   await assessment;
   const recorded = () => json<{ jobIds: string[]; retryableJobIds: string[]; status: string }>(api, "get", `/v1/preparation/runs/${search.runId}`);
@@ -357,7 +359,7 @@ test.describe("search timer handoff", () => {
     retry.raw(listingCards([7651]));
     (await detailFor(app, 7651)).raw(description("Maintain durable workflow recovery."));
     await serveRoleTarget(roleModel(app), "match");
-    await serveSavedAssessment(assessmentModel(app), library);
+    await serveSearchAssessment(assessmentModel(app), library, postingText("Maintain durable workflow recovery."));
     expect((await completed(api, original.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     expect(await throttleEvents(api, original.runId)).toEqual([throttle]);
     const reopened = await context.newPage();

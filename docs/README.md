@@ -116,6 +116,8 @@ has one defining page; other pages summarize it briefly and link to that owner.
 - [`developer/documentation-standards.md`](developer/documentation-standards.md):
   concept ownership, page structure, terminology, diagrams, and stable surfaces.
 - [`local-reliability-qa.md`](local-reliability-qa.md): validation-path chooser.
+- [Shared posting assessments](plans/2026-12-03-shared-posting-assessments.md)
+  documents the implementation plan and the cold, warm and end-to-end timing checks.
 - [`developer/releasing.md`](developer/releasing.md): version preparation, curated release notes, protected publication, and public-channel verification.
 - [`developer/local-scale-benchmark.md`](developer/local-scale-benchmark.md):
   historical synthetic production-path benchmark; remeasure the transformed

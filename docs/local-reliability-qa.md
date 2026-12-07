@@ -123,8 +123,9 @@ explicit equivalent-experience Education route recorded without claiming a
 degree. Reject language support from Skills, achievements or attachments.
 Current section-backed matches create no achievement-wording gap; supported
 Skills and direct demands must not trigger unnecessary achievement rewrites.
-Inspect `requirement-fit-v3-equal`, equal-item contributions, duplicate-occurrence
-invariance, alternatives counted once and no-score behavior for an empty set.
+Inspect `requirement-fit-v4-priority`, an unmet core with full preferred
+coverage, cutoff-dependent uncertainty, repeated mentions, alternative routes
+counted once and no-score behavior for an empty set.
 
 For `requirements-capability-demand-v2`, exercise existing-only consolidation
 from a real predecessor-created catalog, including hidden retained members,

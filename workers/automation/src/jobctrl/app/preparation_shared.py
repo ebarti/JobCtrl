@@ -158,6 +158,20 @@ class SharedAssessments:
             "AND h2.status='pending' AND a.status IN ('queued','running') AND a.cancellation_requested=0)", (search,))]
 
     @staticmethod
+    def assert_retry_admissible(search, jobs, conn):
+        # A stopped subscriber can rejoin an assessment that still serves
+        # another search. Fence stopped or failed owners before spending a retry.
+        owners = conn.execute(
+            "SELECT DISTINCT g.action_run_id FROM preparation_assessment_requests r "
+            "JOIN preparation_assessment_generations g ON g.vacancy_id=r.vacancy_id AND g.profile_id=r.profile_id "
+            "AND g.generation<=r.generation JOIN app_action_runs a ON a.run_id=g.action_run_id "
+            "WHERE r.search_id=? AND r.job_id=ANY(?::text[]) "
+            "AND (g.status IN ('failed','cancelled') OR a.cancellation_requested=1)",
+            (search, jobs),
+        )
+        assert_retryable_owners((_key(owner[0], stage) for owner in owners for stage in ("requirements", "fit")), conn)
+
+    @staticmethod
     def links(search, conn):
         return [dict(row) for row in conn.execute(
             'SELECT r.job_id AS "jobId", r.vacancy_id AS "vacancyId", r.profile_id AS "profileId", '

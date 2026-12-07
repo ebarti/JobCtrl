@@ -5,7 +5,7 @@ queue behavior must be verified in the integrated Python application. This page
 states reliability requirements, not measured throughput or a guarantee that
 migration is complete.
 
-## New-search cohort preparation
+## Search preparation
 
 New search admissions persist their execution policy with the action in the
 same transaction. Existing actions return their retained admission unchanged;
@@ -13,7 +13,13 @@ queued legacy work and retries keep their original policy and request IDs.
 Pending preparations promote to running explicitly, and cancellation seals
 pending as well as running work.
 
-The fixed cohort of up to ten newly discovered jobs uses bounded, ordered workers for independent
+Current searches can subscribe to the same vacancy assessment. Each search
+keeps its own cutoff and receives the shared result through its own delivery
+action. Search roots can wait concurrently while one runnable source request
+uses the next available worker slot. A source cooldown or ordinary pacing
+wait releases that capacity to actions and assessments.
+
+Earlier admissions using a fixed cohort of up to ten newly discovered jobs use bounded, ordered workers for independent
 model lanes. Within each job, accepted prerequisite results and exact posting
 versions still gate subsequent work. Saved lane capacities remain admission
 limits; they are not raised to enable overlap. A finite daily monetary cap
@@ -22,33 +28,33 @@ calls. Larger cohorts keep the per-job preparation policy. The route is stored
 with the frozen target IDs, before model work. A request that exceeds the model
 size limit reports the refusal through its recorded stage outcome.
 
-New searches record the single-job Requirements input format when their action
-is admitted. Searches already in the queue and retries of those searches use
-their original format for every target. On the per-job route, the current
-format shares repeated field lists, verbatim strings and citation path layouts
-within each complete catalog comparison. It preserves the exact source and
-segment identities and every required assignment. The worker still settles each
-comparison before the next. Large catalog comparisons can reach the selected
-provider's transport or context limit.
+Requirements claims each fully qualified demand so distinct postings can reuse
+an accepted mapping while unrelated demands proceed concurrently. The matcher
+checks the versioned candidates from retrieval. An uncertain or novel result
+from a shortlist requires the full catalog before publication. Publication
+revalidates the catalog heads, posting sources and snapshot in a short
+transaction. The model comparison runs outside that transaction. Older
+admissions and their retries keep their original comparison format.
 
-Enrichment, role analysis, Requirements and Fit scoring wait when an active
-model call holds their lane or a finite monetary policy serializes provider
-calls. The action retains its stage and emits a `PreparationWaitingForCapacity`
+Requirements and scoring have no default lane cap. Other model lanes default
+to one concurrent call. An explicit lane concurrency setting applies to its
+lane. An uncapped lane with a token limit waits for the active call to settle
+before admitting another, and a finite daily monetary policy serializes model
+calls across lanes. An action waiting on capacity retains its stage and emits a `PreparationWaitingForCapacity`
 event with the run, job (for per-job work), stage and capacity reason. Each
 attempt to acquire capacity rechecks current accounting and cancellation. The
-worker gives scoring calls already waiting for a full lane the next available
-turn in arrival order, including when a job has another wording check to run.
-The same order applies when a full scoring lane also hits a Codex weekly
-reservation. A weekly wait caused by another lane preserves an existing scoring
-turn without creating a new one. This ordering applies to actions that opt in
-to capacity waits in the same worker. The database still enforces the saved lane
-and monetary limits. The
+worker gives scoring calls already waiting for their lane or for an active
+scoring call's settlement the next admission turn in arrival order, including
+when a job has another wording check to run. A weekly wait caused by another
+lane preserves an existing scoring turn. The ordering applies to actions that
+opt in to capacity waits in the same worker and releases the turn at admission,
+before provider execution. The
 gateway allocates the receipt together with the owner's Requirements or initial
 cohort Fit reservation after admission succeeds. Provider execution occurs once
 outside the capacity wait. Exhausted spend, unresolved accounting and provider
 failures retain their own outcomes.
 
-Requirements stages exact extraction results without presenting them as
+For earlier cohort admissions, Requirements stages exact extraction results without presenting them as
 accepted requirements. One owner determination then reconciles every incoming
 cohort member and the complete retained catalog, including hidden meanings.
 Job/extraction-scoped incoming identities prevent unrelated local IDs from

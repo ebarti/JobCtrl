@@ -1,4 +1,4 @@
-import { action, expect, json, terminal, test } from "../harness/fixtures.js";
+import { action, completed, expect, json, test, type ExternalCall } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { modelSources, typedExtraction } from "./requirements-data.js";
@@ -26,31 +26,36 @@ test("Jobs shows active and queued Fit work while the search is still acquiring 
     description: `Operate synthetic service ${index + 1}.`,
   }));
   source.respond(indeedPage({ jobs: postings, cursor: "next-live-fit-page", complete: false }));
-  const postingCheck = await app.external.next({ match: call => call.path === "/model"
-    && call.body["operation"] === "requirements.extract" });
-  expect(postings.map(posting => posting.description)).toContain(modelSources(postingCheck)[0]!.text);
+  const nextPostingCheck = () => app.external.next({ match: (call) => call.body?.["operation"] === "requirements.extract" });
+  const postingCheck = await nextPostingCheck();
 
   const run = () => json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   await expect.poll(async () => (await run()).jobIds.length).toBe(4);
   expect(await run()).toMatchObject({ status: "running", cohortFrozen: false });
-  const table = page.getByRole("table", { name: "Jobs table" });
-  const checkingLink = page.getByRole("link", { name: "Checking the job", exact: true });
-  const checking = table.locator(checkingLink);
-  const queued = table.getByRole("link", { name: "Fit queued", exact: true });
-  await expect(checking.or(queued)).toHaveCount(postings.length);
-  await expect(checking.first()).toBeVisible();
+  const running = page.getByRole("table", { name: "Jobs table" }).getByRole("row").filter({
+    has: page.getByRole("link", { name: "Checking the job", exact: true }),
+  });
+  const queued = page.getByRole("table", { name: "Jobs table" }).getByRole("link", { name: "Fit queued", exact: true });
+  await expect(running.first()).toBeVisible();
   await expect(queued.first()).toBeVisible();
-  expect(await checking.count()).toBeLessThanOrEqual(2);
-  await table.getByRole("row").filter({ has: checkingLink }).first().getByRole("link", { name: /Synthetic Engineer/ }).click();
+  await running.first().getByRole("link", { name: /Synthetic Engineer/ }).click();
   await expect(page.getByRole("definition").filter({ hasText: "Checking the job" })).toBeVisible();
 
-  // Finish the held Requirements check so the next source page can take a slot.
-  postingCheck.reply(typedExtraction(postingCheck, {}));
+  const pending = new Set(postings.map(posting => posting.description));
+  function reply(call: ExternalCall) {
+    expect(pending.delete(modelSources(call)[0]!.text)).toBe(true);
+    call.reply(typedExtraction(call, {}));
+  }
+
+  // Finish the held Requirements turn so the source can acquire a worker slot.
+  reply(postingCheck);
   const nextPage = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
   expect(nextPage.body["query"]).toContain('cursor: "next-live-fit-page"');
-  await json(api, "post", `/v1/action-runs/${search.runId}/cancel`, {});
-  expect((await terminal(api, search.runId)).status).toBe("cancelled");
-  if (!nextPage.closed) nextPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
-  expect(app.external.calls.filter(call => call.path === "/jobstreaming/indeed")).toHaveLength(2);
-  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
+  nextPage.respond(indeedPage({ jobs: [], cursor: null, complete: true }));
+  while (pending.size) reply(await nextPostingCheck());
+
+  expect((await completed(api, search.runId)).result).toMatchObject({
+    status: "completed", newJobs: 4,
+  });
+  expect(await run()).toMatchObject({ cohortFrozen: true });
 });

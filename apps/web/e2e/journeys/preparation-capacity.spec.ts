@@ -3,7 +3,7 @@ import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, getJsonAfterIdle, json, modelCall, terminal, test } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { catalogMatching, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
 import { serveQualification } from "./search-assessment-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 
@@ -19,6 +19,44 @@ async function waitEvents(api: APIRequestContext, runId: string, stage: string, 
   const { events } = await getJsonAfterIdle<{ events: { payload: { reason: string } }[] }>(api, `/v1/events?${query}`);
   return events.filter((event) => event.payload.reason === reason).length;
 }
+
+test("the uncapped Requirements lane admits five independent extractions on eight worker slots", async ({ api, app, page }) => {
+  const settings = await json<{ revision: number; workerActivitySlots: number }>(api, "get", "/v1/settings");
+  expect(settings.workerActivitySlots).toBe(8);
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
+  const descriptions = [
+    "Preparar diagramas para un circuito eléctrico.",
+    "Mantener los procedimientos de recuperación de datos.",
+    "Organizar el transporte de una colección itinerante.",
+    "Diseñar consultas para un servicio de informes.",
+    "Gestionar las pruebas de accesibilidad de formularios.",
+  ];
+  const postings = await Promise.all(descriptions.map((description, index) => capturePosting(api, 980 + index, description)));
+  const runs = await Promise.all(postings.map((job) => action(api, "requirements.refresh", {
+    job_id: job.job_id, expected_posting_revision: job.revision, expected_revision: 0,
+  })));
+  const held = await Promise.all(postings.map(() => modelCall(app, "requirements.extract")));
+  expect(held.map((call) => modelSources(call)[0]!.text).sort()).toEqual([...descriptions].sort());
+  const telemetry = await json<{ modelLanes: unknown }>(api, "get", "/v1/telemetry/pipeline");
+  expect(telemetry.modelLanes).toMatchObject({ lanes: expect.arrayContaining([
+    expect.objectContaining({ lane: "requirements", active: 5, unresolved: 0, capacity: null, availableCapacity: null }),
+  ]) });
+  await page.goto("/pipelines");
+  const capacity = page.getByRole("region", { name: "Worker and model capacity" });
+  await expect(capacity.getByText(/Configured activity slots: 8/)).toBeVisible();
+  await expect(capacity.getByText(/requirements: 5 active · No lane cap/i)).toBeVisible();
+
+  for (const call of held) {
+    call.reply(typedExtraction(call, { classification: "non_english", status: "unsupported_language" }));
+  }
+  await Promise.all(runs.map(run => completed(api, run.runId)));
+  for (const posting of postings) {
+    const snapshot = await json(api, "get", `/v1/jobs/${posting.job_id}/requirements`);
+    expect(snapshot).toMatchObject({ job_id: posting.job_id, revision: 1, posting_revision: posting.revision,
+      stale: false, status: "unsupported_language" });
+  }
+  expect(app.external.calls.filter(call => call.path === "/model")).toHaveLength(5);
+});
 
 test("a search waiting for the Requirements lane survives worker replacement, cancellation of another waiter, and scores once", async ({ api, app }) => {
   test.setTimeout(120_000);
@@ -140,5 +178,31 @@ test("a preparation waiting on monetary serialization respects the actual settle
     api, "get", `/v1/jobs/${target.job_id}/snapshots`);
   const attempt = history.attempts.find((item) => item.failure_code === "role_analysis_failed");
   expect(attempt?.data.failures).toMatchObject([{ code: "spend_limit_reached" }]);
+  expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(1);
+});
+
+test("an uncapped lane still settles explicitly limited token usage before admitting a peer", async ({ api, app }) => {
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", {
+    expectedRevision: settings.revision, dailyBudgetUsd: 0, laneTokenLimits: { requirements: 15 },
+  });
+  const holder = await capturePosting(api, 990, "Mantener las herramientas del equipo.");
+  const target = await capturePosting(api, 991);
+  const pending = api.post(`/v1/jobs/${holder.job_id}/requirements`, {
+    data: { expected_posting_revision: holder.revision, expected_revision: 0 },
+  });
+  const held = await modelCall(app, "requirements.extract");
+  const run = await action(api, "preparation.run", { recipe: "score", job_ids: [target.job_id], resume_mode: "baseline" });
+  await expect.poll(() => waitEvents(api, run.runId, "requirements", "model_lane_busy")).toBe(1);
+  const telemetry = await json<{ modelLanes: unknown }>(api, "get", "/v1/telemetry/pipeline");
+  expect(telemetry.modelLanes).toMatchObject({ monetarySerialization: false, lanes: expect.arrayContaining([
+    expect.objectContaining({ lane: "requirements", active: 1, capacity: null, tokenSerialization: true }),
+  ]) });
+  held.respond({ value: typedExtraction(held, { classification: "non_english", status: "unsupported_language" }),
+    usage: { input_tokens: 10, output_tokens: 5, cost_usd: 0.0001 } });
+  expect((await pending).ok()).toBe(true);
+  expect(await terminal(api, run.runId)).toMatchObject({ status: "failed" });
+  const result = await json<{ steps: { stage: string; errorCode: string }[] }>(api, "get", `/v1/preparation/runs/${run.runId}`);
+  expect(result.steps).toContainEqual(expect.objectContaining({ stage: "requirements", errorCode: "spend_limit_reached" }));
   expect(app.external.calls.filter((call) => call.path === "/model")).toHaveLength(1);
 });
