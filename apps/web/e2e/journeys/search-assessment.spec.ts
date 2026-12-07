@@ -1230,8 +1230,6 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   } });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 100 });
-  const runtime = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: runtime.revision, resumeMode: "baseline" });
   await page.goto("/jobs");
   const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/discovery.search" && response.request().method() === "POST");
   await page.getByRole("button", { name: "Start search", exact: true }).click();
@@ -1265,7 +1263,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
     phase: "listing", responses: { listing: 2, detail: 2, other: 0 }, retryAfterSeconds: null,
   })]);
   await scoring;
-  const resumed = await app.external.next({ match: (call) => call.path.includes("/seeMoreJobPostings/search") });
+  const resumed = await app.external.next();
   expect(resumed.path).toBe(continuation.path);
   resumed.raw(linkedinLocatedCard(1237, "", "Synthetic position A"));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1,

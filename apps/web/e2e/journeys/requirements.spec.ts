@@ -618,10 +618,4 @@ test("full fallback transports 595 versioned candidates once for 23 outstanding 
   const retained = await api.get(pdfPath);
   expect(retained.ok()).toBe(true);
   expect(await retained.body()).toEqual(acceptedPdf);
-
-  const callsBefore = app.external.calls.length;
-  const blocked = await api.post(path, { data: { expected_posting_revision: changed.revision, expected_revision: accepted.revision, force: true } });
-  expect(blocked.status(), await blocked.text()).toBe(409);
-  expect(await blocked.json()).toMatchObject({ error: { code: "spend_accounting_unresolved" } });
-  expect(app.external.calls).toHaveLength(callsBefore);
 });

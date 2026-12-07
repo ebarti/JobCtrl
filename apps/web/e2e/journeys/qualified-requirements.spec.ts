@@ -71,8 +71,7 @@ test("concurrent new qualified catalog standards recheck a competing publication
     url: `https://example.com/vacancies/${id}`, title: "Synthetic response role", company: "Synthetic employer", description,
   });
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0,
-    laneConcurrency: { requirements: 2 } });
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
   const aText = "Restore the service after an outage.";
   const bText = "Recover service following an interruption.";
   const a = await save("race-a", aText);

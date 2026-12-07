@@ -16,7 +16,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   const { sources } = await json<{ sources: { path?: string[]; source_id: string }[] }>(api, "get", "/v1/profile/sources");
   const educationId = sources.find((row) => row.path?.[1] === "education_entries")!.source_id;
   const userSettings = await json<{ revision: number; workerActivitySlots: number; laneConcurrency: Record<string, number> }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0, resumeMode: "baseline" });
+  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0 });
   const discoverySettings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
     expectedRevision: discoverySettings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 100, resultsPerSite: 100,
