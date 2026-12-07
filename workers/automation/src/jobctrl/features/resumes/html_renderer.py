@@ -80,6 +80,11 @@ body {
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
+@media print {
+  /* Keep fractional glyph advances. Linux Chromium otherwise rounds them to
+     screen pixels, making kerning look like word spaces to PDF text readers. */
+  body { text-rendering: geometricPrecision; }
+}
 .resume-page {
   inline-size: 210mm;
   min-block-size: 297mm;
