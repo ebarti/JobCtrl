@@ -18,6 +18,7 @@ export const resumeSelectionPredecessor = "8df7ec6af62c1d9f9e316af885334bac45e3e
 export const resumeWordingIdPredecessor = "7d3d08b411c7a92c3d0de905b72e7f8a8edaf787";
 
 export const fitQuoteRefusalPredecessor = "c74623024774976da7edde04836063340b549e1c";
+export const chromeReaderStagePredecessor = "89e6b62198e4525480ea4a03008385bdc7671cd5";
 
 export const upgradeRevisions = Object.freeze([
   "db8043d5f86389e1427d5335e3da336dc35437f6",
@@ -47,6 +48,7 @@ export const upgradeRevisions = Object.freeze([
   sharedSearchPredecessor,
   draftReceiptPredecessor,
   fitQuoteRefusalPredecessor,
+  chromeReaderStagePredecessor,
   resumeSelectionPredecessor,
   resumeWordingIdPredecessor,
   "be1085c42a6b477eb632fc7b9677341d7eeb6bd2",

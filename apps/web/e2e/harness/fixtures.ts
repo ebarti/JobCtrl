@@ -47,7 +47,7 @@ export type ApplicationStack = {
     readerProtocol: string | null;
     lastSeen: number;
     tasks: { taskId: string; state: string; authorized: boolean; outcome: string | null; reason: string | null;
-      diagnosticsInReceipt: boolean }[];
+      stage?: string; diagnosticsInReceipt: boolean }[];
   }>;
   discoveryCheckpoint(runId: string): Promise<{
     adapters: { unitId: string; site: string; state: Record<string, unknown>; emittedCount: number; completed: boolean; requestFingerprint: string; acknowledgedKeys: string[] }[];
