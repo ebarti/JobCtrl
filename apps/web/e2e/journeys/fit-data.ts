@@ -124,7 +124,7 @@ type CoverageChoice = {
 };
 
 export function groupedCoverageDecision(call: ExternalCall, options: CoverageChoice) {
-  expect(call.body["prompt_version"]).toBe("fit-wording-coverage-demand-v1");
+  expect(["fit-wording-coverage-demand-v1", "fit-fixed-job-wording-v1"]).toContain(call.body["prompt_version"]);
   return coverageResponse(call, options, true);
 }
 

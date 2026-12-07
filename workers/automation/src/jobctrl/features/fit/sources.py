@@ -214,9 +214,11 @@ def citations_still_bound(refs: list[dict], facts: list[dict]) -> bool:
                and ref["quote"] in index[ref["source_id"]]["text"] for ref in refs)
 
 
-def approved_fingerprint(profile: dict) -> str:
+def approved_fingerprint(profile: dict, achievement_ids=None) -> str:
     """Exact accepted expression inventory, excluding proposal bookkeeping."""
-    return fingerprint(sorted(profile["approved_variants"], key=lambda row: row["variant_id"]))
+    approved = (row for row in profile["approved_variants"]
+                if achievement_ids is None or row["achievement_id"] in achievement_ids)
+    return fingerprint(sorted(approved, key=lambda row: row["variant_id"]))
 
 
 class FrozenFitProfileSnapshot:

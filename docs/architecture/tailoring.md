@@ -83,6 +83,16 @@ approvals and template. Grouped wording checks and any proposals continue in the
 wording checkpoint. Their supplemental coverage updates leave the document
 revision, PDF bytes and any recorded acceptance unchanged. The draft reports
 coverage pending, checked or stale independently of its document freshness.
+
+New automatic fixed-draft checks and explicit retries of that Search output
+bind the already-rendered approval, current Fit and exact job demands. They
+reuse accepted expression relations and check only missing pairs for this job.
+A retained source-bound no-gap decision can settle the same inputs again.
+The draft records coverage against its rendered wording and keeps reusable
+wording assignments intact. A worthwhile new expression gap triggers the
+complete protected check for that achievement before Profile can propose text.
+Library refresh and relevant multiple-option selection use the complete group.
+
 The same Search action can check newly approved wording against its exact
 current Fit and Requirements without repeating factual qualification. If a later
 individual approval adds an option, exact current selection decides whether the

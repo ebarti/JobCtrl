@@ -45,6 +45,10 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
             raise ConflictError("The user scoring guidance changed during assessment.")
 
     def _assert_sources(self, connection, profile_snapshot, requirements_snapshot, *, full_profile=False):
+        if isinstance(requirements_snapshot, JobCoverageSources) and not requirements_snapshot.include_peers:
+            # Fixed-document checks validate only the approvals on this job's
+            # eligible achievements, plus the same factual and Fit fences.
+            full_profile = False
         self._assert_profile(connection, profile_snapshot, full_profile=full_profile)
         if isinstance(requirements_snapshot, JobCoverageSources):
             self.requirements.assert_current(requirements_snapshot.job_requirements, connection=connection)
@@ -205,14 +209,21 @@ class FitStore(RefreshStorage, AssociationStorage, CurrentWordingStorage, Initia
                         "assessmentId": accepted["assessment_id"], "profileId": record["profile_id"]}, record["profile_id"])
             return accepted
 
-    def publish_coverage(self, relation, profile_snapshot, requirements_snapshot, assessment, *, cancelled=lambda: False):
+    def publish_coverage(self, relation, profile_snapshot, requirements_snapshot, assessment, *,
+                         cancelled=lambda: False, preserve_current=False):
         with self._database.transaction() as connection:
             self._check_cancelled(cancelled)
             self._assert_sources(connection, profile_snapshot, requirements_snapshot, full_profile=True)
             self._assert_assessment(connection, assessment)
+            if preserve_current:
+                current = self.coverage(relation["profile_id"], relation["requirement_id"], relation["requirement_revision"],
+                    relation["assessment_id"], relation["variant_id"], relation["variant_revision"], connection=connection)
+                if current is not None and current["variant_fingerprint"] == relation["variant_fingerprint"]:
+                    return current
             if self.save_coverage(connection, relation):
                 self._event(connection, "FitCoverageUpdated", {"requirementId": relation["requirement_id"],
                             "variantId": relation["variant_id"], "relationId": relation["relation_id"]}, assessment["profile_id"])
+            return relation
 
     def publish_wording_request(self, binding, profile_snapshot, requirements_snapshot, assessment, *, cancelled=lambda: False):
         with self._database.transaction() as connection:

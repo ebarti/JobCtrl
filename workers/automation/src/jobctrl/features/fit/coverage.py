@@ -26,6 +26,20 @@ from .sources import (
 )
 
 
+FIXED_JOB_WORDING_PROMPT = "fit-fixed-job-wording-v1"
+FIXED_JOB_WORDING_INSTRUCTIONS = (
+    "Check only the supplied demands of the current job against this achievement's sole approved text. "
+    "Any returned selection describes the supplied job only. It cannot change reusable wording assignments. "
+    "Choose propose_wording only if the owned evidence supports a meaningful improvement for a supplied demand. "
+    "A partial or negative expression relation does not by itself establish such an improvement.\n\n"
+    + GROUPED_COVERAGE_INSTRUCTIONS
+)
+
+
+class _FixedJobAlreadyCovered(Exception):
+    """The exact approved text gained positive coverage before dispatch."""
+
+
 def variant_fingerprint(variant: dict) -> str:
     return fingerprint({key: variant.get(key) for key in (
         "variant_id", "revision", "achievement_id", "text", "approval_id", "source_refs",
@@ -37,10 +51,63 @@ class Coverage:
         self.model, self.profile, self.store = model, profile, store
         self.qualification = qualification
 
+    def plan_fixed_job(self, read, profile_snapshot, requirements_snapshot, requirements, selected_variants):
+        profile = dto(profile_snapshot)
+        facts = fact_sources(profile)
+        read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=False)
+        groups, _, _ = collect_groups(read, profile, requirements, include_peers=False)
+        pinned_variants = {row["achievement_id"]: variant_fingerprint(row) for row in selected_variants}
+        known = {}
+        for ident, entries in groups.items():
+            approved = [row for row in profile["approved_variants"] if row["achievement_id"] == ident]
+            if len(approved) != 1 or variant_fingerprint(approved[0]) != pinned_variants.get(ident):
+                return None
+            variant = approved[0]
+            known[ident] = [relation["relation_id"] for requirement, assessment in entries
+                if (relation := read.coverage(profile["profile_id"], requirement["requirement_id"],
+                    requirement["requirement_revision"], assessment["assessment_id"], variant["variant_id"], variant["revision"]))
+                and relation["variant_fingerprint"] == variant_fingerprint(variant)
+                and citations_still_bound(relation["source_refs"], facts)]
+        return {"bindings": group_bindings(groups), "approved": approved_fingerprint(profile, groups), "relations": known}
+
+    def _fixed_job_relations(self, profile, entries, variants, relation_ids):
+        variant, = variants
+        expected = {(qualification_key(requirement), assessment["assessment_id"]) for requirement, assessment in entries}
+        relations = {}
+        with self.store.read_snapshot() as read:
+            for relation_id in relation_ids:
+                relation = read.coverage_relation(relation_id)
+                if (not relation or relation["profile_id"] != profile["profile_id"]
+                        or (qualification_key(relation), relation["assessment_id"]) not in expected
+                        or relation["variant_fingerprint"] != variant_fingerprint(variant)):
+                    raise ConflictError("The admitted wording coverage no longer matches the fixed draft's sources.")
+                relations[relation_key(relation, variant)] = relation
+        return relations
+
+    def _fixed_job_record(self, scope_key, group_key, relations):
+        exact = self.store.wording_group_decision(group_key)
+        if exact is not None:
+            return exact
+        by_record = {}
+        for relation in relations.values():
+            previous = relation.get("provenance", {}).get("fixed_job_group_key")
+            if previous:
+                by_record.setdefault(previous, set()).add(relation["relation_id"])
+        relation_ids = {row["relation_id"] for row in relations.values()}
+        for previous, published in by_record.items():
+            retained = self.store.wording_group_decision(previous)
+            if (retained is not None and retained.get("fixed_job_scope") == scope_key
+                    and relation_ids == set(retained["fixed_input_relation_ids"]).union(published)):
+                return retained
+        return None
+
     async def refresh(self, profile_snapshot, requirements_snapshot, requirements: list[dict], *,
                       prepare_wording=True, cancelled=lambda: False, operation=None,
                       assessed_receipts: frozenset[str] = frozenset(), model_owner: str | None = None,
-                      expected_score_revision: int | None = None) -> dict:
+                      expected_score_revision: int | None = None, fixed_job_plan=None,
+                      authoring_scope: dict[str, list[str]] | None = None, recovery_owner=None) -> dict:
+        fixed_job = fixed_job_plan is not None
+        achievement_ids = frozenset(authoring_scope) if authoring_scope is not None else None
         if requirements_snapshot.get("status") == "partial":
             self._check_cancelled(cancelled, operation)
             return {"status": "skipped", "reason": "requirements_partial", **self._result([], operation)}
@@ -69,17 +136,25 @@ class Coverage:
         self._check_cancelled(cancelled, operation)
         lookup_cache = QualificationLookupCache() if operation is None and "job_id" in requirements_snapshot else None
         with self.store.read_snapshot() as read:
-            read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=False)
-            groups, catalog, maintained = collect_groups(read, profile, requirements, lookup_cache=lookup_cache)
+            read.validate_sources(profile_snapshot, requirements_snapshot, facts_only=fixed_job)
+            groups, catalog, maintained = collect_groups(read, profile, requirements,
+                lookup_cache=lookup_cache if not fixed_job else None, include_peers=not fixed_job,
+                achievement_ids=achievement_ids)
+            if fixed_job and group_bindings(groups) != fixed_job_plan["bindings"]:
+                raise ConflictError("The admitted sources for this fixed-draft wording check changed.", reason="stale_fixed_wording_sources")
+            if fixed_job and approved_fingerprint(profile, groups) != fixed_job_plan["approved"]:
+                raise ConflictError("The approved wording inventory changed during coverage.", reason="stale_approved_wording")
             if lookup_cache is not None:
                 requirements_snapshot = JobCoverageSources(requirements_snapshot, requirements,
-                    group_bindings(groups), approved_fingerprint(profile), lookup_cache, expected_score_revision)
+                    group_bindings(groups), approved_fingerprint(profile, groups if fixed_job else None), lookup_cache, expected_score_revision,
+                    include_peers=not fixed_job, achievement_ids=achievement_ids)
                 requirements_snapshot.assert_score_current(read)
             else:
                 requirements_snapshot = catalog
             group_fingerprints = {ident: read.current_wordings_fingerprint(profile["profile_id"], achievement_ids=[ident])
-                                  for ident in groups}
+                                  for ident in groups} if not fixed_job else {}
 
+        promotions = {}
         prepared = []
         assessed = reused = assessed_groups = reused_groups = 0
         proposals = []
@@ -89,10 +164,14 @@ class Coverage:
             entries.sort(key=lambda item: qualification_key(item[0]))
             approved = [row for row in variants if row["achievement_id"] == achievement_id]
             heads = [row for row in maintained if row["achievement_id"] == achievement_id]
-            relations, reused_count = self._current_relations(
-                profile, entries, approved, facts, profile_snapshot, requirements_snapshot, cancelled, operation,
-                maintained=heads,
-            )
+            if fixed_job:
+                relations = self._fixed_job_relations(profile, entries, approved, fixed_job_plan["relations"][achievement_id])
+                reused_count = len(relations)
+            else:
+                relations, reused_count = self._current_relations(
+                    profile, entries, approved, facts, profile_snapshot, requirements_snapshot, cancelled, operation,
+                    maintained=heads,
+                )
             previous_assessments = sum(row.get("determination_id") in assessed_receipts for row in relations.values())
             assessed += previous_assessments
             reused += reused_count - previous_assessments
@@ -102,17 +181,21 @@ class Coverage:
         # under another supported achievement can satisfy the requirement too.
         for achievement_id, entries, approved, relations, heads in current_groups:
             self._check_cancelled(cancelled, operation)
-            rebound = rebind_mapping(self, profile=profile, entries=entries, variants=approved, relations=relations,
-                heads=heads, profile_snapshot=profile_snapshot, requirements_snapshot=requirements_snapshot,
-                achievement_id=achievement_id, expected_fingerprint=group_fingerprints[achievement_id],
-                cancelled=cancelled, operation=operation)
-            if rebound or current_mapping(entries, approved, relations, heads):
+            if fixed_job:
+                complete = len(relations) == len(entries) and all(row["covered"] for row in relations.values())
+            else:
+                complete = rebind_mapping(self, profile=profile, entries=entries, variants=approved, relations=relations,
+                    heads=heads, profile_snapshot=profile_snapshot, requirements_snapshot=requirements_snapshot,
+                    achievement_id=achievement_id, expected_fingerprint=group_fingerprints[achievement_id],
+                    cancelled=cancelled, operation=operation) or current_mapping(entries, approved, relations, heads)
+            if complete:
                 assessed_here = (any(row.get("determination_id") in assessed_receipts for row in relations.values())
                                  or any((head.get("selection_provenance") or {}).get("receipt_id") in assessed_receipts for head in heads))
                 assessed_groups += int(assessed_here)
                 reused_groups += int(not assessed_here)
                 continue
-            retained_ids, retained = self._retained_requests(profile, inventory[achievement_id], entries)
+            retained_ids, retained = self._retained_requests(profile, inventory[achievement_id], entries,
+                                                            owned_by=recovery_owner)
             missing = {relation_key(requirement, variant)
                        for requirement, _ in entries for variant in approved
                        if relation_key(requirement, variant) not in relations}
@@ -120,10 +203,17 @@ class Coverage:
                            if not any(relation.get("covered") for (ident, _), relation in relations.items()
                                       if ident == qualification_key(requirement))}
             group_facts, sources, bindings, group_key = self._group_inputs(
-                profile, inventory[achievement_id], entries, approved, facts, maintained=heads,
+                profile, inventory[achievement_id], entries, approved, facts, maintained=heads, owned_only=fixed_job,
             )
+            fixed_scope = None
+            if fixed_job:
+                fixed_scope = group_key
+                prior_ids = sorted(row["relation_id"] for row in relations.values())
+                group_key = "fixed-job:" + fingerprint([fixed_scope, prior_ids])
+                retained_record = self._fixed_job_record(fixed_scope, group_key, relations)
+            else:
+                retained_record = self.store.wording_group_decision(group_key)
             owned_ids = {ref["source_id"] for row in bindings for ref in row["evidence_refs"]}
-            retained_record = self.store.wording_group_decision(group_key)
             if retained_record is None and operation is not None:
                 retained_record = operation.checkpoint_value(group_key)
             execution = self.model.freeze_execution() if operation is None and retained_record is None else None
@@ -133,6 +223,14 @@ class Coverage:
                 # changed the group while the gateway refreshed its capacity.
                 with self.store.read_snapshot(connection) as read:
                     read.validate_sources(profile_snapshot, requirements_snapshot)
+                    if fixed_job:
+                        variant, = approved
+                        if all((latest := read.coverage(profile["profile_id"], requirement["requirement_id"],
+                                requirement["requirement_revision"], assessment["assessment_id"],
+                                variant["variant_id"], variant["revision"]))
+                                and latest["covered"] and latest["variant_fingerprint"] == variant_fingerprint(variant)
+                                for requirement, assessment in entries):
+                            raise _FixedJobAlreadyCovered
 
             async def accept_group():
                 record = retained_record
@@ -142,13 +240,17 @@ class Coverage:
                                                for requirement, assessment in entries for variant in approved
                                                if relation_key(requirement, variant) in missing]
                         request = dict(
-                            operation="fit.wording-coverage-grouped", instructions=GROUPED_COVERAGE_INSTRUCTIONS,
+                            operation="fit.wording-coverage-grouped",
+                            instructions=FIXED_JOB_WORDING_INSTRUCTIONS if fixed_job else GROUPED_COVERAGE_INSTRUCTIONS,
                             sources=sources, response_schema=GroupedCoverageDecision.model_json_schema(),
                             context={
                                 "binding": {"profile_id": profile["profile_id"], "achievement_id": achievement_id,
                                             "achievement_source_refs": inventory[achievement_id].get("source_refs", []),
-                                            "requirements": bindings, "approved_variants": approved},
-                                "accepted_qualifications": [assessment for _, assessment in entries],
+                                            "requirements": [
+                                                {key: value for key, value in row.items() if key != "accepted_evidence_refs"}
+                                                for row in bindings] if fixed_job else bindings, "approved_variants": approved},
+                                **({"scope": "fixed_job"} if fixed_job else {
+                                    "accepted_qualifications": [assessment for _, assessment in entries]}),
                                 "missing_relations": requested_relations,
                                 "current_relations": list(relations.values()),
                                 "current_wordings": wording_selection_inputs(heads),
@@ -156,12 +258,12 @@ class Coverage:
                                                                    if qualification_key(row) not in outstanding}),
                                 "covered_demand_bindings": [qualification_binding(row) for row, _ in entries
                                                             if qualification_key(row) not in outstanding],
-                                "retained_requirement_ids": sorted({row["requirement_id"] for row, _ in entries
-                                                                    if qualification_key(row) in retained_ids}),
-                                "retained_demand_bindings": [qualification_binding(row) for row, _ in entries
-                                                             if qualification_key(row) in retained_ids],
-                                "retained_requests": retained,
-                            }, prompt_version=WORDING_PROMPT_VERSION,
+                                "retained_requirement_ids": [] if fixed_job else sorted({row["requirement_id"] for row, _ in entries
+                                                                                         if qualification_key(row) in retained_ids}),
+                                "retained_demand_bindings": [] if fixed_job else [qualification_binding(row) for row, _ in entries
+                                                                                 if qualification_key(row) in retained_ids],
+                                "retained_requests": [] if fixed_job else retained,
+                            }, prompt_version=FIXED_JOB_WORDING_PROMPT if fixed_job else WORDING_PROMPT_VERSION,
                         )
                         if execution is not None:
                             request["execution"] = execution
@@ -181,11 +283,16 @@ class Coverage:
                                 read.validate_sources(profile_snapshot, requirements_snapshot)
                         # Preserve the existing owner and its recovery digest.
                         group_owner = "coverage:" + fingerprint((profile["profile_id"], achievement_id))
-                        with model_child_scope(model_owner, group_owner):
-                            result, provenance = await decide(self.model, schema=GroupedCoverageDecision, **request,
-                                on_admitted=validate_admission if expected_score_revision is not None else None)
+                        try:
+                            with model_child_scope(model_owner, group_owner):
+                                result, provenance = await decide(self.model, schema=GroupedCoverageDecision, **request,
+                                    on_admitted=validate_admission if expected_score_revision is not None else None)
+                        except _FixedJobAlreadyCovered:
+                            return None
                         self._validate_group(result, achievement_id, entries, approved, group_facts, sources,
-                                             missing, relations, retained_ids, outstanding, owned_ids=owned_ids)
+                                             missing, relations, set() if fixed_job else retained_ids, outstanding, owned_ids=owned_ids)
+                        if fixed_job:
+                            provenance = {**provenance, "fixed_job_group_key": group_key}
                         record = {
                             "contract_version": CONTRACT_VERSION,
                             "group_key": group_key, "profile_id": profile["profile_id"], "achievement_id": achievement_id,
@@ -195,6 +302,7 @@ class Coverage:
                             "approved_variant_fingerprints": [{"variant_id": row["variant_id"], "revision": row["revision"],
                                                               "fingerprint": variant_fingerprint(row)} for row in approved],
                             "decision": result.model_dump(), "provenance": provenance, "created_at": now(),
+                            **({"fixed_job_scope": fixed_scope, "fixed_input_relation_ids": prior_ids} if fixed_job else {}),
                         }
                         self._check_cancelled(cancelled, operation)
                         if operation is not None:
@@ -210,15 +318,19 @@ class Coverage:
                                                        for row in record["requested_relations"]})
                     accepted_record = self.store.publish_wording_group_decision(
                         record, profile_snapshot, requirements_snapshot, [assessment for _, assessment in entries],
-                        expected_wordings=group_fingerprints[achievement_id] if isinstance(requirements_snapshot, JobCoverageSources) else None,
+                        expected_wordings=group_fingerprints.get(achievement_id) if isinstance(requirements_snapshot, JobCoverageSources) else None,
                         cancelled=cancelled,
                     )
                 return accepted_record, record, result, provenance, inferred
 
-            accepted_record, record, result, provenance, inferred = await (
-                retry_model_admission_outside_coordination("scoring", accept_group)
-                if operation is None and retained_record is None else accept_group()
-            )
+            checked = await (retry_model_admission_outside_coordination("scoring", accept_group)
+                             if operation is None and retained_record is None else accept_group())
+            if checked is None:
+                reused += len(entries) - len(relations)
+                reused_groups += 1
+                proposals.extend(retained)
+                continue
+            accepted_record, record, result, provenance, inferred = checked
             if accepted_record != record:
                 record = accepted_record
                 result = GroupedCoverageDecision.model_validate(record["decision"])
@@ -241,9 +353,21 @@ class Coverage:
                 variant = variant_index[decision.variant_id]
                 relation = coverage_record(decision, profile=profile, requirement=requirement, assessment=assessment,
                     variant=variant, facts=group_facts, provenance=provenance, variant_fingerprint=variant_fingerprint(variant))
-                self.store.publish_coverage(relation, profile_snapshot, requirements_snapshot, assessment, cancelled=cancelled)
-                assessed += int(assessed_here)
-                reused += int(not assessed_here)
+                current = self.store.publish_coverage(relation, profile_snapshot, requirements_snapshot, assessment,
+                                                      cancelled=cancelled, preserve_current=fixed_job)
+                if fixed_job and current["covered"]:
+                    outstanding.discard(qualification_key(requirement))
+                newly_assessed = assessed_here and current["relation_id"] == relation["relation_id"]
+                assessed += int(newly_assessed)
+                reused += int(not newly_assessed)
+            if fixed_job:
+                if result.action == "propose_wording":
+                    gaps = {qualification_key(row.model_dump()) for row in result.gap_demand_bindings}
+                    eligible = sorted(gaps.intersection(outstanding).difference(retained_ids))
+                    if eligible:
+                        promotions[achievement_id] = eligible
+                proposals.extend(retained)
+                continue
             publish_selection(self, result=result, record=record, profile=profile,
                 profile_snapshot=profile_snapshot, requirements_snapshot=requirements_snapshot,
                 achievement_id=achievement_id, entries=entries, variants=approved, heads=heads,
@@ -259,16 +383,22 @@ class Coverage:
             proposal = await self._request_wording(
                 profile_snapshot, requirements_snapshot, inventory[achievement_id], entries, record,
                 cancelled=cancelled, operation=operation, model_owner=model_owner,
+                allowed_gap_keys=authoring_scope[achievement_id] if authoring_scope is not None else None,
+                recovery_owner=recovery_owner,
             )
             if proposal is not None:
                 proposals.append(proposal)
         self._check_cancelled(cancelled, operation)
-        self._current_profile(profile_snapshot)
+        if not fixed_job:
+            self._current_profile(profile_snapshot)
         with self.store.read_snapshot() as read:
             read.validate_sources(profile_snapshot, requirements_snapshot)
             read.validate_sources(profile_snapshot, original_requirements_snapshot)
-        return self._result(proposals, operation, assessed_relations=assessed, reused_relations=reused,
-                            assessed_groups=assessed_groups, reused_groups=reused_groups)
+        result = self._result(proposals, operation, assessed_relations=assessed, reused_relations=reused,
+                              assessed_groups=assessed_groups, reused_groups=reused_groups)
+        if fixed_job:
+            result["authoring_scope"] = promotions
+        return result
 
     @staticmethod
     def _result(proposals, operation, *, assessed_relations=0, reused_relations=0, assessed_groups=0, reused_groups=0):
@@ -281,9 +411,10 @@ class Coverage:
                 "assessed_groups": assessed_groups, "reused_groups": reused_groups,
                 "proposals": proposals, "wording_failures": failures}
 
-    def _group_inputs(self, profile, achievement, entries, variants, facts, *, maintained=()):
+    def _group_inputs(self, profile, achievement, entries, variants, facts, *, maintained=(), owned_only=False):
         allowed = {source_id(ref) for ref in achievement.get("source_refs", [])}
-        allowed.update(ref["source_id"] for _, assessment in entries for ref in assessment["evidence_refs"])
+        allowed.update(ref["source_id"] for _, assessment in entries
+                       for ref in (owned_support(achievement, assessment) if owned_only else assessment["evidence_refs"]))
         allowed.update(source_id(ref) for variant in variants for ref in variant["source_refs"])
         group_facts = [source for source in facts if source["source_id"] in allowed]
         sources = group_sources(entries, variants, group_facts)
@@ -390,7 +521,7 @@ class Coverage:
                                 for ref in relation["source_refs"]], "created_at": now()}
         return None
 
-    def _retained_requests(self, profile, achievement, entries):
+    def _retained_requests(self, profile, achievement, entries, *, owned_by=None):
         retained, requirements = {}, set()
         for requirement, assessment in entries:
             refs = self._source_refs(owned_support(achievement, assessment))
@@ -406,7 +537,7 @@ class Coverage:
                 proposal = self.profile.get_authoring_request(binding["origin_key"], profile["profile_id"])
                 if proposal is not None:
                     proposal = self.profile.get_authoring_proposal(proposal["proposal_id"], profile["profile_id"],
-                                                                  follow_retry=True)
+                                                                  follow_retry=owned_by is None, include_brief=owned_by is not None)
                     gaps = binding.get("gap_requirement_ids")
                     if gaps is None and "requirements" in binding:
                         detail = self.profile.get_authoring_proposal(proposal["proposal_id"], profile["profile_id"], include_brief=True)
@@ -415,10 +546,30 @@ class Coverage:
                     if (requirement["requirement_id"] not in (gaps if gaps is not None else [binding["requirement_id"]])
                             or qualification_key(requirement) not in {qualification_key(row) for row in gap_bindings}):
                         continue
+                    requirements.add(qualification_key(requirement))
+                    if owned_by is not None:
+                        origin = proposal.pop("brief", {}).get("origin_metadata", {})
+                        if not self._owns_authoring(owned_by, binding["origin_key"], origin.get("recorded_operation_owner")):
+                            continue
                     retained[proposal["proposal_id"]] = {**proposal, "achievement_id": achievement["achievement_id"],
                                                         "requirement_ids": gaps or [requirement["requirement_id"]]}
-                    requirements.add(qualification_key(requirement))
         return requirements, list(retained.values())
+
+    def _owns_authoring(self, owner, origin, recorded_owner):
+        child = "authoring:" + origin
+        for phase in (owner, owner + ":rechecked"):
+            if recorded_owner == phase + ":" + child:
+                return True
+            with model_child_scope(phase, child):
+                if self.model.owned_receipt_binding("profile.wording_authoring") is not None:
+                    return True
+        return False
+
+    def recover_fixed_authoring(self, profile_snapshot, groups, owner):
+        profile = dto(profile_snapshot)
+        inventory = achievements(profile)
+        return [proposal for ident, entries in groups.items()
+                for proposal in self._retained_requests(profile, inventory[ident], entries, owned_by=owner)[1]]
 
     @staticmethod
     def _source_refs(refs):
@@ -438,7 +589,8 @@ class Coverage:
         return current
 
     async def _request_wording(self, profile_snapshot, requirements_snapshot, achievement, entries, record, *,
-                               cancelled, operation, retry_proposal=None, model_owner=None):
+                               cancelled, operation, retry_proposal=None, model_owner=None, allowed_gap_keys=None,
+                               recovery_owner=None):
         profile = dto(profile_snapshot)
         retained_ids, _ = self._retained_requests(profile, achievement, entries) if retry_proposal is None else (set(), [])
         action = record["decision"]["action"]
@@ -446,6 +598,7 @@ class Coverage:
         requested_gaps = (record["decision"]["gap_demand_bindings"] if retry_proposal is None
                           else retry_proposal["brief"]["origin_metadata"]["gap_demand_bindings"])
         gap_bindings = [binding for binding in requested_gaps if qualification_key(binding) not in retained_ids
+                and (allowed_gap_keys is None or qualification_key(binding) in allowed_gap_keys)
                 and not any(qualification_key(requirement) == qualification_key(binding) and any(
                     variant["achievement_id"] == achievement["achievement_id"]
                     and self._has_covered(profile, requirement, assessment, [variant])
@@ -548,6 +701,11 @@ class Coverage:
                    **retry_metadata, "created_at": now()}
         self.store.publish_wording_request(binding, profile_snapshot, requirements_snapshot,
                                            [assessment for _, assessment in entries], cancelled=cancelled)
+        if recovery_owner is not None:
+            brief = self.profile.get_authoring_proposal(proposal_id, profile["profile_id"], include_brief=True)
+            recorded_owner = (brief or {}).get("brief", {}).get("origin_metadata", {}).get("recorded_operation_owner")
+            if not self._owns_authoring(recovery_owner, origin, recorded_owner):
+                return None
         return {**proposal, "proposal_id": proposal_id, "achievement_id": achievement["achievement_id"],
                 "requirement_ids": [row["requirement_id"] for row in bindings] if consolidation else gaps}
 
