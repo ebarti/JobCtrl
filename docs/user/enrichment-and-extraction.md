@@ -430,6 +430,11 @@ the browser as the source. When the posting is already saved in Jobs, the
 existing capture parser interprets the visible job details and saves them
 against the exact posting revision.
 
+If the extension cannot identify the description because the page layout has
+changed, it records which check failed and the nearby HTML element types.
+These diagnostics stay with the local capture task after its tab closes.
+They contain no posting text or screenshots and require no open inspector.
+
 Legacy snapshots that coupled readable content to
 a missing application URL are repaired by appending a new immutable snapshot
 version and releasing only the stale `ENRICHMENT_QUARANTINED` Tailor blocker.

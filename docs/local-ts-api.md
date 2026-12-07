@@ -302,9 +302,19 @@ the last reader observation. `section_missing` means the reader found no support
 description section. `sections_conflict` records competing sections,
 `boundary_unrecognized` an unexpected section structure, `content_excluded`
 a region the reader declined, and `visible_prose_missing` a recognized region
-without readable prose. The server stores only these codes alongside the reason
-in the diagnostic operation. Earlier v3 servers ignore the parameter. Earlier
-readers omit it. Replaying a completion preserves its recorded diagnostic.
+without readable prose.
+
+For `boundary_unrecognized`, the optional `layout` query parameter identifies
+the first failed structural check and the elements involved. Its five fields
+are the rule, parent tag, element tag, first four child tags (comma-separated),
+and child element count (capped at 31). Colons separate the fields. `none`
+denotes a missing element, `other` an unlisted tag, and `-` an empty child
+list. For example, `list_child:ul:div:span:1` identifies a list whose child
+was a div containing one span. The reader sends only fixed names and counts.
+JobCtrl stores the parsed `layout` object (`rule`, `parent`, `node`, `children`,
+and `count`) with the reason and stage on the local navigation diagnostic
+operation. Earlier v3 servers ignore the extra parameter. Earlier readers omit
+it. Replaying a completion preserves its recorded diagnostic.
 
 The run list also explains rate limits from historical records that stored this
 code with a generic message.

@@ -57,16 +57,24 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       const competing = `<main><h1>${title}</h1>${about}<section><h2>About the job</h2><p>Competing description.</p></section></main>`;
       expect(await inspect(competing)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "sections_conflict" });
       const unbounded = `<main><h1>${title}</h1><h2>About the job</h2><p>Loose text without a description boundary.</p></main>`;
-      expect(await inspect(unbounded)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
+      const invalidBoundary = (layout: string) => ({
+        outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized", layout,
+      });
+      expect(await inspect(unbounded)).toEqual(invalidBoundary("heading_wrapper:other:main:h1,h2,p:3"));
       const markedBox = (body: string, outside = "", attributes = "") => `<main><div><div><h2>About the job</h2></div><div>
         <span tabindex="-1" data-testid="expandable-text-box" ${attributes}>${body}</span>${outside}</div></div></main>`;
-      const invalidBoundary = { outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" };
-      expect(await inspect(markedBox(`<p>${description}</p>`, "Unrelated wrapper text."))).toEqual(invalidBoundary);
+      expect(await inspect(markedBox(`<p>${description}</p>`, "Unrelated wrapper text.")))
+        .toEqual(invalidBoundary("container_text:div:div:span:1"));
       expect(await inspect(markedBox(`<div><span>${description}</span><div role="navigation">Recommendations</div></div>`)))
-        .toEqual(invalidBoundary);
-      expect(await inspect(markedBox(`<p>${description}</p><ul><div>${requirement}</div></ul>`))).toEqual(invalidBoundary);
+        .toEqual(invalidBoundary("prose_role:div:div:-:0"));
+      const nested = `<div><x-private-shape class="private-layout-attribute"><p>Private layout prose.</p>
+        <em>Emphasis.</em><ul><li>List.</li></ul><strong>Strong.</strong>${"<p>More prose.</p>".repeat(32)}</x-private-shape></div>`;
+      expect(await inspect(markedBox(nested))).toEqual(invalidBoundary("prose_tag:div:other:p,em,ul,strong:31"));
+      expect(await inspect(markedBox(`<p>${description}</p><ul><div>${requirement}</div></ul>`)))
+        .toEqual(invalidBoundary("list_child:ul:div:-:0"));
       const disclosure = '<button type="button" aria-hidden="true" data-testid="expandable-text-button">more</button>';
-      expect(await inspect(markedBox(`<p>${description}</p>${disclosure} Unbound trailing text.`))).toEqual(invalidBoundary);
+      expect(await inspect(markedBox(`<p>${description}</p>${disclosure} Unbound trailing text.`)))
+        .toEqual(invalidBoundary("toggle_trailing_text:span:button:-:0"));
 
       const incomplete = { outcome: "loading", reason: "description_not_ready", stage: "visible_prose_missing" };
       const hiddenDisclosure = (attributes = "") => disclosure.replace(">more", ` hidden ${attributes}>more`);
@@ -82,7 +90,8 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(markedBox(`${description} <span hidden>${description}</span>${requirement}`, "", 'style="display:contents"')))
         .toEqual(capturedMarked);
       const untrustedSibling = about.replace("<h3>Responsibilities</h3>", "<h2>Other jobs</h2>");
-      expect(await inspect(`<main><h1>${title}</h1>${untrustedSibling}</main>`)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized" });
+      expect(await inspect(`<main><h1>${title}</h1>${untrustedSibling}</main>`))
+        .toEqual(invalidBoundary("group_headings:main:div:div,div,p:3"));
       const noDescription = `<main><div><div><h2>About the job</h2></div><div><a href="/jobs/view/917612">More jobs</a></div></div></main>`;
       expect(await inspect(noDescription)).toEqual({ outcome: "loading", reason: "description_not_ready", stage: "visible_prose_missing" });
       const loginForm = `<main><div><div><h2>About the job</h2></div><div><p>Sign in to continue</p>
@@ -213,8 +222,9 @@ test("the packaged Chrome worker expands only the exact posting description and 
     { name: "the outer DIV unclamps and the wrapped disclosure is removed", status: 200,
       behavior: "wrapped-remove", clicked: ["description-more"], query: "", result: captured },
     { name: "an unrelated branch beside the wrapped paragraph prevents any click", status: 200,
-      behavior: "wrapped-unsafe", clicked: [],
-      query: "?reason=description_not_ready&stage=boundary_unrecognized", result: { outcome: "unavailable" } },
+      behavior: "wrapped-unsafe", clicked: [], query: `?${new URLSearchParams({
+        reason: "description_not_ready", stage: "boundary_unrecognized", layout: "prose_tag:span:form:p,button:2",
+      })}`, result: { outcome: "unavailable" } },
     { name: "HTTP 403 on a wrapped posting", status: 403, behavior: "wrapped-rich",
       clicked: [], query: "?reason=reader_unavailable", result: { outcome: "unavailable" } },
     { name: "painted aria-hidden disclosure reveals clipped prose", status: 200,

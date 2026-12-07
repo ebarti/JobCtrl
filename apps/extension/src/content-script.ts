@@ -1,4 +1,5 @@
 import { PostingEvidenceCollector } from "./posting-inspection-evidence";
+import { buildPostingLayoutDiagnostic, type PostingLayoutRule } from "./posting-layout-diagnostic";
 import { leverPage, observeSelection, readControl, validatePage } from "./lever-controls";
 import {
   linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT,
@@ -174,6 +175,7 @@ function readPostingDescription(
       const stage = section === "section_missing" && emptyLegacyRegion ? "visible_prose_missing" : section;
       return { outcome: "loading", reason: "description_not_ready", stage };
     }
+    if ("layout" in section) return section;
     const { description, prose, blocks, displayOnlyToggle } = section;
     if (prose) {
       const reading = readExpandablePostingDescription(prose, description, blocks, posting.jobId, displayOnlyToggle, deferExpansion, evidence);
@@ -305,25 +307,45 @@ function visibleDisplayOnlyToggle(toggle: Element | null): HTMLButtonElement | n
     (isParagraphDisclosure(toggle, "more", toggle) || isParagraphDisclosure(toggle, "less", toggle)) ? toggle : null;
 }
 
-function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HTMLElement[] | null {
+type LayoutRejection = {
+  outcome: "loading";
+  reason: "description_not_ready";
+  stage: "boundary_unrecognized";
+  layout: string;
+};
+
+function rejectLayout(rule: PostingLayoutRule, node: Element | null | undefined, parent?: Element | null): LayoutRejection {
+  return {
+    outcome: "loading", reason: "description_not_ready", stage: "boundary_unrecognized",
+    layout: buildPostingLayoutDiagnostic(rule, node, parent),
+  };
+}
+
+function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HTMLElement[] | LayoutRejection {
   const hasText = (node: Node) => node.nodeType === Node.TEXT_NODE && Boolean(node.textContent?.trim());
-  if (container.childElementCount !== 1 || container.firstElementChild !== box ||
-      !box.matches(EXPANDABLE_DESCRIPTION_BOX) || Array.from(container.childNodes).some(hasText)) return null;
+  if (container.childElementCount !== 1 || container.firstElementChild !== box) return rejectLayout("box_container", container);
+  if (!box.matches(EXPANDABLE_DESCRIPTION_BOX)) return rejectLayout("box_marker", box);
+  if (Array.from(container.childNodes).some(hasText)) return rejectLayout("container_text", container);
 
   const last = box.lastElementChild;
   const toggle = last?.matches(DISPLAY_ONLY_DESCRIPTION_TOGGLE) ? last : null;
   for (let sibling = toggle?.nextSibling; sibling; sibling = sibling.nextSibling) {
-    if (hasText(sibling)) return null;
+    if (hasText(sibling)) return rejectLayout("toggle_trailing_text", toggle);
   }
 
   for (const element of box.querySelectorAll("*")) {
     if (toggle?.contains(element)) continue;
-    if (!(element instanceof HTMLElement) || !element.matches(MARKED_PROSE_TAGS) ||
-        element.matches("[contenteditable], [data-testid='expandable-text-box']") ||
-        (element.hasAttribute("role") && !element.matches(MARKED_PROSE_ROLES))) return null;
-    if (element.matches("ul, ol") && (Array.from(element.childNodes).some(hasText) ||
-        element.childElementCount === 0 || !Array.from(element.children).every(child => child instanceof HTMLLIElement))) return null;
-    if (element instanceof HTMLLIElement && !element.parentElement?.matches("ul, ol")) return null;
+    if (!(element instanceof HTMLElement) || !element.matches(MARKED_PROSE_TAGS)) return rejectLayout("prose_tag", element);
+    if (element.matches("[contenteditable]")) return rejectLayout("prose_editable", element);
+    if (element.matches("[data-testid='expandable-text-box']")) return rejectLayout("prose_marker", element);
+    if (element.hasAttribute("role") && !element.matches(MARKED_PROSE_ROLES)) return rejectLayout("prose_role", element);
+    if (element.matches("ul, ol")) {
+      if (Array.from(element.childNodes).some(hasText)) return rejectLayout("list_text", element);
+      if (element.childElementCount === 0) return rejectLayout("list_empty", element);
+      const invalidChild = Array.from(element.children).find(child => !(child instanceof HTMLLIElement));
+      if (invalidChild) return rejectLayout("list_child", invalidChild);
+    }
+    if (element instanceof HTMLLIElement && !element.parentElement?.matches("ul, ol")) return rejectLayout("list_parent", element);
   }
 
   // Keep the existing serialization of separate paragraphs and lists. Mixed
@@ -331,7 +353,7 @@ function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HT
   const blocks = Array.from(box.children).filter(element => element !== toggle);
   if (!Array.from(box.childNodes).some(hasText) &&
       blocks.every(element => element instanceof HTMLParagraphElement || element instanceof HTMLUListElement || element instanceof HTMLOListElement)) {
-    return blocks.length ? blocks : null;
+    return blocks.length ? blocks : rejectLayout("prose_empty", box);
   }
   return [box];
 }
@@ -424,7 +446,8 @@ function clippedPostingProse(layout: HTMLElement, marked: boolean): HTMLElement 
 }
 
 function readSignedInPostingDescription(evidence?: PostingEvidenceCollector):
-  { description: HTMLElement; prose: HTMLElement | null; blocks: HTMLElement[] | null; displayOnlyToggle: HTMLButtonElement | null } | DescriptionStage {
+  { description: HTMLElement; prose: HTMLElement | null; blocks: HTMLElement[] | null; displayOnlyToggle: HTMLButtonElement | null } |
+  DescriptionStage | LayoutRejection {
   const mains = Array.from(document.querySelectorAll<HTMLElement>("main, [role='main']")).filter(isVisiblePostingElement);
   if (mains.length > 1) return "sections_conflict";
   const primary = mains[0] ?? document;
@@ -444,10 +467,9 @@ function readSignedInPostingDescription(evidence?: PostingEvidenceCollector):
   if (label instanceof HTMLElement) evidence?.note("heading_wrapper", label);
   if (group instanceof HTMLElement) evidence?.note("description_group", group);
   if (description instanceof HTMLElement) evidence?.note("description_candidate", description);
-  if (!(label instanceof HTMLDivElement) || label.childElementCount !== 1 ||
-      !(group instanceof HTMLDivElement) || group.querySelectorAll("h2").length !== 1) {
-    return "boundary_unrecognized";
-  }
+  if (!(label instanceof HTMLDivElement) || label.childElementCount !== 1) return rejectLayout("heading_wrapper", label);
+  if (!(group instanceof HTMLDivElement)) return rejectLayout("heading_group", group);
+  if (group.querySelectorAll("h2").length !== 1) return rejectLayout("group_headings", group);
   const inlineDescription = description instanceof HTMLParagraphElement && group.lastElementChild === description;
   let prose: HTMLElement | null = inlineDescription ? description : null;
   let blocks: HTMLElement[] | null = null;
@@ -457,16 +479,18 @@ function readSignedInPostingDescription(evidence?: PostingEvidenceCollector):
     // DIV position, so a folded preview cannot fall through to innerText.
     const box = description.querySelector("[data-testid='expandable-text-box']");
     if (box) {
-      if (group.lastElementChild !== description || !(box instanceof HTMLSpanElement)) return "boundary_unrecognized";
-      blocks = wrappedProseBlocks(description, box);
-      if (!blocks) return "boundary_unrecognized";
+      if (group.lastElementChild !== description) return rejectLayout("body_position", description);
+      if (!(box instanceof HTMLSpanElement)) return rejectLayout("box_tag", box);
+      const wrapped = wrappedProseBlocks(description, box);
+      if (!Array.isArray(wrapped)) return wrapped;
+      blocks = wrapped;
       prose = box;
       displayOnlyToggle = visibleDisplayOnlyToggle(box.lastElementChild);
     } else if (group.firstElementChild !== label) {
-      return "boundary_unrecognized";
+      return rejectLayout("body_marker_missing", description);
     }
   } else if (!inlineDescription) {
-    return "boundary_unrecognized";
+    return rejectLayout("body_shape", description, group);
   }
   if (description.querySelector(`h1, h2, [role='heading'][aria-level='1'], [role='heading'][aria-level='2'], form, input, textarea, select, [contenteditable], ${OUTSIDE_POSTING}`) ||
       hasConcealedPostingText(description, displayOnlyToggle)) {
