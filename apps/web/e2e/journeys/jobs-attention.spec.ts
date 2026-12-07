@@ -1,7 +1,7 @@
 import type { APIRequestContext } from "@playwright/test";
-import { test, expect, json, action, terminal, modelCall } from "../harness/fixtures.js";
+import { test, expect, json, action, completed, terminal, modelCall } from "../harness/fixtures.js";
 import { observeSharedWorkerEventSource, sharedEventStreamTargets } from "../harness/shared-event-stream.js";
-import { createScoredFit, type FitState } from "./fit-data.js";
+import { createScoredFit, refreshPayload, startRefresh, type FitState, type PendingRefresh } from "./fit-data.js";
 import { createBaseline, type Profile } from "./core-data.js";
 import { authoredPartition, readCatalog, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 import { replyQualifiedCatalogComparison, typedExtraction } from "./requirements-data.js";
@@ -36,7 +36,6 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   const before = await json<NormalizedSnapshot>(api, "get", `${path}/requirements`);
   const original = before.requirements[0]!;
   const catalog = await readCatalog(api);
-  const history = await json(api, "get", `${path}/fit/history`);
   let savedScore = fit.score;
 
   async function verify(reasons: string[], requirementsCurrent: boolean, qualificationsCurrent: boolean) {
@@ -57,6 +56,20 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   }
 
   await verify([], true, true);
+  await page.goto(`/jobs/${posting.job_id}`);
+  const detail = page.getByRole("main", { name: "Job details" });
+  await detail.getByText("Correct this assessment", { exact: true }).click();
+  await detail.getByLabel("Corrected score (1–10)").fill("9");
+  await detail.getByLabel("Reason for correction").fill("Reviewed the numerical score against the saved assessment.");
+  const correction = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/fit/correct` && response.request().method() === "POST");
+  await detail.getByRole("button", { name: "Save correction", exact: true }).click();
+  const corrected = await correction;
+  expect(corrected.status(), await corrected.text()).toBe(200);
+  savedScore = ((await corrected.json()) as FitState).score;
+  expect(savedScore).toMatchObject({ revision: fit.score.revision + 1, score: 9, assessments: fit.score.assessments });
+  await verify([], true, true);
+
+  const history = await json(api, "get", `${path}/fit/history`);
   const consolidating = api.post("/v1/requirements/consolidate", { data: { expected_catalog_revision: catalog.catalog_revision } });
   const catalogCall = await modelCall(app, "requirements.match_catalog");
   const { reuseRequirementId: _reuse, ...group } = retainedCapability(catalogCall, original.requirement_id, "recovery");
@@ -71,42 +84,31 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   expect(revised.requirements[0]!.requirement_revision).toBeGreaterThan(original.requirement_revision);
   expect(revised.requirements[0]!.canonical.name).toBe("Operational workflow recovery");
   expect(revised.requirements[0]!.normalized_demand.demand_fingerprint).toBe(original.normalized_demand.demand_fingerprint);
-  await verify([], true, false);
+  await verify(["requirements_bindings_changed"], true, false);
   expect(await json(api, "get", `${path}/fit/history`)).toEqual(history);
-  await page.goto(`/jobs/${posting.job_id}`);
-  const detail = page.getByRole("main", { name: "Job details" });
-  await expect(detail.getByText(`${fit.score.score}/10`, { exact: true })).toBeVisible();
-  await expect(detail.getByRole("status").filter({ hasText: "Use Update affected matches before preparing materials." })).toBeVisible();
+  await page.reload();
+  const fitPanel = detail.getByRole("region", { name: "Person fit", exact: true });
+  await expect(fitPanel.getByText(`Score ${savedScore.score}/10`, { exact: true })).toBeVisible();
+  await expect(detail.getByRole("status").filter({ hasText: "This assessment is out of date." })).toBeVisible();
   const savedAssessments = detail.getByRole("list", { name: "Requirement assessments" });
   await savedAssessments.getByText("Evidence and assessment details").click();
   await expect(savedAssessments.getByText(`determination ${fit.score.assessments[0]!.determination_id}`, { exact: false })).toBeVisible();
   await savedAssessments.getByText("Correct this requirement assessment", { exact: true }).click();
   await expect(savedAssessments.getByRole("button", { name: "Save requirement correction" })).toBeDisabled();
-  await expect(savedAssessments.getByText("Use Update affected matches to review the current requirements before correcting an assessment.", { exact: true })).toBeVisible();
+  await expect(detail.getByText("Correct this assessment", { exact: true })).toHaveCount(0);
   await detail.locator("summary").filter({ hasText: /^Update affected matches$/ }).click();
   await expect(detail.getByRole("region", { name: "Affected matches" }).getByRole("button", { name: "Update affected matches", exact: true })).toBeEnabled();
-  await detail.getByText("Correct this assessment", { exact: true }).click();
-  await detail.getByLabel("Corrected score (1–10)").fill("9");
-  await detail.getByLabel("Reason for correction").fill("Reviewed the numerical score against the saved assessment.");
-  const correction = page.waitForResponse((response) => new URL(response.url()).pathname === `${path}/fit/correct` && response.request().method() === "POST");
-  await detail.getByRole("button", { name: "Save correction", exact: true }).click();
-  const corrected = await correction;
-  expect(corrected.status(), await corrected.text()).toBe(200);
-  savedScore = ((await corrected.json()) as FitState).score;
-  expect(savedScore).toMatchObject({ revision: fit.score.revision + 1, score: 9, assessments: fit.score.assessments });
-  await verify([], true, false);
-
   const irrelevant = structuredClone(profile.profile);
   irrelevant.personal.city = "Another City";
   const saved = await json<Profile>(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: irrelevant });
-  await verify([], true, false);
+  await verify(["requirements_bindings_changed"], true, false);
   const added = "Working proficiency in English is required.";
   const changed = await json<{ revision: number }>(api, "patch", path, {
     expectedRevision: posting.revision, description: posting.description + "\n" + added,
   });
-  await verify([], false, false);
+  await verify(["posting_requirements_out_of_date", "requirements_bindings_changed"], false, false);
   await page.goto("/jobs");
-  await expect(page.getByRole("link", { name: /fit assessment to update/ })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "1 fit assessment to update", exact: true })).toBeVisible();
 
   const extracting = api.post(`${path}/requirements`, { data: { expected_posting_revision: changed.revision, expected_revision: revised.revision } });
   const extraction = await modelCall(app, "requirements.extract");
@@ -125,7 +127,7 @@ test("Fit flags accepted demand and evidence changes without treating catalog re
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
 
-test("Fit keeps the saved score when consolidation only regroups the job's original demands", async ({ api, app, page }) => {
+test("Fit retains the historical score when consolidation regroups the job's original demands", async ({ api, app, page }) => {
   const { library } = await createBaseline(api);
   const demands = [
     { localId: "workflow", text: "Implement durable workflow recovery." },
@@ -171,25 +173,29 @@ test("Fit keeps the saved score when consolidation only regroups the job's origi
   expect(new Set(current.requirements.map((row) => row.requirement_id)).size).toBe(1);
   const callsBeforeRead = app.external.calls.length;
   expect(await json(api, "get", `${path}/fit`)).toMatchObject({
-    current: true, requirements_current: true, qualifications_current: false, stale_reasons: [], score: fit.score,
+    current: false, requirements_current: true, qualifications_current: false, stale_reasons: ["requirements_changed"], score: fit.score,
     selection: { ready_for_materials: false },
   });
   expect(await json(api, "get", `${path}/fit/history`)).toEqual(history);
-  expect((await json<Digest>(api, "get", "/v1/digest")).staleScores.count).toBe(0);
+  expect((await json<Digest>(api, "get", "/v1/digest")).staleScores.count).toBe(1);
   await page.goto("/jobs");
   const table = page.getByRole("table", { name: "Jobs table", exact: true });
   await expect(table.locator("tbody tr")).toHaveCount(1);
-  await expect(table.getByText(`${fit.score.score}/10`, { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: /fit assessment to update/ })).toHaveCount(0);
+  await expect(table.getByText(`${fit.score.score}/10 · stale`, { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "1 fit assessment to update", exact: true })).toBeVisible();
   expect(app.external.calls).toHaveLength(callsBeforeRead);
 
-  const second = assess(fit.score.revision);
+  const refused = await assess(fit.score.revision);
+  expect(refused.status(), await refused.text()).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: "fit_refresh_required" } });
+  const pending = await json<PendingRefresh>(api, "get", "/v1/fit/refresh/pending");
+  const refresh = await startRefresh(api, { ...refreshPayload(pending, [posting.job_id]),
+    prepare_wording: false, prepare_coverage: false }, "regrouped-job-demands");
   const combined = await modelCall(app, "fit.qualification-batch");
   expect((combined.body["context"] as { requirements: unknown[] }).requirements).toHaveLength(1);
   combined.reply(qualificationBatchDecision(combined, () => ({ kind: "missing" })));
-  const qualified = await second;
-  expect(qualified.status(), await qualified.text()).toBe(200);
-  expect(await qualified.json()).toMatchObject({
+  await completed(api, refresh.runId);
+  expect(await json(api, "get", `${path}/fit`)).toMatchObject({
     current: true, qualifications_current: true,
     score: { score: 1, assessments: [{ requirement_id: ids[0], kind: "missing" }] },
   });

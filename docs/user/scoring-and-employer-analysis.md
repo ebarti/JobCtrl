@@ -53,36 +53,24 @@ If an older accepted score exists, a new unsupported-language outcome retains
 that history with a visible language-refresh status; it does not produce a
 replacement or make that score current.
 
-After extraction, one model request receives the complete incoming
-Skills/Professional Experience batch and the entire active catalog, including
-categories, names and definitions. That request decides whether each meaning
-already exists, is genuinely new or is
-uncertain. Paraphrases within the same posting can share one canonical meaning
-without dropping their individual occurrences. Ordinary facets of one
-competence may reuse a meaning; materially different capabilities stay distinct.
-Notes and meaningful alternatives remain source-bound, with no generated
-importance weights or mandatory labels.
-An ordinary refresh updates the selected job's Requirements. It compares all
-of that job's incoming requirements with the saved catalog and preserves
-accepted Requirements and Fit for other jobs. Catalog consolidation is the
-separate action for reviewing existing bindings.
+Requirements first checks for a validated mapping of the same qualified
+standard. For new input it compares a batch of extracted Skills and
+Professional Experience requirements with candidate catalog definitions.
+Accepting a new standard requires checking the complete current catalog.
+The match accounts for allowed alternatives and qualification conditions.
+Each employer’s priority and supporting quotations stay on its posting.
+Repeated mentions count once and retain their original passages.
 
-Catalog matching does not use retrieval subsets or a separate novelty judge.
-If the complete input is too large, the provider refuses it, or a decision is
-uncertain, accepted requirements remain available and the refresh reports the
-problem. It does not silently split the catalog or publish an incomplete
-replacement. Saving or correcting a requirement does not itself refresh Fit
-or wording coverage; those remain explicit actions. See the
-[catalog architecture](../architecture/scoring.md#requirements-catalog-matching)
-for the source and revision checks.
+An ordinary refresh updates the selected job and preserves other jobs’ accepted
+scores. A clear requirement whose catalog identity remains uncertain can still
+receive a job-local factual assessment. An unclear demand keeps its source and
+question for review. Catalog consolidation separately reviews existing bindings.
+See [Requirements catalog matching](../architecture/scoring.md#requirements-catalog-matching).
 
-When the complete posting text and model inputs are identical, Requirements can
-reuse an accepted extraction or catalog-matching result. The selected provider,
-model and effective reasoning settings must also match. A changed catalog needs
-its own matching decision. Reuse keeps each job's actual source, posting
-revision and occurrences separate; it does not merge openings or claim that a
-new provider call occurred. Similar wording alone never qualifies for exact
-result reuse.
+Two vacancies can reuse a validated extraction of identical complete text and
+a still-current qualified mapping. Each vacancy keeps its accepted source
+revision and quotations. The lookup also binds the configured extraction policy
+and execution settings. Related wording can suggest a comparison candidate.
 
 In the Original source candidate, **Jobs → Requirements** opens the independent
 canonical library; achievement tags in **My profile → Experience** open the same
@@ -108,10 +96,10 @@ contribution visible. Open **Assessment details** for its complete rationale,
 **Evidence and provenance**, and **Correct this requirement assessment**. Source
 versions and score corrections remain available beside the result.
 
-When updated requirement records still describe the same job demands, the
-saved score can stay current. Job Detail keeps the previous assessments and
-their evidence visible. Use **Update affected matches** before correcting the
-individual assessments or preparing materials from them.
+When the accepted requirements change scope, priority, identity or revision,
+Job Detail keeps the previous score and evidence available. A new search or
+**Update affected matches** can calculate a replacement using any factual
+judgments that remain valid.
 
 When current approved-wording coverage is not recorded, the panel keeps that
 state explicit. **Wording gap details** retains every requirement's exact status
@@ -147,8 +135,9 @@ policy are also current. One skill can serve jobs with different genuine demands
 those assessments remain separate. Similar text alone does not establish shared
 identity. Consolidation groups ordinary facets before acceptance and counts a
 capability once per job; it does not select the most favorable earlier assessment.
-Direct education, language and credential assessments remain bound to their own job
-and posting revision.
+Each direct education, language or credential row retains its own posting evidence.
+Fit may rebind a prior factual judgment when the complete versioned specification
+and its permitted Profile evidence agree. The new row records the original assessment.
 
 Before requesting qualification, Fit checks every category for current
 accepted support and sends the entire missing set in one model request, with
@@ -193,8 +182,8 @@ A job with no prior score can receive its first assessment during explicitly
 started preparation, including current qualification when earlier shared
 assessments predate saved Profile changes. It resolves only that job's fixed
 requirements and direct demands and preserves other jobs' scores and history.
-A previously scored job needs **Update affected matches** when saved changes
-require new qualification. Saving a Profile starts neither action.
+A new search can update the job from current requirements and Profile evidence.
+Use **Update affected matches** to request a manual update. Saving a Profile starts neither action.
 
 That explicit update keeps exact current qualifications and reassesses items whose
 recorded dependencies require it. Only uncertain changes need an impact decision;
@@ -203,48 +192,28 @@ survive failures and worker upgrades, and an interrupted model call cannot silen
 start another paid attempt. A score-only update can finish without preparing
 wording or resumes.
 
-The current formula is **`requirement-fit-v3-equal`**. Each distinct canonical
-Skills/Professional Experience requirement and each distinct job-local
-education, language, or credential demand counts as one item. Repeated occurrences of one
-canonical meaning do not increase its points. A meaningful alternatives group
-counts as one demand.
+The current formula is **`requirement-fit-v4-priority`**. Each distinct
+requirement counts once. The employer’s cited priority belongs to the posting.
+A direct or strong match earns one credit, including an explicitly permitted
+alternative that the evidence satisfies. Transferable evidence with a remaining
+gap earns 0.6. Missing support and a cited factual mismatch earn zero. An
+unassessed demand remains unknown.
 
-| Evidence classification | Credit |
-| --- | ---: |
-| Direct match | 1.00 |
-| Strong match | 0.85 |
-| Transferable evidence | 0.60 |
-| Missing or blocked | 0.00 |
+| Recorded result | Calculation |
+| --- | --- |
+| All must-haves met | Start at 7. Add three times the fraction of preferred credit earned. With no preferences the score stays at 7. |
+| At least one must-have falls short | Use 1 plus five times the fraction of core credit earned. Even after rounding the maximum is 6. |
+| No identified must-haves | Estimate 1 plus nine times observed coverage. The report marks the core pass as unestablished. |
+| Unclear facts or unstated priorities | Show the possible range. An unknown can earn zero through full credit. An unspecified priority can belong to either tier. |
 
-For `N > 0` accepted assessed items:
-
-```text
-qualification coverage = sum(evidence credits) / N
-score = clamp(1 + floor(9 × qualification coverage + 0.5), 1, 10)
-```
-
-Rounding is to the nearest whole number, with halves rounded up. For `N = 0`,
-there is no calculated score. There are no posting importance weights,
-must-have multipliers, blocker caps or invented source priorities. Source notes
-explain the demand and do not alter arithmetic. Invalid or incomplete
-qualification cannot produce a replacement score.
-
-For example, a direct Skills match, transferable Professional Experience,
-supported Education and missing Languages demand give:
-
-| Assessed item | Credit |
-| --- | ---: |
-| Skills, direct | 1.00 |
-| Professional Experience, transferable | 0.60 |
-| Education, direct | 1.00 |
-| Languages, missing | 0.00 |
-
-Coverage is `2.60 / 4 = 0.65`, so the score is
-`1 + floor(9 × 0.65 + 0.5) = 7`: **Strong**. Scores 9–10 are **Excellent**,
-7–8 **Strong**, 5–6 **Plausible**, 3–4 **Stretch**, and 1–2 **Poor**.
-Job Detail retains each item's outcome, supporting sources and contribution,
-plus the formula version, assessed count and qualification coverage.
-An unavailable source remains unavailable rather than becoming proof of a match.
+For example, meeting all three core requirements and ten of twenty preferences
+earns 8.5, rounded once to **9/10**. Meeting two of three core requirements and
+every preference earns **4/10**. The report keeps the individual citations and
+reasons for missing or unknown support. With no determinate evidence, the point
+estimate is empty. A draft can proceed when the entire effective range meets
+the requester’s cutoff. If the range straddles the cutoff, the draft waits for
+a decision. A score correction applies to its recorded computation. A blocked
+eligibility decision continues to hold the draft.
 
 Historical results retain their original formula and evidence. The
 `requirements-v2` generation starts with an empty active catalog and never
@@ -271,18 +240,16 @@ affected matches reuses the other qualifications whose evidence is still current
 
 ### Score, Confidence, And Eligibility Are Different
 
-A **Provisional** score uses only the requirements JobCtrl could assess. The
-undetermined count and exact posting excerpts show what is still unclear.
-An undetermined item contributes no points and does not enter the denominator.
-When every requirement is undetermined, the job has no numeric score. A
-provisional score is available for comparing jobs. Complete Fit is required to
-use the score for tailored resumes, wording preparation or application readiness.
+A **Provisional** score retains undetermined requirements, exact posting
+excerpts and the range they could produce. Known evidence supports the point
+estimate. If every demand remains undetermined, the job has no numeric score.
+A range that crosses the requester’s cutoff holds the draft for review.
+Explicit wording preparation still requires a complete accepted scope.
 
-- **Confidence is a review signal, not a points adjustment.** Low confidence
-  tells you to inspect the evidence; it does not automatically lower the score.
-- **Eligibility is recorded separately from fit.** A blocked assessed item
-  receives zero credit without capping the score. Downstream safety and
-  eligibility gates remain separate from the arithmetic.
+- **Confidence** records the model’s assessment of its evidence. The score uses
+  the recorded type and strength of support.
+- **Eligibility** is a separate gate. A factual mismatch earns zero credit for
+  its requirement. A blocked eligibility outcome holds the draft at any cutoff.
 - **Compensation preferences never block tailoring.** A posted salary below
   your preferred range remains visible as an auditable warning, including the
   parsed amount and source, while the job continues through materials.
@@ -500,8 +467,7 @@ not for an employer ranking people.
 
 Scoring work limits use recency and stable IDs. The model supplies source-bound
 verdicts for exact canonical or job-local demand IDs, using only the permitted
-Profile sections. Code validates structure and resolves equal-item credits,
-rounding and bands. No prose reclassification or lexical retrieval decides
+Profile sections. Code validates structure and calculates tier coverage, score bounds and bands. No prose reclassification or lexical retrieval decides
 support, degree equivalence, language proficiency or eligibility.
 
 See [the decision](../decisions.md#_2026-10-07-semantic-judgments-are-llm-determinations) for caching, provenance and failure contracts.
