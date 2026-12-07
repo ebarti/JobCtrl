@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard } from "./linkedin-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { baseline, createBaseline, createPosting, current, type Library, type Resume } from "./core-data.js";
+import { baseline, createBaseline, createPosting, current, getResume, type Library, type Resume } from "./core-data.js";
 import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 import { groupedCoverageDecision, type FitState, type GroupedCoverageContext } from "./fit-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
@@ -90,7 +90,7 @@ test("Jobs Start search records a wording proposal and renders an approved draft
   const searchProgress = page.getByRole("region", { name: "Job search progress" });
   await expect(searchProgress.getByText("1 résumé ready", { exact: true })).toBeVisible();
   await expect(searchProgress.getByText("1 wording proposal prepared for review", { exact: true })).toBeVisible();
-  const draft = current(await json<Resume>(api, "get", `/v1/resumes/${resumeId}`));
+  const draft = current(await getResume(api, resumeId!));
   expect(draft.document.experience[0]!.bullets[0]!.variant_id).toBe(achievement.baseline_variant_id);
   expect(draft.selected_variants.some((row) => row.variant_id === proposed!.variant_id)).toBe(false);
   await page.getByRole("link", { name: "Synthetic Systems Engineer", exact: true }).click();
@@ -169,7 +169,7 @@ test("search selects checked approved wording and retries a failed PDF without r
     assessedRelations: 2, pendingProposalIds: [],
   }) }));
   expect(app.external.calls).toHaveLength(calls);
-  const after = current(await json<Resume>(api, "get", `/v1/resumes/${draftsBefore.resumes[0]!.resume_id}`));
+  const after = current(await getResume(api, draftsBefore.resumes[0]!.resume_id));
   expect(after.revision_id).toBe(draft.revision_id);
   const pdf = await api.get(`/v1/resumes/${draftsBefore.resumes[0]!.resume_id}/export?format=pdf&artifact_id=${after.renders[0]!.artifact_id}`);
   expect(pdf.status()).toBe(200);
@@ -383,6 +383,8 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   } });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 100 });
+  const runtime = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: runtime.revision, resumeMode: "baseline" });
   await page.goto("/jobs");
   const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/discovery.search" && response.request().method() === "POST");
   await page.getByRole("button", { name: "Start search", exact: true }).click();
@@ -419,7 +421,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
     phase: "listing", responses: { listing: 2, detail: 2, other: 0 }, retryAfterSeconds: null,
   })]);
   await scoring;
-  const resumed = await app.external.next();
+  const resumed = await app.external.next({ match: (call) => call.path.includes("/seeMoreJobPostings/search") });
   expect(resumed.path).toBe(continuation.path);
   resumed.raw(linkedinCard(1237));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1,

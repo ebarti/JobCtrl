@@ -28,6 +28,8 @@ async function configureSearch(api: APIRequestContext, newJobLimit: number) {
   const setup = await createBaseline(api, { ...baseline, experience: {
     target_role: targetRole, target_locations: "Madrid", target_work_models: "remote",
   } });
+  const runtime = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: runtime.revision, resumeMode: "baseline" });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
     expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit,
