@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import uuid
+from functools import partial
 
 from jobctrl.app.errors import ConflictError
 
@@ -13,18 +14,18 @@ from .normalization_domain import (
     BACKGROUND_COHORT_PROMPT, BACKGROUND_INSTRUCTION, BACKGROUND_MANUAL_PROMPT, BACKGROUND_TRANSPORTS, BOUNDED_CONSOLIDATION_PROMPT, BOUND_CAPABILITY_REUSE_INSTRUCTION,
     CITED_OCCURRENCE_PARTITION_INSTRUCTION, DEMAND_CHOICE_INSTRUCTION, NORMALIZATION_CITATION_PROMPT_VERSION, NORMALIZATION_INSTRUCTION, NORMALIZATION_PARTITION_V4_PROMPT_VERSION, NORMALIZATION_PARTITION_V5_PROMPT_VERSION, NORMALIZATION_PROMPT_VERSION, NORMALIZATION_VERSION,
     CatalogNormalization, CatalogNormalizationSelection, bind_normalization_selection, bind_normalization_slots,
-    SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, JOB_PARTIAL_REFRESH_INSTRUCTION, JOB_DEMAND_SCOPE_INSTRUCTION, demand_fingerprint, validate_normalization,
+    SOURCE_SLOT_INSTRUCTION, JOB_REFRESH_INSTRUCTION, JOB_PARTIAL_REFRESH_INSTRUCTION, JOB_DEMAND_SCOPE_INSTRUCTION, JOB_SOURCE_PATH_INSTRUCTION, JOB_SCOPED_DEMAND_INSTRUCTION, demand_fingerprint, validate_normalization,
 )
 from .normalization_citations import citation_binding_report, citation_binding_summary, citation_segment_catalog, citation_source_context
-from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context
-from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, SOURCE_SLOT_PROMPTS, bound_capability_reuse_schema, job_refresh_partition_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
+from .normalization_demand_choices import CITED_OCCURRENCE_PROMPTS, DEMAND_CHOICE_PROMPT, OPTIONAL_SCOPE_PROMPTS, RANGE_CATALOG_PROMPTS, add_demand_choice_context, retained_demand_choices
+from .normalization_partitions import (BOUND_CAPABILITY_REUSE_PROMPT, HISTORICAL_POSTING_PROMPT, JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT, JOB_REFRESH_PROMPTS, V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, V21_JOB_REFRESH_PROMPT, SOURCE_PATH_REFRESH_PROMPTS, SOURCE_SLOT_PROMPTS, bound_capability_reuse_schema, job_refresh_partition_schema, bounded_consolidation_schema, cited_occurrence_partition_schema, demand_choice_partition_schema, cohort_partition_schema, refresh_partition_schema, table_partition_schema, partition_binding_summary, partition_group_handles,
                                        partition_selection_schema, partition_selection_schema_v5, source_slot_partition_schema)
 from .normalization_partitions_v4 import partition_selection_schema as partition_selection_schema_v4
 from .cohort_transport import (
     COHORT_INSTRUCTIONS, COHORT_PROMPT_VERSION, REFRESH_CATALOG_INSTRUCTIONS, REFRESH_CATALOG_PROMPT_VERSION,
     expand_catalog_sources, pack_catalog_sources,
 )
-from .catalog_transport import RANGE_CATALOG_FORMAT_INSTRUCTIONS, RANGE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
+from .catalog_transport import RANGE_CATALOG_FORMAT_INSTRUCTIONS, RANGE_CATALOG_INSTRUCTIONS, SOURCE_PATH_CATALOG_INSTRUCTIONS, TABLE_CATALOG_INSTRUCTIONS, TABLE_CATALOG_PROMPT_VERSION, expand_catalog_tables, pack_catalog_tables
 
 
 PARTITION_SCHEMAS = {NORMALIZATION_PROMPT_VERSION: partition_selection_schema,
@@ -40,6 +41,8 @@ PARTITION_SCHEMAS.update(dict.fromkeys(CITED_OCCURRENCE_PROMPTS, cited_occurrenc
 PARTITION_SCHEMAS[BOUND_CAPABILITY_REUSE_PROMPT] = bound_capability_reuse_schema
 PARTITION_SCHEMAS.update(dict.fromkeys(SOURCE_SLOT_PROMPTS, source_slot_partition_schema))
 PARTITION_SCHEMAS.update(dict.fromkeys(JOB_REFRESH_PROMPTS, job_refresh_partition_schema))
+PARTITION_SCHEMAS[V21_JOB_REFRESH_PROMPT] = partial(job_refresh_partition_schema, source_paths=True)
+PARTITION_SCHEMAS[JOB_PARTIAL_REFRESH_PROMPT] = partial(job_refresh_partition_schema, source_paths=True, scoped_reuse=True)
 
 
 def _catalog_sources(prepared):
@@ -52,7 +55,8 @@ def _catalog_sources(prepared):
         if prepared["context"].get("normalization_prompt_version") != prepared["prompt_version"]:
             raise RequirementError("requirements_citation_wire_changed")
         if transport == TABLE_CATALOG_PROMPT_VERSION:
-            return expand_catalog_tables(prepared["context"], sources, ranges=version in RANGE_CATALOG_PROMPTS)
+            return expand_catalog_tables(prepared["context"], sources, ranges=version in RANGE_CATALOG_PROMPTS,
+                                         stable_paths=version in SOURCE_PATH_REFRESH_PROMPTS)
         return expand_catalog_sources(prepared["context"], sources)
     return prepared["context"], sources
 
@@ -374,6 +378,8 @@ class CatalogNormalizationService:
             raise RequirementError("requirements_citation_wire_changed")
         if version in (DEMAND_CHOICE_PROMPT, *CITED_OCCURRENCE_PROMPTS):
             add_demand_choice_context(context, sources, NORMALIZATION_VERSION)
+        if version == JOB_PARTIAL_REFRESH_PROMPT:
+            context["retained_demand_choices"] = retained_demand_choices(context)
         context["normalization_prompt_version"] = version
         context["partition_group_handles"] = partition_group_handles(context)
         context["citation_segments"] = citation_segment_catalog(sources,
@@ -388,15 +394,20 @@ class CatalogNormalizationService:
                         **dict.fromkeys(SOURCE_SLOT_PROMPTS, SOURCE_SLOT_INSTRUCTION),
                         JOB_REFRESH_PROMPT: JOB_REFRESH_INSTRUCTION,
                         V18_JOB_REFRESH_PROMPT: JOB_PARTIAL_REFRESH_INSTRUCTION,
-                        JOB_PARTIAL_REFRESH_PROMPT: JOB_DEMAND_SCOPE_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
+                        V19_JOB_REFRESH_PROMPT: JOB_DEMAND_SCOPE_INSTRUCTION,
+                        V20_JOB_REFRESH_PROMPT: JOB_DEMAND_SCOPE_INSTRUCTION,
+                        V21_JOB_REFRESH_PROMPT: JOB_SOURCE_PATH_INSTRUCTION,
+                        JOB_PARTIAL_REFRESH_PROMPT: JOB_SCOPED_DEMAND_INSTRUCTION}.get(version, NORMALIZATION_INSTRUCTION)
         if version in BACKGROUND_TRANSPORTS:
             instructions += BACKGROUND_INSTRUCTION
         if version == BOUNDED_CONSOLIDATION_PROMPT:
             instructions += "\nCopy each segment_id exactly as supplied, including leading zeroes."
         if transport == TABLE_CATALOG_PROMPT_VERSION:
             ranges = version in RANGE_CATALOG_PROMPTS
-            context, sources = pack_catalog_tables(context, sources, ranges=ranges)
-            if version in SOURCE_SLOT_PROMPTS:
+            context, sources = pack_catalog_tables(context, sources, ranges=ranges, stable_paths=version in SOURCE_PATH_REFRESH_PROMPTS)
+            if version in SOURCE_PATH_REFRESH_PROMPTS:
+                instructions += SOURCE_PATH_CATALOG_INSTRUCTIONS
+            elif version in SOURCE_SLOT_PROMPTS:
                 instructions += RANGE_CATALOG_FORMAT_INSTRUCTIONS
             else:
                 instructions += RANGE_CATALOG_INSTRUCTIONS if ranges else TABLE_CATALOG_INSTRUCTIONS

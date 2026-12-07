@@ -422,6 +422,8 @@ test.describe("retained capability authority", () => {
     const accepted = await acceptNormalizedRequirements(api, app, posting, clauses.map((text, index) => ({
       localId: ["delivery", "outcomes"][index]!, text, category: "skill", name: "Engineering process improvement", definition: core,
     })), { delivery: { verdict: "new" }, outcomes: { verdict: "new" } });
+    const delivery = accepted.requirements.find((row) => row.local_id === "delivery")!;
+    expect(delivery.spans.map((span) => span.quote)).toEqual(clauses[0]!.split("\n"));
     const achievement = library.roles[0]!.achievements[0]!;
     const aliasId = accepted.requirements.map((row) => row.requirement_id).sort()[1]!;
     const oldAssociationRequest = { association_id: "consolidation-original-alias-link", profile_id: "default",
@@ -460,16 +462,19 @@ test.describe("retained capability authority", () => {
     const catalogBefore = await readCatalog(api);
     const multilineSource = (request: ExternalCall) => {
       const input = request.body["context"] as CatalogContext;
-      const reference = input.occurrences.find((row) => row.occurrence_id === accepted.requirements[0]!.occurrence_id)!;
+      const reference = input.occurrences.find((row) => row.occurrence_id === delivery.occurrence_id)!;
       expect(reference).toBeTruthy();
       const source = catalogOccurrenceEvidence(request, reference.occurrence_id);
       const container = modelSources(request).find((row) => row.source_id === reference.source_id)!;
-      expect(source.original.spans[0]!.quote).toBe(clauses[0]);
-      // The literal newline, quotes and backslash belong to one decoded value;
-      // their JSON transport escaping is not the original source quotation.
-      expect(container.text).not.toContain(clauses[0]);
-      const selection = citationSelections(request, [{ sourceId: reference.source_id, valuePath: ["original", "spans", 0, "quote"] }])[0]!;
-      return { sourceId: reference.source_id, original: source.original, selection };
+      expect(source.original.spans).toEqual(delivery.spans);
+      // The posting's two lines are separate passages. The quoted characters
+      // of the first passage are still escaped in the JSON transport.
+      const firstQuote = delivery.spans[0]!.quote;
+      expect(container.text).toContain(JSON.stringify(firstQuote));
+      expect(container.text).not.toContain(firstQuote);
+      const selections = citationSelections(request, delivery.spans.map((_, index) =>
+        ({ sourceId: reference.source_id, valuePath: ["original", "spans", index, "quote"] })));
+      return { sourceId: reference.source_id, original: source.original, selections };
     };
     const faults = ["omitted member", "foreign member", "omitted occurrence", "foreign occurrence", "member alias", "occurrence alias", "group alias", "missing capability definition", "missing demand definition", "unused capability definition", "unused demand definition",
       "wrong capability assignment", "foreign capability handle", "foreign demand handle", "schema", "uncertain", "uncertain occurrence", "blank normalized definition", "active correction",
@@ -507,7 +512,7 @@ test.describe("retained capability authority", () => {
         const source = multilineSource(call);
         const slot = occurrenceRoots(invalid).find(({ slot }) => slot.citations.some((row) => row.source_id === source.sourceId))!.slot;
         const citation = slot.citations.find((row) => row.source_id === source.sourceId)!;
-        expect(citation).toBeTruthy();
+        if (!citation || !("segment_id" in citation)) throw new Error("This catalog consolidation uses absolute segment IDs");
         if (fault === "foreign occurrence segment") citation.segment_id = "unowned:occurrence-segment";
         else if (fault === "short occurrence segment") citation.segment_id = "c001";
         else if (fault === "past-end occurrence segment") {
@@ -517,7 +522,7 @@ test.describe("retained capability authority", () => {
         }
         else if (fault === "duplicate occurrence segment") slot.citations.push({ ...citation });
         else {
-          const other = (call.body["context"] as CatalogContext).occurrences.find((row) => row.occurrence_id !== accepted.requirements[0]!.occurrence_id)!;
+          const other = (call.body["context"] as CatalogContext).occurrences.find((row) => row.occurrence_id !== delivery.occurrence_id)!;
           citation.segment_id = citationSelections(call, [{ sourceId: other.source_id, valuePath: ["original", "spans", 0, "quote"] }])[0]!.segment_id;
         }
       }
@@ -595,7 +600,9 @@ test.describe("retained capability authority", () => {
     const root = retainedCapability(merging, ids[0]!, "process");
     const normalized = authoredPartition(merging, [{ ...root, memberIds: ids }], [{ groupId: "process", definition: completeDemand, jobIds: [posting.job_id] }]);
     const source = multilineSource(merging);
-    expect(occurrenceRoots(normalized)[0]!.slot.citations).toEqual(expect.arrayContaining([source.selection]));
+    const demandCitations = occurrenceRoots(normalized)[0]!.slot.citations;
+    expect(demandCitations).toContainEqual(source.selections[0]);
+    demandCitations.push(...source.selections.slice(1));
     merging.reply(normalized);
     const published = await success;
     expect(published.status(), await published.text()).toBe(200);
@@ -621,6 +628,7 @@ test.describe("retained capability authority", () => {
           source_id: input.occurrences.find((occurrence) => occurrence.occurrence_id === id)!.source_id,
           quote: accepted.requirements.find((occurrence) => occurrence.occurrence_id === id)!.spans[0]!.quote,
         }))),
+        ...delivery.spans.slice(1).map((span) => ({ source_id: source.sourceId, quote: span.quote })),
       ] }],
     };
     expect(report.receipt).toMatchObject({ prompt_version: BOUNDED_CONSOLIDATION_PROMPT_VERSION,
@@ -673,9 +681,7 @@ test.describe("retained capability authority", () => {
         derived_fingerprint: report.citation_binding.derived_fingerprint,
         source_context_fingerprint: report.citation_binding.source_context_fingerprint,
       });
-      expect(occurrence.normalized_demand.provenance.citations).toEqual(expect.arrayContaining([
-        { source_id: source.sourceId, quote: clauses[0] },
-      ]));
+      expect(occurrence.normalized_demand.provenance.citations).toEqual(expectedDerived.demands[0]!.citations);
     }
     const regrouped = await json<Fit>(api, "get", fitPath(posting.job_id));
     expect(regrouped).toMatchObject({ current: true, qualifications_current: false, stale_reasons: [],

@@ -59,7 +59,10 @@ test("catalog comparison retains the cited complete part of an unfinished option
   expect(accepted.status(), await accepted.text()).toBe(200);
   const snapshot = await accepted.json();
   expect(snapshot.requirements).toHaveLength(1);
-  expect(JSON.stringify(snapshot.requirements[0].normalized_demand)).not.toContain(fragment);
+  expect(snapshot.requirements[0]).toMatchObject({
+    normalized_demand: { definition: "Operate regulated telemetry services." },
+    spans: [expect.objectContaining({ quote: description })],
+  });
   const fitting = api.post("/v1/jobs/" + job.job_id + "/fit/assess", { data: {
     expected_revision: 0, prepare_wording: false, prepare_coverage: false,
   } });

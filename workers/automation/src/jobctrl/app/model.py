@@ -92,11 +92,19 @@ class ModelGateway:
         self.codex_subscription = CodexSubscription(workspace, database, settings, self.synthetic)
         database.initialize_feature("model_run_usage_v1", model_run_usage.SCHEMA)
 
-    def coordinate_work(self, keys, cancelled):
-        return coordinate_work(self.database, keys, cancelled)
+    def coordinate_work(self, keys, cancelled, *, require_model_owner=True):
+        return coordinate_work(self.database, keys, cancelled, require_model_owner=require_model_owner)
 
     def share_receipt(self, keys):
         return share_receipt(self.database, keys)
+
+    def receipts_for_action(self, run_id: str, operation: str) -> frozenset[str]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT receipt_id FROM app_model_run_usage JOIN app_model_calls USING(receipt_id) "
+                "WHERE run_id=? AND operation=? AND status='succeeded'", (run_id, operation),
+            )
+            return frozenset(row[0] for row in rows)
 
     @staticmethod
     def _selection(settings: dict, model: str | None = None) -> dict:
@@ -191,10 +199,7 @@ class ModelGateway:
         value = dict(operation=operation, instructions=instructions, sources=sources,
                      response_schema=response_schema, context=context or {}, prompt_version=prompt_version,
                      lane=lane, provider=execution.provider, model=execution.model, execution=execution.identity())
-        encoded = _canonical(value)
-        if len(encoded.encode()) > 1024 * 1024:
-            raise AppError("model_input_too_large", "The source-bound model input exceeds its limit.", 413)
-        return json.loads(encoded)
+        return json.loads(_canonical(value))
 
     def fingerprint(self, *, operation: str, instructions: str, sources, response_schema: dict,
                     context: dict | None = None, prompt_version: str = "1", lane: str = "interactive",
@@ -402,6 +407,7 @@ class ModelGateway:
                observation: Observation | None = None, observed_settings: dict) -> tuple[str, Observation | None] | ModelResult:
         receipt_id = str(uuid.uuid4())
         with self.database.transaction() as connection:
+            check_model_admission_cancelled(payload["lane"])
             owner = current_owner()
             shared = active_shared_receipt()
             digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
@@ -669,10 +675,17 @@ class ModelGateway:
         except BaseException as error:
             if isinstance(getattr(error, "usage", None), dict):
                 usage = error.usage
-            code = error.code if isinstance(error, AppError) else (
-                "model_schema_violation" if isinstance(error, (ValidationError, ValueError, KeyError, TypeError))
-                else "model_cancelled" if isinstance(error, asyncio.CancelledError) else "model_provider_failed"
-            )
+            provider_failure = _provider_failure(error)
+            if isinstance(error, AppError):
+                code = error.code
+            elif provider_failure and provider_failure.envelope.codex_error_code == "context_window_exceeded":
+                code = "context_window_exceeded"
+            elif isinstance(error, (ValidationError, ValueError, KeyError, TypeError)):
+                code = "model_schema_violation"
+            elif isinstance(error, asyncio.CancelledError):
+                code = "model_cancelled"
+            else:
+                code = "model_provider_failed"
             # Even transport failure can follow provider execution. Preserve an
             # uncertain receipt instead of reporting unobserved spend as zero.
             started = getattr(error, "provider_started", None)
@@ -680,7 +693,6 @@ class ModelGateway:
             protected_cancellation = payload["provider"] == "codex" and isinstance(error, asyncio.CancelledError)
             uncertain = started is not False and (policy_error or protected_cancellation or not usage)
             self._settle(receipt_id, "uncertain" if uncertain else "failed", usage, error_code=code, provider_started=started)
-            provider_failure = _provider_failure(error)
             if provider_failure is not None:
                 details = provider_failure.envelope
                 logging.getLogger(__name__).warning(

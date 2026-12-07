@@ -309,8 +309,8 @@ path layout. The owner verifies the reconstructed context and original source
 documents before dispatch and when binding the response. Groups can select
 only a retained capability ID for `reuse_requirement_id`. With no retained
 capabilities this field requires null. Previously admitted work keeps its
-original v6, v7, v8 or v9 format through retry. The complete input must fit the existing
-1 MiB gateway bound and the selected provider's context.
+original v6, v7, v8 or v9 format through retry. The complete input must fit
+the selected provider's transport and model context.
 All three versions use `CatalogNormalizationSlots`, which requires a property for every supplied member
 in `member_slots` and every occurrence in `occurrence_slots`. Each slot is assigned
 to an independent pre-offered capability/demand group handle or explicitly

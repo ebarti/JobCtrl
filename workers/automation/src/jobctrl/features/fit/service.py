@@ -463,14 +463,15 @@ class FitService(InitialCohortService):
         return deepcopy(record)
 
     async def refresh_coverage(self, job_id: str, *, profile_id="default", prepare_wording=True,
-                               cancelled=lambda: False) -> dict:
+                               cancelled=lambda: False, assessed_receipts: frozenset[str] = frozenset()) -> dict:
         with self.store.read_snapshot() as read:
             self._require_manual_refresh(read, job_id, profile_id)
         profile_snapshot = self.qualification.snapshot(profile_id)
         requirements_snapshot = self.requirements.get_job_requirements(job_id)
         result = await self.coverage.refresh(profile_snapshot, requirements_snapshot,
                                               [row for row in unique_requirements(requirements_snapshot) if reusable(row)],
-                                              prepare_wording=prepare_wording, cancelled=cancelled)
+                                              prepare_wording=prepare_wording, cancelled=cancelled,
+                                              assessed_receipts=assessed_receipts)
         return {**self.get_job_fit(job_id, profile_id), "coverage_preparation": result}
 
     def coverage_for(self, profile_revision, requirements, approved_variants, *, profile_id="default",

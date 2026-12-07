@@ -36,6 +36,13 @@ exact JSON path/range in catalog_tables.segment_paths. Cite only that source and
 generated segment IDs. Table positions and dictionary strings are not citations.
 """
 RANGE_CATALOG_INSTRUCTIONS = RANGE_CATALOG_FORMAT_INSTRUCTIONS + _TABLE_REUSE
+SOURCE_PATH_CATALOG_INSTRUCTIONS = _TABLE_FORMAT + """In sources, text is the packed JSON object or row itself.
+Read context.citation_segments[source_id][0] to get that source's layout number.
+Every integer in context.catalog_tables.segment_layouts[layout number] is an offered path_id for the chosen source.
+Read the exact JSON path or range at context.catalog_tables.segment_paths[path_id].
+Return the source_id and the path_id copied directly from that source's layout. Never calculate an ordinal,
+return a layout position, or select a path outside the source's layout.
+"""
 
 
 def _segment_ids(first, count):
@@ -44,7 +51,40 @@ def _segment_ids(first, count):
     return (f"c{ordinal:04d}" for ordinal in range(first, first + count))
 
 
-def pack_catalog_tables(context, sources, *, ranges=False):
+def _citation_paths(segments, *, stable=False):
+    paths = {}
+    offered = {}
+    for source, entries in segments.items():
+        offered[source] = {}
+        for segment, descriptor in entries.items():
+            key = canonical_json(descriptor)
+            paths.setdefault(key, descriptor)
+            offered[source][segment] = key
+    keys = sorted(paths) if stable else paths
+    indexes = {key: position for position, key in enumerate(keys)}
+    return [paths[key] for key in keys], {
+        source: {segment: indexes[key] for segment, key in entries.items()} for source, entries in offered.items()
+    }
+
+
+def bind_source_citation_paths(selection, catalog):
+    # A recorded JSON object can be serialized in any key order.
+    _, offered = _citation_paths(catalog, stable=True)
+    by_source = {source: {path: segment for segment, path in entries.items()} for source, entries in offered.items()}
+    if any(len(by_source[source]) != len(entries) for source, entries in offered.items()):
+        raise RequirementError("citation_segment_catalog_invalid")
+    for collection in ("member_slots", "occurrence_slots", "capability_groups", "demand_groups"):
+        for row in selection[collection].values():
+            if row is None:
+                continue
+            for citation in row.get("citations", ()):
+                segment = by_source.get(citation["source_id"], {}).get(citation.pop("path_id"))
+                if segment is None:
+                    raise RequirementError("foreign_citation_segment_id")
+                citation["segment_id"] = segment
+
+
+def pack_catalog_tables(context, sources, *, ranges=False, stable_paths=False):
     documents = {key: json.loads(text) for key, text in sources.items()}
     payload = dict(context)
     segments = payload.pop("citation_segments")
@@ -85,15 +125,10 @@ def pack_catalog_tables(context, sources, *, ranges=False):
             return text_refs.get(value, "~" + value if value.startswith("~") else value)
         return value
 
-    paths, layouts, offers = {}, {}, {}
-    for source, offered in segments.items():
-        path_ids = []
-        for descriptor in offered.values():
-            key = canonical_json(descriptor)
-            if key not in paths:
-                paths[key] = (len(paths), descriptor)
-            path_ids.append(paths[key][0])
-        layout = tuple(path_ids)
+    paths, by_source = _citation_paths(segments, stable=stable_paths)
+    layouts, offers = {}, {}
+    for source, offered in by_source.items():
+        layout = tuple(offered.values())
         if ranges:
             first = int(next(iter(offered))[1:])
             if list(_segment_ids(first, len(offered))) != list(offered):
@@ -104,16 +139,16 @@ def pack_catalog_tables(context, sources, *, ranges=False):
     wire = {key: encode(value) if isinstance(value, (list, dict)) else value for key, value in payload.items()}
     wire["citation_segments"] = offers
     wire["catalog_tables"] = {"row_fields": fields, "strings": texts, "segment_layouts": list(layouts),
-                              "segment_paths": [row[1] for row in paths.values()], "expanded_context_fingerprint": fingerprint(context)}
+                              "segment_paths": paths, "expanded_context_fingerprint": fingerprint(context)}
     packed = {source: encode(document) for source, document in documents.items()}
     if not ranges:
         packed = {source: canonical_json(document) for source, document in packed.items()}
-    if expand_catalog_tables(wire, packed, ranges=ranges) != (context, sources):
+    if expand_catalog_tables(wire, packed, ranges=ranges, stable_paths=stable_paths) != (context, sources):
         raise RequirementError("requirements_catalog_transport_invalid")
     return wire, packed
 
 
-def expand_catalog_tables(wire, packed, *, ranges=False):
+def expand_catalog_tables(wire, packed, *, ranges=False, stable_paths=False):
     try:
         context = dict(wire)
         tables = context.pop("catalog_tables")
@@ -150,6 +185,8 @@ def expand_catalog_tables(wire, packed, *, ranges=False):
                 raise ValueError
             segment_ids = _segment_ids(identifiers, len(ids)) if ranges else identifiers.split()
             segments[source] = dict(zip(segment_ids, (tables["segment_paths"][index] for index in ids), strict=True))
+        if stable_paths and tables["segment_paths"] != _citation_paths(segments, stable=True)[0]:
+            raise ValueError
         context["citation_segments"] = segments
         context["citation_source_fingerprints"] = {key: fingerprint(text) for key, text in sources.items()}
         if fingerprint(context) != tables["expanded_context_fingerprint"] or fingerprint(segments) != context["citation_catalog_fingerprint"]:

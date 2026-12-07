@@ -28,6 +28,16 @@ DEMAND_REUSE_INSTRUCTION = """Choose the complete demand from the actual evidenc
 DEMAND_REFERENCE_INSTRUCTION = "The accepted_demands references identify the exact frozen definitions available for keep and select; original demand evidence is still required for all choices."
 
 
+def retained_demand_choices(context):
+    owners = {row["member_id"]: row["source_id"] for row in context["members"] if row["requirement_id"] is not None}
+    choices = defaultdict(list)
+    for row in context["accepted_demands"]:
+        for member in row["group_member_ids"]:
+            if member in owners:
+                choices[owners[member]].append(row["source_id"])
+    return {owner: {str(index): source for index, source in enumerate(sources)} for owner, sources in choices.items()}
+
+
 def _occurrence_reference(occurrence, sources, references, normalization_version):
     previous = json.loads(sources[occurrence["source_id"]])["normalized_demand"]
     if not previous or previous["normalization_version"] != normalization_version:
@@ -75,7 +85,7 @@ def _bind_cited_occurrences(raw, context):
         raw["occurrence_slots"][occurrence] = {"kind": "assigned", "demand_group_id": handle}
 
 
-def expand_demand_choices(selection, context, sources, *, cited_occurrences=False, allow_undetermined=False):
+def expand_demand_choices(selection, context, sources, *, cited_occurrences=False, allow_undetermined=False, scoped_reuse=False):
     """Bind only the selected records. Authored definitions never acquire a reuse claim."""
     raw = deepcopy(selection)
     if not allow_undetermined and (raw["status"] != "complete" or any(slot["kind"] == "unresolved"
@@ -86,6 +96,7 @@ def expand_demand_choices(selection, context, sources, *, cited_occurrences=Fals
     accepted = {row["source_id"]: row for row in context["accepted_demands"]}
     references = {row["demand_fingerprint"]: row["source_id"] for row in accepted.values()}
     prior_sources = defaultdict(set)
+    demand_capabilities = defaultdict(set)
     for occurrence in context["occurrences"]:
         reference = _occurrence_reference(occurrence, sources, references, context["normalization_version"])
         if reference != occurrence["prior_demand_source_id"]:
@@ -93,6 +104,10 @@ def expand_demand_choices(selection, context, sources, *, cited_occurrences=Fals
         slot = raw["occurrence_slots"][occurrence["occurrence_id"]]
         if reference is not None and slot["kind"] == "assigned":
             prior_sources[slot["demand_group_id"]].add(reference)
+        if scoped_reuse and slot["kind"] == "assigned":
+            demand_capabilities[slot["demand_group_id"]].add(raw["member_slots"][occurrence["member_id"]].get("capability_group_id"))
+    retained_owners = {raw["member_slots"][row["member_id"]]["capability_group_id"]: row["source_id"]
+                       for row in context["members"] if scoped_reuse and row["requirement_id"] is not None}
     for handle, choice in raw["demand_groups"].items():
         if choice is None:
             continue
@@ -104,6 +119,13 @@ def expand_demand_choices(selection, context, sources, *, cited_occurrences=Fals
             if len(candidates) != 1:
                 raise RequirementError("requirements_demand_reuse_invalid")
             reference, = candidates
+        elif scoped_reuse:
+            capabilities = demand_capabilities[handle]
+            if len(capabilities) != 1:
+                raise RequirementError("requirements_demand_partition_invalid")
+            group, = capabilities
+            owner = retained_owners.get(group)
+            reference = context["retained_demand_choices"].get(owner, {}).get(str(choice.pop("prior_demand_index")))
         else:
             reference = choice.pop("prior_demand_source_id")
         record = accepted.get(reference)

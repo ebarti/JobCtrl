@@ -174,11 +174,11 @@ An explicitly optional preference can retain its independently supported scope
 when an unfinished modifier follows its complete source clause. Missing text
 that affects a mandatory or materially uncertain demand still requires review.
 
-The complete serialized request must fit the gateway's 1 MiB limit and the
-selected provider's context. Capacity depends on the number of distinct
-requirements, original postings, and source text as well as the number of jobs.
-A refusal preserves the accepted snapshot without truncating, splitting or
-automatically resending the request.
+The complete request must fit the selected provider's transport and model
+context. Capacity depends on the number of distinct requirements, original
+postings, and source text as well as the number of jobs. A refusal preserves the
+accepted snapshot without truncating, splitting or automatically resending the
+request.
 
 Every V11 or later occurrence slot marks its source as `cited` or `unresolved`. The model
 assigns each cited occurrence once by selecting an offered segment of its
@@ -202,17 +202,21 @@ final decision. Earlier table comparisons retain their original response schema.
 
 The durable `requirements.refresh` action records its transport in its original
 admission transaction. Searches record it in their initial preparation request
-and keep it during recovery. A freshly admitted retry of one independently
-assessed search result uses the current wire and may reuse accepted evidence. A missing marker selects v6, including
-unstarted jobs in a frozen search. A recorded v8 uses its original source
-string and citation path dictionaries. Previously paid requests retain their
-exact fingerprints and one-call allowance. Each active format preserves the
-source-established alternative-background instruction. Synchronous and durable
-single-job refreshes use V13 with citation ranges and cited occurrence assignments, explicit catalog repair, corrections and
-independently started Preparation use v6, and shared initial-search cohorts
-use v7. Every earlier v6, v7, v8, v9, v10, v11 or v12 operation keeps its original
-instructions through recovery. An explicitly admitted fresh action may reuse
-its validated extraction when the source and execution binding still match.
+and keep it during recovery. New single-job refreshes use catalog transport v22
+and extraction v13. The model selects IDs from bounded passages in the frozen
+posting. The owner binds each ID to the original text and Unicode offsets before
+catalog matching. Catalog citations select path IDs offered by each source.
+The owner resolves them to exact recorded segments. A demand can select a saved
+definition from the retained capability it was assigned to. A newly admitted
+retry of an independently assessed search result uses the current transport.
+It can reuse a validated extraction with the same source and execution binding.
+
+Earlier admissions retain their original instructions, exact fingerprints and
+one-call allowance. A missing marker selects v6, including unstarted jobs in
+a frozen search. A recorded v8 keeps its original source string and citation
+path dictionaries. Explicit catalog repair, corrections and shared search
+cohorts own their respective transports. Each active format preserves the
+source-established alternative-background instruction.
 
 The v6 immutable model result, `CatalogNormalizationSlots`, contains `status`, exact
 `catalog_revision`, `member_slots`, `occurrence_slots`, `capability_groups`,

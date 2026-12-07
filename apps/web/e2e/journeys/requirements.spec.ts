@@ -206,7 +206,7 @@ test("requirement meanings reuse recorded IDs and reject invalid or stale refres
   expect(retained.stale).toBe(true);
 });
 
-test("quote selections derive canonical Unicode ranges and reuse the exact raw extraction receipt", async ({ api, app }) => {
+test("posting passage selections preserve Unicode ranges and reuse the exact raw extraction receipt", async ({ api, app }) => {
   const quote = "Implement durable workflow recovery.";
   const prefix = "🧭 Authored source context.\n";
   const description = `${prefix}${quote}\nRetain this final source context.`;
@@ -222,8 +222,9 @@ test("quote selections derive canonical Unicode ranges and reuse the exact raw e
   expect(extractionCall.body["instructions"]).toContain("Extract an independently stated responsibility or candidate qualification wherever it appears");
   expect(extractionCall.body["instructions"]).toContain("return separate capabilities with their own definitions and direct evidence");
   const schema = extractionCall.body["response_schema"] as { properties: Record<string, unknown> };
-  expect(schema.properties).toHaveProperty("quotes");
+  expect(schema.properties).not.toHaveProperty("quotes");
   expect(schema.properties).toHaveProperty("language");
+  expect(extractionCall.body["instructions"]).toContain("context.posting_evidence_passages");
   const rationale = "The stated implementation work requires the capability to build recovery into workflows.";
   const selected = typedExtraction(extractionCall, { requirements: [{ localId: "leadership", text: quote, basis: "explicit_and_inferred", rationale }] });
   extractionCall.reply(selected);
@@ -261,37 +262,46 @@ test("quote selections derive canonical Unicode ranges and reuse the exact raw e
   }
 });
 
-test("foreign missing ambiguous and legacy numeric quote selections preserve accepted requirements without fallback", async ({ api, app }) => {
+test("posting passage selections bind repeated text to the chosen occurrence and preserve accepted requirements on invalid references", async ({ api, app }) => {
   const quote = "Maintain exact workflow recovery.";
+  const denseLines = Array.from({ length: 260 }, (_, index) => `Separate posting line ${index + 1}.`).join("\r");
+  const description = `${quote}\u2028A separate sentence.${"\n".repeat(257)}${quote}\r${denseLines}`;
   const posting = await json<Posting>(api, "post", "/v1/jobs/capture", {
     url: "https://example.com/jobs/quote-selection-refusal",
     title: "Synthetic Quote Refusal Engineer", company: "Synthetic Source Company",
-    description: `${quote}\nRepeated marker.\nRepeated marker.\naaaa`,
+    description,
   });
   const initial = api.post(`/v1/jobs/${posting.job_id}/requirements`, { data: { expected_posting_revision: posting.revision, expected_revision: 0 } });
   const initialCall = await modelCall(app, "requirements.extract");
   const initialChoice = typedExtraction(initialCall, { requirements: [{ localId: "leadership", text: quote }] });
+  const passages = (initialCall.body["context"] as { posting_evidence_passages: Record<string, { start: number }> }).posting_evidence_passages;
+  expect(Object.keys(passages).length).toBeGreaterThan(240);
+  const secondOffset = description.lastIndexOf(quote);
+  const second = Object.entries(passages).find(([, span]) => span.start === secondOffset);
+  expect(second).toBeDefined();
+  initialChoice.requirements[0]!.evidence_refs = [second![0]];
   initialCall.reply(initialChoice);
   await novel(app);
   const initialResponse = await initial;
   expect(initialResponse.status(), await initialResponse.text()).toBe(200);
   const accepted = await initialResponse.json() as Requirements;
+  expect(accepted.requirements[0]!.spans).toEqual([{ start: secondOffset, end: secondOffset + quote.length, quote }]);
   const failures = [
-    { quote, source_id: "foreign-unowned-source", status: 422, code: "foreign_source_id" },
-    { quote: "This quote is absent from the authored source.", status: 422, code: "non_verbatim_quote" },
-    { quote: "Repeated marker.", status: 422, code: "source_quote_ambiguous" },
-    { quote: "aaa", status: 422, code: "source_quote_ambiguous" },
-    { quote, start: 0, end: quote.length + 1, status: 502, code: "model_schema_violation" },
-  ];
-  for (const failure of failures) {
+    { fault: "foreign", status: 422, code: "foreign_or_duplicate_evidence_id" },
+    { fault: "duplicate", status: 422, code: "foreign_or_duplicate_evidence_id" },
+    { fault: "authored quote", status: 502, code: "model_schema_violation" },
+  ] as const;
+  for (const { fault, status, code } of failures) {
     const before = app.external.calls.length;
     const refreshing = api.post(`/v1/jobs/${posting.job_id}/requirements`, {
       data: { expected_posting_revision: posting.revision, expected_revision: accepted.revision, force: true },
     });
     const call = await modelCall(app, "requirements.extract");
     const choice = typedExtraction(call, { requirements: [{ localId: "leadership", text: quote }] });
-    const { status, code, ...selection } = failure;
-    call.reply({ ...choice, quotes: [{ ...choice.quotes[0], ...selection }] });
+    const demand = choice.requirements[0]!;
+    if (fault === "foreign") demand.evidence_refs = ["foreign-unowned-passage"];
+    if (fault === "duplicate") demand.evidence_refs = [...demand.evidence_refs, ...demand.evidence_refs];
+    call.reply(fault === "authored quote" ? { ...choice, quotes: [{ quote, start: 0, end: quote.length }] } : choice);
     const response = await refreshing;
     expect(response.status(), await response.text()).toBe(status);
     expect(await response.json()).toMatchObject({ error: { code } });
@@ -527,20 +537,18 @@ for (const defect of [
             ],
           } },
       });
-    if (defect === "foreign segment")
+    if (defect === "foreign segment") {
+      const [inventory, incoming] = capability.citations;
+      if (!inventory || !incoming || !("path_id" in incoming)) throw new Error("Expected source-local citation paths");
+      expect(incoming.source_id).not.toBe(inventory.source_id);
       matching.reply({
         ...value,
         capability_groups: { ...value.capability_groups, [groupId]: {
             ...capability,
-            citations: [
-              {
-                ...capability.citations[0]!,
-                segment_id: "unrecorded:foreign-segment",
-              },
-              ...capability.citations.slice(1),
-            ],
+            citations: [{ source_id: inventory.source_id, path_id: incoming.path_id }, ...capability.citations.slice(1)],
           } },
       });
+    }
     if (defect === "uncertain")
       matching.reply(catalogMatching(matching, { leadership: { verdict: "uncertain" } }));
     if (defect === "stale revision")
@@ -572,6 +580,9 @@ for (const defect of [
     if (defect === "incoming reuse ID") {
       expect(await result.json()).toMatchObject({ error: { code: "model_schema_violation" } });
     }
+    if (defect === "foreign segment") {
+      expect(await result.json()).toMatchObject({ error: { code: "foreign_citation_segment_id" } });
+    }
     if (defect === "uncertain") {
       expect(await result.json()).toMatchObject({ error: { code: "requirements_consolidation_uncertain" } });
     }
@@ -591,7 +602,7 @@ for (const defect of [
   });
 }
 
-test("an oversized complete catalog request refuses without truncation or automatic continuation and preserves acceptance", async ({
+test("a complete catalog above one MiB reaches the provider and a refusal preserves acceptance", async ({
   api,
   app,
 }, info) => {
@@ -618,10 +629,8 @@ test("an oversized complete catalog request refuses without truncation or automa
   expect(originalPdf.status(), await originalPdf.text()).toBe(200);
   const acceptedPdfBytes = await originalPdf.body();
 
-  // A bounded valid extraction can still exceed the model's input boundary
-  // once every incoming qualified meaning and the entire catalog are supplied.
-  // All common qualifications are authored in this posting; no internal state
-  // or model payload limit is replaced to create the refusal.
+  // Every condition is part of the posting, and the complete catalog
+  // comparison must carry those qualifications for each relevant demand.
   const qualifiers = Array.from({ length: 24 }, (_, index) => ({
     dimension: `operating-condition-${index + 1}`,
     value: `Condition ${index + 1}: ${"Maintain documented ownership, reviewed recovery procedures, explicit source records and supervised operational changes. ".repeat(2)}`,
@@ -691,9 +700,8 @@ test("an oversized complete catalog request refuses without truncation or automa
   distinctComparison.reply({ status: "needs_review", catalog_revision: distinctContext.catalog_revision });
   expect(await (await distinctRequest).json()).toMatchObject({ error: { code: "model_schema_violation" } });
 
-  // The actual comparison carries every canonical definition. Build a catalog
-  // with distinct accepted meanings large enough to refuse the complete request
-  // even without unrelated historical posting bodies.
+  // Build enough distinct accepted meanings to cross the previous local
+  // one MiB cutoff without relying on unrelated historical posting bodies.
   for (let batch = 1; batch <= 4; batch++) {
     const rows = Array.from({ length: 50 }, (_, index) => {
       const fixture = `Synthetic fixture ${batch}-${index + 1}`;
@@ -720,13 +728,18 @@ test("an oversized complete catalog request refuses without truncation or automa
   const result = extracted(extracting, true);
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(1024 * 1024);
   extracting.reply(result);
+  const largeComparison = await modelCall(app, "requirements.match_catalog");
+  const completeContext = catalogContext(largeComparison);
+  expect(completeContext.candidates).toHaveLength(retainedCandidateCount);
+  expect(completeContext.incoming).toHaveLength(100);
+  const completeBytes = Buffer.byteLength(JSON.stringify(largeComparison.body));
+  expect(completeBytes).toBeGreaterThan(1024 * 1024);
+  await info.attach("large-complete-catalog-size", { contentType: "application/json", body: JSON.stringify({ completeBytes }) });
+  largeComparison.respond({ error: "Synthetic provider refusal" }, 503);
   const response = await uniqueRequest;
-  expect(response.status(), await response.text()).toBe(503);
+  expect(response.status(), await response.text()).toBe(502);
   const error = (await response.json()).error;
-  expect(error).toMatchObject({ code: "requirements_catalog_unavailable", details: {
-    reason: "structural_payload_too_large", model_failure_code: "model_input_too_large",
-    candidate_count: retainedCandidateCount, incoming_count: 100, catalog_revision: expect.any(Number),
-  } });
+  expect(error).toMatchObject({ code: "model_provider_failed", details: { receiptId: expect.any(String) } });
   const latest = (id: string) => json(api, "get", `/v1/jobs/${id}/requirements/attempts/latest`);
   expect(await latest(posting.job_id)).toMatchObject({ state: "blocked", failure_code: error.code, failure_details: error.details });
   const retained = await json<Requirements>(
@@ -745,20 +758,33 @@ test("an oversized complete catalog request refuses without truncation or automa
   ).toBe(retainedCandidateCount);
   expect(
     app.external.calls.slice(before).map((call) => call.body["operation"]),
-  ).toEqual(["requirements.extract"]);
+  ).toEqual(["requirements.extract", "requirements.match_catalog"]);
 
   const fresh = await captureReusePosting(api, "full-input-first-attempt", revisedDescription);
   expect(await latest(fresh.job_id)).toBeNull();
   const beforeFirst = app.external.calls.length;
-  const attempting = api.post(`/v1/jobs/${fresh.job_id}/requirements`, {
+  const attempt = () => api.post(`/v1/jobs/${fresh.job_id}/requirements`, {
     data: { expected_posting_revision: fresh.revision, expected_revision: 0, force: true },
   });
+  const blocked = await attempt();
+  expect(blocked.status(), await blocked.text()).toBe(409);
+  expect(await blocked.json()).toMatchObject({ error: { code: "spend_accounting_unresolved" } });
+  expect(app.external.calls).toHaveLength(beforeFirst);
+  // The earlier provider refusal did not settle spending. Explicitly select
+  // unlimited monetary policy to exercise fresh work without inventing usage.
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
+  const attempting = attempt();
   const firstExtraction = await modelCall(app, "requirements.extract");
   firstExtraction.reply(extracted(firstExtraction, true));
-  const firstRefused = await attempting;
-  expect(firstRefused.status()).toBe(503);
-  expect((await firstRefused.json()).error).toEqual(error);
-  expect(await json(api, "get", `/v1/jobs/${fresh.job_id}/requirements`)).toBeNull();
-  expect(await latest(fresh.job_id)).toMatchObject({ job_id: fresh.job_id, state: "blocked", failure_code: error.code, failure_details: error.details });
-  expect(app.external.calls.slice(beforeFirst).map(call => call.body["operation"])).toEqual(["requirements.extract"]);
+  const firstMatching = await modelCall(app, "requirements.match_catalog");
+  expect(Buffer.byteLength(JSON.stringify(firstMatching.body))).toBeGreaterThan(1024 * 1024);
+  expect(catalogContext(firstMatching).incoming).toHaveLength(100);
+  firstMatching.reply(catalogMatching(firstMatching, Object.fromEntries(clauses.map((_, index) =>
+    [`responsibility-${index + 1}`, { verdict: "new" }]))));
+  const firstAccepted = await attempting;
+  expect(firstAccepted.status(), await firstAccepted.text()).toBe(200);
+  expect((await firstAccepted.json() as Requirements).requirements).toHaveLength(100);
+  expect(await latest(fresh.job_id)).toMatchObject({ job_id: fresh.job_id, state: "accepted", failure_code: null });
+  expect(app.external.calls.slice(beforeFirst).map(call => call.body["operation"])).toEqual(["requirements.extract", "requirements.match_catalog"]);
 });
