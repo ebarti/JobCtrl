@@ -2,8 +2,9 @@ import type { APIResponse, Request, Response } from "@playwright/test";
 import { indeedPage } from "./indeed-data.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { servePostingAssessment } from "./search-assessment-data.js";
-import { action, terminal, test, expect, json, getJsonAfterIdle, completed } from "../harness/fixtures.js";
+import { serveSavedAssessment } from "./search-assessment-data.js";
+import { modelSources, typedExtraction } from "./requirements-data.js";
+import { action, terminal, test, expect, json, getJsonAfterIdle, completed, modelCall } from "../harness/fixtures.js";
 
 const storageKey = (operation: "preparation.run" | "preparation.retry") =>
   `jobctrl:request-recovery:local:${encodeURIComponent(JSON.stringify(["local", operation, "preparation"]))}`;
@@ -185,7 +186,17 @@ test("the job pane recovers a dropped selected-job retry without changing its si
 }) => {
   const { library } = await createBaseline(api);
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 10 });
+  await json(api, "patch", "/v1/settings", {
+    expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { requirements: 1 },
+  });
+  const blocker = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
+    url: "https://example.test/requirements-lane-holder", title: "Synthetic lane holder", company: "Synthetic company",
+    description: "Mantener las herramientas del equipo.",
+  });
+  const holding = await action(api, "requirements.refresh", {
+    job_id: blocker.job_id, expected_posting_revision: blocker.revision, expected_revision: 0,
+  });
+  const held = await modelCall(app, "requirements.extract");
   const workspace = await json<{ workspaceId: string; databaseInstanceId: string }>(api, "get", "/v1/health");
   const started = await action(api, "discovery.search", {
     queries: ["Synthetic retry engineer"], locations: ["Madrid"], boards: ["indeed"], newJobLimit: 2,
@@ -194,13 +205,23 @@ test("the job pane recovers a dropped selected-job retry without changing its si
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
   source.respond(indeedPage({ jobs: postings, cursor: null, complete: true }));
-  const held = await Promise.all(postings.map(posted => app.external.next({
-    match: call => call.path === "/posting-page" && call.body["url"] === posted.url,
-  })));
+  const links = async () => (await json<{ sharedAssessments: { jobId: string; assessmentRunId: string }[] }>(
+    api, "get", `/v1/preparation/runs/${started.runId}`)).sharedAssessments;
+  await expect.poll(links).toHaveLength(2);
+  const owners = await links();
+  const waitingJobs = async () => (await Promise.all(owners.map(async owner => {
+    const queue = new URLSearchParams({ aggregateId: owner.assessmentRunId, type: "PreparationWaitingForCapacity", stage: "requirements" });
+    const { events } = await json<{ events: { payload: { reason: string; jobId: string } }[] }>(api, "get", `/v1/events?${queue}`);
+    return events.some(event => event.payload.reason === "model_lane_busy" && event.payload.jobId === owner.jobId)
+      ? [owner.jobId] : [];
+  }))).flat().sort();
+  await expect.poll(waitingJobs).toHaveLength(2);
   await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
   const cancelled = await terminal(api, started.runId);
   expect(cancelled).toMatchObject({ status: "cancelled" });
-  await expect.poll(() => held.map(call => call.closed)).toEqual([true, true]);
+  expect(app.external.calls.filter(call => call.body["operation"] === "requirements.extract")).toHaveLength(1);
+  held.reply(typedExtraction(held, { classification: "non_english", status: "unsupported_language" }));
+  await completed(api, holding.runId);
   const before = await json<{ jobIds: string[]; status: string; executionPolicy: { version: string } }>(
     api, "get", `/v1/preparation/runs/${started.runId}`);
   expect(before).toMatchObject({ status: "cancelled", executionPolicy: { version: "search-jobs-v1" } });
@@ -209,6 +230,7 @@ test("the job pane recovers a dropped selected-job retry without changing its si
   const selected = jobs.find(job => job.url === postings[0]!.url)!.job_id;
   const sibling = jobs.find(job => job.url === postings[1]!.url)!.job_id;
   expect([selected, sibling].sort()).toEqual([...before.jobIds].sort());
+  expect(await waitingJobs()).toEqual([selected, sibling].sort());
 
   const operation = "preparation.retry";
   const admissionPath = `${app.baseURL}/v1/actions/${operation}`;
@@ -274,7 +296,10 @@ test("the job pane recovers a dropped selected-job retry without changing its si
     const lookup = await api.get(lookupPath, { headers: lookupHeaders });
     expect(lookup.ok(), await lookup.text()).toBe(true);
     expect(await lookup.json()).toMatchObject({ runId: retry.runId });
-    await servePostingAssessment(app, library, postings[0]!);
+    const extraction = await modelCall(app, "requirements.extract");
+    expect(modelSources(extraction)[0]!.text).toBe(postings[0]!.description);
+    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: postings[0]!.description }] }));
+    await serveSavedAssessment(app, library, { analysisExpected: false, extractionExpected: false });
     await completed(api, retry.runId);
 
     const resumed = await json<{ jobIds: string[]; steps: { jobId: string; stage: string; status: string }[] }>(
@@ -286,8 +311,8 @@ test("the job pane recovers a dropped selected-job retry without changing its si
     expect(await json(api, "get", `/v1/action-runs/${started.runId}`)).toEqual(cancelled);
     expect((await retryRuns()).runs.map(row => row.runId)).toEqual([retry.runId]);
     expect(app.external.calls.filter(call => call.path === "/jobstreaming/indeed")).toHaveLength(1);
-    expect(app.external.calls.filter(call => call.path === "/posting-page").map(call => call.body["url"]).sort())
-      .toEqual([postings[0]!.url, postings[0]!.url, postings[1]!.url].sort());
+    expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
+    expect(app.external.calls.filter(call => call.body["operation"] === "requirements.extract")).toHaveLength(2);
     expect(app.external.calls.filter(call => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
     await expect(job.getByText("Fit assessment complete.", { exact: true })).toBeVisible();
     expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBeNull();
