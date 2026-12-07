@@ -77,6 +77,9 @@ test("Prepare resume retries a Profile change during grouped wording coverage", 
 
 test("Prepare resume retains grouped coverage across two unrelated Requirements publications", async ({ api, app }) => {
   const { posting, library, fit, requirements } = await createScoredFit(api, app, "coverage-catalog-retry");
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  // The scoring and Requirements lanes can overlap when no monetary cap serializes them.
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
   const achievement = library.roles[0]!.achievements[0]!;
   const replyWithApprovedWording = (call: ExternalCall) => call.reply(groupedCoverageDecision(call, {
     evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
