@@ -383,10 +383,10 @@ class DiscoveryService:
     def board_cooling_down(self, board):
         return self.repository.cooldown(board) > 0
 
-    def observe_posting_response(self, run_id, job_id, revision, response):
+    def observe_posting_response(self, run_id, job_id, revision, response, *, retry_owner=None):
         if response.host == "linkedin.com" or response.host.endswith(".linkedin.com"):
             return self.repository.assessment_response(run_id, job_id, revision, response,
-                                                       retry_after_seconds(response.retry_after, response.received))
+                retry_after_seconds(response.retry_after, response.received), retry_owner=retry_owner)
         return None
 
     async def reserve_linkedin_detail(self, cancelled):

@@ -267,8 +267,11 @@ checking the posting and requirements, and when it is assessing Fit. These
 statuses appear while the search is still finding jobs. Select a job in **Jobs**
 to see its current assessment and any failure code. **Retry fit assessment for this job** retries its unfinished stages, even
 while the source is waiting. Its completed stages and other jobs keep their
-records. An unresolved paid request requires its receipt to be reconciled
-before another attempt. A classified non-English posting shows its recorded skip.
+records. A LinkedIn pause during the retry shows **Posting check paused**.
+JobCtrl resumes the selected posting check after the shared cooldown, including
+after a worker restart. Use **Request stop** to cancel the retry. Reconcile any
+unresolved paid request before attempting it again. A classified non-English
+posting shows its recorded skip.
 The **Not assessed** filter includes jobs without an accepted score.
 
 The search stays active until acquisition and the admitted assessments settle.
@@ -419,7 +422,8 @@ across searches and restarts. The interrupted request can retry at its saved
 deadline once the four-second minimum has passed.
 
 The activity log records when LinkedIn returns HTTP 429 to a listing, a
-targeted detail, or the posting-page check for a newly found job. It shows
+targeted detail, or a search-owned posting-page check, including a selected
+assessment retry. It shows
 separate response counts and the requested delay. A LinkedIn 429 on a posting
 page keeps the saved job and pauses its search assessment. The same assessment
 automatically resumes the posting check when the shared cooldown allows another

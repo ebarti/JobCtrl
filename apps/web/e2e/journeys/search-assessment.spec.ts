@@ -211,7 +211,7 @@ type AssessmentRun = {
 };
 type AssessmentAction = { runId: string; workflowId: string; status: string };
 type AssessmentCooldown = { phase: string; jobId: string; postingRevision: number; receivedAt: string;
-  retryAfterSeconds: number | null; retryAtEpochSeconds: number };
+  receiptKey?: string; retryAfterSeconds: number | null; retryAtEpochSeconds: number };
 
 const assessmentRun = (api: Parameters<typeof json>[0], runId: string) =>
   getJsonAfterIdle<AssessmentRun>(api, `/v1/preparation/runs/${runId}`);
@@ -297,6 +297,115 @@ test("LinkedIn posting checks release the assessment slot and retry the exact po
   expect(postingChecks(app).map(call => call.body["url"])).toEqual([posting.url, posting.url, posting.url]);
   expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
   expect(app.external.calls.filter(call => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
+});
+
+async function failedLinkedInChecks(api: Parameters<typeof json>[0], app: ApplicationStack, count: number) {
+  const search = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: count, resultsPerSite: count });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw(Array.from({ length: count }, (_, index) => linkedinCard(1236 + index)
+    .replace("Synthetic Systems Engineer", `Synthetic Posting ${index + 1}`)).join(""));
+  for (let index = 0; index < count; index++) {
+    const posting = await app.external.next();
+    expect(posting.path).toBe("/posting-page");
+    posting.respond({}, 503);
+  }
+  expect((await completed(api, search.runId)).result).toMatchObject({ status: "partial", newJobs: count,
+    preparation: { assessedJobs: 0, failedJobs: count } });
+  const original = await assessmentRun(api, search.runId);
+  expect(original.steps.filter(step => step.stage === "enrich")).toEqual(Array(count).fill(expect.objectContaining({
+    status: "failed", errorCode: "posting_fetch_unavailable", postingRevision: 1,
+  })));
+  return { search, original };
+}
+
+test("a selected LinkedIn retry resumes the exact posting after cooldown and worker restart", async ({ api, app, page }) => {
+  const { library } = await createBaseline(api);
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, workerActivitySlots: 1 });
+  await app.restartWorker();
+  const { search, original } = await failedLinkedInChecks(api, app, 2);
+  const [jobId, sibling] = original.jobIds as [string, string];
+  const posting = await json<{ url: string; title: string; company: string }>(api, "get", `/v1/jobs/${jobId}`);
+  const siblingBefore = await json(api, "get", `/v1/jobs/${sibling}/snapshots`);
+
+  const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [jobId] });
+  const first = await app.external.next({ timeout: 18_000 });
+  expect(first.path).toBe("/posting-page");
+  expect(first.body).toEqual({ url: posting.url });
+  throttlePosting(first, "18");
+  const waiting = () => assessmentRun(api, retry.runId);
+  await expect.poll(async () => (await waiting()).steps.find(step => step.stage === "enrich")?.status).toBe("pending");
+  const [throttle] = await sourceThrottles(api, search.runId);
+  expect(throttle).toMatchObject({ phase: "assessment", jobId, postingRevision: 1, retryAfterSeconds: 18 });
+  const deadline = throttle!.retryAtEpochSeconds;
+  await expect.poll(waiting).toMatchObject({ status: "running", jobIds: [jobId], steps: expect.arrayContaining([expect.objectContaining({
+    jobId, stage: "enrich", status: "pending", result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: deadline },
+  })]) });
+  const child = (await assessmentActions(api)).find(item => item.status === "running");
+  expect(child).toBeDefined();
+  await page.goto("/jobs");
+  await expect(page.getByRole("row").filter({ hasText: posting.title }).getByRole("link", { name: "Posting check paused" }))
+    .toHaveAttribute("href", `/runs/${retry.runId}`);
+
+  // An unrelated posting reaches its outside boundary with the only slot
+  // while the selected retry waits for LinkedIn.
+  const unrelatedUrl = "https://example.com/independent-during-retry";
+  const unrelated = await action(api, "jobs.capture_url", { url: unrelatedUrl });
+  const unrelatedPage = await app.external.next({ timeout: 8000 });
+  expect(unrelatedPage.path).toBe("/posting-page");
+  expect(unrelatedPage.body).toEqual({ url: unrelatedUrl });
+  unrelatedPage.respond({}, 503);
+  expect(await terminal(api, unrelated.runId)).toMatchObject({ status: "failed", errorCode: "posting_fetch_unavailable" });
+
+  expect(Date.now()).toBeLessThan(deadline * 1000);
+  const replacement = await app.restartWorker();
+  expect(replacement.current).not.toBe(replacement.previous);
+  const resumed = await app.external.next({ timeout: 28_000 });
+  expect(resumed.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(deadline * 1000));
+  await servePostingAssessment(assessments(app), library,
+    { ...posting, description: "Maintain durable workflow recovery." }, { pageRequest: resumed });
+  expect(await completed(api, retry.runId)).toMatchObject({ result: { status: "succeeded", jobIds: [jobId] } });
+  expect(await terminal(api, child!.runId)).toMatchObject({ status: "succeeded", workflowId: child!.workflowId });
+  expect(await json<FitState>(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ current: true, score: { score: 10 } });
+  expect(await assessmentRun(api, search.runId)).toEqual(original);
+  expect(await json(api, "get", `/v1/jobs/${sibling}/snapshots`)).toEqual(siblingBefore);
+  expect(postingChecks(app).filter(call => call.body["url"] === posting.url)).toHaveLength(3);
+  expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
+});
+
+test("stopping a selected LinkedIn retry cancels a paused check of a revised listing", async ({ api, app }) => {
+  const { search, original } = await failedLinkedInChecks(api, app, 1);
+  const jobId = original.jobIds[0]!;
+  const revised = await json<{ revision: number; url: string }>(api, "patch", `/v1/jobs/${jobId}`,
+    { expectedRevision: 1, title: "Synthetic Revised Posting" });
+  expect(revised).toMatchObject({ revision: 2, content_state: "listing_only", needs_enrichment: true });
+  const savedRevision = await json(api, "get", `/v1/jobs/${jobId}`);
+  const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [jobId] });
+  const posting = await app.external.next({ timeout: 18_000 });
+  expect(posting.path).toBe("/posting-page");
+  expect(posting.body).toEqual({ url: revised.url });
+  throttlePosting(posting, "120");
+  await expect.poll(async () => (await assessmentRun(api, retry.runId)).steps.find(step => step.stage === "enrich")?.status)
+    .toBe("pending");
+  const [throttle] = await sourceThrottles(api, retry.runId);
+  expect(throttle).toMatchObject({ phase: "assessment", jobId, postingRevision: revised.revision, retryAfterSeconds: 120 });
+  expect(throttle).not.toHaveProperty("receiptKey");
+  expect(await sourceThrottles(api, search.runId)).toEqual([]);
+  const child = (await assessmentActions(api)).find(item => item.status === "running");
+  expect(child).toBeDefined();
+  await json(api, "post", `/v1/action-runs/${retry.runId}/cancel`, {});
+  expect(await terminal(api, retry.runId)).toMatchObject({ status: "cancelled" });
+  expect(await terminal(api, child!.runId)).toMatchObject({ status: "cancelled", workflowId: child!.workflowId });
+  expect(Date.now()).toBeLessThan(throttle!.retryAtEpochSeconds * 1000);
+  expect(await assessmentRun(api, retry.runId)).toMatchObject({ status: "cancelled", steps: expect.arrayContaining([expect.objectContaining({
+    jobId, stage: "enrich", status: "cancelled", postingRevision: revised.revision, errorCode: "action_cancelled",
+  })]) });
+  expect(await assessmentRun(api, search.runId)).toEqual(original);
+  expect(await json(api, "get", `/v1/jobs/${jobId}`)).toEqual(savedRevision);
+  expect(postingChecks(app)).toHaveLength(2);
+  expect(app.external.calls.filter(call => call.path.includes("/seeMoreJobPostings/search?"))).toHaveLength(1);
 });
 
 for (const { retryAfter, minimumSeconds } of [{ retryAfter: "120", minimumSeconds: 120 }, { retryAfter: null, minimumSeconds: 60 }]) {

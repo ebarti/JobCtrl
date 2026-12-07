@@ -1048,17 +1048,24 @@ class DiscoveryRepository:
                 "receivedAt": received.isoformat(timespec="milliseconds"), "retryAfterSeconds": delay,
             }, received.timestamp())
 
-    def assessment_response(self, run_id, job_id, revision, response, delay):
+    def assessment_response(self, run_id, job_id, revision, response, delay, *, retry_owner=None):
         with self.database.transaction() as conn:
             run = self._acquired_posting_receipt(conn, run_id, job_id, revision, "jobstreaming:linkedin")
-            if run is None:
+            if run is None and retry_owner is None:
                 return
-            observations = self._board_responses(conn, run_id, "linkedin")
-            if "retryTurns" not in observations:
+            owner = {"jobId": job_id, "postingRevision": revision}
+            if run is None:
+                # The retry pins a newer saved posting. Its response still
+                # affects the board, but the old intake receipt cannot cite it.
+                retry_id, created_at = retry_owner
+                run = {"run_id": retry_id, "created_at": created_at, "request_hash": fingerprint(retry_owner)}
+            else:
+                owner["receiptKey"] = run["receipt_key"]
+            observations = self._board_responses(conn, run["run_id"], "linkedin")
+            if "receiptKey" in owner and "retryTurns" not in observations:
                 observations["retryTurns"] = self._linkedin_retry_state(conn, run_id, observations)
             deadline = self._observe_board_response(conn, run, observations, "linkedin", "assessment", response.status,
-                response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested,
-                {"jobId": job_id, "postingRevision": revision, "receiptKey": run["receipt_key"]})
+                response.received, delay, LINKEDIN_REQUEST_INTERVAL_SECONDS, response.requested, owner)
             self._save_board_responses(conn, run, "linkedin", observations)
             return deadline
 
