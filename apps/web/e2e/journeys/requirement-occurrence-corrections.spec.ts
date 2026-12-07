@@ -344,7 +344,7 @@ test("scoped occurrence corrections retain settled revision authority and refuse
   const replacement = await app.restartWorker();
   expect(replacement.current).not.toBe(replacement.previous);
   await expect.poll(() => held.closed).toBe(true);
-  expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: "requirements_consolidation_call_unsettled" });
+  expect(await terminal(api, run.runId)).toMatchObject({ status: "failed", errorCode: "model_operation_unsettled" });
   await retained(api, value);
   expect((await json<Catalog>(api, "get", "/v1/requirements?limit=200")).requirements).toEqual(value.catalog.requirements);
   expect(operations(app, before)).toEqual([ACTION, "requirements.match_catalog"]);
