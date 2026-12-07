@@ -533,10 +533,19 @@ class DiscoveryService:
                             self.repository.save_unit(lease, unit, status="waiting_for_source", result=state.get("result", {}))
                     return {"done": False, "wakeAt": min(clock + 3600, min(deadlines.values()))}
                 counts = self.repository.board_new_jobs_by_query(lease)
-                fair_units = sorted(available, key=lambda u: (counts.get(u["query"], 0), states.get(u["unit_id"], {}).get("updatedAt", "")))
-                retry_state = self.repository.linkedin_retry_state(run_id) if any("linkedin" in u["sites"] for u in available) else {}
+                linkedin_ready = any("linkedin" in unit["sites"] for unit in available)
+                linkedin_postings = self.repository.linkedin_postings_by_query(lease) if linkedin_ready else {}
+
+                def query_order(unit):
+                    query = unit["query"]
+                    received = linkedin_postings.get(query, 0) if "linkedin" in unit["sites"] else 0
+                    return counts.get(query, 0), received, states.get(unit["unit_id"], {}).get("updatedAt", "")
+
+                fair_units = sorted(available, key=query_order)
+                retry_state = self.repository.linkedin_retry_state(run_id) if linkedin_ready else {}
                 interrupted, yielded = select_retry_turn(fair_units, retry_state)
-                limits = query_allowances(dict.fromkeys(u["query"] for u in available), counts, remaining)
+                queries = sorted(dict.fromkeys(u["query"] for u in available), key=lambda query: linkedin_postings.get(query, 0))
+                limits = query_allowances(queries, counts, remaining)
                 candidate = interrupted or next(u for u in fair_units if limits[u["query"]] > 0)
                 # A saved retry can settle one new job even when fresh-work
                 # allocation favors a sibling. Every admission still checks the global limit.
