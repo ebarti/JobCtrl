@@ -2,10 +2,9 @@ import { indeedPage } from "./indeed-data.js";
 import { test, expect, json, completed, terminal } from "../harness/fixtures.js";
 import { baseline, createBaseline, createPosting, type Library, type Profile } from "./core-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { servePostingAssessment } from "./search-assessment-data.js";
-import { qualificationBindings, qualificationKey } from "./qualification-data.js";
-import { catalogMatching, catalogSource, qualifiedCatalogContext } from "./requirements-data.js";
-import { roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { qualificationBatchDecision, qualificationBindings, qualificationKey } from "./qualification-data.js";
+import { catalogSource, modelSources, qualifiedCatalogContext, qualifiedCatalogMatching, typedExtraction } from "./requirements-data.js";
+import { replyRoleTarget, roleTargetStream, serveRoleTarget } from "./discovery-role-scope-data.js";
 
 type LocationBinding = {
   rowIndex: number;
@@ -577,49 +576,72 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
   } finally { await peer.close(); }
   expect((await json<{ runs: { runId: string }[] }>(api, "get", "/v1/action-runs?action=discovery.search")).runs.map((row) => row.runId)).toEqual([runId]);
   next.respond(indeedPage({ jobs: [systems], cursor: null, complete: true }));
-  await serveRoleTarget(roleChecks, "match");
-  const pages = await Promise.all(postings.map((posting) => app.external.next({ match: (call) =>
-    call.path === "/posting-page" && call.body["url"] === posting.url })));
-  await expect.poll(async () => (await json<{ runs: { runId: string; status: string }[] }>(api, "get", "/v1/discovery/runs"))
-    .runs.find((run) => run.runId === runId)?.status).toBe("completed");
+  const firstExtraction = await app.external.next({ match: call => call.body["operation"] === "requirements.extract" });
   expect((await json<{ status: string }>(api, "get", `/v1/action-runs/${runId}`)).status).toBe("running");
-  await expect(progress.getByRole("heading", { name: "Assessing saved jobs", exact: true })).toBeVisible();
-  await expect(progress.getByText("0 of 3 jobs assessed", { exact: true })).toBeVisible();
+  await expect(progress.getByText("0 of 2 jobs assessed", { exact: true })).toBeVisible();
   await expect(progress.getByRole("progressbar")).toBeVisible();
   await expect(progress.getByRole("button", { name: "Dismiss last search result", exact: true })).toHaveCount(0);
   await expect(start).toBeDisabled();
   await testInfo.attach("jobs-search-assessing-desktop", { contentType: "image/png", body: await page.screenshot() });
 
-  const { rows: acquiredJobs } = await json<{ rows: { job: { job_id: string; title: string } }[] }>(api, "get", "/v1/jobs/query");
-  const jobIds = postings.map(posting => acquiredJobs.find(({ job }) => job.title === posting.title)!.job.job_id);
+  const readPostedJobs = () => json<{ rows: { job: { job_id: string; title: string } }[] }>(api, "get", "/v1/jobs/query");
   const qualificationKeys = new Set<string>();
-  for (const [index, posting] of postings.entries()) {
-    const jobId = jobIds[index]!;
-    await servePostingAssessment(app, library, posting, {
-      pageRequest: pages[index]!, kind: posting === infrastructure ? "missing" : "matched",
-      catalogDecision(call) {
+  const achievement = library.roles[0]!.achievements[0]!;
+  let call = firstExtraction;
+  while (qualificationKeys.size < postings.length) {
+    switch (call.body["operation"]) {
+      case "discovery.role_target_match": {
+        expect(modelSources(call).some(source => source.text === systems.description)).toBe(true);
+        replyRoleTarget(call, "match");
+        break;
+      }
+      case "requirements.extract": {
+        const description = modelSources(call)[0]!.text;
+        expect(postings.map(posting => posting.description)).toContain(description);
+        call.reply(typedExtraction(call, { requirements: [{ localId: "capability", text: description }] }));
+        break;
+      }
+      case "requirements.match_catalog": {
         const { incoming } = qualifiedCatalogContext(call);
         expect(incoming).toHaveLength(1);
-        expect(catalogSource(call, incoming[0]!.model_source_id)).toMatchObject({ definition: posting.description });
-        return catalogMatching(call, { capability: { verdict: "new", demandDefinition: posting.description } });
-      },
-      async beforeQualification(call) {
-        const snapshot = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${jobId}/requirements`);
-        expect(snapshot.stale).toBe(false);
-        expect(snapshot.requirements).toHaveLength(1);
-        const requirement = snapshot.requirements[0]!;
+        const { definition } = catalogSource<{ definition: string }>(call, incoming[0]!.model_source_id);
+        expect(postings.map(posting => posting.description)).toContain(definition);
+        call.reply(qualifiedCatalogMatching(call, { capability: { verdict: "new" } }));
+        break;
+      }
+      case "fit.qualification-batch": {
+        const bindings = qualificationBindings(call);
+        expect(bindings).toHaveLength(1);
+        const { rows } = await readPostedJobs();
+        const candidates = await Promise.all(rows.filter(({ job }) => postings.some(posting => posting.title === job.title))
+          .map(async ({ job }) => ({ job, snapshot: await json<NormalizedSnapshot | null>(api, "get", `/v1/jobs/${job.job_id}/requirements`) })));
+        const owner = candidates.find(({ snapshot }) => snapshot?.requirements.some(row => row.requirement_id === bindings[0]!.requirement_id));
+        expect(owner?.snapshot).toBeTruthy();
+        const { job, snapshot } = owner!;
+        const posting = postings.find(row => row.title === job.title)!;
+        expect(snapshot!.stale).toBe(false);
+        expect(snapshot!.requirements).toHaveLength(1);
+        const requirement = snapshot!.requirements[0]!;
         expect(requirement.normalized_demand.definition).toBe(posting.description);
         const key = qualificationKey({ ...requirement, demand_fingerprint: requirement.normalized_demand.demand_fingerprint });
-        expect(qualificationBindings(call).map(qualificationKey)).toEqual([key]);
+        expect(qualificationKey(bindings[0]!)).toBe(key);
         qualificationKeys.add(key);
-      },
-    });
+        call.reply(qualificationBatchDecision(call, () => posting === infrastructure ? { kind: "missing" } : {
+          achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`],
+        }));
+        break;
+      }
+      default: throw new Error(`Unexpected saved Search operation: ${String(call.body["operation"])}`);
+    }
+    if (qualificationKeys.size < postings.length) call = await app.external.next({ match: request => request.path === "/model" });
   }
   expect(qualificationKeys.size).toBe(postings.length);
   const settled = await completed(api, runId);
   const result = settled["result"] as { newJobIds: string[] };
   expect(result).toMatchObject({ status: "completed", preparationAvailable: true,
-    preparation: { status: "succeeded", assessedJobs: 3, failedJobs: 0, failures: [] } });
+    preparation: { status: "succeeded", assessedJobs: 3, readyResumes: 2, failedJobs: 0, failures: [] } });
+  const { rows: acquiredJobs } = await readPostedJobs();
+  const jobIds = postings.map(posting => acquiredJobs.find(({ job }) => job.title === posting.title)!.job.job_id);
   expect([...result.newJobIds].sort()).toEqual([...jobIds].sort());
   await expect(progress).toContainText("Search completed");
   await expect(progress).toContainText("3 new jobs");
@@ -634,11 +656,13 @@ test("Jobs starts saved searches directly, preserves live progress across naviga
   expect(ranked.rows.filter((row) => row.scalars.fit_score !== null).map((row) => row.scalars.fit_score)).toEqual([10, 10, 1]);
   for (const [title, score] of [["Platform", 10], ["Infrastructure", 1], ["Systems", 10]] as const) {
     const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Synthetic ${title} Engineer`, exact: true }) });
-    await expect(row.getByText(`${score}/10`, { exact: true })).toBeVisible();
+    await expect(row.getByRole("cell", { name: new RegExp(`^${score}/10(?:$| · )`) })).toBeVisible();
   }
   const operations = app.external.calls.filter((call) => call.path === "/model").map((call) => call.body["operation"]);
   expect(operations.filter((operation) => operation === "requirements.match_catalog")).toHaveLength(postings.length);
   expect(operations.filter((operation) => operation === "fit.qualification-batch")).toHaveLength(postings.length);
+  expect(operations.filter((operation) => operation === "requirements.extract")).toHaveLength(postings.length);
+  expect(app.external.calls.filter(request => request.path === "/posting-page")).toEqual([]);
   expect(operations.some((operation) => String(operation).startsWith("fit.coverage") || String(operation).startsWith("profile.wording") || String(operation).startsWith("resumes."))).toBe(false);
   expect((await json<{ runs: unknown[] }>(api, "get", "/v1/action-runs?action=fit.refresh")).runs).toEqual([]);
 });
