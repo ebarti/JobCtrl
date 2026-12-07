@@ -13,12 +13,14 @@ import { useRuntimeHealth } from "../runtime/index.js";
 import { jobsKeys } from "./client.js";
 
 const exactUrl = z.string().trim().url().max(8192).startsWith("https://");
+const storedSource = z.object({ board: z.string(), post_id: z.string(), url: exactUrl, record_url: exactUrl,
+  posting_revision: z.number(), observed_at: z.string() });
 const employerPostings = z.object({
-  sources: z.array(z.object({
-    board: z.string(), post_id: z.string(), internal_job_id: z.string(), requisition_id: z.string().nullable(),
-    url: exactUrl, record_url: exactUrl, posting_revision: z.number(), observed_at: z.string(),
-  })),
-  related_jobs: z.array(z.object({ job_id: z.string(), title: z.string(), company: z.string() })),
+  sources: z.array(z.union([
+    storedSource.extend({ provider: z.literal("greenhouse").default("greenhouse"), internal_job_id: z.string(), requisition_id: z.string().nullable() }),
+    storedSource.extend({ provider: z.literal("ashby"), application_url: exactUrl, evidence_hash: z.string() }),
+  ])),
+  related_jobs: z.array(z.object({ job_id: z.string(), title: z.string(), company: z.string(), location: z.string().nullish() })),
 });
 
 export function EmployerPostingSourcesPanel({ jobId, postingRevision }: {
@@ -70,30 +72,33 @@ export function EmployerPostingSourcesPanel({ jobId, postingRevision }: {
   } });
 
   if (!canVerify) return null;
+  const greenhouse = sources.data?.sources.filter(source => source.provider === "greenhouse") ?? [];
+  const ashby = sources.data?.sources.find(source => source.provider === "ashby");
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Employer posting sources</summary>
     <div className="mt-2 grid gap-3">
       {sources.isFetching && !sources.data ? <p>Loading verified sources…</p> : null}
       {sources.error ? <p role="alert">{sources.error.message}</p> : null}
-      {sources.data?.sources.length ? <div>
-        <p>Greenhouse vacancy {sources.data.sources[0]?.internal_job_id}</p>
+      {greenhouse.length ? <div>
+        <p>Greenhouse vacancy {greenhouse[0]?.internal_job_id}</p>
         <ul aria-label="Verified Greenhouse posts">
-          {sources.data.sources.map((source) => <li key={`${source.board}:${source.post_id}`}>
+          {greenhouse.map((source) => <li key={`${source.board}:${source.post_id}`}>
             <a className="underline" href={source.url} target="_blank" rel="noreferrer">{source.board} · post {source.post_id}</a>
             {source.requisition_id ? ` · Requisition ${source.requisition_id}` : ""}
             {" · "}<a className="underline" href={source.record_url} target="_blank" rel="noreferrer">Verification record</a>
           </li>)}
         </ul>
       </div> : null}
+      {ashby ? <p>Ashby opening <a className="underline" href={ashby.record_url} target="_blank" rel="noreferrer">{ashby.board} · post {ashby.post_id}</a></p> : null}
       {sources.data?.related_jobs.length ? <div>
-        <p>Saved jobs for the same Greenhouse vacancy</p>
-        <ul aria-label="Saved jobs for the same Greenhouse vacancy">{sources.data.related_jobs.map((job) => <li key={job.job_id}>
-          <Link className="underline" to="/jobs/$jobId" params={{ jobId: job.job_id }}>{[job.company, job.title].filter(Boolean).join(" · ")}</Link>
+        <p>Saved jobs for the same verified opening</p>
+        <ul aria-label="Saved jobs for the same verified opening">{sources.data.related_jobs.map((job) => <li key={job.job_id}>
+          <Link className="underline" to="/jobs/$jobId" params={{ jobId: job.job_id }}>{[job.company, job.title, job.location].filter(Boolean).join(" · ")}</Link>
         </li>)}</ul>
       </div> : null}
       <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void form.handleSubmit(); }}>
-        <p id={help}>Link the exact Greenhouse posting for this saved job.</p>
-        <form.Field name="url">{(field) => <label className="grid gap-1">Greenhouse posting URL
+        <p id={help}>Link the exact Greenhouse or Ashby posting for this saved job.</p>
+        <form.Field name="url">{(field) => <label className="grid gap-1">Employer posting URL
           <Input type="url" name={field.name} value={field.state.value} aria-describedby={help} required
             onBlur={field.handleBlur} onChange={(event) => field.handleChange(event.currentTarget.value)} />
         </label>}</form.Field>

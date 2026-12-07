@@ -19,7 +19,7 @@ from jobctrl.features.jobs.review_comparison import VERSION as COMPARE_EXAMPLE_V
 from jobctrl.features.jobs.review_comparison import ReviewComparison, scope as comparison_scope
 from jobctrl.features.jobs.saved_refresh import SCHEMA as SAVED_REFRESH_SCHEMA
 from jobctrl.features.jobs.saved_refresh import SavedPostingRefresh, job_id_for
-from jobctrl.features.jobs.schema import GREENHOUSE_SOURCES, RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA
+from jobctrl.features.jobs.schema import ASHBY_SOURCES, GREENHOUSE_SOURCES, RECOVER_DISCOVERY_DETAILS, RECOVER_PROVIDER_DETAILS, SCHEMA
 from jobctrl.features.jobs.service import JobsService
 from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlImports
 
@@ -27,13 +27,15 @@ from jobctrl.features.jobs.url_imports import SCHEMA as URL_IMPORT_SCHEMA, UrlIm
 def build_feature(runtime, **ports):
     runtime.database.initialize_feature("jobs", SCHEMA)
     greenhouse_sources = runtime.database.initialize_feature("jobs_greenhouse_sources_v1", GREENHOUSE_SOURCES)
+    ashby_sources = runtime.database.initialize_feature("jobs_ashby_sources_v1", ASHBY_SOURCES)
     runtime.database.initialize_feature("jobs_recover_discovery_details_v1", RECOVER_DISCOVERY_DETAILS)
     runtime.database.initialize_feature("jobs_recover_provider_details_v1", RECOVER_PROVIDER_DETAILS)
     runtime.database.initialize_feature("jobs_url_imports_v1", URL_IMPORT_SCHEMA)
     runtime.database.initialize_feature("jobs_saved_refreshes_v1", SAVED_REFRESH_SCHEMA)
     runtime.database.initialize_feature("jobs_review_v1", REVIEW_SCHEMA)
     imports = UrlImports(runtime.database)
-    repository = PostgresJobsRepository(runtime.database, runtime.events, greenhouse_sources=greenhouse_sources)
+    repository = PostgresJobsRepository(runtime.database, runtime.events, greenhouse_sources=greenhouse_sources,
+                                       ashby_sources=ashby_sources)
     review = JobReview(runtime.database, runtime.events)
     comparison = ReviewComparison(runtime.database, runtime.model)
     fetcher = ports.get("posting_fetcher")
@@ -249,7 +251,7 @@ def build_feature(runtime, **ports):
         service=service,
         routes=routes,
         capabilities=("jobs.url_import_queue", "jobs.curated_review", "jobs.compare_example",
-                      *(("jobs.employer_postings",) if greenhouse_sources else ())),
+                      *(("jobs.employer_postings",) if greenhouse_sources or ashby_sources else ())),
         action_scopes={"jobs.capture_url": imports.scope, "jobs.refresh": service.saved_refresh.scope, COMPARE_EXAMPLE: comparison_scope},
         action_admissions={"jobs.capture_url": imports.admit, "jobs.refresh": service.saved_refresh.admit, COMPARE_EXAMPLE: comparison.admit},
         action_versions={COMPARE_EXAMPLE: COMPARE_EXAMPLE_VERSION},
