@@ -120,7 +120,7 @@ test("Jobs Start search renders one approved-text PDF before wording coverage an
   await page.reload();
   await page.getByRole("tab", { name: "Resume", exact: true }).click();
   await expect(page.getByText("Wording coverage checked", { exact: true })).toBeVisible();
-  const saved = await readDraft(api, resumeId!);
+  const { resume: saved } = await getJsonAfterIdle<{ resume: Resume }>(api, `/v1/resumes/${resumeId}`);
   expect(saved.revisions).toHaveLength(1);
   expect(saved.acceptances).toEqual(reviewed.acceptances);
   expect(saved.version).toBe(reviewed.version);
