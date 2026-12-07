@@ -324,7 +324,23 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   authoring.reply({ support: "supported", text: "Documented the recovery process for the durable workflow service I implemented.",
     rationale: "Only the recorded recovery work is expressed.", citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
   for (const _posting of postings.slice(1)) {
-    const local = await modelCall(app, "fit.wording-coverage-grouped");
+    const local = await modelCall(app, "fit.wording-coverage-grouped").catch(async error => {
+      const [preparation, receipts] = await Promise.allSettled([
+        api.get(`/v1/preparation/runs/${search.runId}`, { timeout: 3_000 }).then(async response => {
+          if (!response.ok()) return { httpStatus: response.status() };
+          const { status, steps } = await response.json() as {
+            status: string; steps: { jobId: string; stage: string; status: string; errorCode: string | null }[];
+          };
+          return { status, steps: steps.map(({ jobId, stage, status, errorCode }) => ({ jobId, stage, status, errorCode })) };
+        }),
+        app.wordingCoverageReceipts(),
+      ]);
+      await testInfo.attach("supplemental-wording-state", {
+        contentType: "application/json",
+        body: JSON.stringify({ runId: search.runId, preparation, receipts }),
+      }).catch(() => undefined);
+      throw error;
+    });
     const binding = (local.body["context"] as GroupedCoverageContext).binding;
     expect(binding.requirements).toHaveLength(1);
     expect((local.body["context"] as GroupedCoverageContext).missing_relations.every(row =>
