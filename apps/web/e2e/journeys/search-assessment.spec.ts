@@ -2062,6 +2062,7 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   const second = await app.external.next({ match: call => call.path === "/posting-page" && call.body["url"] === posting.url });
   await servePostingAssessment(assessments(app), library, posting, { pageRequest: second });
   replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
+  await confirmSearchWordingGap(app, library);
   const authoring = await modelCall(app, "profile.wording_authoring");
   const achievement = library.roles[0]!.achievements[0]!;
   const text = "Documented the recovery process for the durable workflow service I implemented.";
@@ -2079,7 +2080,12 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
     expect.objectContaining({ stage: "wording", status: "succeeded" }),
   ]));
   expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toContainEqual(expect.objectContaining({ text, status: "pending" }));
-  expect(await app.wordingCoverageReceipts()).toHaveLength(1);
+  const receipts = await app.wordingCoverageReceipts();
+  expect(receipts).toHaveLength(2);
+  expect(receipts.every(receipt => receipt.status === "succeeded")).toBe(true);
+  expect(receipts.map(receipt => receipt.receiptId)).toContain(
+    (authoring.body["context"] as { support_receipt_id: string }).support_receipt_id,
+  );
 });
 
 test("search reports a saved job's refused person fit separately from successful source acquisition", async ({ api, app, page }) => {
