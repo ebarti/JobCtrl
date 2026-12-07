@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, type ExternalCall } from "../harness/fixtures.js";
+import { expect, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 
 export type ModelSource = { source_id: string; text: string };
 const V10_EXTRACTION_PROMPT_VERSION = "requirements-v2-extract-v10-credentials";
@@ -656,12 +656,18 @@ function normalizationResponse<Citation>(call: ExternalCall, capabilities: Capab
  * an explicit normalized/combined demandDefinition. No source text is matched. */
 export const QUALIFIED_MATCH_PROMPT = "requirements-qualified-catalog-v1";
 
-export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
-  const request = call.body["context"] as {
-    candidate_scope: string; incoming: { local_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
-    candidates: { source_id: string; requirement_id: string }[];
-  };
+export function qualifiedCatalogContext(call: ExternalCall) {
   expect(call.body["prompt_version"]).toBe(QUALIFIED_MATCH_PROMPT);
+  return call.body["context"] as {
+    scope: "shortlist" | "full_catalog";
+    candidate_scope: "per_item" | "all_supplied_candidates";
+    incoming: { local_id: string; model_source_id: string; evidence_refs: string[]; candidate_source_ids?: string[] }[];
+    candidates: { source_id: string; requirement_id: string; revision: number }[];
+  };
+}
+
+export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {
+  const request = qualifiedCatalogContext(call);
   expect(Object.keys(choices).sort()).toEqual(request.incoming.map(row => row.local_id).sort());
   return { decisions: request.incoming.map(row => {
     const choice = choices[row.local_id]!;
@@ -676,6 +682,33 @@ export function qualifiedCatalogMatching(call: ExternalCall, choices: Record<str
       choice.verdict === "uncertain" ? "unresolved" : choice.verdict, target,
       evidence_ref: row.evidence_refs[0]!, reason: "Authored comparison of the supplied standard and cited posting passage." };
   }) };
+}
+
+/** Answer the actually offered shortlist before authoring the full comparison.
+ * Choices determine meaning. The helper only checks versioned IDs and scope. */
+export async function replyQualifiedCatalogComparison(app: ApplicationStack, call: ExternalCall,
+  choices: Record<string, CatalogChoice>) {
+  const context = qualifiedCatalogContext(call);
+  if (context.scope !== "shortlist") {
+    call.reply(qualifiedCatalogMatching(call, choices));
+    return call;
+  }
+  const offeredChoices = { ...choices };
+  for (const row of context.incoming) {
+    const choice = choices[row.local_id]!;
+    if ("requirementId" in choice && !context.candidates.some(head =>
+      head.requirement_id === choice.requirementId && row.candidate_source_ids?.includes(head.source_id))) {
+      offeredChoices[row.local_id] = { verdict: "uncertain" };
+    }
+  }
+  call.reply(qualifiedCatalogMatching(call, offeredChoices));
+  if (!Object.values(offeredChoices).some(choice => choice.verdict === "uncertain" || choice.verdict === "new")) return call;
+  const fallback = await modelCall(app, "requirements.match_catalog");
+  const full = qualifiedCatalogContext(fallback);
+  expect(full.scope).toBe("full_catalog");
+  fallback.reply(qualifiedCatalogMatching(fallback, Object.fromEntries(full.incoming.map(row =>
+    [row.local_id, choices[row.local_id]!]))));
+  return fallback;
 }
 
 export function partitionCatalogMatching(call: ExternalCall, choices: Record<string, CatalogChoice>) {

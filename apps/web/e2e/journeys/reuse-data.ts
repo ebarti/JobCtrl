@@ -1,9 +1,9 @@
 import type { APIRequestContext } from "@playwright/test";
 import { expect, json, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
-import { catalogMatching, qualifiedCatalogMatching, QUALIFIED_MATCH_PROMPT, typedExtraction, type CatalogChoice } from "./requirements-data.js";
+import { catalogMatching, QUALIFIED_MATCH_PROMPT, replyQualifiedCatalogComparison, typedExtraction, type CatalogChoice } from "./requirements-data.js";
 
 export type CapturedPosting = { job_id: string; revision: number; source_id: string; source_revision: number; source_hash: string; description: string };
-export type RequirementDefinition = { localId: string; text: string; definition?: string };
+export type RequirementDefinition = { localId: string; text: string; name?: string; definition?: string };
 export type RequirementSnapshot = {
   contract_version: "requirements-v2";
   job_id: string; revision: number; posting_revision: number; posting_hash: string; stale: boolean;
@@ -52,25 +52,8 @@ export async function acceptReuseRequirements(api: APIRequestContext, app: Appli
   }
   if (match) {
     matching = await modelCall(app, "requirements.match_catalog");
-    const context = matching.body.context as { scope?: string;
-      candidates: { source_id: string; requirement_id: string }[];
-      incoming: { local_id: string; candidate_source_ids: string[] }[] };
-    if (matching.body.prompt_version === QUALIFIED_MATCH_PROMPT && context.scope === "shortlist") {
-      const firstChoices = { ...choices };
-      for (const row of context.incoming) {
-        const choice = choices[row.local_id]!;
-        if ("requirementId" in choice && !context.candidates.some(head =>
-          head.requirement_id === choice.requirementId && row.candidate_source_ids.includes(head.source_id)))
-          firstChoices[row.local_id] = { verdict: "uncertain" };
-      }
-      matching.reply(qualifiedCatalogMatching(matching, firstChoices));
-      if (Object.values(firstChoices).some(choice => choice.verdict === "uncertain" || choice.verdict === "new")) {
-        matching = await modelCall(app, "requirements.match_catalog");
-        const fallback = matching.body.context as { scope: string; incoming: { local_id: string }[] };
-        expect(fallback.scope).toBe("full_catalog");
-        matching.reply(qualifiedCatalogMatching(matching, Object.fromEntries(
-          fallback.incoming.map(row => [row.local_id, choices[row.local_id]!]))));
-      }
+    if (matching.body.prompt_version === QUALIFIED_MATCH_PROMPT) {
+      matching = await replyQualifiedCatalogComparison(app, matching, choices);
     } else {
       matching.reply(catalogMatching(matching, choices));
     }
