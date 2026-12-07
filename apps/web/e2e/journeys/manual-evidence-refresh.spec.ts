@@ -803,14 +803,10 @@ test("one grouped achievement decision proposes one wording for its full require
   expect(modelOperations(app, afterSelection)).toEqual([]);
 
   await page.goto("/profile");
-  await expect(
-    page.getByRole("article", { name: "Current wording", exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    page
-      .getByRole("article", { name: "Current wording", exact: true })
-      .locator(".profile-wording-text"),
-  ).toHaveText(wording);
+  const targetAchievement = page.getByRole("group", { name: "Achievement 1", exact: true });
+  const currentWording = targetAchievement.getByRole("article", { name: "Current wording", exact: true });
+  await expect(currentWording).toHaveCount(1);
+  await expect(currentWording.locator(".profile-wording-text")).toHaveText(wording);
 
   // A proposed exact revision is approval history until complete coverage has
   // selected it. Partial expression of the intended union cannot activate it.

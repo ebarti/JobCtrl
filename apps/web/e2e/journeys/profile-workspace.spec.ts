@@ -187,7 +187,7 @@ test("Profile peer sections save complete role, summary, skills, education and l
   )
     await facts.click();
   const authored = achievementCard.getByRole("article", {
-    name: "Saved wording",
+    name: "Current wording",
     exact: true,
   });
   await expect(authored.locator(".profile-wording-text")).toHaveText(
@@ -469,6 +469,15 @@ test("Profile peer sections save complete role, summary, skills, education and l
         )!.status,
     )
     .toBe("approved");
+  const approvedLibrary = await json<Library>(api, "get", "/v1/profile/wording");
+  const approvedRole = approvedLibrary.roles.find((role) => role.role_id === added.id)!;
+  const approvedVariant = approvedLibrary.variants.find((variant) => variant.variant_id === proposed.variant_id)!;
+  expect(approvedRole.achievements[0]).toEqual({
+    ...addedLibraryRole.achievements[0],
+    current_wording: {
+      status: "current", variant_id: approvedVariant.variant_id, approval_id: approvedVariant.approval_id,
+    },
+  });
   const revisions = await json<{
     revisions: { revision: number; text: string }[];
   }>(api, "get", `/v1/profile/wording/${proposed.variant_id}/history`);
@@ -477,13 +486,15 @@ test("Profile peer sections save complete role, summary, skills, education and l
   );
   const earlierWordings = achievementCard.locator(".profile-wording-history");
   await earlierWordings.locator("summary").first().click();
-  const accepted = earlierWordings.getByRole("article", {
-    name: "Earlier wording 1",
+  await expect(
+    earlierWordings.getByRole("article", { name: "Earlier wording 1", exact: true })
+      .locator(".profile-wording-text"),
+  ).toHaveText(achievementText);
+  const accepted = achievementCard.getByRole("article", {
+    name: "Current wording",
     exact: true,
   });
-  await expect(accepted.locator(".profile-wording-text")).toHaveText(
-    finalDraft,
-  );
+  await expect(accepted.locator(".profile-wording-text")).toHaveText(finalDraft);
   await accepted
     .locator("summary")
     .filter({ hasText: /^Approval and history$/ })
@@ -580,7 +591,10 @@ test("Profile peer sections save complete role, summary, skills, education and l
   );
   expect(
     restoredLibrary.roles.find((role) => role.role_id === added.id),
-  ).toEqual(addedLibraryRole);
+  ).toEqual(approvedRole);
+  expect(
+    restoredLibrary.variants.find((variant) => variant.variant_id === proposed.variant_id),
+  ).toEqual(approvedVariant);
   expect(
     restoredLibrary.variants.find(
       (variant) =>
@@ -927,9 +941,9 @@ test("expanded Profile transfer import coaching and source tools keep readable i
     // Expand the selected role's histories without targeting retained editors.
     const activeRole = selectedRole.locator(".experience-repeat-section:not([hidden])");
     await expect(activeRole).toHaveCount(1);
-    const savedWording = activeRole.getByRole("article", { name: "Saved wording", exact: true });
-    await expect(savedWording).toHaveCount(saved.profile.resume.experience_entries[0]!.bullets.length);
-    for (const wording of await savedWording.all()) {
+    const currentWordings = activeRole.getByRole("article", { name: "Current wording", exact: true });
+    await expect(currentWordings).toHaveCount(saved.profile.resume.experience_entries[0]!.bullets.length);
+    for (const wording of await currentWordings.all()) {
       const history = wording.locator(".profile-wording-audit");
       await expect(history.locator("summary")).toBeVisible();
       await history.locator("summary").click();
