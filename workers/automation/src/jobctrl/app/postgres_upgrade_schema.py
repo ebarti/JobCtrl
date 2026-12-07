@@ -41,6 +41,7 @@ FEATURE_SCHEMAS = (
 
 
 TARGET_ONLY_SCHEMAS = (
+    ("fit_qualification_repair_v1", "features.fit.schema", "QUALIFICATION_REPAIR_SCHEMA"),
     ("fit_direct_reuse_index_v1", "features.fit.schema", "DIRECT_REUSE_INDEX"),
     ("jobs_greenhouse_sources_v1", "features.jobs.schema", "GREENHOUSE_SOURCES"),
     ("jobs_ashby_sources_v1", "features.jobs.schema", "ASHBY_SOURCES"),

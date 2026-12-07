@@ -275,7 +275,8 @@ class SharedAssessments:
                             cancelled=cancelled, heartbeat=context.heartbeat)
                     else:
                         await self.preparation.fit.assess_job(job, profile_id=row['profile_id'], expected_revision=expected,
-                            reassess_stale=True, prepare_wording=False, prepare_coverage=False, operation_id=op, cancelled=cancelled)
+                            reassess_stale=True, prepare_wording=False, prepare_coverage=False, operation_id=op,
+                            recover_fit_evidence=True, cancelled=cancelled)
         except RequirementError as failure:
             raise_application_error(failure)
         except asyncio.CancelledError:

@@ -57,7 +57,13 @@ qualification batch across all categories and permitted evidence per category.
 Education may use professional experience only for the posting's explicit
 alternative and must record the route without claiming a degree. Language
 proficiency uses structured Language / Proficiency sources only. Reject
-cross-section evidence. Inspect original occurrence meaning/evidence alongside
+cross-section evidence. In Search, verify one recovery request for the refused
+rows, a narrower evidence inventory, unchanged accepted sibling receipt IDs,
+and a complete score and PDF only after valid evidence is returned. Exercise an
+offered achievement whose source is missing from its row's citations. The retry
+must expose the exact linked citation positions and preserve the original receipt.
+A second cross-section citation must leave the job unfinished with two model
+receipts. Inspect original occurrence meaning/evidence alongside
 its canonical binding. Verify mandatory and unlabelled requirements retain full weight. Check
 a partial match, a gap among several full-weight items, a posting with only
 preferences, and a posting where many preferences trigger the group cap.
