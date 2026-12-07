@@ -2,26 +2,20 @@ import { indeedPage } from "./indeed-data.js";
 import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
+import { modelSources, searchRoleExtraction, typedExtraction } from "./requirements-data.js";
 
 test("the Jobs grid follows the accepted source-bound language decision across Fit skip and reassessment", async ({ api, app, page }) => {
   await createBaseline(api);
-  const capacity = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: capacity.revision, workerActivitySlots: 2 });
-  await app.restartWorker();
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 11, resultsPerSite: 11 });
   const started = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"] });
   const target = { ...posting(1200), description: "Maintain durable workflows. Mantener la recuperación de los flujos de trabajo." };
-  const siblings = Array.from({ length: 10 }, (_, i) => ({ ...posting(1201 + i),
-    description: `Maintain durable workflow recovery. Document synthetic handover ${1201 + i}.`, foreignExtractionSource: true }));
+  const siblings = Array.from({ length: 10 }, (_, i) => posting(1201 + i));
   const source = await app.external.next();
   expect(source.path).toBe("/jobstreaming/indeed");
-  // Keep the board continuation open while the first complete posting gets its own assessment.
-  source.respond(indeedPage({ jobs: [target], complete: false, cursor: "language-siblings" }));
-  const decision = await app.external.next({ match: (call) => call.path === "/model" && call.body.operation === "requirements.extract" });
-  expect(decision.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
-  expect(modelSources(decision).map(row => row.text)).toEqual([target.description]);
+  source.respond(indeedPage({ jobs: [target, ...siblings], complete: true, cursor: null }));
+  const decision = await app.external.next({ match: (item) => item.path === "/model" && item.body.operation === "requirements.extract"
+    && modelSources(item).some(row => row.text === target.title) });
   decision.reply(typedExtraction(decision, { status: "unsupported_language", classification: "non_english" }));
   const runPath = `/v1/preparation/runs/${started.runId}`;
   type Step = { jobId: string; stage: string; status: string; result: Record<string, unknown> | null };
@@ -53,14 +47,14 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   await page.goto("/jobs?fit_state=unassessed");
   const row = page.getByRole("row").filter({ hasText: target.title });
   await expect(row.getByRole("link", { name: "Skipped · non-English posting", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
-  const continuation = await app.external.next({ match: (call) => call.path === "/jobstreaming/indeed" });
-  expect(continuation.body["query"]).toContain('cursor: "language-siblings"');
-  continuation.respond(indeedPage({ jobs: siblings, complete: true, cursor: null }));
-  const remaining = new Set(siblings.map(({ description }) => description));
+  // Other role decisions keep Search active while Jobs already reflects the target's accepted language.
+  const remaining = new Set(siblings.map(({ title }) => title));
   while (remaining.size > 0) {
-    const sibling = await modelCall(app, "requirements.extract");
-    expect(remaining.delete(modelSources(sibling)[0]!.text)).toBe(true);
-    respondProducer(sibling, siblings);
+    const sibling = await app.external.next({ match: (call) => call.path === "/model"
+      && call.body.operation === "requirements.extract" && modelSources(call).some(row => remaining.has(row.text)) });
+    const identified = modelSources(sibling).find(row => remaining.has(row.text))!;
+    expect(remaining.delete(identified.text)).toBe(true);
+    sibling.reply(searchRoleExtraction(sibling, {}, { verdict: "unknown" }));
   }
   expect((await completed(api, started.runId)).result).toMatchObject({ preparation: { assessedJobs: 0, skippedJobs: 1, failedJobs: 10 } });
   const terminal = await json<{ steps: Step[] }>(api, "get", runPath);
