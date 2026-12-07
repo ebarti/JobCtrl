@@ -49,14 +49,16 @@ test("Profile and accepted PDF exports preserve whole lines for extraction and s
     "readiness", "qualification", "reconciliation", "verification", "documentation",
   ].join("-");
   const bullet = `Reviewed the ${compound} checklist before release.`;
-  const [firstRole, ...rest] = baseline.resume.experience_entries;
+  const savedProfile = profile.profile;
+  const [firstRole, ...rest] = savedProfile.resume.experience_entries;
+  const [, ...unchangedBullets] = firstRole!.bullets;
   await json<Profile>(api, "patch", "/v1/profile", {
     expectedProfileVersion: profile.profileVersion,
     profile: {
-      ...baseline,
+      ...savedProfile,
       resume: {
-        ...baseline.resume,
-        experience_entries: [{ ...firstRole!, bullets: [bullet] }, ...rest],
+        ...savedProfile.resume,
+        experience_entries: [{ ...firstRole!, bullets: [bullet, ...unchangedBullets] }, ...rest],
       },
     },
   });
