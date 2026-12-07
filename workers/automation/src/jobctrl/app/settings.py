@@ -34,6 +34,7 @@ DEFAULTS = {
     "scoreCriteria": "",
     "targetCriteria": "",
 }
+CODEX_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PROVIDER_CONFIGURATION_KEYS = frozenset({
     "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_WORKSPACE_ID",
@@ -148,6 +149,6 @@ class Settings:
         efforts = value["codexReasoningEfforts"]
         if not isinstance(efforts, dict) or any(
             not isinstance(model, str) or not model or len(model) > 200
-            or not isinstance(effort, str) or effort not in {"low", "medium", "high", "xhigh", "max"} for model, effort in efforts.items()
+            or not isinstance(effort, str) or effort not in CODEX_REASONING_EFFORTS for model, effort in efforts.items()
         ):
             raise AppError("invalid_settings", "Codex reasoning efforts must name supported effort levels for explicit models.")
