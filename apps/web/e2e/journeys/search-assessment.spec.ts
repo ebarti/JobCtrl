@@ -153,7 +153,7 @@ test("Jobs Start search renders one approved-text PDF before wording coverage an
   expect(pdfText).not.toContain(alternative);
 });
 
-test("search selects checked approved wording and retries a failed PDF without repeating model work", async ({ api, app }) => {
+test("search retries its approved-text PDF before the first wording check without repeating Fit", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api, { ...baseline, experience: {
     target_role: "Synthetic systems engineer", target_locations: "Madrid",
   } });
@@ -180,27 +180,34 @@ test("search selects checked approved wording and retries a failed PDF without r
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1938");
   detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery in Madrid.</p></div>');
   await serveRoleTarget(app, "match");
-  await serveSavedAssessment(app, library);
-  const coverage = await modelCall(app, "fit.wording-coverage-grouped");
-  const choice = groupedCoverageDecision(coverage, {
-    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
-    status: "covered", action: "reuse_approved", reusableVariantId: variant.variant_id,
-  });
-  coverage.reply({ ...choice, relations: choice.relations.map((row) =>
-    row.variant_id === variant.variant_id ? row : { ...row, status: "not_covered" }) });
+  await serveSavedAssessment(app, approved);
   const first = (await completed(api, search.runId)).result as { newJobIds: string[] };
   expect(first).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 0,
-    failures: [expect.objectContaining({ stage: "render" })] } });
+    failures: expect.arrayContaining([expect.objectContaining({ stage: "render" })]) } });
   const [job] = first.newJobIds;
   const draftsBefore = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${job}`);
   expect(draftsBefore.resumes).toHaveLength(1);
   const draft = current(draftsBefore.resumes[0]!);
   expect(draft.document.experience[0]!.bullets[0]).toMatchObject({ variant_id: variant.variant_id, text: wording });
   expect(draft.selected_variants).toContainEqual(expect.objectContaining({ variant_id: variant.variant_id, approval_id: expect.any(String) }));
-  expect(draft.coverage_manifest.requirements).toHaveLength(1);
+  expect(draft.coverage_manifest.requirements).toEqual([]);
+  expect(draft.renders).toEqual([]);
+  expect(await app.wordingCoverageReceipts()).toEqual([]);
+  const fitPath = `/v1/jobs/${job}/fit`;
+  const before = await json<FitState>(api, "get", fitPath);
+  const fitReceipts = await app.fitProviderReceipts();
+  expect(fitReceipts).toHaveLength(1);
   const calls = app.external.calls.length;
   await app.restoreRendering();
   const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
+  const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+  expect(current(await readDraft(api, draftsBefore.resumes[0]!.resume_id)).renders).toHaveLength(1);
+  const choice = groupedCoverageDecision(coverage, {
+    evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+    status: "covered", action: "reuse_approved", reusableVariantId: variant.variant_id,
+  });
+  coverage.reply({ ...choice, relations: choice.relations.map((row) =>
+    row.variant_id === variant.variant_id ? row : { ...row, status: "not_covered" }) });
   await completed(api, retry.runId);
   const run = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${retry.runId}`);
   expect(run.steps).toContainEqual(expect.objectContaining({ stage: "render", status: "succeeded", result: expect.objectContaining({
@@ -209,9 +216,15 @@ test("search selects checked approved wording and retries a failed PDF without r
   expect(run.steps).toContainEqual(expect.objectContaining({ stage: "wording", status: "succeeded", result: expect.objectContaining({
     assessedRelations: 2, pendingProposalIds: [],
   }) }));
-  expect(app.external.calls).toHaveLength(calls);
+  expect(app.external.calls.slice(calls).map((call) => call.body["operation"])).toEqual(["fit.wording-coverage-grouped"]);
+  expect(await app.fitProviderReceipts()).toEqual(fitReceipts);
+  expect((await json<FitState>(api, "get", fitPath)).score).toEqual(before.score);
+  expect(await app.wordingCoverageReceipts()).toHaveLength(1);
   const after = current(await readDraft(api, draftsBefore.resumes[0]!.resume_id));
   expect(after.revision_id).toBe(draft.revision_id);
+  expect(after.fixed_wording_coverage).toMatchObject({ status: "checked", manifest: {
+    requirements: [expect.objectContaining({ covered: true })],
+  } });
   const pdf = await api.get(`/v1/resumes/${draftsBefore.resumes[0]!.resume_id}/export?format=pdf&artifact_id=${after.renders[0]!.artifact_id}`);
   expect(pdf.status()).toBe(200);
   expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ")).toContain(wording);
@@ -304,7 +317,7 @@ test("Search releases approved PDF slots to saved jobs before supplemental wordi
   expect(await finalPdf.body()).toEqual(earlyBytes);
 });
 
-test("individual wording approval during coverage preserves the early PDF until exact document inputs change", async ({ api, app }) => {
+test("individual wording approval during coverage refreshes the dependent Search draft and retains the first PDF", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api);
   const achievement = library.roles[0]!.achievements[0]!;
   const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -324,9 +337,12 @@ test("individual wording approval during coverage preserves the early PDF until 
   const early = await getDraft();
   const pinned = current(early);
   expect(pinned.fixed_wording_coverage?.status).toBe("pending");
+  expect(pinned.selected_variants).toContainEqual(expect.objectContaining({ variant_id: achievement.baseline_variant_id }));
   const artifact = pinned.renders[0]!.artifact_id;
   const url = `/v1/resumes/${early.resume_id}/export?format=pdf&artifact_id=${artifact}`;
-  const bytes = await (await api.get(url)).body();
+  const originalPdf = await api.get(url);
+  expect(originalPdf.ok()).toBe(true);
+  const bytes = await originalPdf.body();
   const approved = await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(pending.variant_id)}/decision`, {
     expectedProfileVersion: authored.profileVersion, expectedVariantRevision: pending.revision, exactText: pending.text, decision: "approve",
   });
@@ -343,11 +359,19 @@ test("individual wording approval during coverage preserves the early PDF until 
   rechecked.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === pending.variant_id
     ? { ...row, status: "not_covered" } : row) });
   await completed(api, started.runId);
-  const same = await getDraft();
-  expect(same.composition_freshness.current).toBe(true);
-  expect(current(same).selected_variants).toEqual(pinned.selected_variants);
-  expect(current(same).renders).toEqual(pinned.renders);
-  expect(current(same).revision_id).toBe(pinned.revision_id);
+  await expect.poll(async () => {
+    const revision = current(await getDraft());
+    return revision.renders.length > 0 && revision.document.experience[0]!.bullets[0]!.variant_id;
+  }, { timeout: 60_000 }).toBe(pending.variant_id);
+  const refreshed = await getDraft();
+  const replacement = current(refreshed);
+  expect(refreshed.composition_freshness.current).toBe(true);
+  expect(refreshed.revisions).toHaveLength(2);
+  expect(replacement.revision_id).not.toBe(pinned.revision_id);
+  expect(replacement.renders[0]!.artifact_id).not.toBe(artifact);
+  const newPdf = await api.get(`/v1/resumes/${early.resume_id}/export?format=pdf&artifact_id=${replacement.renders[0]!.artifact_id}`);
+  expect(newPdf.ok()).toBe(true);
+  expect((await app.inspectPdf(await newPdf.body())).text.replace(/\s+/g, " ")).toContain(pending.text);
   expect(await (await api.get(url)).body()).toEqual(bytes);
 
   await json(api, "patch", "/v1/profile", {
@@ -357,7 +381,7 @@ test("individual wording approval during coverage preserves the early PDF until 
   });
   const changed = await getDraft();
   expect(changed.composition_freshness.current).toBe(false);
-  expect(current(changed).renders).toEqual(pinned.renders);
+  expect(current(changed).renders).toEqual(replacement.renders);
   const refused = await api.post(`/v1/resumes/${early.resume_id}/accept`, { data: { expected_version: changed.version } });
   expect(refused.ok()).toBe(false);
   expect(await (await api.get(url)).body()).toEqual(bytes);
@@ -436,8 +460,13 @@ test("individual approval during a paid Fit retains factual authority and checks
     expect(approved.profileVersion).toBeGreaterThan(before.profileVersion);
     const after = await json<Profile>(api, "get", "/v1/profile");
     expect(after.profile).toEqual(before.profile);
-    expect(approved.roles).toEqual(authored.roles);
-    expect(approved.variants.find((row) => row.variant_id === pending.variant_id)).toMatchObject({ status: "approved", approval_id: expect.any(String) });
+    const approvedVariant = approved.variants.find((row) => row.variant_id === pending.variant_id);
+    expect(approvedVariant).toMatchObject({ status: "approved", approval_id: expect.any(String) });
+    expect(approved.roles[0]!.achievements[0]).toMatchObject({
+      achievement_id: achievement.achievement_id, baseline_variant_id: achievement.baseline_variant_id,
+      source_refs: achievement.source_refs,
+      current_wording: { variant_id: pending.variant_id, approval_id: approvedVariant!.approval_id, status: "current" },
+    });
     expect(held.closed).not.toBe(true);
   } });
   const coverage = await modelCall(app, "fit.wording-coverage-grouped");
@@ -501,7 +530,10 @@ test.describe("approval after the Fit checkpoint", () => {
     }
     const coverage = await modelCall(app, "fit.wording-coverage-grouped");
     const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
-    expect((await json<{ resumes: Resume[] }>(api, "get", path)).resumes).toHaveLength(0);
+    const early = (await json<{ resumes: Resume[] }>(api, "get", path)).resumes;
+    expect(early).toHaveLength(1);
+    expect(current(early[0]!).selected_variants).toContainEqual(expect.objectContaining({ variant_id: pending.variant_id }));
+    expect(current(early[0]!).renders).toHaveLength(1);
     const decision = groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
       action: "reuse_approved", status: "covered", reusableVariantId: pending.variant_id,
     });
@@ -511,13 +543,13 @@ test.describe("approval after the Fit checkpoint", () => {
     const { resumes } = await json<{ resumes: Resume[] }>(api, "get", path);
     expect(resumes).toHaveLength(1);
     expect(current(resumes[0]!).selected_variants).toContainEqual(expect.objectContaining({ variant_id: pending.variant_id }));
-    expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+    expect(current(resumes[0]!).fixed_wording_coverage?.status).toBe("checked");
     expect(app.external.calls.filter((call) => call.body["operation"] === "fit.qualification-batch")).toHaveLength(1);
   });
 
   for (const [boundary, when] of [["compose-inputs-frozen", "after early PDF inputs freeze"],
     ["compose-before-publication", "at early PDF publication"]] as const) {
-    test(`approval ${when} reorders wording without replacing Fit`, async ({ api, app }) => {
+    test(`approval ${when} fences the stale composition and preserves Fit for a retry`, async ({ api, app }) => {
       const { profile, library } = await createBaseline(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -547,24 +579,36 @@ test.describe("approval after the Fit checkpoint", () => {
       } finally {
         await app.resumeCohortBoundary();
       }
-      const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+      const job = jobs[0]!.job_id;
+      expect((await completed(api, search.runId)).result).toMatchObject({ status: "partial", preparation: {
+        assessedJobs: 1, readyResumes: 0,
+        failures: expect.arrayContaining([expect.objectContaining({ jobId: job, stage: "compose", code: "profile_revision_conflict" })]),
+      } });
       expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
-      const decision = groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
-        action: "reuse_approved", status: "covered", reusableVariantId: alternate.variant_id });
-      coverage.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === alternate.variant_id
-        ? row : { ...row, status: "not_covered" }) });
-      expect((await completed(api, search.runId)).result).toMatchObject({ preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+      const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
+      const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+      const binding = (coverage.body["context"] as GroupedCoverageContext).binding;
+      expect(binding.achievement_id).toBe(achievement.achievement_id);
+      coverage.reply(groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
+        action: "reuse_approved", status: "covered", reusableVariantId: alternate.variant_id }));
+      await completed(api, retry.runId);
       const { resumes } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
       expect(resumes).toHaveLength(1);
       expect(current(resumes[0]!)).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
         renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
-      expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+      const draft = current(resumes[0]!);
+      expect(draft.fixed_wording_coverage?.status).toBe("checked");
+      const pdf = await api.get(`/v1/resumes/${resumes[0]!.resume_id}/export?format=pdf&artifact_id=${draft.renders[0]!.artifact_id}`);
+      expect(pdf.ok()).toBe(true);
+      const printed = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
+      expect(printed).toContain(alternate.text);
+      expect(printed).not.toContain(library.variants.find(row => row.variant_id === achievement.baseline_variant_id)!.text);
       expect((await json<FitState>(api, "get", fitPath)).score).toEqual(fit.score);
       expect(await app.fitProviderReceipts()).toHaveLength(1);
     });
   }
 
-  test("unrelated approval after early PDF inputs freeze preserves the early PDF", async ({ api, app }) => {
+  test("retry keeps the current approved wording after an unrelated approval changes frozen Search inputs", async ({ api, app }) => {
     const { profile, library } = await createBaseline(api);
     const recovery = library.roles[0]!.achievements[0]!;
     const unrelated = library.roles[0]!.achievements[1]!;
@@ -594,16 +638,19 @@ test.describe("approval after the Fit checkpoint", () => {
     } finally {
       await app.resumeCohortBoundary();
     }
-    await expect.poll(async () => {
-      const run = await json<{ steps: { stage: string; status: string; errorCode: string | null }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
-      return run.steps.find((step) => step.stage === "compose")?.errorCode ?? run.steps.find((step) => step.stage === "render")?.status;
-    }).toBe("succeeded");
+    const job = jobs[0]!.job_id;
+    expect((await completed(api, search.runId)).result).toMatchObject({ status: "partial", preparation: {
+      assessedJobs: 1, readyResumes: 0,
+      failures: expect.arrayContaining([expect.objectContaining({ jobId: job, stage: "compose", code: "profile_revision_conflict" })]),
+    } });
+    expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
+    const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
     const coverage = await modelCall(app, "fit.wording-coverage-grouped");
     expect((coverage.body["context"] as GroupedCoverageContext).binding.achievement_id).toBe(recovery.achievement_id);
     const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
     const early = current(draft!);
     expect(early).toMatchObject({ fixed_wording_coverage: { status: "pending" },
-      selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: unrelated.baseline_variant_id })]),
+      selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
       renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
     const pdfPath = `/v1/resumes/${draft!.resume_id}/export?format=pdf&artifact_id=${early.renders[0]!.artifact_id}`;
     const pdf = await api.get(pdfPath);
@@ -611,7 +658,8 @@ test.describe("approval after the Fit checkpoint", () => {
     const original = await pdf.body();
     coverage.reply(groupedCoverageDecision(coverage, { evidenceSourceId: `evidence:${recovery.source_refs[0]!.source_id}`,
       action: "reuse_approved", status: "covered", reusableVariantId: recovery.baseline_variant_id }));
-    expect((await completed(api, search.runId)).result).toMatchObject({ preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+    await completed(api, retry.runId);
+    expect((await app.inspectPdf(original)).text.replace(/\s+/g, " ")).toContain(alternate.text);
     expect(current(await readDraft(api, draft!.resume_id))).toMatchObject({ revision_id: early.revision_id,
       selected_variants: early.selected_variants, renders: early.renders, fixed_wording_coverage: { status: "checked" } });
     expect(await (await api.get(pdfPath)).body()).toEqual(original);
@@ -742,7 +790,7 @@ test("an unrelated approved alternative leaves the early Search PDF available", 
   expect(early).toBeDefined();
   const earlyRevision = current(early!);
   expect(earlyRevision).toMatchObject({ fixed_wording_coverage: { status: "pending" },
-    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: ownership!.baseline_variant_id })]),
+    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]),
     renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
   });
   const artifact = earlyRevision.renders[0]!.artifact_id;
@@ -757,8 +805,13 @@ test("an unrelated approved alternative leaves the early Search PDF available", 
   await servePostingAssessment(worker, approved, second, { qualificationAchievement: ownership! });
   const secondCoverage = await modelCall(worker, "fit.wording-coverage-grouped");
   const binding = (secondCoverage.body["context"] as GroupedCoverageContext).binding;
+  expect(binding.achievement_id).toBe(ownership!.achievement_id);
   expect(binding.approved_variants.map((row) => row.variant_id).sort()).toEqual([ownership!.baseline_variant_id, pending.variant_id].sort());
-  expect(await resumeFor(second.url)).toHaveLength(0);
+  const [secondEarly] = await resumeFor(second.url);
+  expect(current(secondEarly!)).toMatchObject({ fixed_wording_coverage: { status: "pending" },
+    renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
+    selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]),
+  });
   const decision = groupedCoverageDecision(secondCoverage, { evidenceSourceId: `evidence:${ownership!.source_refs[0]!.source_id}`,
     status: "covered", action: "reuse_approved", reusableVariantId: pending.variant_id });
   secondCoverage.reply({ ...decision, relations: decision.relations.map((row) => row.variant_id === pending.variant_id
@@ -772,7 +825,7 @@ test("an unrelated approved alternative leaves the early Search PDF available", 
   const [tailored] = await resumeFor(second.url);
   expect(current(tailored!)).toMatchObject({ renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
     selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: pending.variant_id })]) });
-  expect(current(tailored!).fixed_wording_coverage).toBeUndefined();
+  expect(current(tailored!).fixed_wording_coverage?.status).toBe("checked");
   expect(await app.fitProviderReceipts()).toHaveLength(2);
 });
 

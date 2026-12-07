@@ -175,6 +175,7 @@ function Variant({
   readUnavailable,
   readPending,
   onRetryRead,
+  canSelectCurrent,
 }: {
   variant: WordingVariant;
   profileVersion: number;
@@ -184,6 +185,7 @@ function Variant({
   readUnavailable: boolean;
   readPending: boolean;
   onRetryRead: () => void;
+  canSelectCurrent: boolean;
 }) {
   const { storage, requestIdentity, session } = usePorts();
   const tenant = useTenantId();
@@ -940,6 +942,7 @@ function Variant({
             {title} · {wordingStatusLabel(variant.status)}
           </span>
         ) : null}
+        {canSelectCurrent ? <Button type="button" disabled={pending || editing || blocked || busy} onClick={() => decision("approve")}>Use as current wording</Button> : null}
         {variant.status !== "approved" && variant.status !== "stale" ? (
           <>
             <Button
@@ -1262,22 +1265,24 @@ export function AchievementWordings({
     library.data?.variants.filter(
       (variant) => variant.achievement_id === achievementId,
     ) ?? [];
-  const baselineId = library.data?.roles
+  const achievement = library.data?.roles
     .flatMap((role) => role.achievements)
-    .find((item) => item.achievement_id === achievementId)?.baseline_variant_id;
+    .find((item) => item.achievement_id === achievementId);
+  const head = achievement?.current_wording;
   const maintained = variants.filter(
     (variant) =>
       variant.status === "approved" &&
-      currentWordings.some(
+      (head ? head.status === "current" && head.variant_id === variant.variant_id && head.approval_id === variant.approval_id : currentWordings.some(
         (binding) =>
           binding.variant_id === variant.variant_id &&
           binding.variant_revision === variant.revision,
-      ),
+      )),
   );
   const authored = variants.find(
-    (variant) => variant.variant_id === baselineId,
+    (variant) => variant.variant_id === achievement?.baseline_variant_id,
   );
-  const displayed = maintained.length ? maintained : authored ? [authored] : [];
+  const choosing = head?.status === "choice_required";
+  const displayed = choosing ? variants.filter((variant) => variant.status === "approved") : maintained.length ? maintained : authored ? [authored] : [];
   const displayedIds = new Set(displayed.map((variant) => variant.variant_id));
   const proposals = variants.filter(
     (variant) =>
@@ -1305,6 +1310,7 @@ export function AchievementWordings({
         kind={kind}
         ordinal={ordinal}
         context={wordingContext?.(variant.variant_id, variant.revision)}
+        canSelectCurrent={Boolean(head && variant.status === "approved" && !maintained.includes(variant))}
         readUnavailable={!!library.error}
         readPending={library.isFetching}
         onRetryRead={() => {
@@ -1333,7 +1339,10 @@ export function AchievementWordings({
       {library.data && !variants.length ? (
         <p className="muted">Save this achievement to review its wording.</p>
       ) : null}
-      {!maintained.length &&
+      {choosing ? <p role="status">Choose which approved wording to use in résumés for this achievement.</p> : null}
+      {head?.status === "approval_required" ? <p role="status">Approve wording for this achievement before using it in a résumé.</p> : null}
+      {head?.status === "current" && !maintained.length ? <p role="alert">The current approval could not be matched to its saved wording. Reload the wording library.</p> : null}
+      {!head && !maintained.length &&
       authored &&
       (assignmentsUnavailable || hasSavedAssignment) ? (
         <p role="status">
@@ -1342,7 +1351,7 @@ export function AchievementWordings({
             : "The saved requirement wording needs review. Original wording is retained."}
         </p>
       ) : null}
-      {library.data &&
+      {!head && library.data &&
       currentWordings.some(
         (binding) =>
           !maintained.some(

@@ -379,6 +379,9 @@ class PostgresApplicationStore:
                     "fields": [{"id": field["path"], "label": field["label"], "value": field["value"]}
                                for field in payload["fields"]]}
 
+    def submission_frozen(self, job_id, *, connection):
+        return bool(self.repository.intent(connection, "local", job_id) or self._confirmed(job_id, "local", connection))
+
     def read(self, job, tenant_id="local"):
         self.sources.job_snapshot(job)
         with self.repository.read() as conn:

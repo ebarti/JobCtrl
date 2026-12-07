@@ -41,6 +41,7 @@ FEATURE_SCHEMAS = (
 
 
 TARGET_ONLY_SCHEMAS = (
+    ("resumes_wording_refresh_v1", "features.resumes.schema", "WORDING_REFRESH_SCHEMA"),
     ("resumes_positioning_v1", "features.resumes.schema", "POSITIONING_SCHEMA"),
     ("application_feedback_corrections_v1", "features.applications.feedback_schema", "CORRECTION_SCHEMA"),
     ("jobs_review_v1", "features.jobs.review", "SCHEMA"),

@@ -28,8 +28,12 @@ def state_artifacts(state):
 
 
 class PostgresResumeRepository:
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, refresh_available=True):
         self.runtime = runtime
+        self.refresh_available = refresh_available
+
+    def transaction(self):
+        return self.runtime.database.transaction()
 
     def get(self, resume_id, *, connection=None):
         with nullcontext(connection) if connection is not None else self.runtime.database.connect() as conn:
@@ -131,6 +135,50 @@ class PostgresResumeRepository:
             self._event(conn, state, event)
             self._receipt(conn, operation, state)
         return state
+
+    def has_application_history_schema(self, conn):
+        return conn.execute("SELECT EXISTS(SELECT 1 FROM app_feature_schemas WHERE name='applications')").fetchone()[0]
+
+    def dependent_drafts(self, conn, profile_id, achievement_id, approval_id):
+        return list(conn.execute(
+            "SELECT resume_id,job_id FROM resumes_documents WHERE state_json::jsonb->>'profile_id'=? "
+            "AND resumes_selected_achievements(state_json::jsonb) @> ARRAY[?::text] "
+            "AND (resumes_selected_approvals(state_json::jsonb)->>(?::text) IS DISTINCT FROM ? OR EXISTS ("
+            "SELECT 1 FROM resumes_wording_refresh q WHERE q.resume_id=resumes_documents.resume_id "
+            "AND q.status IN ('pending','rendering','conflict','failed'))) ORDER BY resume_id",
+            (profile_id, achievement_id, achievement_id, approval_id)))
+
+    def refresh_request(self, resume_id, connection=None):
+        if not self.refresh_available:
+            return None
+        with nullcontext(connection) if connection is not None else self.runtime.database.connect() as conn:
+            row = conn.execute("SELECT * FROM resumes_wording_refresh WHERE resume_id=?", (resume_id,)).fetchone()
+            if row:
+                return {"token": row["token"], "desired": json.loads(row["desired_json"]), "status": row["status"],
+                        "failure_code": row["failure_code"],
+                        "achievement_ids": list(json.loads(row["conflicts_json"] or row["desired_json"]))}
+
+    def queue_refresh(self, conn, resume_id, desired, token):
+        conn.execute("INSERT INTO resumes_wording_refresh(resume_id,token,desired_json,status) VALUES(?,?,?,'pending') "
+                     "ON CONFLICT(resume_id) DO UPDATE SET token=excluded.token,desired_json=excluded.desired_json,"
+                     "status='pending',failure_code=NULL,conflicts_json=NULL", (resume_id, token, canonical(desired)))
+        self.runtime.events.append(conn, "ResumeWordingRefreshQueued", {"resumeId": resume_id},
+                                   feature="resumes", aggregate_id=resume_id)
+
+    def settle_refresh(self, conn, resume_id, token, status, *, code=None, conflicts=None):
+        updated = conn.execute("UPDATE resumes_wording_refresh SET status=?,failure_code=?,conflicts_json=? "
+                               "WHERE resume_id=? AND token=?", (status, code,
+                               canonical(conflicts) if conflicts else None, resume_id, token)).rowcount
+        if updated:
+            self.runtime.events.append(conn, "ResumeWordingRefreshChanged", {"resumeId": resume_id, "status": status},
+                                       feature="resumes", aggregate_id=resume_id)
+        return bool(updated)
+
+    def fail_unsettled_refresh(self, conn, token, code):
+        rows = list(conn.execute("SELECT resume_id FROM resumes_wording_refresh WHERE token=? "
+                                 "AND status IN ('pending','rendering')", (token,)))
+        for row in rows:
+            self.settle_refresh(conn, row["resume_id"], token, "failed", code=code)
 
     def publish_wording_coverage(self, resume_id, revision_id, update, *, connection=None):
         """Record supplemental coverage without changing document or editor version."""

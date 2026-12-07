@@ -51,7 +51,24 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
   expect(result.first.rows).toBeGreaterThan(0);
   expect(result.repeated).toEqual(result.first);
   expect(await json(api, "get", "/v1/profile")).toEqual(beforeProfile);
-  expect(await json(api, "get", "/v1/profile/wording")).toEqual(beforeWording);
+  // The predecessor lacks this projection. Its explicitly approved alternative
+  // leaves two choices for the first achievement, while every other one has one
+  // approved baseline. Compare the entire library, including the new projection.
+  const expectedRoles = beforeWording.roles.map((role) => ({
+    ...role,
+    achievements: role.achievements.map((item) => {
+      const baseline = beforeWording.variants.find((row) => row.variant_id === item.baseline_variant_id);
+      expect(baseline?.status).toBe("approved");
+      expect(baseline?.approval_id).toBeTruthy();
+      return {
+        ...item,
+        current_wording: item.achievement_id === achievement.achievement_id
+          ? { status: "choice_required", approval_id: null, variant_id: null }
+          : { status: "current", approval_id: baseline!.approval_id, variant_id: item.baseline_variant_id },
+      };
+    }),
+  }));
+  expect(await json(api, "get", "/v1/profile/wording")).toEqual({ ...beforeWording, roles: expectedRoles });
   const afterJobs = await json<JobsQuery>(api, "get", "/v1/jobs/query");
   // These digests bind the read model, so adding the Fit selection projection
   // changes both digests. Check the new pagination token on the actual endpoint.
@@ -83,7 +100,17 @@ test("current SQLite workspace survives PostgreSQL import and an identical retry
       revisions: { ...oldRow.revisions, fit: { ...oldRow.revisions.fit, fingerprint: fitFingerprint } },
     }],
   });
-  expect(await getResume(api, accepted.resume_id)).toEqual(beforeResume);
+  // The legacy artifact has no render-input digest, and its draft selection
+  // predates the explicit current-wording choice. The accepted revision stays exact.
+  expect(await getResume(api, accepted.resume_id)).toEqual({
+    ...beforeResume,
+    wording_refresh: null,
+    composition_freshness: {
+      current: false,
+      stale_reasons: ["renderer_changed", "profile_changed"],
+      revision_id: beforeResume.current_revision,
+    },
+  });
   const afterPdf = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);
   expect(afterPdf.status(), await afterPdf.text()).toBe(200);
   expect(await afterPdf.body()).toEqual(bytes);

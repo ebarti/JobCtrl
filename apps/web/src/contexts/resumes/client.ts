@@ -5,7 +5,7 @@ import { createUnconfirmedWriteError } from "../../shared/lib/unconfirmed-write.
 import { usePorts } from "../../shared/providers/PortsProvider.js";
 import { useTenantId } from "../../shared/providers/TenantProvider.js";
 
-const bullet = z.object({ id: z.string(), text: z.string() }).passthrough();
+const bullet = z.object({ id: z.string(), text: z.string(), achievement_id: z.string().nullable().optional() }).passthrough();
 const role = z.object({ id: z.string(), title: z.string(), company: z.string(), location: z.string(), date_range: z.string(), summary: z.string(), bullets: z.array(bullet) }).passthrough();
 const education = z.object({ id: z.string(), degree: z.string(), institution: z.string(), location: z.string(), date: z.string(), details: z.string() }).passthrough();
 const language = z.object({ id: z.string(), language: z.string(), proficiency: z.string() }).passthrough();
@@ -21,9 +21,9 @@ const revision = z.object({
   coverage_manifest: coverageManifest,
   fixed_wording_coverage: z.object({ status: z.enum(["pending", "checked", "failed", "cancelled", "stale", "not_recorded"]), manifest: coverageManifest.optional() }).optional(),
   mechanical: z.object({ status: z.enum(["valid", "invalid"]), failures: z.array(z.string()) }).passthrough(), review,
-  renders: z.array(z.object({ layout_conflicts: z.array(z.unknown()).optional() }).passthrough()),
+  renders: z.array(z.object({ artifact_id: z.string().optional(), sha256: z.string().length(64).optional(), format: z.string().optional(), text_verified: z.boolean().optional(), layout_conflicts: z.array(z.unknown()).optional() }).passthrough()),
   render_attempts: z.array(z.object({ status: z.string(), failure_code: z.string().optional() }).passthrough()),
-  edit_draft: z.object({ plate_document: z.array(z.unknown()).nullable().optional() }).passthrough().nullable(),
+  edit_draft: z.object({ verified_revision_id: z.string().optional(), plate_document: z.array(z.unknown()).nullable().optional() }).passthrough().nullable(),
 }).passthrough();
 const locale = z.object({ locale_id: z.string(), source_locale: z.string(), target_locale: z.string(), status: z.string(),
   review: z.object({ status: z.string(), findings: z.array(z.object({ detail: z.string() }).passthrough()), failure_code: z.string().optional() }).passthrough(),
@@ -31,6 +31,8 @@ const locale = z.object({ locale_id: z.string(), source_locale: z.string(), targ
   document: documentSchema.nullable(),
 }).passthrough();
 const resume = z.object({ resume_id: z.string(), job_id: z.string(), version: z.number(), current_revision: z.string(),
+  wording_refresh: z.object({ status: z.enum(["pending", "rendering", "failed", "conflict", "frozen", "current", "superseded"]), failure_code: z.string().nullable().optional(),
+    achievement_ids: z.array(z.string()) }).nullable().optional(),
   composition_freshness: z.object({ current: z.boolean(), stale_reasons: z.array(z.string()), revision_id: z.string() }).optional(),
   accepted_revision_id: z.string().nullable(), revisions: z.array(revision),
   acceptances: z.array(z.object({ acceptance_id: z.string().min(1).optional(), revision_id: z.string(),
@@ -145,11 +147,11 @@ export function useResumeActions(jobId: string) {
     writeResume(http, "/v1/resumes", body), onSuccess: save });
   const action = useMutation({ mutationFn: async (input: { resumeId: string; action: string; body: Record<string, unknown> }) =>
     writeResume(http, `/v1/resumes/${encodeURIComponent(input.resumeId)}/${input.action}`, input.body), onSuccess: save });
-  const exportFile = useMutation({ mutationFn: async ({ resumeId, format, localeId, revisionId }: { resumeId: string; format: "pdf" | "docx"; localeId?: string; revisionId?: string }) => {
+  const exportFile = useMutation({ mutationFn: async ({ resumeId, format, localeId, revisionId, artifactId }: { resumeId: string; format: "pdf" | "docx"; localeId?: string; revisionId?: string; artifactId?: string }) => {
     if (!localeId && !revisionId) throw new Error("Choose an accepted resume revision before exporting.");
     const path = localeId ? `/v1/resumes/${encodeURIComponent(resumeId)}/locales/${encodeURIComponent(localeId)}/export`
       : `/v1/resumes/${encodeURIComponent(resumeId)}/export`;
-    const blob = await http.blob("GET", path, { query: localeId ? { format } : { format, accepted: true, revision_id: revisionId } });
+    const blob = await http.blob("GET", path, { query: localeId ? { format } : artifactId ? { format, artifact_id: artifactId, revision_id: revisionId } : { format, accepted: true, revision_id: revisionId } });
     blobDownload.save(blob, `${localeId ? "resume-locale" : "resume"}.${format}`);
   } });
   return { compose, action, exportFile };

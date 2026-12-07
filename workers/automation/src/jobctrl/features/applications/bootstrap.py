@@ -41,6 +41,7 @@ def build_feature(runtime: Runtime, *, profile, jobs, resumes, fit=None) -> Feat
     service = ApplicationsService(store, mail=mail, rehearsal=BrowserRehearsal(runtime), inspection=inspection,
                                   feedback=feedback, screening=screening, repeat=repeat, autofill=autofill)
     feedback.set_confirmed_anchors(service.confirmed_anchors)
+    resumes.submission_frozen = store.submission_frozen
 
     def action(function, schema):
         async def dispatch(context, payload):
