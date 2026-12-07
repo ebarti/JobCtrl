@@ -659,6 +659,21 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         return receiptId;
       },
       fitProviderReceipts: () => inspectProviderReceipts("fit.qualification-batch"),
+      async fitSharedReservations() {
+        const inspected = await execFile(pythonExecutable, ["-c", `
+import json, os, pathlib, sys
+import psycopg
+root = pathlib.Path(sys.argv[1])
+owner = json.loads((root / ".jobctrl-e2e-owned.json").read_text())
+assert owner["workspace"] == str(root) and owner["token"] == os.environ["JOBCTRL_E2E_TOKEN"]
+with psycopg.connect(os.environ["JOBCTRL_DATABASE_URL"], options="-c default_transaction_read_only=on") as conn:
+    rows = conn.execute("""SELECT s.binding_key,s.receipt_id,s.validation_error FROM app_shared_model_work s
+        JOIN app_model_calls c ON c.receipt_id=s.receipt_id WHERE c.operation='fit.qualification-batch'
+        ORDER BY s.binding_key""").fetchall()
+print(json.dumps([{"bindingKey": key, "receiptId": receipt, "validationError": error} for key, receipt, error in rows]))
+`, workspace], { env, timeout: 5_000, maxBuffer: 10_000 });
+        return JSON.parse(inspected.stdout);
+      },
       wordingCoverageReceipts: () => inspectProviderReceipts("fit.wording-coverage-grouped"),
       requirementsExtractionReceipts: () => inspectProviderReceipts("requirements.extract"),
       requirementsMatchingReceipts: () => inspectProviderReceipts("requirements.match_catalog"),
