@@ -1331,12 +1331,12 @@ for (const weekly of [false, true]) {
     await json(api, "patch", "/v1/settings", {
       expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 1 },
     });
+    const search = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
     const text = "Guide the compliance committee through its annual statutory audit.";
     const peer = await captureReusePosting(api, "scoring-turn-peer", text);
-    const { snapshot } = await acceptReuseRequirements(api, app, peer, [{ localId: "audit", text }], {
+    const { snapshot } = await acceptReuseRequirements(api, assessments(app), peer, [{ localId: "audit", text }], {
       audit: { verdict: "new" },
     });
-    const search = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
     await acquireSearchDraft(app, library, "matched", 2);
     const firstCoverage = await modelCall(app, "fit.wording-coverage-grouped");
     if (weekly) {
@@ -1374,9 +1374,11 @@ for (const weekly of [false, true]) {
 }
 
 previousSearchTest("a durable wording refresh keeps its scoring turn ahead of identical Search wording", async ({ api, app }) => {
-  const seed = await createScoredFit(api, app, "wording-fifo-refresh");
   const search = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
   const board = await boardPage(app);
+  // Admit the historical Search before upgrade and give the manual refresh
+  // a Fit produced by the current policy while the Search listing is held.
+  const seed = await createScoredFit(api, app, "wording-fifo-refresh");
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   await json(api, "patch", "/v1/settings", {
     expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 1 },
@@ -1400,8 +1402,9 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const posting = { job_key: "wording-fifo-search", url: "https://www.indeed.com/viewjob?jk=wording-fifo-search",
     title: "Synthetic Recovery Engineer", company: "Synthetic Search Company", description: seed.posting.description, location: "Madrid" };
   board.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-  await servePostingAssessment(assessments(app), seed.library, posting, { extractionExpected: false, qualificationExpected: false,
-    catalogDecision: call => catalogMatching(call, { recovery: {
+  // Its saved predecessor request expects a different extraction than the current manual Fit seed.
+  await servePostingAssessment(assessments(app), seed.library, posting, { qualificationExpected: false,
+    catalogDecision: call => catalogMatching(call, { capability: {
       verdict: "equivalent", requirementId: seed.requirements.requirements[0]!.requirement_id,
     } }) });
   await waitForAdmission({ aggregateId: search.runId, type: "PreparationWaitingForCapacity", stage: "wording" });
@@ -1412,6 +1415,14 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const [, checked, found] = await Promise.all([completed(api, occupied.runId), completed(api, refresh.runId), completed(api, search.runId)]);
   expect(checked.result).toMatchObject({ coverage_preparation: { assessed_groups: 1, reused_groups: 0 } });
   expect(found.result).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+  const { newJobIds: [jobId] } = found.result as { newJobIds: string[] };
+  const extractionReceipt = async (id: string) => (await json<{
+    extraction_provenance: { prompt_version: string; receipt_id: string };
+  }>(api, "get", `/v1/jobs/${id}/requirements`)).extraction_provenance;
+  const [seedReceipt, searchReceipt] = await Promise.all([extractionReceipt(seed.posting.job_id), extractionReceipt(jobId!)]);
+  expect(seedReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v14-qualified-priorities", receipt_id: expect.any(String) });
+  expect(searchReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v13-source-passages", receipt_id: expect.any(String) });
+  expect(searchReceipt.receipt_id).not.toBe(seedReceipt.receipt_id);
   const preparation = await json<{ steps: { stage: string; status: string; result: unknown }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   expect(preparation.steps.find(row => row.stage === "wording")).toMatchObject({
     status: "succeeded", result: { assessedRelations: 0, reusedRelations: 1 },
@@ -1489,6 +1500,26 @@ previousSearchTest("search restart retains the first wording receipt and refuses
   expect(spend).toMatchObject({ costStatus: "unresolved", unresolvedCalls: 1, costUsd: null });
 });
 
+async function usePortableWordingTemplate(api: Parameters<typeof json>[0]) {
+  // The predecessor's Linux renderer can verify the exact PDF text in this template.
+  const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+    api, "post", "/v1/resume-templates", { displayName: "Archived serif résumé", theme: { fontFamily: "serif" } },
+  );
+  await json(api, "post", "/v1/resume-templates/default", {
+    templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+  });
+}
+
+function staleWordingOutcome(jobId: string) {
+  return { status: "partial", preparation: { assessedJobs: 0, readyResumes: 0, failedJobs: 1,
+    failures: [
+      { jobId, stage: "fit", code: "search_fit_not_current" },
+      { jobId, stage: "render", code: "search_resume_not_current" },
+      { jobId, stage: "wording", code: "revision_conflict" },
+    ],
+  } };
+}
+
 test.describe("legacy grouped Search wording", () => {
   test.use({ sourceRevision: groupedSearchWordingPredecessor });
 
@@ -1496,6 +1527,7 @@ test.describe("legacy grouped Search wording", () => {
     test(`Search revalidates related wording demand changes ${mode}`, async ({ api, app, page }) => {
       test.setTimeout(75_000);
       const { library } = await createBaseline(api);
+      await usePortableWordingTemplate(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const choose = () => ({ achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`] });
       const configure = async (cap: number) => {
@@ -1543,6 +1575,9 @@ test.describe("legacy grouped Search wording", () => {
       const beforePdf = await api.get(pdfPath);
       expect(beforePdf.ok()).toBe(true);
       const bytes = await beforePdf.body();
+      const fitPath = `/v1/jobs/${jobId}/fit`;
+      const originalFit = await json<FitState>(api, "get", fitPath);
+      expect(originalFit).toMatchObject({ current: true, score: { revision: 1, score: 10 } });
       const wordingStep = async () => (await prepared()).steps.find(step => step.stage === "wording");
 
       if (mode === "unpaid") await expect.poll(() => waitCount(search.runId, "wording")).toBeGreaterThan(0);
@@ -1571,7 +1606,16 @@ test.describe("legacy grouped Search wording", () => {
       }
 
       let retained = await app.wordingCoverageReceipts();
-      if (mode === "after two paid checks") {
+      if (mode === "after one paid check") {
+        await expect.poll(wordingStep).toMatchObject({ status: "pending", result: { resumeRechecked: true } });
+        retained = await app.wordingCoverageReceipts();
+        expect(retained).toHaveLength(1);
+        const externalCalls = app.external.calls.length;
+        await app.upgradeSource();
+        expect((await completed(api, search.runId)).result).toMatchObject(staleWordingOutcome(jobId));
+        expect(await app.wordingCoverageReceipts()).toEqual(retained);
+        expect(app.external.calls).toHaveLength(externalCalls);
+      } else if (mode === "after two paid checks") {
         replyWordingGroup(rechecked!, library, true);
         expect((await completed(api, search.runId)).result).toMatchObject({ status: "partial", preparation: {
           assessedJobs: 1, readyResumes: 1, failures: [{ jobId, stage: "wording", code: "fit_wording_scope_changed" }],
@@ -1592,7 +1636,7 @@ test.describe("legacy grouped Search wording", () => {
           await expect.poll(wordingStep).toMatchObject({ status: "pending", result: { resumeRechecked: true } });
           retained = await app.wordingCoverageReceipts();
           expect(retained).toHaveLength(1);
-          const replacement = await app.upgradeSource();
+          const replacement = await app.restartWorker();
           expect(replacement.current).not.toBe(replacement.previous);
         }
         const final = await modelCall(app, "fit.wording-coverage-grouped");
@@ -1607,8 +1651,10 @@ test.describe("legacy grouped Search wording", () => {
         for (const receipt of retained) expect(receipts).toContainEqual(receipt);
         if (mode !== "unpaid") expect(receipts).toContainEqual(expect.objectContaining({ ownerKey: expect.stringContaining(":rechecked:coverage:") }));
       }
-      if (mode === "unpaid") await app.upgradeSource();
-      expect(await json(api, "get", `/v1/jobs/${jobId}/fit`)).toMatchObject({ current: true, score: { revision: 1, score: 10 } });
+      if (mode === "unpaid" || mode === "at paid recheck admission") await app.upgradeSource();
+      expect(await json<FitState>(api, "get", fitPath)).toMatchObject({
+        current: false, stale_reasons: ["contract_changed"], score: originalFit.score,
+      });
       const finalPdf = await api.get(pdfPath);
       expect(finalPdf.ok()).toBe(true);
       expect(await finalPdf.body()).toEqual(bytes);
@@ -1623,6 +1669,7 @@ test.describe("wording recheck recovery", () => {
     ? "search retains the paid wording recheck when related inputs change before recovery"
     : "search recovers the paid wording recheck after worker restart", async ({ api, app }) => {
     const { library } = await createBaseline(api);
+    await usePortableWordingTemplate(api);
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", {
       expectedRevision: settings.revision, dailyBudgetUsd: 0, laneConcurrency: { scoring: 2 },
@@ -1632,6 +1679,15 @@ test.describe("wording recheck recovery", () => {
     const held = await modelCall(app, "fit.wording-coverage-grouped");
     const original = (held.body["context"] as GroupedCoverageContext).binding;
     expect(original.requirements).toHaveLength(1);
+    const { jobIds: [jobId] } = await json<{ jobIds: string[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
+    const fitPath = `/v1/jobs/${jobId}/fit`;
+    const originalFit = await json<FitState>(api, "get", fitPath);
+    expect(originalFit).toMatchObject({ current: true, score: { revision: 1, score: 10 } });
+    const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
+    const pdfPath = `/v1/resumes/${draft!.resume_id}/export?format=pdf&artifact_id=${current(draft!).renders[0]!.artifact_id}`;
+    const pdf = await api.get(pdfPath);
+    expect(pdf.ok()).toBe(true);
+    const bytes = await pdf.body();
 
     const text = "Document recovery procedures for a workflow service.";
     const peer = await captureReusePosting(api, "wording-peer", text);
@@ -1683,31 +1739,32 @@ test.describe("wording recheck recovery", () => {
       expect(response.status(), await response.text()).toBe(200);
     }
     const externalCalls = app.external.calls.length;
-    const replacement = await app.upgradeSource();
+    const replacement = expandedBeforeRecovery ? await app.upgradeSource() : await app.restartWorker();
     expect(replacement.current).not.toBe(replacement.previous);
-    await test.info().attach("paid Search wording source upgrade", {
-      body: JSON.stringify({ predecessor: groupedSearchWordingPredecessor, ...replacement }), contentType: "application/json",
-    });
-
-    const outcome = (await completed(api, started.runId)).result as { newJobIds: string[] };
+    const outcome = (await completed(api, started.runId)).result;
     if (expandedBeforeRecovery) {
-      expect(outcome).toMatchObject({ status: "partial", preparation: { assessedJobs: 1, readyResumes: 1,
-        failures: [{ jobId: outcome.newJobIds[0], stage: "wording", code: "fit_wording_scope_changed" }] } });
-      expect(await app.wordingCoverageReceipts()).toEqual(receipts);
-      expect(app.external.calls).toHaveLength(externalCalls);
-      return;
-    }
-    expect(outcome).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
-    const state = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
-    expect(state.steps).toContainEqual(expect.objectContaining({ stage: "wording", status: "succeeded", result: expect.objectContaining({
-      assessedRelations: 2, reusedRelations: 0,
-    }) }));
-    for (const id of [...outcome.newJobIds, peer.job_id]) {
-      const fit = await json<FitState & { coverage: { relations: { covered: boolean; determination_id: string }[] } }>(api, "get", `/v1/jobs/${id}/fit`);
-      expect(fit.coverage.relations).toMatchObject([{ covered: true, determination_id: paidReceiptId }]);
+      expect(outcome).toMatchObject(staleWordingOutcome(jobId!));
+    } else {
+      expect(outcome).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
+      const state = await json<{ steps: unknown[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
+      expect(state.steps).toContainEqual(expect.objectContaining({ stage: "wording", status: "succeeded", result: expect.objectContaining({
+        assessedRelations: 2, reusedRelations: 0,
+      }) }));
+      for (const id of [jobId, peer.job_id]) {
+        const fit = await json<FitState & { coverage: { relations: { covered: boolean; determination_id: string }[] } }>(api, "get", `/v1/jobs/${id}/fit`);
+        expect(fit.coverage.relations).toMatchObject([{ covered: true, determination_id: paidReceiptId }]);
+      }
+      await app.upgradeSource();
     }
     expect(await app.wordingCoverageReceipts()).toEqual(receipts);
     expect(app.external.calls).toHaveLength(externalCalls);
+    expect(await json<FitState>(api, "get", fitPath)).toMatchObject({
+      current: false, stale_reasons: ["contract_changed"], score: originalFit.score,
+    });
+    const preserved = await api.get(pdfPath);
+    expect(preserved.ok()).toBe(true);
+    expect(await preserved.body()).toEqual(bytes);
+    if (expandedBeforeRecovery) return;
 
     const fresh = await action(api, "discovery.search", { ...draftSearch, prepareResumes: true });
     const posting = { job_key: "scoped-wording-after-upgrade", url: "https://www.indeed.com/viewjob?jk=scoped-wording-after-upgrade",
