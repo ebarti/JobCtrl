@@ -10,6 +10,7 @@ import os
 from types import SimpleNamespace
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
+from jobctrl.features.profile import composition_inputs
 
 from .domain import (
     ResumeError, assemble, baseline_document, canonical, compose, coverage_manifest, digest, document_lines, dto,
@@ -107,7 +108,7 @@ class ResumesService:
         reasons = []
         try:
             latest = self._snapshot(revision["profile_snapshot"]["profile_id"], connection)
-            if latest["profile_revision"] != revision["profile_revision"]:
+            if composition_inputs(revision["profile_snapshot"]) != composition_inputs(latest):
                 reasons.append("profile_changed")
         except Exception:
             reasons.append("profile_unavailable")
@@ -170,6 +171,11 @@ class ResumesService:
     def _snapshot(self, profile_id="default", connection=None):
         return dto(self.profile.snapshot(profile_id, connection=connection))
 
+    def preparation_profile_pin(self):
+        snapshot = self._snapshot()
+        return {"expected_profile_revision": snapshot["profile_revision"],
+                "_expected_profile_inputs": digest(composition_inputs(snapshot))}
+
     @staticmethod
     def _operation(operation_id, payload):
         if operation_id is None:
@@ -195,15 +201,12 @@ class ResumesService:
                     ("requirement_revision", "demand_fingerprint", "definition")):
                 raise ResumeError("requirements_source_changed")
             items[row["requirement_id"]] = row
-        coverage = dto(self.fit.coverage_for(
-            snapshot["profile_revision"], list(items.values()), snapshot["approved_variants"],
-            profile_id=snapshot["profile_id"], connection=connection,
-        ))
+        coverage = dto(self.fit.coverage_for(snapshot, list(items.values()), connection=connection))
         return requirements, coverage
 
     def _fence(self, snapshot, requirements, coverage, connection):
         latest = self._snapshot(snapshot["profile_id"], connection)
-        if digest(latest) != digest(snapshot):
+        if composition_inputs(snapshot) != composition_inputs(latest):
             raise ResumeError("profile_revision_conflict")
         if requirements is not None:
             self.requirements.assert_current(requirements, connection=connection)
@@ -212,11 +215,12 @@ class ResumesService:
 
     def compose(self, *, job_id, expected_profile_revision, profile_id="default", mode=None,
                 resume_id=None, expected_version=None, theme=None, operation_id=None, cancelled=lambda: False,
-                template_id=None, template_version=None):
+                template_id=None, template_version=None, _expected_profile_inputs=None):
         operation = self._operation(operation_id, {"action": "compose", "job_id": job_id,
                                     "expected_profile_revision": expected_profile_revision, "profile_id": profile_id,
                                     "mode": mode, "resume_id": resume_id, "expected_version": expected_version,
-                                    "theme": theme, "template_id": template_id, "template_version": template_version})
+                                    "theme": theme, "template_id": template_id, "template_version": template_version,
+                                    **({"profile_inputs": _expected_profile_inputs} if _expected_profile_inputs is not None else {})})
         previous = self.repository.operation_result(operation)
         if previous is not None:
             return previous
@@ -232,7 +236,11 @@ class ResumesService:
         elif mode == "baseline":
             mode = "baseline_copy"
         snapshot = self._snapshot(profile_id)
-        if snapshot["profile_revision"] != expected_profile_revision:
+        if _expected_profile_inputs is None:
+            current_profile = snapshot["profile_revision"] == expected_profile_revision
+        else:
+            current_profile = digest(composition_inputs(snapshot)) == _expected_profile_inputs
+        if not current_profile:
             raise ResumeError("profile_revision_conflict")
         requirements, coverage = (None, None) if mode == "baseline_copy" else self._coverage(job_id, snapshot)
         try:
@@ -292,8 +300,8 @@ class ResumesService:
 
         def mutate(state, conn):
             previous = current(state)
-            snapshot = self._snapshot(state["profile_id"], conn)
-            if snapshot["profile_revision"] != previous["profile_revision"]:
+            snapshot = previous["profile_snapshot"]
+            if composition_inputs(snapshot) != composition_inputs(self._snapshot(state["profile_id"], conn)):
                 raise ResumeError("profile_revision_conflict")
             selections = deepcopy(selected_variants if selected_variants is not None else previous["selected_variants"])
             check = mechanical_check(snapshot, document, selections)
@@ -322,7 +330,7 @@ class ResumesService:
         def mutate(state, conn):
             previous = current(state)
             snapshot = self._snapshot(state["profile_id"], conn)
-            if snapshot["profile_revision"] != previous["profile_revision"]:
+            if composition_inputs(previous["profile_snapshot"]) != composition_inputs(snapshot):
                 raise ResumeError("profile_revision_conflict")
             baseline = assemble(snapshot, previous["selected_variants"])
             edited = deepcopy(previous["document"])
@@ -675,7 +683,7 @@ class ResumesService:
         except Exception:
             coverage_stale = True
         return {"status": "invalid" if failures else "current", "failures": sorted(set(failures)),
-                "library_outdated": pinned["profile_revision"] != latest["profile_revision"],
+                "library_outdated": composition_inputs(pinned) != composition_inputs(latest),
                 "coverage_stale": coverage_stale,
                 "accepted_baseline_profile_revision": pinned["profile_revision"],
                 "latest_profile_revision": latest["profile_revision"]}

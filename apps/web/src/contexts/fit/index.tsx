@@ -149,7 +149,8 @@ function useFitActions(jobId: string) {
 function fitStatusLabel(value: string): string {
   const labels: Record<string, string> = { must_have: "Must-have", nice_to_have: "Nice-to-have", skill: "Skill", professional_experience: "Professional experience",
     language: "Language", credential: "Certification or license", education: "Education", not_assessed: "Unknown", contract_changed: "Requirements contract changed",
-    profile_language_evidence_changed: "Profile language evidence changed" };
+    profile_language_evidence_changed: "Profile language evidence changed", requirements_bindings_changed: "Saved Requirements changed since this score",
+    posting_requirements_out_of_date: "The posting changed after Requirements were analyzed" };
   const words = value.replaceAll("_", " ");
   return labels[value] ?? (words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words);
 }

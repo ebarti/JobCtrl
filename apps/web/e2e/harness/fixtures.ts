@@ -59,12 +59,13 @@ export type ApplicationStack = {
   upgradeSource(options?: { whileWorkerSuspended?: () => Promise<void> }): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
   armFitRecoveryPause(operation: "fit.catalog-impact" | "fit.qualification-batch"): Promise<void>;
   waitForFitRecoveryPause(): Promise<void>;
-  armCohortBoundaryPause(): Promise<void>;
-  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt"): Promise<void>;
+  armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen"): Promise<void>;
+  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
-  armModelReceiptPause(): Promise<void>;
+  armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;
   fitProviderReceipts(): Promise<{ receiptId: string; ownerKey: string | null; status: string; inputFingerprint: string; costUsd: number | null }[]>;
+  wordingCoverageReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   requirementsExtractionReceipts(): ReturnType<ApplicationStack["fitProviderReceipts"]>;
   interviewPracticeCounts(jobId: string): Promise<{ rounds: number; sessions: number; turns: number; debriefs: number; reviews: number }>;
   renderLinkedInGuestFixture(url: string, document: string): Promise<{
@@ -141,7 +142,7 @@ type Fixtures = {
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
       | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
-      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate"; idempotencyKey: string; databaseInstanceId: string },
+      | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "requirements.consolidate" | "fit.refresh"; idempotencyKey: string; databaseInstanceId: string },
     forwardedResponse?: APIResponse,
   ) => Promise<void>;
 };

@@ -46,7 +46,8 @@ def public_operation(state):
         "selected_requirement_ids", "limits", "counters", "failure_code", "created_at", "deadline_at", "updated_at",
         "factual_published", "accepted_score_revisions",
     )}} | {"partial": bool(state["factual_published"] and state["status"] not in {"running", "completed"}),
-         "hard_monetary_bound": False, "spend_policy": "gateway_lane_and_workspace_budget",
+            "hard_monetary_bound": False, "spend_policy": "gateway_lane_and_workspace_budget",
+            "score_only": state.get("score_only", False),
          "prepare_wording": state.get("prepare_wording", True), "prepare_coverage": state.get("prepare_coverage", True),
          "wording_failures": state.get("wording_failures", []),
          "selected_qualification_bindings": state.get("selected_qualification_bindings"),
@@ -55,6 +56,8 @@ def public_operation(state):
 
 
 def frozen_requirements(snapshot):
+    if "selected_requirements" in snapshot:
+        return snapshot["selected_requirements"]
     return snapshot["demand_catalog"]["demands"] + snapshot["direct_requirements"]
 
 
@@ -277,6 +280,69 @@ class ManualRefresh:
                 "prior_sources": {row["assessment_id"]: read.assessment_sources(row["assessment_id"])
                                   for row in prior.values() if row is not None}}, stamp, stale
 
+    def _selected_score_inputs(self, read, profile_id, job_ids):
+        from .service import unique_requirements
+        profile_snapshot = read.profile_snapshot(profile_id)
+        profile = dto(profile_snapshot)
+        facts = fact_sources(profile)
+        unavailable, jobs, selected = {}, [], {}
+        for job_id in sorted(job_ids):
+            score = read.latest_score(job_id)
+            if not current_contract(score) or score.get("formula_version") != FORMULA_VERSION or (
+                    score["source_binding"]["profile_id"] != profile_id):
+                unavailable[job_id] = "score_required"
+                continue
+            try:
+                requirements = read.job_requirements(job_id)
+                read.validate_sources(profile_snapshot, requirements)
+                rows = unique_requirements(requirements)
+            except AppError as error:
+                if not isinstance(error, (NotFoundError, ConflictError)) and error.code not in {
+                        "contract_changed", "unsupported_posting_language", "requirements_consolidation_required"}:
+                    raise
+                unavailable[job_id] = "requirements_not_current"
+                continue
+            bindings = {qualification_key(row): qualification_fingerprint(profile, row, facts) for row in rows}
+            used = [row for row in score["assessments"] if current_qualification(row)
+                    and bindings.get(qualification_key(row)) == row["source_fingerprint"]]
+            superseded = read.superseded_assessments([row["assessment_id"] for row in used])
+            retained = [row["assessment_id"] for row in used if row["assessment_id"] not in superseded]
+            jobs.append({"job_id": job_id, "score_revision": score["revision"], "score": score,
+                         "requirements": requirements, "retained_assessment_ids": retained})
+            for row in rows:
+                ident = qualification_key(row)
+                previous = selected.setdefault(ident, row)
+                if previous is not row and qualification_fingerprint(profile, previous, facts) != bindings[ident]:
+                    raise ConflictError("Selected jobs contain conflicting qualification sources for the same demand.")
+
+        wanted = {ident: (row["requirement_id"], str(row["requirement_revision"]),
+                         qualification_fingerprint(profile, row, facts)) for ident, row in selected.items()}
+        exact = read.latest_assessments(profile_id, set(wanted.values()))
+        latest = {ident: read.latest_requirement_assessment(profile_id, row["requirement_id"],
+                    demand_fingerprint=row.get("demand_fingerprint")) for ident, row in selected.items()}
+        prior = {ident: exact[wanted[ident]] if current_qualification(exact.get(wanted[ident])) else latest[ident]
+                 for ident in selected}
+        heads = {ident: row["assessment_id"] if row else None for ident, row in latest.items()}
+        guidance = profile_snapshot.scoring_guidance
+        stamp = fingerprint({"scope": "selected_job_scores", "profile_id": profile_id, "facts": fact_fingerprint(profile, facts),
+            "fact_semantics_version": profile["fact_semantics_version"], "guidance": guidance, "jobs": jobs, "qualification_heads": heads,
+            "prior_assessments": {ident: row["assessment_id"] if row else None for ident, row in prior.items()},
+            "qualification_semantics_version": QUALIFICATION_SEMANTICS_VERSION,
+            "qualification_prompt_version": QUALIFICATION_PROMPT_VERSION})
+        snapshot = {"profile": profile, "guidance": guidance, "facts": facts, "catalog": read.catalog_snapshot(),
+            "jobs": jobs, "selected_requirements": list(selected.values()), "qualification_heads": heads,
+            "prior_assessments": prior, "prior_sources": {row["assessment_id"]: read.assessment_sources(row["assessment_id"])
+                for row in prior.values() if row is not None}}
+        return snapshot, stamp, unavailable
+
+    def score_preview(self, profile_id, job_ids):
+        with self.store.read_snapshot() as read:
+            snapshot, stamp, unavailable = self._selected_score_inputs(read, profile_id, job_ids)
+        fixed, _, unresolved, _ = self._selection_inputs({"snapshot": snapshot}, frozen_requirements(snapshot))
+        return {"available_job_ids": [job["job_id"] for job in snapshot["jobs"]], "unavailable_jobs": unavailable,
+                "expected_input_fingerprint": stamp, "minimum_reassessments": sum(row["verdict"] == "affected" for row in fixed.values()),
+                "possible_reassessments": len(unresolved)}
+
     def pending(self, profile_id="default"):
         with self.store.read_snapshot() as read:
             try:
@@ -303,9 +369,10 @@ class ManualRefresh:
                    for requirement in snapshot["demand_catalog"]["demands"]
                    for row in [snapshot["prior_assessments"][qualification_key(requirement)]]):
                 reasons.append("catalog_qualification_pending")
-            if (latest is not None and latest["status"] == "completed"
-                    and (latest["snapshot"]["catalog"] != snapshot["catalog"]
-                         or approved_fingerprint(latest["snapshot"]["profile"]) != approved_fingerprint(snapshot["profile"]))):
+            catalog_update = read.completed_refresh(profile_id) if latest and latest.get("score_only") else latest
+            if (catalog_update is not None and catalog_update["status"] == "completed"
+                    and (catalog_update["snapshot"]["catalog"] != snapshot["catalog"]
+                         or approved_fingerprint(catalog_update["snapshot"]["profile"]) != approved_fingerprint(snapshot["profile"]))):
                 reasons.append("saved_catalog_or_wording_changed")
             return {"contract_version": CONTRACT_VERSION, "profile_id": profile_id, "readiness": "ready", "pending": bool(reasons), "pending_reasons": reasons,
                     "stale_job_ids": stale, "available_job_ids": [row["job_id"] for row in snapshot["jobs"] if "source_error" not in row],
@@ -377,7 +444,8 @@ class ManualRefresh:
         # The default is the existing operation scope. Do not change the
         # identity of queued/running requests frozen before this additive flag.
         input_hash = fingerprint({key: value for key, value in request.items()
-                                  if key != "prepare_coverage" or value is not True})
+                                  if (key != "prepare_coverage" or value is not True)
+                                  and (key != "score_only" or value is not False)})
         existing = self.store.refresh_operation(operation_id)
         if existing is not None:
             require_contract(existing)
@@ -387,19 +455,26 @@ class ManualRefresh:
             if existing["input_fingerprint"] != input_hash:
                 raise ConflictError("The manual refresh identity belongs to different input.")
             return existing
+        score_only = request.get("score_only", False)
         with self.store.read_snapshot() as read:
-            snapshot, stamp, _ = self._inputs(read, request["profile_id"])
+            if score_only:
+                snapshot, stamp, unavailable = self._selected_score_inputs(read, request["profile_id"], request["job_ids"])
+                if unavailable:
+                    raise AppError("fit_refresh_job_scope_invalid", "Update the saved Requirements for unavailable jobs first.", 409)
+            else:
+                snapshot, stamp, _ = self._inputs(read, request["profile_id"])
         if stamp != request["expected_input_fingerprint"]:
             raise AppError("fit_refresh_stale", "Saved inputs changed before this manual Fit refresh started. Review the pending work and start a new refresh.", 409)
-        if snapshot["demand_catalog"].get("consolidation_required_job_ids"):
+        if not score_only and snapshot["demand_catalog"].get("consolidation_required_job_ids"):
             raise AppError("requirements_consolidation_required", "Consolidate saved requirements before refreshing Fit.", 409)
         retry_ids = request.get("retry_wording_proposal_ids", [])
         for ident in retry_ids:
             # Explicit retry admission may resolve a dead authoring owner, but
             # the read-only pending/operation endpoints never mutate Profile.
             self.service.profile.get_authoring_proposal(ident, request["profile_id"], recover_interrupted=True)
-        with self.store.read_snapshot() as read:
-            snapshot["retry_proposals"] = self._retry_inputs(read, snapshot, retry_ids)
+        if not score_only:
+            with self.store.read_snapshot() as read:
+                snapshot["retry_proposals"] = self._retry_inputs(read, snapshot, retry_ids)
         available = {row["job_id"]: row for row in snapshot["jobs"] if "source_error" not in row}
         if any(ident not in available for ident in request["job_ids"]):
             raise AppError("fit_refresh_job_scope_invalid", "Select only saved jobs from the reviewed pending Fit summary.", 409)
@@ -426,6 +501,7 @@ class ManualRefresh:
             "limits": request["limits"], "counters": {"model_calls": 0, "requirements_assessed": 0,
                 "qualifications_reused": 0, "wording_proposals": 0}, "prepare_wording": request["prepare_wording"],
             "prepare_coverage": request.get("prepare_coverage", True),
+            **({"score_only": True} if score_only else {}),
             "failure_code": None, "created_at": created, "updated_at": created,
             "deadline_at": (datetime.fromisoformat(created) + timedelta(seconds=request["limits"]["max_duration_seconds"])).isoformat(),
             "factual_published": False, "accepted_score_revisions": {}, "snapshot": snapshot,
@@ -449,6 +525,10 @@ class ManualRefresh:
             elif not state["factual_published"]:
                 selection = operation.checkpoint_value("selection")
                 if selection is None:
+                    if state.get("score_only"):
+                        fixed, _, _, _ = self._selection_inputs(state, requirements)
+                        if sum(row["verdict"] == "affected" for row in fixed.values()) > state["limits"]["max_requirements"]:
+                            raise AppError("fit_refresh_requirement_limit", "The selected requirements exceed this manual refresh's fixed work limit.", 409)
                     selection = await self._select(operation, state, requirements)
                     operation.checkpoint("selection", selection)
                 self._verify_selection(operation, state, requirements, selection)
@@ -778,15 +858,19 @@ class ManualRefresh:
             requirements = job["requirements"]
             rows = unique_requirements(requirements)
             assessments = []
+            retained_ids = set(job.get("retained_assessment_ids", []))
+            retained = {qualification_key(row): row for row in job["score"]["assessments"] if row["assessment_id"] in retained_ids}
             for row in rows:
-                candidate = candidates.get(qualification_key(row))
+                key = qualification_key(row)
+                candidate = retained.get(key) or candidates.get(key)
                 if candidate is None or str(candidate["requirement_revision"]) != str(row["requirement_revision"]):
                     raise ConflictError("The selected job does not use the frozen canonical catalog.")
                 assessments.append({**candidate, **assessment_fields(row)})
             source_binding = {"contract_version": CONTRACT_VERSION, "profile_id": state["profile_id"], "profile_revision": profile["profile_revision"],
                     "fact_semantics_version": profile["fact_semantics_version"], "source_fingerprint": job_fingerprint(profile, rows),
                     "scoring_guidance_fingerprint": fingerprint(state["snapshot"]["guidance"]),
-                    "approved_variants_fingerprint": approved_fingerprint(profile),
+                    "approved_variants_fingerprint": (job["score"]["source_binding"].get("approved_variants_fingerprint")
+                        if state.get("score_only") else approved_fingerprint(profile)),
                     "requirements_revision": requirements["revision"], "posting_revision": requirements["posting_revision"],
                     "posting_hash": requirements["posting_hash"], "assessment_ids": [row["assessment_id"] for row in assessments],
                     "requirements": [{"requirement_id": row["requirement_id"], "requirement_revision": row["requirement_revision"],

@@ -620,9 +620,9 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
           } catch (error) { if (error.code === "ENOENT") return false; throw error; }
         }, "owned search workflow paused before timer registration");
       },
-      async armCohortBoundaryPause() {
+      async armCohortBoundaryPause(boundary = "final-currentness-guard") {
         if (!cohortBoundaryDebugger) throw new Error("The cohort guard debugger is not enabled.");
-        await writeFile(cohortArm, "final-currentness-guard", { mode: 0o600, flag: "wx" });
+        await writeFile(cohortArm, boundary, { mode: 0o600, flag: "wx" });
       },
       async waitForCohortBoundaryPause(boundary = "final-currentness-guard") {
         await waitFor(async () => {
@@ -636,9 +636,10 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         process.kill(worker.pid, "SIGCONT");
         await rm(cohortPaused);
       },
-      async armModelReceiptPause() {
-        if (!modelReceiptDebugger) throw new Error("The model receipt debugger is not enabled.");
-        await writeFile(modelReceiptArm, "", { mode: 0o600, flag: "wx" });
+      async armModelReceiptPause(operation = "fit.qualification-batch") {
+        if (!modelReceiptDebugger || !["fit.qualification-batch", "fit.wording-coverage-grouped"].includes(operation))
+          throw new Error("Only declared model settlements can be observed with this debugger.");
+        await writeFile(modelReceiptArm, operation, { mode: 0o600, flag: "wx" });
       },
       async waitForModelReceiptPause() {
         let receiptId;
@@ -655,6 +656,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         return receiptId;
       },
       fitProviderReceipts: () => inspectProviderReceipts("fit.qualification-batch"),
+      wordingCoverageReceipts: () => inspectProviderReceipts("fit.wording-coverage-grouped"),
       requirementsExtractionReceipts: () => inspectProviderReceipts("requirements.extract"),
       async interviewPracticeCounts(jobId) {
         const inspected = await execFile(pythonExecutable, ["-c", `

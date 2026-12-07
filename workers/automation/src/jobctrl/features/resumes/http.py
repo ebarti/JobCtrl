@@ -41,7 +41,10 @@ def routes(service):
     @boundary
     async def index(request):
         if request.method == "POST":
-            result = await run_in_threadpool(service.compose, **await payload(request))
+            inputs = await payload(request)
+            if "_expected_profile_inputs" in inputs:
+                raise ResumeError("invalid_resume_request")
+            result = await run_in_threadpool(service.compose, **inputs)
             return JSONResponse({"ok": True, "resume": result}, status_code=201)
         return JSONResponse({"ok": True, "resumes": await run_in_threadpool(
             service.list, request.query_params.get("jobId", request.query_params.get("job_id")))})

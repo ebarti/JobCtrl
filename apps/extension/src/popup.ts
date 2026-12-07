@@ -33,7 +33,7 @@ saveTokenButton.addEventListener("click", () => {
   void sendMessage({ type: "saveToken", token: tokenInput.value }).then((response) => {
     if (response.ok && response.status === "token_saved") {
       tokenInput.value = "";
-      setStatus("Pairing token saved and this Chrome profile selected for Discovery.");
+      setStatus("Pairing token saved.");
     } else {
       setStatus(response.ok ? "The extension returned an unexpected pairing response." : response.message);
     }

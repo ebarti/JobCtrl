@@ -13,6 +13,7 @@ import signal
 import sys
 
 import jobctrl
+from jobctrl.app.preparation import PreparationService
 from jobctrl.app.worker import main
 
 arm = Path(sys.argv[1])
@@ -29,6 +30,10 @@ receipt_matches = [index + 1 for index, line in enumerate(receipt_target.read_te
                    if line.strip() == "self.service.store.complete_initial_cohort_call(self.operation_id, raw)"]
 if len(receipt_matches) != 2:
     raise RuntimeError("The fresh cohort receipt checkpoint is ambiguous")
+compose_matches = [index + 1 for index, line in enumerate(guard_target.read_text().splitlines())
+                   if line.strip() == 'context.heartbeat({"jobId": job_id, "stage": stage})']
+if len(compose_matches) != 1:
+    raise RuntimeError("The per-job preparation checkpoint is ambiguous")
 boundaries = {
     (str(guard_target), guard_matches[0]): "final-currentness-guard",
     (str(receipt_target), receipt_matches[-1]): "fit-receipt",
@@ -50,4 +55,24 @@ for target, line_number in boundaries:
     error = debugger.set_break(target, line_number)
     if error:
         raise RuntimeError(error)
-debugger.runcall(main)
+def observe_compose(_code, line):
+    if (line != compose_matches[0] or not arm.exists() or arm.read_text() != "compose-inputs-frozen"
+            or sys._getframe(1).f_locals.get("stage") != "compose"):
+        return
+    arm.unlink()
+    paused.write_text(json.dumps({"pid": os.getpid(), "line": line, "boundary": "compose-inputs-frozen"}))
+    os.kill(os.getpid(), signal.SIGSTOP)
+
+
+# Per-job preparation runs on a DBOS execution thread, outside Pdb's trace.
+monitor = sys.monitoring
+tool = monitor.COVERAGE_ID
+code = PreparationService._run_job.__code__
+monitor.use_tool_id(tool, "jobctrl-compose-checkpoint")
+monitor.register_callback(tool, monitor.events.LINE, observe_compose)
+monitor.set_local_events(tool, code, monitor.events.LINE)
+try:
+    debugger.runcall(main)
+finally:
+    monitor.set_local_events(tool, code, 0)
+    monitor.free_tool_id(tool)
