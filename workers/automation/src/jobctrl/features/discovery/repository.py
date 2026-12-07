@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from jobctrl.app.errors import AppError, ConflictError, NotFoundError
 from jobctrl.features.discovery import requirements_budget
-from jobctrl.features.discovery.chrome_capture import close_chrome_capture_tasks
+from jobctrl.features.discovery.chrome_capture import close_chrome_capture_tasks, navigation_turn
 from jobctrl.features.discovery.coverage import posting_summary, run_coverage
 from jobctrl.features.discovery.domain import (
     BOARD_RATE_LIMIT_CODE, DEFAULT_SETTINGS, LINKEDIN_MAX_ORDINARY_INTERVAL_SECONDS, LINKEDIN_REQUEST_INTERVAL_SECONDS,
@@ -973,31 +973,41 @@ class DiscoveryRepository:
         return seconds
 
     def reserve_board_request(self, lease, board, interval, *, unit_id=None, phase=None, receipt_key=None,
-                              connection=None, reserve=True):
+                              connection=None, reserve=True, chrome_dispatch=False):
         """Enforce source pacing across page turns, other runs and worker replacement."""
         with nullcontext(connection) if connection is not None else self.database.transaction() as conn:
             if lease is not None:
                 self.guard_run(conn, lease)
             row = conn.execute("SELECT retry_at,next_request_at FROM discovery_provider_cooldowns WHERE board=?", (board,)).fetchone()
             clock = time.time()
+            ordinary_at = 0.0
             if row:
                 if row["retry_at"] > clock:
                     return {"cooldown": row["retry_at"] - clock, "cooldownUntil": row["retry_at"], "pace": 0}
                 if row["next_request_at"] > clock:
                     return {"cooldown": 0, "pace": row["next_request_at"] - clock}
                 if board == "linkedin":
-                    # Only the recorded interrupted request bypasses the extra ordinary spacing.
-                    # The provider deadline and native minimum have already elapsed for every caller.
-                    ordinary_at = row["next_request_at"] + self._linkedin_interval(conn) - LINKEDIN_REQUEST_INTERVAL_SECONDS
-                    if ordinary_at > clock:
-                        state = (self._linkedin_retry_state(conn, lease["run_id"], self._board_responses(conn, lease["run_id"], board))
-                                 if lease is not None and unit_id else {})
-                        if not due_retry(state, unit_id, phase, receipt_key, clock):
-                            return {"cooldown": 0, "pace": ordinary_at - clock}
+                    ordinary_at = self._linkedin_ordinary_at(conn, row["next_request_at"])
+            if board == "linkedin" and not chrome_dispatch and navigation_turn(conn, clock, ordinary_at)[1]:
+                return {"cooldown": 0, "pace": 2}
+            if ordinary_at > clock:
+                # Only the recorded interrupted native request can use the minimum spacing.
+                state = (self._linkedin_retry_state(conn, lease["run_id"], self._board_responses(conn, lease["run_id"], board))
+                         if lease is not None and unit_id else {})
+                if not due_retry(state, unit_id, phase, receipt_key, clock):
+                    return {"cooldown": 0, "pace": ordinary_at - clock}
             if reserve:
                 conn.execute("INSERT INTO discovery_provider_cooldowns(board,next_request_at) VALUES(?,?) "
                              "ON CONFLICT(board) DO UPDATE SET next_request_at=excluded.next_request_at", (board, clock + interval))
         return {"cooldown": 0, "pace": 0}
+
+    def _linkedin_ordinary_at(self, conn, next_request_at):
+        return next_request_at + self._linkedin_interval(conn) - LINKEDIN_REQUEST_INTERVAL_SECONDS
+
+    def chrome_navigation_turn(self, conn, clock):
+        row = conn.execute("SELECT retry_at,next_request_at FROM discovery_provider_cooldowns WHERE board='linkedin'").fetchone()
+        available_at = max(row["retry_at"], self._linkedin_ordinary_at(conn, row["next_request_at"])) if row else 0
+        return navigation_turn(conn, clock, available_at)
 
     def _board_responses(self, conn, run_id, board):
         row = conn.execute("SELECT result_json FROM discovery_operations WHERE operation_id=?",
