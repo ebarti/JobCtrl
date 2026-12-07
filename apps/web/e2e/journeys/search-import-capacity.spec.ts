@@ -17,7 +17,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
   const { sources } = await json<{ sources: { path?: string[]; source_id: string }[] }>(api, "get", "/v1/profile/sources");
   const educationId = sources.find((row) => row.path?.[1] === "education_entries")!.source_id;
   const userSettings = await json<{ revision: number; workerActivitySlots: number; laneConcurrency: Record<string, number> }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0 });
+  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0, resumeMode: "baseline" });
   const discoverySettings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
     expectedRevision: discoverySettings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 100, resultsPerSite: 100,
@@ -73,7 +73,7 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
   await start.click();
   const response = await admitted;
   expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON()).toEqual({ queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
+  expect(response.request().postDataJSON()).toEqual({ queries: [], locations: [], expectedProfileVersion: profile.profileVersion, prepareResumes: true });
   const { runId } = await response.json();
   const board = await app.external.next();
   expect(board.path).toBe("/jobstreaming/indeed");
@@ -165,6 +165,8 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
       }
     }
     expect(importModelCalls).toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
+    // Publication continues after the final model reply. Use the existing scale deadline.
+    await expect(progress.getByRole("progressbar")).toHaveCount(0, { timeout: info.timeout });
     const search = await completed(api, runId);
     const searchElapsedMs = Date.now() - searchStartedAt;
     const result = search["result"] as { newJobIds: string[] };

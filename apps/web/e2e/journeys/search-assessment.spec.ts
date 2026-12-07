@@ -785,7 +785,7 @@ test("explicit saved-job assessment recovers fit without acquisition and preserv
   const fitStep = outcomes.locator(".preparation-run-outcomes__steps > li").filter({ has: page.getByText("fit", { exact: true }) });
   await expect(fitStep).toHaveCount(1);
   await expect(fitStep.getByText("Succeeded", { exact: true })).toBeVisible();
-  await expect(outcomes.getByText("Job 1 · fit 10", { exact: true })).toBeVisible();
+  await expect(outcomes.getByText("Job 1 · Fit 10/10", { exact: true })).toBeVisible();
   await outcomes.locator("summary").filter({ hasText: /^Technical details$/ }).click();
   await expect(outcomes.getByRole("link", { name: posting.job_id, exact: true })).toBeVisible();
   const accepted = await json<FitState>(api, "get", `/v1/jobs/${posting.job_id}/fit`);
