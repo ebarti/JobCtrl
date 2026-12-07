@@ -4,9 +4,10 @@ import type { APIRequestContext } from "@playwright/test";
 import { action, completed, expect, json, modelCall, terminal, test, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, baseline, composeBaseline, createBaseline, current, getResume, type Library, type Resume } from "./core-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { acceptReuseRequirements, captureReusePosting } from "./reuse-data.js";
+import { acceptReuseRequirements, captureReusePosting, reusableModelCatalog } from "./reuse-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { serveSearchAssessment } from "./search-assessment-data.js";
+import { catalogMatching, typedExtraction } from "./requirements-data.js";
 import { impactPartition, refreshPayload, startRefresh, type PendingRefresh } from "./fit-data.js";
 
 type Achievement = Library["roles"][number]["achievements"][number];
@@ -251,9 +252,15 @@ async function searchDraft(api: APIRequestContext, app: ApplicationStack, librar
   return {jobId, resume: resumes[0]!};
 }
 
-for (const change of ["unrelated", "selected", "stop search", "record application"] as const) {
-  test("Search rechecks the first draft after an approved wording changes during selection (" + change + ")", async ({api, app}) => {
+const pauseBeforePublication = test.extend({cohortBoundaryDebugger: true});
+
+for (const change of ["unrelated", "selected", "renew approval", "reuse another Search receipt", "stop search", "record application"] as const) {
+  const searchTest = change === "reuse another Search receipt" ? pauseBeforePublication : test;
+  searchTest("Search rechecks the first draft after an approved wording changes during selection (" + change + ")", async ({api, app}) => {
     const {library} = await createBaseline(api);
+    const reusePeer = change === "reuse another Search receipt";
+    const renewApproval = change === "renew approval" || reusePeer;
+    if (renewApproval) reusableModelCatalog(app);
     const chosen = library.roles[0]!.achievements[0]!;
     const changed = change === "unrelated" ? library.roles[1]!.achievements[0]! : chosen;
     const original = library.variants.find(row => row.variant_id === changed.baseline_variant_id)!;
@@ -261,12 +268,13 @@ for (const change of ["unrelated", "selected", "stop search", "record applicatio
     const written = await json<Library>(api, "post", wordingPath, { expectedProfileVersion: library.profileVersion,
       achievementId: changed.achievement_id, sourceRefs: changed.source_refs, text: "Recorded decisions for the synthetic workflow." });
     const alt = written.variants.find(row => row.text === "Recorded decisions for the synthetic workflow.")!;
-    const selectWording = (lib: Library, variant: typeof original) => json<Library>(api, "post",
+    const selectWording = (lib: Library, variant: typeof original, decision = "approve") => json<Library>(api, "post",
       wordingPath + "/" + variant.variant_id + "/decision", { expectedProfileVersion: lib.profileVersion,
-        expectedVariantRevision: variant.revision, exactText: variant.text, decision: "approve" });
+        expectedVariantRevision: variant.revision, exactText: variant.text, decision });
     const updated = await selectWording(written, alt);
-    const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
+    const startSearch = () => action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic recovery engineer"],
       locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true });
+    let search = await startSearch();
     const posting = {job_key: "wording-change", title: "Synthetic Recovery Engineer", company: "Synthetic Company",
       description: "Maintain recoverable workflow services.", location: "Madrid"};
     (await app.external.next({ match: row => row.path === "/jobstreaming/indeed" }))
@@ -275,7 +283,35 @@ for (const change of ["unrelated", "selected", "stop search", "record applicatio
     const held = await modelCall(app, selectionOperation);
     const requirementId = (held.body["context"] as SelectionContext).requirements[0]!.requirement_id;
     const answer = selectionReply(held, {[requirementId]: change === "unrelated" ? chosen : {...chosen, baseline_variant_id: alt.variant_id}});
-    const chosenProfile = await selectWording(updated, original);
+    if (reusePeer) {
+      // The first Search paid and settled its selection, then stopped before any document was published.
+      await app.armCohortBoundaryPause("compose-before-publication");
+      held.reply(answer);
+      await app.waitForCohortBoundaryPause("compose-before-publication");
+      await json(api, "post", "/v1/action-runs/" + search.runId + "/cancel", {});
+      await app.resumeCohortBoundary();
+      expect((await terminal(api, search.runId)).status).toBe("cancelled");
+      expect(await json(api, "get", "/v1/resumes")).toMatchObject({resumes: []});
+      // A different Search must keep the original receipt across a subsequent approval and settings change.
+      await app.armCohortBoundaryPause("compose-before-publication");
+      search = await startSearch();
+      (await app.external.next({match: row => row.path === "/jobstreaming/indeed"}))
+        .respond(indeedPage({jobs: [posting], complete: true, cursor: null}));
+      await app.waitForCohortBoundaryPause("compose-before-publication");
+    }
+    let chosenProfile: Library;
+    if (renewApproval) {
+      const prior = updated.variants.find(row => row.variant_id === alt.variant_id)!;
+      const withdrawn = await selectWording(updated, prior, "reject");
+      chosenProfile = await selectWording(withdrawn, withdrawn.variants.find(row => row.variant_id === alt.variant_id)!);
+      expect(chosenProfile.variants.find(row => row.variant_id === alt.variant_id)!.approval_id).not.toBe(prior.approval_id);
+      const settings = await json<{revision: number; providerModels: {codex: string}; codexReasoningEfforts: Record<string, string>}>(api, "get", "/v1/settings");
+      const model = settings.providerModels.codex;
+      await json(api, "patch", "/v1/settings", {expectedRevision: settings.revision,
+        codexReasoningEfforts: {[model]: settings.codexReasoningEfforts[model] === "low" ? "high" : "low"}});
+    } else {
+      chosenProfile = await selectWording(updated, original);
+    }
     if (change === "stop search" || change === "record application") {
       const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
       expect(jobs).toHaveLength(1);
@@ -297,30 +333,87 @@ for (const change of ["unrelated", "selected", "stop search", "record applicatio
       expect(app.external.calls.filter(row => row.body["operation"] === selectionOperation)).toHaveLength(1);
       return;
     }
-    held.reply(answer);
+    if (reusePeer) await app.resumeCohortBoundary();
+    else held.reply(answer);
+    if (renewApproval) {
+      // The Search assesses the posting once with the newly selected model policy.
+      // Its accepted résumé decision can still cross that generation if its offered inputs are identical.
+      const refreshed = await modelCall(app, "requirements.extract");
+      refreshed.reply(typedExtraction(refreshed, {requirements: [{localId: "capability", text: posting.description}]}));
+    }
     if (change === "selected") {
       const currentSelection = await modelCall(app, selectionOperation);
       currentSelection.reply(selectionReply(currentSelection, {[requirementId]: chosen}));
     }
     const result = await completed(api, search.runId);
     expect(result.result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
-    const [jobId] = (result.result as {newJobIds: string[]}).newJobIds;
+    const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
+    expect(jobs).toHaveLength(1);
+    const jobId = jobs[0]!.job_id;
     const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobId);
     expect(resumes).toHaveLength(1);
     expect(resumes[0]!.revisions).toHaveLength(1);
     const revision = current(resumes[0]!);
-    expect(revision).toMatchObject({profile_snapshot: {profile_revision: change === "selected" ? chosenProfile.profileVersion : updated.profileVersion}});
-    expect(revision.selected_variants.map(row => row.variant_id)).toEqual([chosen.baseline_variant_id]);
+    const finalVariant = renewApproval ? alt : library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!;
+    expect(revision).toMatchObject({profile_snapshot: {profile_revision: change === "unrelated" ? updated.profileVersion : chosenProfile.profileVersion}});
+    expect(revision.selected_variants.map(row => row.approval_id)).toEqual([chosenProfile.variants.find(row => row.variant_id === finalVariant.variant_id)!.approval_id]);
     expect(revision.renders).toHaveLength(1);
     const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf");
     expect(pdf.ok()).toBe(true);
     const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
-    expect(text).toContain(library.variants.find(row => row.variant_id === chosen.baseline_variant_id)!.text);
-    expect(text).not.toContain(alt.text);
+    expect(text).toContain(finalVariant.text);
+    if (!renewApproval) expect(text).not.toContain(alt.text);
     expect(app.external.calls.filter(row => row.path === "/model" && row.body["operation"] === selectionOperation))
       .toHaveLength(change === "selected" ? 2 : 1);
   });
 }
+
+test("Search uses a missing approval supplied while another requirement is being selected", async ({api, app}) => {
+  const {library} = await createBaseline(api);
+  const [unapproved, firstOption] = library.roles[0]!.achievements;
+  const secondOption = library.roles[1]!.achievements[0]!;
+  const original = library.variants.find(row => row.variant_id === unapproved!.baseline_variant_id)!;
+  const path = "/v1/profile/wording/" + original.variant_id + "/decision";
+  const withdrawn = await json<Library>(api, "post", path, {expectedProfileVersion: library.profileVersion,
+    expectedVariantRevision: original.revision, exactText: original.text, decision: "reject"});
+  const criteria = [{localId: "recovery", text: "Maintain the workflow service."},
+    {localId: "review", text: "Review delivery changes before release."}];
+  const search = await action(api, "discovery.search", {boards: ["indeed"], queries: ["Synthetic engineer"],
+    locations: ["Madrid"], newJobLimit: 1, hoursOld: 0, prepareResumes: true});
+  (await app.external.next({match: call => call.path === "/jobstreaming/indeed"})).respond(indeedPage({jobs: [{
+    job_key: "missing-approval", title: "Synthetic engineer", company: "Synthetic company", location: "Madrid",
+    description: criteria.map(row => row.text).join(" "),
+  }], cursor: null, complete: true}));
+  const extract = await modelCall(app, "requirements.extract");
+  extract.reply(typedExtraction(extract, {requirements: criteria}));
+  const compare = await modelCall(app, "requirements.match_catalog");
+  compare.reply(catalogMatching(compare, {recovery: {verdict: "new"}, review: {verdict: "new"}}));
+  const fit = await modelCall(app, "fit.qualification-batch");
+  const {jobs} = await json<{jobs: {job_id: string}[]}>(api, "get", "/v1/jobs");
+  const assessment = await json<{requirements: {local_id: string; requirement_id: string}[]}>(
+    api, "get", "/v1/jobs/" + jobs[0]!.job_id + "/requirements");
+  const first = assessment.requirements.find(row => row.local_id === "recovery")!.requirement_id;
+  const second = assessment.requirements.find(row => row.local_id === "review")!.requirement_id;
+  fit.reply(qualificationBatchDecision(fit, requirement => {
+    const linked = requirement.requirement_id === first ? [unapproved!] : [firstOption!, secondOption];
+    return {achievementIds: linked.map(row => row.achievement_id), evidenceSourceIds: linked.map(row => "evidence:" + row.source_refs[0]!.source_id)};
+  }));
+  const held = await modelCall(app, selectionOperation);
+  const unapprovedVariant = withdrawn.variants.find(row => row.variant_id === original.variant_id)!;
+  await json(api, "post", path, {expectedProfileVersion: withdrawn.profileVersion, exactText: original.text,
+    expectedVariantRevision: unapprovedVariant.revision, decision: "approve"});
+  held.reply(selectionReply(held, {[second]: firstOption!}));
+  const fresh = await modelCall(app, selectionOperation);
+  fresh.reply(selectionReply(fresh, {[second]: firstOption!}));
+  expect((await completed(api, search.runId)).result).toMatchObject({preparation: {readyResumes: 1, failedJobs: 0}});
+  const {resumes} = await json<{resumes: Resume[]}>(api, "get", "/v1/resumes?jobId=" + jobs[0]!.job_id);
+  expect(current(resumes[0]!).selected_variants.map(row => row.variant_id)).toEqual([original.variant_id, firstOption!.baseline_variant_id]);
+  const pdf = await api.get("/v1/resumes/" + resumes[0]!.resume_id + "/export?format=pdf");
+  expect(pdf.ok()).toBe(true);
+  expect((await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ")).toContain(original.text);
+  expect(await json(api, "get", "/v1/preparation/runs/" + search.runId)).toMatchObject({wordingChoiceDrafts: []});
+  expect(app.external.calls.filter(row => row.body["operation"] === selectionOperation)).toHaveLength(2);
+});
 
 test.describe("upgrading a complete tailored document", () => {
   test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2" });
