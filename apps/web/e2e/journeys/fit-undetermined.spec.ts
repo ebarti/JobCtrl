@@ -65,8 +65,8 @@ test("Fit scores supported requirements and shows separately undetermined postin
   } } });
   const fitPath = `/v1/jobs/${job.job_id}/fit`;
   expect(await json(api, "get", fitPath)).toMatchObject({ current: true,
-    selection: { status: "uncertain", min_fit_score: 7, ready_for_materials: false, score_range: { low: 1, high: 10 } },
-    score: { formula_version: "requirement-fit-v4-priority", score: 10,
+    selection: { status: "eligible", min_fit_score: 7, ready_for_materials: true },
+    score: { formula_version: "requirement-fit-v5-weighted", score: 10,
       summary: { assessed_count: 1, undetermined_count: 2, qualification_coverage: 1 },
       undetermined_requirements: requirements.unresolved }, coverage: null });
 

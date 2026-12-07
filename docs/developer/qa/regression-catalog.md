@@ -45,8 +45,9 @@ complete decision partition and exact catalog revisions before publication.
 Oversize input, language uncertainty and provider refusal preserve accepted
 state. A selected-job partial decision must account for each supplied slot and
 bind every undetermined item to its own evidence. Verify that only resolved
-demands enter qualification and all-undetermined Fit has a null score. Test
-range bounds against the requesting cutoff and verify blocked eligibility survives an override.
+demands enter qualification and all-undetermined Fit has a null score. Verify the range reflects unknown evidence and the current displayed score
+qualifies at the exact requesting cutoff, even when the lower bound is below it.
+Verify blocked eligibility survives an override.
 
 The `requirements-v2` language gate is a source-bound model decision before
 extraction. Non-English postings skip extraction/Fit without translation or a
@@ -57,8 +58,9 @@ Education may use professional experience only for the posting's explicit
 alternative and must record the route without claiming a degree. Language
 proficiency uses structured Language / Proficiency sources only. Reject
 cross-section evidence. Inspect original occurrence meaning/evidence alongside
-its canonical binding. Check the employer’s recorded priorities and both scoring tiers. A confirmed
-core gap stays below seven even after rounding and full preferred coverage.
+its canonical binding. Verify mandatory and unlabelled requirements retain full weight. Check
+a partial match, a gap among several full-weight items, a posting with only
+preferences, and a posting where many preferences trigger the group cap.
 Duplicates and alternatives cannot multiply points and an empty set has no score.
 
 Mandatory capability consolidation covers the complete retained catalog, including

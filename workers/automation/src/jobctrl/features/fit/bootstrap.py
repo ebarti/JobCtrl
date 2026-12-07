@@ -31,6 +31,8 @@ def build_feature(runtime: Runtime, **ports) -> Feature:
     store = FitStore(runtime.database, runtime.events, profile, requirements, runtime.settings)
     service = FitService(store=store, model=runtime.model,
                          profile=profile, requirements=requirements, settings=runtime.settings)
+    if not runtime.database.read_only:
+        store.upgrade_priority_scores(service.upgrade_priority_score)
 
     def admit_assess(run_id, payload, connection):
         job_id = payload.get("job_id")

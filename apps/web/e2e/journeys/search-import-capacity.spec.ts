@@ -181,7 +181,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     const ranked = await json<{ rows: { job: { job_id: string }; scalars: { fit_score: number | null } }[] }>(
       api, "get", "/v1/jobs/query?limit=100&sort=fit_score&direction=desc");
     // The postings have one satisfied must-have and no employer preferences.
-    expect(new Set(ranked.rows.filter(row => row.scalars.fit_score === 7).map(row => row.job.job_id))).toEqual(new Set(frozen.jobIds));
+    expect(new Set(ranked.rows.filter(row => row.scalars.fit_score === 10).map(row => row.job.job_id))).toEqual(new Set(frozen.jobIds));
     const { llmSpend } = await json<{ llmSpend: { costUsd: number; activeCalls: number; unresolvedCalls: number } }>(api, "get", "/v1/health");
     expect(llmSpend).toMatchObject({ activeCalls: 0, unresolvedCalls: 0 });
     await info.attach("scale-result", { contentType: "application/json", body: JSON.stringify({

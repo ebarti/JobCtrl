@@ -84,9 +84,11 @@ New documents carry `contract_version: requirements-v2`; missing versions are
 legacy. Old accepted rows and bytes remain history with contract-change refresh
 status and cannot establish current ranking/composition readiness. A
 source-bound English-language gate precedes extraction; non-English postings
-are skipped without translation or a zero score. `requirement-fit-v4-priority`
-uses the cited employer priority for each distinct demand. A confirmed core miss
-caps the score at six. The effective range and requester’s cutoff control draft eligibility. See
+are skipped without translation or a zero score. `requirement-fit-v5-weighted`
+gives full weight to must-have and unlabelled requirements and reduced weight to
+explicit preferences. A current displayed score at or above the requester’s cutoff
+qualifies for preparation unless a recorded eligibility blocker applies. The
+range reflects unresolved evidence. See
 [typed job requirements](jobs-and-materials.md#typed-job-requirements) and the
 [score formula](../user/scoring-and-employer-analysis.md#how-the-score-is-calculated).
 

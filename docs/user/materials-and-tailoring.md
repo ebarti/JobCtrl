@@ -77,8 +77,10 @@ This guide describes the source workflow. Installed-release qualification
 and integration verification are in progress.
 :::
 
-Search prepares résumés with the current approved text for each selected
-achievement. An older achievement with several approved options requires an
+Search prepares a résumé when the current displayed Fit meets or exceeds the
+search’s cutoff and eligibility is clear of hard blockers. A displayed 7/10
+qualifies at 7 even when unresolved evidence widens its range. Each selected
+achievement uses its current approved wording. An older achievement with several approved options requires an
 explicit choice in **My profile → Experience**. Direct Education, Languages and
 credential requirements draw evidence from the matching Profile sections.
 

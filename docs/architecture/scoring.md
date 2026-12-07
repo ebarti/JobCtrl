@@ -295,29 +295,36 @@ infer equivalent meaning from new text.
 
 ## Deterministic Score Resolution
 
-Fit publishes `requirement-fit-v4-priority`. The score binds the ordered set of
+Fit publishes `requirement-fit-v5-weighted`. The score binds the ordered set of
 distinct qualified requirements, their posting-specific priorities, unresolved
 items and the accepted assessment IDs. Citation IDs and extraction revisions
 remain in each posting’s evidence. Publication rechecks the accepted requirement
 snapshot, current Profile facts, assessment heads and expected score revision.
 
-Direct and strong matches satisfy a core requirement. An expressly allowed
-alternative must actually satisfy the demand in the factual judgment. A
-transferable judgment with a remaining gap earns 0.6 credit. An unmet core
-yields `round(1 + 5 × core coverage)`, capped at 6. A completely met core yields
-`round(7 + 3 × preferred coverage)`, or 7 without preferences. Without identified
-core requirements Fit reports an observed coverage estimate on the 1–10 scale
-and an unestablished core. Rounding is half-up at the final score.
+Let `C` count must-have and unspecified requirements, and `P` explicit
+preferences, including unresolved items. Each full-weight requirement weighs 1.
+Each preference weighs 0.5, reduced to `C / (2 × P)` when both groups exist
+and preferences would exceed half of the full-weight total. When all items
+are preferences their equal weights normalize across the whole score.
 
-The stored range evaluates the bounds from missing priority assignments and
-unknown credits. For a fixed number of unspecified items assigned to core,
-assigning the lowest or highest credits provides the lower or upper bound.
-The calculation checks each possible core count and preserves unknowns with
-null earned credit. A completely undetermined set has no point score.
-`draft_decision` reads the saved effective score, range, eligibility and each
-requester's cutoff. Threshold changes require no model call. Current
-corrections collapse the effective numeric range and preserve the original
-computed one in the score and history.
+Matched evidence earns 1 of the item’s weight, transferable evidence 0.6,
+and missing or blocked evidence 0. Unassessed evidence has null earned credit.
+An expressly permitted alternative earns full credit when the factual judgment
+confirms it satisfies the demand. Multiply each known credit by its weight,
+divide their sum by the sum of known weights, then apply
+`round_half_up(1 + 9 × weighted_coverage)`. No known weight produces a null
+point estimate. The range assigns all unknown credits zero for the lower bound
+and full credit for the upper bound. An unspecified priority always has weight 1.
+
+`core_status` describes the full-weight group, including unlabelled demands.
+The selection compares the effective displayed integer with the requester’s
+inclusive cutoff. An override may waive the cutoff. Stale and unscored results
+and recorded eligibility blockers hold preparation. The range explains possible
+changes in evidence. It does not impose another cutoff. A current correction
+retains the computed score and range and supplies the effective score. At
+startup, current v4 judgments can be reweighted locally into a new revision.
+Corrections remain effective only for the same requirements and judgment IDs.
+Earlier computed scores and accepted materials remain available in history.
 
 ## Generation, history and rollout
 
