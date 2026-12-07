@@ -2,7 +2,7 @@ import { DiscoverySettingsResponseSchema } from "@jobctrl/contracts";
 import { test, expect, json, completed, terminal, action, type ApplicationStack } from "../harness/fixtures.js";
 import { indeedRequest, pageOf, posting, preferences, settings } from "./discovery-indeed-fixtures.js";
 import { serveExplicitRemoteMatch, serveRoleTarget } from "./discovery-role-scope-data.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinDescription } from "./linkedin-data.js";
 import type { APIRequestContext } from "@playwright/test";
 
 // These are actual acquisition/recovery journeys. Full initial assessment is
@@ -38,16 +38,22 @@ test("an empty LinkedIn listing fragment ends the search and retains jobs from t
   expect(new URL(listing.path, "http://localhost").searchParams.get("start")).toBe("0");
   listing.raw(Array.from({ length: 10 }, (_, index) => linkedinCard(20100 + index)
     .replace("Synthetic Systems Engineer", `Synthetic Systems Engineer ${index}`)).join(""));
+  for (let index = 0; index < 10; index++) {
+    const detail = await app.external.next();
+    expect(detail.path).toBe(`/jobstreaming/linkedin/jobs/view/${20100 + index}`);
+    detail.raw(linkedinDescription(`Recover synthetic workflow ${index}.`));
+  }
   const empty = await app.external.next();
   expect(new URL(empty.path, "http://localhost").searchParams.get("start")).toBe("10");
   empty.raw("<!DOCTYPE html>\n\n<!-- -->  ");
   expect(await runResult(api, search.runId)).toMatchObject({ status: "completed", newJobs: 10, failures: [] });
   const saved = await app.discoveryCheckpoint(search.runId);
+  expect(saved.receipts).toEqual({ accepted: 10 });
   expect(saved.units).toEqual([expect.objectContaining({ status: "completed", result: expect.objectContaining({
     termination: "source_exhausted", linkedinListingEnding: { httpStatus: 200, emptyDocument: true, sameEndpoint: true },
   }) })]);
   expectAcknowledgedReceipts(saved);
-  expect(app.external.calls).toHaveLength(2);
+  expect(app.external.calls).toHaveLength(12);
 });
 
 test("an unrecognized LinkedIn page stays an incomplete source", async ({ api, app }) => {

@@ -68,7 +68,8 @@ test("Repeated Search preserves a source-bound occurrence correction and flags i
     .toMatchObject([{ quote: mandatory, job_id: job }]);
   const before = app.external.calls.filter(row => row.path === "/model").length;
   const second = await search("Synthetic engineering leadership");
-  expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 0, failedJobs: 0, failures: [] } });
+  expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 0, failedJobs: 1,
+    failures: [{ jobId: job, stage: "fit", code: "fit_refresh_required" }] } });
   const reused = await json<Snapshot>(api, "get", route);
   expect(reused.revision).toBe(corrected.revision);
   expect(reused.requirements).toEqual(corrected.requirements);

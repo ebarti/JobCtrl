@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,6 @@ from jobctrl.app.errors import AppError
 from jobctrl.features.discovery.adapters.board_diagnostics import board_access_error, board_rate_limit_error
 from jobctrl.features.discovery.chrome_capture import ChromeCapturePending
 from jobctrl.features.discovery.domain import LINKEDIN_REQUEST_INTERVAL_SECONDS, excluded_title, posting_receipt_key, retry_after_seconds, with_provider_detail
-from jobctrl.features.discovery.posting_rules import has_description_rules
 from jobctrl.features.discovery.qualification import ROLE_TARGET_POLICIES
 from jobctrl.features.discovery.remote_search import posting_age_evidence, provider_scope, validate_remote_search_scope
 from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointStore
@@ -24,6 +24,16 @@ from jobctrl.features.discovery.adapters.checkpoints import ProviderCheckpointSt
 
 # A zero-result guest fragment can consist of the doctype and empty comments.
 _EMPTY_LINKEDIN_LISTINGS = re.compile(r"\s*(?:<!doctype\s+html\s*>\s*)?(?:<!--\s*-->\s*)*", re.IGNORECASE)
+
+
+# These fields come from the complete job record or the individual job page
+# in pinned JobStreaming 0.1.0. Other adapters can return card excerpts under
+# the same JobPost.description field.
+_COMPLETE_DESCRIPTION_FIELDS = {
+    "indeed": "job.description.html",
+    "glassdoor": "jobview.job.description",
+    "bdjobs": "job_detail.description",
+}
 
 
 @dataclass
@@ -36,13 +46,13 @@ class _Listing:
 
 
 class _BoardRequests:
-    def __init__(self, repository, lease, unit_id, board, stop, cancelled):
+    def __init__(self, repository, lease, unit_id, board, stop, context):
         self.repository = repository
         self.lease = lease
         self.unit_id = unit_id
         self.board = board
         self.stop = stop
-        self.cancelled = cancelled
+        self.context = context
         self.interval = LINKEDIN_REQUEST_INTERVAL_SECONDS if board == "linkedin" else 0
         self.limited = False
         self.advertised = False
@@ -63,24 +73,40 @@ class _BoardRequests:
             return "detail", receipt
         return "other", None
 
+    def _pace(self, phase, receipt, *, reserve):
+        from jobstreaming.exception import RateLimitError
+
+        slot = self.repository.reserve_board_request(self.lease, self.board, self.interval,
+                                                     unit_id=self.unit_id, phase=phase, receipt_key=receipt, reserve=reserve)
+        if slot["cooldown"] > 0:
+            self.limited = self.advertised = True
+            raise RateLimitError("The source is cooling down.", retry_after=slot["cooldown"])
+        return slot["pace"]
+
     def request(self, send_request, method, url, **kwargs):
-        from jobstreaming.exception import RateLimitError, StreamCancelledError
+        from jobstreaming.exception import StreamCancelledError
 
         phase, receipt = self._coordinates(url)
-        while not self.stop.is_set() and not self.cancelled():
-            slot = self.repository.reserve_board_request(self.lease, self.board, self.interval,
-                                                         unit_id=self.unit_id, phase=phase, receipt_key=receipt)
-            if slot["cooldown"] > 0:
-                self.limited = self.advertised = True
-                raise RateLimitError("The source is cooling down.", retry_after=slot["cooldown"])
-            if not slot["pace"]:
-                if self.stop.is_set() or self.cancelled():
-                    break
-                requested = datetime.now(timezone.utc)
-                response = send_request(method, url, **kwargs)
-                self.observe(response, requested, url, kwargs.get("params"))
-                return response
-            self.stop.wait(slot["pace"])
+
+        def cancelled():
+            return self.stop.is_set() or self.context.cancelled()
+
+        while not cancelled():
+            # Pacing precedes admission. Recheck under the permit because a
+            # concurrent request (including a Chrome capture) can claim the turn.
+            pace = self._pace(phase, receipt, reserve=False) if self.interval else 0
+            if not pace:
+                gate = self.context.source_transport
+                with gate(cancelled) if gate else nullcontext(True) as granted:
+                    if not granted or cancelled():
+                        break
+                    pace = self._pace(phase, receipt, reserve=True)
+                    if not pace:
+                        requested = datetime.now(timezone.utc)
+                        response = send_request(method, url, **kwargs)
+                        self.observe(response, requested, url, kwargs.get("params"))
+                        return response
+            self.stop.wait(pace)
         raise StreamCancelledError("Discovery stopped.")
 
     def observe(self, response, requested, original_url, params):
@@ -129,7 +155,7 @@ class DiscoveryExecutionAdapter:
         if signal is not None:
             signal.set()
 
-    async def run_board_unit(self, context, lease, unit, settings, previous, turn=None, *, existing_page_receipt=None):
+    async def run_board_unit(self, context, lease, unit, settings, previous, turn=None, *, existing_page_receipt=None, known_only=False):
         """Receive at most one SDK page and drain its saved listings before advancing."""
         from jobstreaming.exception import JobStreamingError
         from jobctrl.features.discovery.adapters.jobstreaming import JobStreamingGateway, JobStreamingSearchSpec
@@ -137,6 +163,25 @@ class DiscoveryExecutionAdapter:
 
         spec = JobStreamingSearchSpec(**{k: tuple(v) if k == "sites" else v for k, v in unit.items()
                                          if k not in {"unit_id", "cursor", "source_family", "source_id"}})
+        if known_only:
+            # The last admission may already have committed before a restart.
+            # Only inspect cards on disk, without resuming any source requests.
+            pending = self.repository.pending_postings(lease, unit)
+            if not pending:
+                return
+            locators = [{"url": listing["job"]["job_url"], "source_id": "jobstreaming:" + listing["site"],
+                         "source_native_id": listing["key"],
+                         "application_url": (cached or {}).get("application_url") or listing["job"].get("job_url_direct")}
+                        for _, listing, cached in pending]
+            for index in sorted(self.jobs.possibly_known_listings(locators)):
+                receipt = pending[index]
+                item = self._restore_listing(lease, unit["unit_id"], settings, spec, JobStreamingGateway(), None, *receipt)
+                posting = item.posting
+                if receipt[2] and (description := await item.fetch_detail()):
+                    posting = with_provider_detail(posting, description)
+                await self._admit(context, lease, unit, settings, posting, item.key,
+                                  forced_exclusion=item.excluded_by_age, known_only=True)
+            return
         validate_remote_search_scope(spec.sites, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
         scopes = [provider_scope(site, location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
                   for site in spec.sites]
@@ -148,7 +193,7 @@ class DiscoveryExecutionAdapter:
         registry = controlled_registry(self.workspace)
         transports = {}
         for site in spec.sites:
-            observer = _BoardRequests(self.repository, lease, unit["unit_id"], site, stop, context.cancelled)
+            observer = _BoardRequests(self.repository, lease, unit["unit_id"], site, stop, context)
             transports[site] = observer
             registry = gateway.configure_transport(registry, site, observer)
         recorded = dict((previous or {}).get("result") or {})
@@ -335,7 +380,7 @@ class DiscoveryExecutionAdapter:
 
     def _restore_listing(self, lease, unit_id, settings, spec, gateway, registry, key, listing, cached):
         from jobstreaming import JobEvent, Site
-        from jobstreaming.exception import JobStreamingError
+        from jobstreaming.exception import DetailFetchUnsupportedError, JobStreamingError
 
         event = JobEvent(sequence=0, emitted_at=datetime.fromisoformat(listing["emittedAt"]), site=Site(listing["site"]),
                          job=gateway.restore_posting(listing["job"]), job_key=listing["key"], resume_state={})
@@ -349,6 +394,10 @@ class DiscoveryExecutionAdapter:
                    "application_url": text("job_url_direct"), "source_id": "jobstreaming:" + listing["site"],
                    "source_native_id": event.job_key, "observed_at": listing["emittedAt"],
                    "provenance": {"authority": "provider", "provider": "jobstreaming", "sourceKind": "search_result", "jobKey": event.job_key}}
+        description_field = _COMPLETE_DESCRIPTION_FIELDS.get(listing["site"])
+        if description_field and posting["description"].strip():
+            posting = with_provider_detail(posting, posting["description"], method="jobstreaming.job_record")
+            posting["provenance"]["descriptionField"] = description_field
         scope = provider_scope(listing["site"], location=spec.location, remote_only=spec.remote_only, hours_old=spec.hours_old)
         age = None
         if scope["localAgeCheck"]:
@@ -367,15 +416,24 @@ class DiscoveryExecutionAdapter:
                 if cached is None:
                     try:
                         detail = await asyncio.to_thread(gateway.fetch_detail_for_job_event, event, registry=registry)
+                    except DetailFetchUnsupportedError:
+                        detail = None
+                        cached = {"reason": "posting_detail_unsupported"}
                     except JobStreamingError as error:
-                        if event.site == Site.LINKEDIN and error.code.value == "rate_limited":
-                            self.chrome_capture.offer_open_detail(lease, unit_id, key)
-                        raise
-                    if detail and detail.job_url == event.job.job_url:
+                        if error.code.value in {"invalid_request", "adapter_failure"}:
+                            detail = None
+                            cached = {"reason": "posting_detail_" + error.code.value}
+                        else:
+                            if check_role and event.site == Site.LINKEDIN and error.code.value == "rate_limited":
+                                self.chrome_capture.offer_open_detail(lease, unit_id, key)
+                            raise
+                    if detail and detail.job_url == event.job.job_url and detail.id == event.job.id:
                         cached = {"description": detail.description, "application_url": detail.job_url_direct}
-                    else:
-                        cached = {"description": None}
+                    elif cached is None:
+                        cached = {"reason": "posting_detail_identity_mismatch" if detail else "posting_description_missing"}
                 self.repository.save_posting_detail(lease, key, cached)
+            if not (cached.get("description") or "").strip():
+                posting["provenance"]["detailUnavailable"] = cached.get("reason", "posting_description_missing")
             if capture := cached.get("chromePostingCapture"):
                 posting["provenance"]["chromePostingCapture"] = capture
             if cached.get("application_url"):
@@ -386,21 +444,7 @@ class DiscoveryExecutionAdapter:
         return _Listing(key, posting, age is not None and not age["accepted"], check_role, fetch_detail)
 
     async def _process_listing(self, context, lease, unit, settings, item, on_role_review):
-        posting = item.posting
-        use_detail = item.needs_role_check or has_description_rules(settings)
-        if not use_detail and not item.excluded_by_age and not posting["description"] and self._needs_detail(posting):
-            detail = await item.fetch_detail()
-            if detail and posting["source_id"] == "jobstreaming:linkedin":
-                posting = with_provider_detail(posting, detail)
-            else:
-                posting["description"] = detail or ""
-        return await self._admit(context, lease, unit, settings, posting, item.key, forced_exclusion=item.excluded_by_age,
-                                 fetch_detail=item.fetch_detail if use_detail else None, on_role_review=on_role_review)
-
-    def _needs_detail(self, posting):
-        return any(
-            job["title"].strip() == posting["title"].strip()
-            and job["company"].strip() == posting["company"].strip()
-            and job["description"]
-            for job in self.jobs.list_job_snapshots(include_inactive=True)
+        return await self._admit(
+            context, lease, unit, settings, item.posting, item.key, forced_exclusion=item.excluded_by_age,
+            fetch_detail=item.fetch_detail, on_role_review=on_role_review,
         )

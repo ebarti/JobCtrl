@@ -163,7 +163,8 @@ test("retained LinkedIn provider detail survives later listing receipts and a wo
   expect(independent.newJobIds[0]).not.toBe(unchanged.job.job_id);
   expect(await history(unchanged.job)).toEqual(recovered);
   expect(await json(api, "get", `/v1/jobs/${independent.newJobIds[0]}`)).toMatchObject({
-    revision: 1, source_id: "jobstreaming:indeed",
+    revision: 1, source_id: "jobstreaming:indeed", content_state: "provider_detail", full_description: description,
+    provenance: { sourceKind: "provider_detail", descriptionField: "job.description.html" },
   });
 
   await page.goto("/jobs?grid=v1&fit_state=unassessed");

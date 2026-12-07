@@ -141,9 +141,12 @@ keyword matches before requesting the next page. While one role check runs,
 JobCtrl can retrieve the next description on that page when at least two
 new-job places remain for the search and query. Role checks and saved results
 follow the order in which the cards arrived.
-During a saved-role LinkedIn search, an exact match to a saved posting is
-recorded as a listing observation. The search keeps the saved revision and
-skips the detail request and role check. Use the job's manual checks to refresh it.
+An exact match to an already complete posting uses the accepted description.
+Discovery checks the current search’s role and location criteria and reuses a
+role decision when its evidence and criteria match. Each search keeps its own
+observation. Search details identifies listings whose full description was
+missing, unsupported or returned for a different posting. Retry the search
+when the complete source is available, or import the employer’s posting URL.
 When several queries in one search return the same LinkedIn posting, JobCtrl
 reuses a description it already fetched for that posting, even after a worker
 restart. Each query still records its result. A new search can fetch fresh details.
@@ -243,32 +246,33 @@ and the maximum number of new jobs have one ordinary editor in **Search settings
 Source fetch limits are automatic; there is no per-board results control.
 Opening a disclosure preserves its draft and starts no search or model work.
 
-A search receives one action ID. The worker saves each received listing alongside
-the board's acknowledged position in PostgreSQL. The progress strip shows how
-many listings were received, already saved, excluded or still pending. A newly
-saved job and its independent assessment enter the database together. The worker
-can begin checking that job while another page or query is still pending.
-**Start search** also prepares a reviewable PDF for each eligible new posting
-that meets the saved minimum Fit score. In tailored mode, search checks which
-approved achievement wording covers the job's requirements and can prepare
-source-backed wording proposals for review. The PDF uses only currently
-approved wording. Search progress reports rendered drafts and proposals prepared
-for review separately. Open the **Resume** tab for the PDF and the **Fit** tab
-for wording gaps and proposal status. An incomplete assessment, a score below
-the threshold, or a recorded eligibility blocker skips wording and the PDF.
-Baseline mode uses the full approved baseline without wording checks.
+A search receives one action ID. The progress strip records the listings received,
+already saved, excluded or still pending. A listing needs a complete posting
+description before it can enter assessment. Open **Search details** to inspect
+source outcomes. Discovery can continue finding postings while Fit runs.
 
-A previously saved job is counted as an observation and keeps its accepted Fit.
-If LinkedIn lists the same Ashby requisition under several cities, JobCtrl
-attaches each listing to the same job when the posting detail supplies the
-direct application URL.
+When two searches find the same verified vacancy, they can join the same
+assessment or reuse a current result. **Search details** counts joined and reused assessments. In **Activity → Runs**,
+open that search to see its résumé cutoff and per-job outcomes. **Technical
+details** shows whether it started, joined or reused each assessment. A similar description, title or company alone cannot
+establish that two openings are the same. In **Jobs → Fit & overview**, open
+**Similar saved postings** to compare descriptions.
 
-Each assessment uses the saved posting revision for enrichment, employer role
-analysis, Requirements and Fit. It reuses the full LinkedIn detail when the
-search's receipt identifies that exact posting revision. Requirements and Fit
-reuse accepted work for the same source content, normalized demand and Profile
-evidence. Changed inputs get their own determination. The same model lanes and
-spending limits apply while other jobs run.
+**Start search** checks the saved Fit against this search’s résumé cutoff. A
+later search with a lower cutoff can prepare the same vacancy from the saved
+Fit. A range that crosses the cutoff waits for a decision. A recorded eligibility
+blocker holds preparation regardless of a threshold exception. Each qualifying
+draft uses the selected achievements’ current approved wording. Open the
+**Resume** tab to review it. To request a wording improvement, open that
+achievement in **My profile → Experience**.
+
+The standard button uses the saved minimum score. API callers can provide
+`minFitScore` (1–10) and `allowBelowThreshold` for one search. Continuing that
+search uses the cutoff and exception recorded at admission.
+
+The ordinary search assesses requirements from the accepted description and
+uses the existing Profile judgments whose inputs still match. Open the posting
+details to request a separate role analysis.
 
 If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
 check the account reading or change the limit. Then retry the unfinished
@@ -298,7 +302,7 @@ The search stays active until acquisition and the admitted assessments settle.
 It verifies each score against the current posting, requirements and Profile.
 Source failures and failed assessments are reported separately. Even if every
 source subsequently fails, jobs already admitted still receive assessment.
-Use **Request stop** to stop outstanding work. Accepted jobs, checks and scores
+Use **Request stop** to stop this search. An assessment another search still needs can continue. Accepted jobs, checks and scores
 remain available. A reduced installation with only Discovery reports
 `preparationAvailable: false` in its acquisition result.
 [How Fit scores are calculated](scoring-and-employer-analysis.md#how-the-score-is-calculated).

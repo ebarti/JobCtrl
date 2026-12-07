@@ -1,6 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
 import { action, expect, json, terminal, test, type ApplicationStack } from "../harness/fixtures.js";
-import { linkedinCard } from "./linkedin-data.js";
+import { linkedinCard, linkedinDescription } from "./linkedin-data.js";
 
 test.use({ discoveryTransport: "jobstreaming", features: "profile,jobs,discovery" });
 
@@ -131,10 +131,7 @@ test.describe("retained board failures", () => {
     const { sources } = await json<{ sources: { sourceId: string; politeness: { rateLimitedCount: number } }[] }>(api, "get", "/v1/discovery/sources");
     expect(sources.find(source => source.sourceId === "jobstreaming:indeed")?.politeness.rateLimitedCount).toBe(1);
 
-    // A known vacancy with a description requests targeted detail before intake.
-    // LinkedIn's SDK raises its typed HTTP 429 directly on this path.
-    await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/known-rate-limit",
-      title: "Synthetic service vacancy", company: "Synthetic board company", description: "Maintain the service directory." });
+    // The listing needs provider detail before it can enter intake.
     const fresh = await action(api, "discovery.search", { ...search, boards: ["linkedin"] });
     const listing = await app.external.next();
     expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
@@ -157,7 +154,7 @@ test.describe("retained board failures", () => {
     await progress.getByRole("button", { name: "Request stop" }).click();
     expect((await terminal(api, fresh.runId)).status).toBe("cancelled");
 
-    // The next search still honors the shared cooldown. Only its listing may be requested afterward.
+    // The next search still honors the shared cooldown and captures only its own posting.
     const { events: limits } = await json<{ events: { payload: { retryAtEpochSeconds: number } }[] }>(
       api, "get", `/v1/events?aggregateId=${fresh.runId}&type=DiscoverySourceRateLimited`);
     expect(limits).toHaveLength(2);
@@ -168,7 +165,10 @@ test.describe("retained board failures", () => {
     expect(next.receivedAtMs).toBeGreaterThanOrEqual(retryAtMs);
     expect(new URL(next.path, "http://localhost").searchParams.get("keywords")).toBe("After stop");
     next.raw(linkedinCard(7652));
-    expect((await terminal(api, later.runId)).status).toBe("succeeded");
+    const freshDetail = await app.external.next();
+    expect(freshDetail.path).toBe("/jobstreaming/linkedin/jobs/view/7652");
+    freshDetail.raw(linkedinDescription("Maintain the synthetic service directory."));
+    expect(await terminal(api, later.runId)).toMatchObject({ status: "succeeded", result: { newJobs: 1 } });
     expect(app.external.calls.filter(call => call.path === detail.path)).toHaveLength(2);
   });
 });

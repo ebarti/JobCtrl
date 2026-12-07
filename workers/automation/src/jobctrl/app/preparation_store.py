@@ -70,10 +70,16 @@ class PreparationStore:
 
 
     def add_handoff(self, payload, action_run_id, connection):
-        connection.execute("INSERT INTO preparation_search_jobs(search_id,job_id,posting_revision,source_hash,action_run_id,status) "
-                           "VALUES(?,?,?,?,?,'pending')", (payload["search_id"],payload["job_id"],payload["posting_revision"],
-                                                           payload["source_hash"],action_run_id))
-        self._event(connection, payload["search_id"], "pending", job_id=payload["job_id"])
+        inserted = connection.execute(
+            "INSERT INTO preparation_search_jobs(search_id,job_id,posting_revision,source_hash,action_run_id,status) "
+            "VALUES(?,?,?,?,?,'pending') ON CONFLICT(search_id,job_id) DO NOTHING RETURNING action_run_id",
+            (payload["search_id"], payload["job_id"], payload["posting_revision"], payload["source_hash"], action_run_id),
+        ).fetchone()
+        if inserted:
+            self._event(connection, payload["search_id"], "pending", job_id=payload["job_id"])
+            return
+        if not self.owns_handoff(action_run_id, payload, connection=connection):
+            raise ConflictError("This search assessment already belongs to a different action or posting revision.")
 
     def owns_handoff(self, action_run_id, payload, *, connection=None, pending_only=False):
         with nullcontext(connection) if connection is not None else self.database.connect() as conn:

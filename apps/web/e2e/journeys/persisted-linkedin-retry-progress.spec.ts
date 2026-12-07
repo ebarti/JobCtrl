@@ -1,9 +1,18 @@
-import { action, completed, expect, json, modelCall } from "../harness/fixtures.js";
+import { action, completed, expect, json, type ApplicationStack } from "../harness/fixtures.js";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard, testWithUnavailablePostingPages as test } from "./linkedin-data.js";
+import { modelSources } from "./requirements-data.js";
 
 const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const detailPath = "/jobstreaming/linkedin/jobs/view/8411";
+
+async function analysisFor(app: ApplicationStack, description: string) {
+  const call = await app.external.next({ match: request => request.path === "/model" });
+  expect(call.method).toBe("POST");
+  expect(call.body["operation"]).toBe("jobs.role_analysis");
+  expect(modelSources(call)[0]!.text).toBe(description);
+  return call;
+}
 
 for (const phase of ["detail", "listing"] as const) {
   test(`a worker loss during a LinkedIn retry replays the interrupted ${phase} before a fresh query`, async ({ api, app }) => {
@@ -34,6 +43,7 @@ for (const phase of ["detail", "listing"] as const) {
 
     const retry = await nextBoard();
     expect(retry.path).toBe(limited.path);
+    expect(retry.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(deadline * 1000));
     retry.holdResponseBody();
     const retryEvents = () => json<{ events: { payload: { httpStatus: number; phase: string; unitId: string; retryAtEpochSeconds: number } }[] }>(
       api, "get", `/v1/events?aggregateId=${runId}&type=DiscoverySourceRetryResponse`);
@@ -50,9 +60,12 @@ for (const phase of ["detail", "listing"] as const) {
     const replay = await nextBoard();
     expect(replay.path).toBe(limited.path);
     replay.raw(phase === "detail" ? '<div class="show-more-less-html__markup"><p>Replayed distinct duties.</p></div>' : linkedinCard(8412));
-    if (phase === "detail") {
-      (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
+    if (phase === "listing") {
+      const detail = await nextBoard();
+      expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/8412");
+      detail.raw('<div class="show-more-less-html__markup"><p>Replayed distinct duties.</p></div>');
     }
+    (await analysisFor(app, "Replayed distinct duties.")).respond({ error: "Synthetic assessment unavailable" }, 503);
     await completed(api, runId);
     const after = await app.discoveryCheckpoint(runId);
     expect(after.request.fingerprint).toBe(before.request.fingerprint);
@@ -87,20 +100,24 @@ test("an interrupted detail can commit a peer query's saved description without 
   const peerDetail = await next();
   expect(peerDetail.path).toBe(detailPath);
   peerDetail.raw('<div class="show-more-less-html__markup"><p>Shared authoritative detail.</p></div>');
-  (await modelCall(app, "jobs.role_analysis")).respond({ error: "Synthetic assessment unavailable" }, 503);
+  (await analysisFor(app, "Shared authoritative detail.")).respond({ error: "Synthetic assessment unavailable" }, 503);
   await completed(api, runId);
 
-  const events = (type: string) => json<{ events: { payload: { unitId: string; receiptKey: string; sourceReceiptKey?: string; httpStatus?: number } }[] }>(api, "get",
+  const events = (type: string) => json<{ events: { payload: { unitId: string; receiptKey: string; httpStatus?: number } }[] }>(api, "get",
     `/v1/events?aggregateId=${runId}&type=${type}`);
   const limited = (await events("DiscoverySourceRateLimited")).events[0]!.payload;
   const responses = (await events("DiscoverySourceRetryResponse")).events.map(event => event.payload.httpStatus);
   expect(responses).toEqual([429]);
   const finished = (await events("DiscoverySourceRetryProgressCommitted")).events.map(event => event.payload);
-  expect(finished).toEqual([expect.objectContaining({ progress: "detail_reused", hasDescription: true, unitId: limited.unitId,
-    receiptKey: limited.receiptKey, sourceReceiptKey: expect.stringMatching(/^jobstreaming:/) })]);
-  expect(finished[0]!.sourceReceiptKey).not.toEqual(limited.receiptKey);
+  expect(finished).toEqual([expect.objectContaining({ progress: "intake_settled", postingStatus: "duplicate",
+    unitId: limited.unitId, receiptKey: limited.receiptKey })]);
   const checkpoint = await app.discoveryCheckpoint(runId);
   expect(checkpoint.receiptKeys).toHaveLength(2);
   expect(checkpoint.receiptKeys.filter(row => row.isNew)).toHaveLength(1);
+  expect(new Set(checkpoint.receiptKeys.map(row => row.jobKey)).size).toBe(1);
+  expect(new Set(checkpoint.receiptKeys.map(row => row.unitId)).size).toBe(2);
+  const { jobs } = await json<{ jobs: { url: string; full_description: string }[] }>(api, "get", "/v1/jobs");
+  expect(jobs.filter(job => new URL(job.url).hostname === "www.linkedin.com"))
+    .toMatchObject([{ full_description: "Shared authoritative detail." }]);
   expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(3);
 });
