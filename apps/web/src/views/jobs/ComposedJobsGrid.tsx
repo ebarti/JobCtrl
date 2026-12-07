@@ -79,7 +79,16 @@ function valueFor(row: ComposedJobRow, id: string, data: ComposedJobsResponse | 
   if (id === "fit_score") {
     const unavailable = moduleLabel(data, "fit");
     if (unavailable) return unavailable;
-    const freshness = row.fit && !row.fit.current ? row.fit.stale_reasons?.includes("contract_changed") ? " · historical" : " · stale" : "";
+    const freshness = row.fit && (!row.fit.current || row.fit.requirements_current === false) ? row.fit.stale_reasons?.includes("contract_changed") ? " · historical" : " · stale" : "";
+    if (score?.score_range) {
+      const { low, high } = score.score_range;
+      const varying = low != null && high != null && low !== high;
+      const unknown = score.summary?.unknown_count ?? undeterminedCount;
+      return <><span>{score.score === null ? "No score" : `${score.score}/10`}{score.correction ? " · corrected" : unknown || varying ? " · Provisional" : ""}{freshness}</span>
+        {varying || unknown > 0 ? <span className="block text-muted-foreground" data-typography="metadata">
+          {[varying ? `Range ${low}–${high}` : "", unknown ? `${unknown} unresolved` : ""].filter(Boolean).join(" · ")}
+        </span> : null}</>;
+    }
     if (score && undeterminedCount > 0) return <>
       <span>{score.score === null ? "No score" : `${score.score}/10`} · Provisional</span>
       <span className="block text-muted-foreground" data-typography="metadata">{undeterminedCount} undetermined{freshness}</span>
@@ -89,7 +98,7 @@ function valueFor(row: ComposedJobRow, id: string, data: ComposedJobsResponse | 
       : preparation?.runId ? <Link to="/runs/$runId" params={{ runId: preparation.runId }} title={preparation.detail}>{preparation.label}</Link>
       : preparation?.label ?? "Not assessed";
   }
-  if (id === "eligibility") return moduleLabel(data, "fit") ?? (undeterminedCount > 0 ? "Fit incomplete" : score?.eligibility.status ?? "Unknown");
+  if (id === "eligibility") return moduleLabel(data, "fit") ?? (undeterminedCount > 0 && !score?.score_range ? "Fit incomplete" : score?.eligibility.status ?? "Unknown");
   if (id.startsWith("compensation_")) {
     const unavailable = moduleLabel(data, "compensation");
     if (unavailable) return unavailable;

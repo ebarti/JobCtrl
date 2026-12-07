@@ -1,12 +1,10 @@
 import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
-import { postingV13Predecessor } from "../harness/upgrade-revisions.mjs";
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
-import { respondProducer } from "./preparation-cohort-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { EXTRACTION_PROMPT_VERSION, modelSources, typedExtraction } from "./requirements-data.js";
 
-test.use({ sourceRevision: postingV13Predecessor });
+test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
 
 test("First Search after upgrade replaces a v13 language exclusion based on the listing excerpt", async ({ api, app }) => {
   await createBaseline(api);
@@ -36,10 +34,6 @@ test("First Search after upgrade replaces a v13 language exclusion based on the 
   const board = await app.external.next({ match: item => item.path === "/jobstreaming/indeed" });
   board.respond(indeedPage({ jobs: [{job_key: key, title, company, location: "Madrid", description: full}],
     cursor: null, complete: true }));
-  const role = await modelCall(app, "jobs.role_analysis");
-  expect(modelSources(role).map(source => source.text)).toEqual([short]);
-  respondProducer(role, [{ job_key: key, url: `https://www.indeed.com/viewjob?jk=${key}`,
-    title, company, location: "Madrid", description: short }]);
   const updated = await modelCall(app, "requirements.extract");
   expect(updated.body["prompt_version"]).toBe(EXTRACTION_PROMPT_VERSION);
   expect(modelSources(updated)[0]!.text).toBe(full);

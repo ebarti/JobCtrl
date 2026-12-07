@@ -21,7 +21,27 @@ const active = (run: PreparationRun) => ["pending", "queued", "running"].include
 
 function explain(input: FitPreparationInput, candidates: RunForJob[]): FitPreparationReason | null {
   const { job, currentRequirements, currentRoleAnalysis } = input;
+  if (currentRequirements?.status === "language_undetermined") {
+    return { state: "skipped", label: "Posting language uncertain", detail: "The posting language could not be established.", runId: null };
+  }
   const ongoing = candidates.filter(({ run }) => active(run));
+  const shared = ongoing.flatMap(({ run }) => (run.sharedAssessments ?? [])
+    .filter((item) => item.jobId === job.job_id && item.postingRevision === job.revision)
+    .map((item) => ({ item, run })));
+  const currentShared = shared.reduce<typeof shared[number] | undefined>((latest, entry) =>
+    !latest || entry.item.generation > latest.item.generation ? entry : latest, undefined);
+  if (currentRequirements?.status !== "unsupported_language" && currentShared) {
+    const { assessmentStatus, stage } = currentShared.item;
+    const runId = currentShared.run.runId;
+    if (assessmentStatus === "pending") return { state: "progress", label: "Assessment pending", detail: "The worker has yet to confirm admission for this posting.", runId };
+    if (assessmentStatus === "start_failed") return { state: "failed", label: "Assessment start unconfirmed", detail: "The worker could not confirm admission for this posting.", runId };
+    if (assessmentStatus === "queued") return { state: "progress", label: "Fit queued", detail: "The shared assessment for this posting is queued.", runId };
+    if (assessmentStatus === "running") return stage === "fit"
+      ? { state: "progress", label: "Assessing fit", detail: "JobCtrl is assessing Profile evidence for this posting.", runId }
+      : { state: "progress", label: "Checking the job", detail: "JobCtrl is checking the requirements for this posting.", runId };
+    if (assessmentStatus === "failed") return { state: "failed", label: "Assessment failed", detail: "The shared assessment for this posting failed.", runId };
+    if (assessmentStatus === "cancelled") return { state: "cancelled", label: "Assessment cancelled", detail: "The shared assessment for this posting was cancelled.", runId };
+  }
   const owned = ongoing.filter(({ searchAssessment }) => searchAssessment?.postingRevision === job.revision &&
     searchAssessment.sourceHash === job.source_hash);
   // A bounded history is insufficient to choose between unrelated attempts.

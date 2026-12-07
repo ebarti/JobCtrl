@@ -41,6 +41,13 @@ FEATURE_SCHEMAS = (
 
 
 TARGET_ONLY_SCHEMAS = (
+    ("fit_direct_reuse_index_v1", "features.fit.schema", "DIRECT_REUSE_INDEX"),
+    ("jobs_greenhouse_sources_v1", "features.jobs.schema", "GREENHOUSE_SOURCES"),
+    ("jobs_ashby_sources_v1", "features.jobs.schema", "ASHBY_SOURCES"),
+    ("jobs_verified_vacancies_v1", "features.jobs.schema", "VERIFIED_VACANCIES"),
+    ("shared_assessment", "app.preparation_shared", "SCHEMA"),
+    ("requirements_qualified_mappings_v1", "features.requirements.qualified_storage", "SCHEMA"),
+    ("application_submitted_attachments_v1", "features.applications.feedback_schema", "ATTACHMENT_SCHEMA"),
     ("resumes_wording_refresh_v1", "features.resumes.schema", "WORDING_REFRESH_SCHEMA"),
     ("resumes_positioning_v1", "features.resumes.schema", "POSITIONING_SCHEMA"),
     ("application_feedback_corrections_v1", "features.applications.feedback_schema", "CORRECTION_SCHEMA"),

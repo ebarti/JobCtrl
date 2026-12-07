@@ -42,7 +42,7 @@ for (const retryAfter of ["11", null] as const) {
     expect(retry.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(throttle.retryAtEpochSeconds * 1000));
     const description = "Maintain durable workflow recovery.";
     retry.raw(linkedinDescription(description));
-    await serveSavedAssessment(app, library);
+    await serveSavedAssessment(app, library, { analysisExpected: false });
     const result = (await completed(api, runId)).result as { newJobIds: string[] };
     expect(result).toMatchObject({ status: "completed", acquisitionStatus: "completed", newJobs: 1, failures: [],
       preparation: { status: "succeeded", assessedJobs: 1, failedJobs: 0 } });

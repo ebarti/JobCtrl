@@ -35,6 +35,7 @@ function PreparationStatus({ status }: { readonly status: string }) {
 
 function PreparationRunOutcomes({ run }: { readonly run: PreparationRun }) {
   return <div className="preparation-run-outcomes">
+    {run.prepareSearchDrafts && run.minFitScore !== undefined ? <p>Résumé cutoff for this search · {run.minFitScore}/10{run.allowBelowThreshold ? " · Below-cutoff preparation allowed" : ""}</p> : null}
     {run.steps.length ? <ul className="preparation-run-outcomes__steps">{run.steps.map((step, index) => {
       const jobIndex = step.jobId ? run.jobIds.indexOf(step.jobId) : -1;
       const wordingFailed = step.stage === "fit" && typeof step.result?.coverageFailureCode === "string";
@@ -47,12 +48,16 @@ function PreparationRunOutcomes({ run }: { readonly run: PreparationRun }) {
           {typeof step.result?.score === "number" ? ` · Fit ${step.result.score}/10${wordingFailed ? " recorded" : ""}` : ""}
           {step.result?.review_status ? ` · review ${String(step.result.review_status).replaceAll("_", " ")}` : ""}
           {step.result?.skip ? ` · ${String(step.result.skip).replaceAll("_", " ")}` : ""}
+          {step.stage === "compose" && typeof step.result?.threshold === "number" ? ` · requested cutoff ${step.result.threshold}/10` : ""}
         </p>
         {step.errorCode ? <p className="preparation-run-outcomes__error" data-typography="body">{step.errorCode.replaceAll("_", " ")}</p> : null}
       </li>;
     })}</ul> : <p>Waiting for the worker to record a stage.</p>}
     <details className="preparation-run-outcomes__identity"><summary>Technical details</summary>
       <dl><div><dt>Run</dt><dd>{run.runId}</dd></div>
+        {run.sharedAssessments?.map((item) => <div key={item.jobId}><dt>Fit for job {run.jobIds.indexOf(item.jobId) + 1}</dt><dd>{{
+          started: "Started shared assessment", joined: "Joined existing assessment", reused: "Reused saved assessment",
+        }[item.disposition]} · assessment {item.assessmentStatus} · request {item.status} · generation {item.generation}</dd></div>)}
         {run.parentRunId ? <div><dt>Previous run</dt><dd>{run.parentRunId}</dd></div> : null}
         {run.jobIds.map((jobId, index) => <div key={jobId}><dt>Job {index + 1}</dt><dd><Link to="/jobs/$jobId" params={{ jobId }} search={(previous) => previous}>{jobId}</Link></dd></div>)}
       </dl>
@@ -93,7 +98,7 @@ function PreparationRecoveryNotice({ commands, jobId }: { readonly commands: Pre
   </>;
 }
 
-export function PreparationRunDetail({ runId, showStop = true }: { readonly runId: string; readonly showStop?: boolean }) {
+export function PreparationRunDetail({ runId, showStop = true, optional = false }: { readonly runId: string; readonly showStop?: boolean; readonly optional?: boolean }) {
   const run = usePreparationRun(runId);
   const active = showStop && ["running", "queued", "pending"].includes(run.data?.status ?? "");
   const execution = usePreparationExecution(active ? runId : null);
@@ -102,7 +107,7 @@ export function PreparationRunDetail({ runId, showStop = true }: { readonly runI
   if (run.isLoading && !run.data) return <p>Loading preparation outcomes…</p>;
   if (!run.data) return run.isError
     ? <p role="alert">{run.error.message} <Button type="button" variant="outline" onClick={() => void run.refetch()}>Retry</Button></p>
-    : <p>Preparation details have not been recorded yet. <Button type="button" variant="outline" onClick={() => void run.refetch()}>Check again</Button></p>;
+    : optional ? null : <p>Preparation details have not been recorded yet. <Button type="button" variant="outline" onClick={() => void run.refetch()}>Check again</Button></p>;
   return <section aria-label="Preparation outcomes" className="preparation-run-detail">
     <PreparationRecoveryNotice commands={commands} />
     {run.isError ? <p role="alert">{run.error.message} Showing the last recorded outcomes. <Button type="button" variant="outline" onClick={() => void run.refetch()}>Check again</Button></p> : null}
@@ -229,7 +234,11 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
   const localBaseline = mode === "baseline" && baselineCapability.isDemo && baselineCapability.available;
   const ready = localBaseline || Boolean(runtime.data?.worker.healthy);
   const jobRuns = (runs.data ?? []).filter((run) => run.jobIds.includes(jobId));
-  const active = jobRuns.find((run) => ["running", "queued", "pending"].includes(run.status));
+  const active = jobRuns.find((run) => {
+    if (!["running", "queued", "pending"].includes(run.status)) return false;
+    const delivery = run.sharedAssessments?.find((item) => item.jobId === jobId);
+    return !delivery || delivery.status === "pending";
+  });
   const current = startedRunId ? jobRuns.find((run) => run.runId === startedRunId) : active ?? jobRuns[0];
   const missing = Boolean(startedRunId && !current);
   const execution = usePreparationExecution(missing ? startedRunId : active?.runId ?? startedRunId);
@@ -267,7 +276,8 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     && fitPreview.data.expected.fingerprint !== reviewedFit.expected.fingerprint);
   const canSubmitFit = canReviewFit && (Boolean(reconcileFit) || fitPreview.data?.eligible === true) && !reviewedInputsChanged;
   const wordingFailed = incomplete?.stage === "wording" || (incomplete?.stage === "fit" && typeof incomplete.result?.coverageFailureCode === "string");
-  const belowThreshold = jobSteps.some((step) => step.result?.skip === "below_fit_threshold");
+  const cut = jobSteps.find((step) => step.stage === "compose" && typeof step.result?.skip === "string")?.result;
+  const belowThreshold = cut?.skip === "below_fit_threshold";
   const hasResume = jobSteps.some((step) => step.stage === "compose" && step.result?.resume_id);
   const failedHandoff = current?.retryableJobIds?.includes(jobId) ?? false;
   const retryable = current && (failedHandoff || incomplete || (current.status === "cancelled" && !hasResume));
@@ -282,6 +292,9 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
   const currentAssessment = current?.recipe === "search" || current?.recipe === "assess";
   const resumeSearch = current?.executionPolicy?.version === "search-cohort-v1";
   const retryLabel = resumeSearch ? "Continue fit assessment for all jobs" : current?.prepareSearchDrafts ? "Retry preparation for this job" : currentAssessment ? "Retry fit assessment for this job" : "Continue unfinished preparation";
+  const deliveryStatus = current?.sharedAssessments?.find((item) => item.jobId === jobId)?.status;
+  const jobStatus = deliveryStatus ?? current?.status;
+  const searchContinues = deliveryStatus && deliveryStatus !== "pending" && current?.status === "running";
   const statusRun = active ?? current;
   const statusSteps = statusRun?.steps.filter((step) => step.jobId === jobId) ?? [];
   const statusTask = !statusRun?.prepareSearchDrafts && (statusRun?.recipe === "search" || statusRun?.recipe === "assess") ? "Fit assessment" : "Preparation";
@@ -372,8 +385,10 @@ export function JobPreparationActions({ jobId, defaultMode = null, initialMode =
     {localBaseline ? <p role="status">{baselineCapability.reason}</p> : null}
     {currentFitRunId ? <p role="status">New Fit assessment {newFit.error ? "status unavailable" : newFitStatus === "succeeded" ? "completed" : newFitStatus ?? "queued"}.
       {newFitError ? ` ${newFitError.replaceAll("_", " ")}.` : ""} <Link to="/runs/$runId" params={{ runId: currentFitRunId }}>View new Fit assessment</Link>
-    </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {current.status === "succeeded" ? hasResume ? "ready for review" : "complete" : current.status}.{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
-    {belowThreshold ? <p role="status">This job is below your saved fit threshold. Choose the explicit exception below to prepare it.</p> : null}
+    </p> : busy ? <p role="status">{busyLabel}</p> : wordingFailed ? <p role="status">Fit score saved. Wording coverage could not finish.</p> : current ? <p role="status">{statusTask} {jobStatus === "succeeded" ? hasResume ? "ready for review" : "complete" : jobStatus}.{searchContinues ? " The search is still running." : ""}{incomplete && incomplete.errorCode !== "action_cancelled" ? ` ${incomplete.errorCode?.replaceAll("_", " ") ?? "A step needs attention"}.` : ""}</p> : execution.data ? <p role="status">Preparation {execution.data.status}{execution.data.errorCode ? ` · ${execution.data.errorCode.replaceAll("_", " ")}` : ""}.</p> : null}
+    {belowThreshold ? <p role="status">This job is below the cutoff for this request{typeof cut?.threshold === "number" ? ` (${cut.threshold}/10)` : ""}. Choose the exception in preparation options to prepare it.</p> : null}
+    {cut?.skip === "fit_ineligible" ? <p role="status">A recorded eligibility blocker prevents résumé preparation.</p> : null}
+    {cut?.skip === "fit_uncertain" ? <p role="status">Unresolved Fit evidence could change the cutoff decision for this request.</p> : null}
     {jobSteps.some((step) => step.result?.skip === "requirements_partial") ? <p role="status">Fit is provisional. Tailored resume preparation needs a complete assessment.</p> : null}
     {stop?.cancellationRequested && ["pending", "queued", "running"].includes(stop.status) ? <p role="status">Stop requested. {stop.cancellationDelivery === "pending"
       ? "The workflow service has not confirmed receipt." : "Waiting for this run to settle."}</p> : null}

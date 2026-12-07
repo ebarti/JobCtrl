@@ -37,6 +37,12 @@ CREATE TABLE app_model_terminal_turns (
  turn_status TEXT NOT NULL CHECK (turn_status IN ('failed','interrupted'))
 );
 """
+_DEFAULT_LANE_CAPACITY = 1
+_UNCAPPED_LANES = frozenset({"requirements", "scoring"})
+
+
+def _lane_capacity(settings: dict, lane: str) -> int | None:
+    return settings["laneConcurrency"].get(lane, None if lane in _UNCAPPED_LANES else _DEFAULT_LANE_CAPACITY)
 
 
 def _provider_failure(error: BaseException) -> ProviderCallError | None:
@@ -397,13 +403,16 @@ class ModelGateway:
         with self.database.connect() as connection:
             settings = self.settings.snapshot(connection)
             rows = connection.execute("SELECT lane,status,owner_pid FROM app_model_calls WHERE status IN ('running','uncertain')").fetchall()
-        lanes = {name: {"lane": name, "active": 0, "unresolved": 0,
-                        "capacity": settings["laneConcurrency"].get(name, 1)}
-                 for name in set(settings["laneConcurrency"]) | {row["lane"] for row in rows}}
+        names = _UNCAPPED_LANES | settings["laneConcurrency"].keys() | {row["lane"] for row in rows}
+        lanes = {}
+        for name in names:
+            capacity = _lane_capacity(settings, name)
+            lanes[name] = {"lane": name, "active": 0, "unresolved": 0, "capacity": capacity,
+                           "tokenSerialization": capacity is None and bool(settings["laneTokenLimits"].get(name))}
         for row in rows:
             field = "active" if row["status"] == "running" and _alive(row["owner_pid"]) else "unresolved"
             lanes[row["lane"]][field] += 1
-        return {"observedAt": now(), "defaultCapacity": 1, "lanes": [lanes[key] for key in sorted(lanes)],
+        return {"observedAt": now(), "defaultCapacity": _DEFAULT_LANE_CAPACITY, "lanes": [lanes[key] for key in sorted(lanes)],
                 "monetarySerialization": settings["dailyBudgetUsd"] > 0,
                 "budgetBusy": settings["dailyBudgetUsd"] > 0 and any(item["active"] for item in lanes.values()),
                 "scope": "recorded model calls and configured lane limits; provider readiness is separate"}
@@ -443,14 +452,15 @@ class ModelGateway:
         return None
 
     def _weekly_capacity_wait(self, connection, settings, lane, code, message):
-        # A weekly refusal can occur before the ordinary lane check. Register
-        # full-lane waits and keep existing turns while the subscription settles.
+        # A weekly refusal can occur before the ordinary lane check. Keep
+        # scoring turns in order while the subscription settles.
         if lane == "scoring":
             owners = connection.execute(
                 "SELECT owner_pid FROM app_model_calls WHERE lane='scoring' AND status='running'",
             ).fetchall()
-            full = sum(_alive(row[0]) for row in owners) >= settings["laneConcurrency"].get(lane, 1)
-            self._scoring_admission.retain_weekly_wait(full)
+            active = sum(_alive(row[0]) for row in owners)
+            capacity = _lane_capacity(settings, lane)
+            self._scoring_admission.retain_weekly_wait(active >= capacity if capacity is not None else active > 0)
         return ModelCapacityBusy(code, message, 429)
 
     def _check_subscription_reservation(self, payload, digest):
@@ -565,15 +575,25 @@ class ModelGateway:
             if (budget and totals[0] >= budget) or (limit and totals[1] >= limit):
                 raise AppError("spend_limit_reached", "The configured model spend or lane token limit has been reached.", 409)
             active = connection.execute("SELECT COUNT(*) FROM app_model_calls WHERE status='running' AND lane=?", (lane,)).fetchone()[0]
-            lane_busy = active >= settings["laneConcurrency"].get(lane, 1)
-            if lane == "scoring":
-                lane_busy = self._scoring_admission.busy(lane_busy)
+            capacity = _lane_capacity(settings, lane)
+            lane_busy = capacity is not None and active >= capacity
+            token_busy = capacity is None and bool(limit and active)
+            # A capped budget must settle a call before a peer can spend the
+            # same allowance, even if they use different lanes or providers.
+            budget_busy = bool(budget and connection.execute(
+                "SELECT 1 FROM app_model_calls WHERE status='running' LIMIT 1",
+            ).fetchone())
+            scoring_wait = lane == "scoring" and self._scoring_admission.busy(
+                lane_busy or token_busy or (budget_busy and active > 0),
+            )
             if lane_busy:
                 raise ModelCapacityBusy("model_lane_busy", "The model lane is at its configured capacity.", 429)
-            # Capped accounting must settle one accepted call before admitting a
-            # peer, otherwise concurrent checks could all spend the same budget.
-            if budget and connection.execute("SELECT 1 FROM app_model_calls WHERE status='running' LIMIT 1").fetchone():
+            if token_busy:
+                raise ModelCapacityBusy("model_lane_busy", "A token-limited model call in this lane is still settling.", 429)
+            if budget_busy:
                 raise ModelCapacityBusy("model_budget_busy", "A budgeted model call is still settling.", 429)
+            if scoring_wait:
+                raise ModelCapacityBusy("model_lane_busy", "The scoring lane has an earlier waiting call.", 429)
             connection.execute(
                 "INSERT INTO app_model_calls(receipt_id,operation,provider,model,lane,prompt_version,input_fingerprint,created_at,status,owner_pid,pricing_json) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?)",

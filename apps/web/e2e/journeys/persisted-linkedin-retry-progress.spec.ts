@@ -1,15 +1,14 @@
 import { action, completed, expect, json, type ApplicationStack } from "../harness/fixtures.js";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard, testWithUnavailablePostingPages as test } from "./linkedin-data.js";
-import { modelSources } from "./requirements-data.js";
+import { modelSources, typedExtraction } from "./requirements-data.js";
 
 const listingPath = "/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const detailPath = "/jobstreaming/linkedin/jobs/view/8411";
 
-async function analysisFor(app: ApplicationStack, description: string) {
+async function extractionFor(app: ApplicationStack, description: string) {
   const call = await app.external.next({ match: request => request.path === "/model" });
-  expect(call.method).toBe("POST");
-  expect(call.body["operation"]).toBe("jobs.role_analysis");
+  expect(call.body["operation"]).toBe("requirements.extract");
   expect(modelSources(call)[0]!.text).toBe(description);
   return call;
 }
@@ -38,8 +37,11 @@ for (const phase of ["detail", "listing"] as const) {
       `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`);
     const deadline = events[0]!.payload.retryAtEpochSeconds;
     await expect.poll(() => Date.now(), { timeout: 13_000 }).toBeGreaterThanOrEqual(deadline * 1000);
+    const peerDescription = "Responsabilidades específicas del puesto de trabajo.";
     peer.respond(indeedPage({ jobs: [{ job_key: "first-crash-slot", title: "Synthetic peer vacancy", company: "Fixture",
-      description: "Distinct peer duties.", location: "Madrid" }], complete: true, cursor: null }));
+      description: peerDescription, location: "Madrid" }], complete: true, cursor: null }));
+    const extraction = await extractionFor(app, peerDescription);
+    extraction.reply(typedExtraction(extraction, { classification: "non_english", status: "unsupported_language" }));
 
     const retry = await nextBoard();
     expect(retry.path).toBe(limited.path);
@@ -65,7 +67,7 @@ for (const phase of ["detail", "listing"] as const) {
       expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/8412");
       detail.raw('<div class="show-more-less-html__markup"><p>Replayed distinct duties.</p></div>');
     }
-    (await analysisFor(app, "Replayed distinct duties.")).respond({ error: "Synthetic assessment unavailable" }, 503);
+    (await extractionFor(app, "Replayed distinct duties.")).respond({ error: "Synthetic assessment unavailable" }, 503);
     await completed(api, runId);
     const after = await app.discoveryCheckpoint(runId);
     expect(after.request.fingerprint).toBe(before.request.fingerprint);
@@ -100,7 +102,7 @@ test("an interrupted detail can commit a peer query's saved description without 
   const peerDetail = await next();
   expect(peerDetail.path).toBe(detailPath);
   peerDetail.raw('<div class="show-more-less-html__markup"><p>Shared authoritative detail.</p></div>');
-  (await analysisFor(app, "Shared authoritative detail.")).respond({ error: "Synthetic assessment unavailable" }, 503);
+  (await extractionFor(app, "Shared authoritative detail.")).respond({ error: "Synthetic assessment unavailable" }, 503);
   await completed(api, runId);
 
   const events = (type: string) => json<{ events: { payload: { unitId: string; receiptKey: string; httpStatus?: number } }[] }>(api, "get",
