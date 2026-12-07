@@ -9,7 +9,7 @@ import { createScoredFit, groupedCoverageDecision, type FitState, type GroupedCo
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { servePostingAssessment, serveQualification, serveSavedAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
-import { catalogContext, catalogMatching, citeSources, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { catalogContext, catalogMatching, citeSources, modelSources, QUALIFIED_MATCH_PROMPT, typedExtraction } from "./requirements-data.js";
 import { respondProducer } from "./preparation-cohort-data.js";
 import { acceptReuseRequirements, captureReusePosting, type CapturedPosting } from "./reuse-data.js";
 
@@ -2282,7 +2282,7 @@ test("explicit saved-job assessment recovers fit without acquisition and preserv
   await expect(runRows.nth(0).getByRole("button", { name: /^Assess selected jobs/ })).toHaveAttribute("aria-expanded", "false");
   expect(app.external.calls.some((call) => call.path === "/jobstreaming/indeed" || call.path === "/posting-page")).toBe(false);
   expect(app.external.calls.filter(call => call.body["operation"] === "requirements.match_catalog")
-    .map(call => call.body["prompt_version"])).toEqual([REFRESH_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION]);
+    .map(call => call.body["prompt_version"])).toEqual([QUALIFIED_MATCH_PROMPT, QUALIFIED_MATCH_PROMPT]);
   const operations = app.external.calls.filter((call) => call.path === "/model").map((call) => String(call.body["operation"]));
   expect(operations.filter((operation) => operation === "fit.qualification-batch")).toHaveLength(1);
   expect(operations.some((operation) => operation.startsWith("fit.coverage") || operation.startsWith("profile.wording") || operation.startsWith("resumes."))).toBe(false);
