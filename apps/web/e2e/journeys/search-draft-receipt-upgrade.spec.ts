@@ -10,6 +10,13 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
   test("Search recovers a committed predecessor " + scenario + " receipt before acknowledging it", async ({ api, app }) => {
     test.setTimeout(120_000);
     await createBaseline(api);
+    // The frozen predecessor renders the real PDF with its original audit.
+    const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+      api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
     const stage = scenario === "compose" ? "compose" : "render";
     const sourceChange = scenario === "render with changed source";
     const corrected = scenario === "render after a Fit correction";
