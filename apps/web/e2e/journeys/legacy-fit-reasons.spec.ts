@@ -90,8 +90,9 @@ test("the Jobs grid follows the accepted source-bound language decision across F
   await expect(row.getByRole("link", { name: "Not assessed · posting changed", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
   await expect(row.getByRole("link", { name: "Skipped · non-English posting", exact: true })).toHaveCount(0);
   await row.getByRole("link", { name: target.title, exact: true }).click();
-  await expect(fitPanel).toContainText("This preparation run checked an earlier posting revision.");
-  await expect(fitPanel).toContainText("No person-fit assessment has been recorded yet.");
+  await expect(fitPanel).toContainText("This preparation run checked an earlier posting revision. The current posting has no saved Fit score.");
+  await expect(fitPanel.getByRole("link", { name: "View preparation run" })).toHaveAttribute("href", `/runs/${started.runId}`);
+  expect(await json(api, "get", `/v1/jobs/${id}/fit`)).toMatchObject({ score: null });
 
   // Close the old page before the intentional listener gap, then open the new workspace.
   await page.goto("about:blank");
