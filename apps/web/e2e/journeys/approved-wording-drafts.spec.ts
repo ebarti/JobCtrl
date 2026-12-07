@@ -210,6 +210,13 @@ test.describe("upgrading existing approved wording", () => {
   test.use({ sourceRevision: "34a953268a20a8c1e01a1897a166d9647b3d0ac2" });
   test("approved wording from previous releases remains available for an explicit current choice in Profile", async ({ api, app, page }) => {
     const { profile, library } = await createBaseline(api);
+    // Use a built-in font that the historical renderer verifies on macOS and Linux.
+    const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+      api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
+    );
+    await json(api, "post", "/v1/resume-templates/default", {
+      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+    });
     const oldJob = await createPosting(api, "predecessor-wording");
     const oldResume = await acceptBaseline(api, oldJob.job_id, profile.profileVersion);
     const oldFile = pin(oldResume);
