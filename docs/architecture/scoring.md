@@ -119,7 +119,7 @@ Raw slot authority, the grouping derived from recorded identity joins and exact
 source-reference quote display keep distinct versioned bindings and fingerprints.
 A projection cannot replace the model's recorded decision or resolve uncertainty.
 
-The entire missing set across all four categories enters one
+The entire missing set across all requirement categories enters one
 `fit.qualification-batch` request in the scoring lane, with the complete factual inventory supplied once and a distinct
 source for each exact capability/demand binding. There is no per-requirement call
 loop, chunking, truncation or lexical fallback. The response must partition the

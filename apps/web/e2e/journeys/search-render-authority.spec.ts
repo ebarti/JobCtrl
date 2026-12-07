@@ -19,9 +19,10 @@ function answerAssessment(call: ExternalCall) {
 
 test.describe("Search rendering authority", () => {
   test.use({ cohortBoundaryDebugger: true });
-  for (const race of ["verified alias after automatic compose", "verified alias on a manual revision", "corrected Fit on a manual revision"] as const) {
+  for (const race of ["verified alias after automatic compose", "verified alias on a manual revision", "verified alias with different role evidence", "corrected Fit on a manual revision"] as const) {
     test("Search prevents PDF publication after " + race, async ({ api, app }) => {
       const { profile } = await createBaseline(api);
+      const changedRoleEvidence = race === "verified alias with different role evidence";
       async function search(prepareResumes: boolean) {
         const run = await action(api, "discovery.search", { queries: [posting.title], locations: ["Madrid"], boards: ["indeed"],
           newJobLimit: 1, resultsPerSite: 1, hoursOld: 0, prepareResumes, minFitScore: 7,
@@ -64,7 +65,8 @@ test.describe("Search rendering authority", () => {
       let canonical: typeof originalSource | undefined;
       if (race.startsWith("verified alias")) {
         canonical = await json(api, "post", "/v1/jobs/capture", { url: "https://example.com/jobs/canonical-render",
-          title: posting.title, company: posting.company, location: posting.location, description: posting.description });
+          title: changedRoleEvidence ? "Synthetic facilities manager" : posting.title, company: posting.company,
+          location: posting.location, description: posting.description });
         await verify(canonical!);
       }
       await app.armCohortBoundaryPause("render-before-publication");
@@ -107,7 +109,12 @@ test.describe("Search rendering authority", () => {
       expect(retained.current_revision).toBe(rendering.current_revision);
       expect(current(retained).renders).toHaveLength(0);
       if (historical) expect(await (await api.get(historical.url)).body()).toEqual(historical.bytes);
-      if (canonical) {
+      if (canonical && changedRoleEvidence) {
+        expect(finalRun).toMatchObject({ status: "succeeded", result: { status: "partial", preparation: { failedJobs: 1,
+          failures: expect.arrayContaining([expect.objectContaining({ jobId: job, stage: "fit", code: "posting_source_changed" })]) } } });
+        expect(await json(api, "get", `/v1/resumes?jobId=${canonical.job_id}`)).toMatchObject({ resumes: [] });
+        expect(await json(api, "get", jobPath + "/fit")).toMatchObject({ score: qualified.score });
+      } else if (canonical) {
         expect(finalRun?.result).toMatchObject({ preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
         const { resumes } = await json<{ resumes: Resume[] }>(api, "get", "/v1/resumes?jobId=" + canonical.job_id);
         expect(current(resumes[0]!).renders).toHaveLength(1);

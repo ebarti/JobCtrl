@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JobCtrl",
   "description": "Save the current job posting to JobCtrl and review autofill suggestions.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "action": {
     "default_popup": "popup.html"
   },

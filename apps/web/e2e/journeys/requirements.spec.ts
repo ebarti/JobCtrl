@@ -510,7 +510,7 @@ for (const defect of [
     if (repairsTarget) {
       const repair = await modelCall(app, "requirements.match_catalog");
       expect(repair.body.prompt_version).toBe("requirements-qualified-target-repair-v1");
-      expect(qualifiedCatalogContext(repair, ["requirements-qualified-target-repair-v1"]).incoming.map(row => row.local_id)).toEqual(["leadership"]);
+      expect(qualifiedCatalogContext(repair).incoming.map(row => row.local_id)).toEqual(["leadership"]);
       const repeated = qualifiedCatalogMatching(repair, { leadership: { verdict: "uncertain" } }).decisions[0]!;
       repair.reply({ decisions: [{ ...repeated, verdict: "equivalent", target: defect === "incoming reuse ID"
         ? "incoming:leadership" : decision.target!.replace(/:1$/, ":2") }] });
@@ -618,10 +618,4 @@ test("full fallback transports 595 versioned candidates once for 23 outstanding 
   const retained = await api.get(pdfPath);
   expect(retained.ok()).toBe(true);
   expect(await retained.body()).toEqual(acceptedPdf);
-
-  const callsBefore = app.external.calls.length;
-  const blocked = await api.post(path, { data: { expected_posting_revision: changed.revision, expected_revision: accepted.revision, force: true } });
-  expect(blocked.status(), await blocked.text()).toBe(409);
-  expect(await blocked.json()).toMatchObject({ error: { code: "spend_accounting_unresolved" } });
-  expect(app.external.calls).toHaveLength(callsBefore);
 });

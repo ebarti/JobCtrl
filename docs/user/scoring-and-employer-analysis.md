@@ -97,9 +97,10 @@ contribution visible. Open **Assessment details** for its complete rationale,
 versions and score corrections remain available beside the result.
 
 When the accepted requirements change scope, priority, identity or revision,
-Job Detail keeps the previous score and evidence available. A new search or
-**Update affected matches** can calculate a replacement using any factual
-judgments that remain valid.
+Job Detail keeps the previous score and evidence as history. Regrouping
+requirements can make the score historical even when the posting text stays
+the same. A new search or **Update affected matches** can calculate a replacement
+using any factual judgments that remain valid.
 
 When current approved-wording coverage is not recorded, the panel keeps that
 state explicit. **Wording gap details** retains every requirement's exact status
@@ -112,9 +113,10 @@ section or an achievement without its own citation. It retains verified
 assessments and requests only unresolved requirements. A score becomes current
 after every resolved requirement passes validation.
 
-Saving facts, reviewing sources, editing requirements or approving wording does
-not launch a reassessment or regenerate a resume. Choose **Update affected
-matches** on Profile, Evidence Map or beside Person fit in Job Detail, or select
+Fit reassessment is explicit after a Profile save, source review or requirement
+edit. Approving a new current wording can queue a refresh of an affected
+unapplied draft. Choose **Update affected matches** on Profile, Evidence Map or
+beside Person fit in Job Detail, or select
 scored jobs in Jobs and open **Update affected matches for selected jobs**.
 Updates from Job Detail and the Jobs selection use the current Requirements
 for those jobs. They retain each score's exact current assessments and review
@@ -231,7 +233,8 @@ With the earlier `requirement-fit-v4-priority` policy, meeting every confirmed
 must-have started the score at 7, and a confirmed gap capped it at 6. That policy
 also varied unspecified priority in its range and used the range to decide
 résumé readiness. The older `requirement-fit-v3-equal` policy gave all demands
-the same weight.
+the same weight. At startup, current v4 judgments can be reweighted locally
+into a new score revision without another model call.
 
 Historical results retain their original formula and evidence. The
 `requirements-v2` generation starts with an empty active catalog and never

@@ -133,7 +133,8 @@ function readPostingDescription(
     for (const main of document.querySelectorAll<HTMLElement>("main, [role='main']")) evidence.note("main", main);
   }
   if (status === 429) return { outcome: "rate_limited" };
-  if (status < 200 || status >= 300) return { outcome: "unavailable" };
+  // A partial response may contain a posting region without the complete body.
+  if (status !== 200) return { outcome: "unavailable" };
   const modal = "dialog:modal, [aria-modal='true']";
   const openModal = Array.from(document.querySelectorAll<HTMLElement>(modal)).find(isVisiblePostingElement);
   if (openModal) {
@@ -342,7 +343,10 @@ function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HT
     if (element.matches("ul, ol")) {
       if (Array.from(element.childNodes).some(hasText)) return rejectLayout("list_text", element);
       if (element.childElementCount === 0) return rejectLayout("list_empty", element);
-      const invalidChild = Array.from(element.children).find(child => !(child instanceof HTMLLIElement));
+      const children = Array.from(element.children);
+      const lastItem = children.findLastIndex(child => child instanceof HTMLLIElement);
+      const invalidChild = children.find((child, index) => !(child instanceof HTMLLIElement) &&
+        !(element instanceof HTMLUListElement && isListFormatting(child, lastItem >= 0 && index > lastItem)));
       if (invalidChild) return rejectLayout("list_child", invalidChild);
     }
     if (element instanceof HTMLLIElement && !element.parentElement?.matches("ul, ol")) return rejectLayout("list_parent", element);
@@ -356,6 +360,12 @@ function wrappedProseBlocks(container: HTMLDivElement, box: HTMLSpanElement): HT
     return blocks.length ? blocks : rejectLayout("prose_empty", box);
   }
   return [box];
+}
+
+function isListFormatting(child: Element, afterLastItem: boolean): boolean {
+  if (child instanceof HTMLBRElement) return afterLastItem && !child.hasAttributes() && !child.hasChildNodes();
+  return child instanceof HTMLSpanElement && child.nextElementSibling instanceof HTMLLIElement &&
+    child.childElementCount === 0 && !child.textContent?.trim() && child.getAttributeNames().every(name => name === "class");
 }
 
 function hasUnrenderedProse(block: HTMLElement, rendered: string): boolean {

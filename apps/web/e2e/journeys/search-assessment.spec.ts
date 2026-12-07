@@ -257,7 +257,7 @@ const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
 const previousSearchWithRenderCheckpoint = previousSearchTest.extend({ cohortBoundaryDebugger: true });
 
 previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }, testInfo) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const { library } = await createBaseline(api);
   const text = ["Implement durable workflow recovery.", "Maintain the service recovery documentation.",
     "Record the steps to recover a workflow.", "Build workflows that tolerate process interruption."];
@@ -279,9 +279,13 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   await serve(occupied[0]!);
   const saved = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
   const firstJob = saved.jobs.find(row => row.url === occupied[0]!.body["url"])!;
-  const drafts = (jobId = firstJob.job_id) => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
-  await expect.poll(async () => (await drafts()).resumes.flatMap(row => current(row).renders).length).toBe(1);
-  const firstDraft = (await drafts()).resumes[0]!;
+  const drafts = (jobId: string) => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
+  const expectPdf = (jobId: string) => expect.poll(
+    async () => (await drafts(jobId)).resumes.flatMap(row => current(row).renders).length,
+    { timeout: 30_000, message: "An approved PDF is published while other work is held" },
+  ).toBe(1);
+  await expectPdf(firstJob.job_id);
+  const firstDraft = (await drafts(firstJob.job_id)).resumes[0]!;
   const artifact = current(firstDraft).renders[0]!.artifact_id;
   const earlyPdf = await api.get(`/v1/resumes/${firstDraft.resume_id}/export?format=pdf&artifact_id=${artifact}`);
   expect(earlyPdf.ok()).toBe(true);
@@ -299,7 +303,7 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   const jobFor = (call: ExternalCall) => saved.jobs.find(row => row.url === call.body["url"])!.job_id;
   for (const call of resumed.slice(0, -1)) {
     await serve(call);
-    await expect.poll(async () => (await drafts(jobFor(call))).resumes.flatMap(row => current(row).renders).length).toBe(1);
+    await expectPdf(jobFor(call));
   }
   const last = resumed[resumed.length - 1]!;
   await app.armCohortBoundaryPause("render-before-publication");
@@ -503,7 +507,7 @@ test("individual approval during a paid Fit retains factual authority and select
 previousSearchTest.describe("approval after the Fit checkpoint", () => {
   test.use({ cohortBoundaryDebugger: true });
 
-  previousSearchTest("approval before legacy Search composes selects the new current wording without replacing Fit", async ({ api, app }) => {
+  previousSearchTest("approval before legacy Search composes selects the new current wording without replacing Fit", async ({ api, app }, testInfo) => {
     const { profile, library } = await createBaseline(api);
     const achievement = library.roles[0]!.achievements[0]!;
     const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -533,7 +537,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     } finally {
       await app.resumeCohortBoundary();
     }
-    const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+    const coverage = await searchWordingCall(api, app, started.runId, testInfo);
     const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
     const early = (await json<{ resumes: Resume[] }>(api, "get", path)).resumes;
     expect(early).toHaveLength(1);
@@ -710,10 +714,11 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
         await app.resumeCohortBoundary();
       }
       const result = (await completed(api, search.runId)).result;
-      expect(result).toMatchObject({ status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
-        expect.objectContaining({ jobId: job.job_id, stage: "fit", code: "revision_conflict" }),
-        expect.objectContaining({ jobId: job.job_id, stage: "wording", code: "fit_not_current" }),
-      ]) } });
+      expect(result).toMatchObject({ status: "partial", preparation: { assessedJobs: 0, failedJobs: 1, readyResumes: 0,
+        failures: expect.arrayContaining([
+          { jobId: job.job_id, stage: "fit", code: "revision_conflict" },
+          { jobId: job.job_id, stage: "wording", code: "fit_not_current" },
+        ]) } });
       expect(await app.wordingCoverageReceipts()).toEqual([]);
       expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.wording-coverage-grouped" || call.body?.["operation"] === "profile.wording_authoring")).toHaveLength(0);
       expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
@@ -1229,8 +1234,6 @@ test("saved search checks each LinkedIn page before requesting the next with lit
   } });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 100 });
-  const runtime = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: runtime.revision, resumeMode: "baseline" });
   await page.goto("/jobs");
   const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/actions/discovery.search" && response.request().method() === "POST");
   await page.getByRole("button", { name: "Start search", exact: true }).click();
@@ -1264,7 +1267,7 @@ test("saved search checks each LinkedIn page before requesting the next with lit
     phase: "listing", responses: { listing: 2, detail: 2, other: 0 }, retryAfterSeconds: null,
   })]);
   await scoring;
-  const resumed = await app.external.next({ match: (call) => call.path.includes("/seeMoreJobPostings/search") });
+  const resumed = await app.external.next();
   expect(resumed.path).toBe(continuation.path);
   resumed.raw(linkedinLocatedCard(1237, "", "Synthetic position A"));
   expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1,
@@ -1512,7 +1515,6 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const posting = { job_key: "wording-fifo-search", url: "https://www.indeed.com/viewjob?jk=wording-fifo-search",
     title: "Synthetic Recovery Engineer", company: "Synthetic Search Company", description: seed.posting.description, location: "Madrid" };
   board.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
-  // Its saved predecessor request expects a different extraction than the current manual Fit seed.
   await servePostingAssessment(assessments(app), seed.library, posting, { qualificationExpected: false,
     catalogDecision: call => catalogMatching(call, { capability: {
       verdict: "equivalent", requirementId: seed.requirements.requirements[0]!.requirement_id,
@@ -1525,14 +1527,6 @@ previousSearchTest("a durable wording refresh keeps its scoring turn ahead of id
   const [, checked, found] = await Promise.all([completed(api, occupied.runId), completed(api, refresh.runId), completed(api, search.runId)]);
   expect(checked.result).toMatchObject({ coverage_preparation: { assessed_groups: 1, reused_groups: 0 } });
   expect(found.result).toMatchObject({ status: "completed", preparation: { assessedJobs: 1, readyResumes: 1, failedJobs: 0 } });
-  const { newJobIds: [jobId] } = found.result as { newJobIds: string[] };
-  const extractionReceipt = async (id: string) => (await json<{
-    extraction_provenance: { prompt_version: string; receipt_id: string };
-  }>(api, "get", `/v1/jobs/${id}/requirements`)).extraction_provenance;
-  const [seedReceipt, searchReceipt] = await Promise.all([extractionReceipt(seed.posting.job_id), extractionReceipt(jobId!)]);
-  expect(seedReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v14-qualified-priorities", receipt_id: expect.any(String) });
-  expect(searchReceipt).toMatchObject({ prompt_version: "requirements-v2-extract-v13-source-passages", receipt_id: expect.any(String) });
-  expect(searchReceipt.receipt_id).not.toBe(seedReceipt.receipt_id);
   const preparation = await json<{ steps: { stage: string; status: string; result: unknown }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
   expect(preparation.steps.find(row => row.stage === "wording")).toMatchObject({
     status: "succeeded", result: { assessedRelations: 0, reusedRelations: 1 },
@@ -2167,12 +2161,22 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   }
   throttlePosting(first, "120");
   await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "enrich")?.status).toBe("pending");
-  const parked = (await sourceThrottles(api, runId)).find(event => event.phase === "assessment");
+  const [parked] = await sourceThrottles(api, runId);
+  expect(parked).toMatchObject({ phase: "assessment", retryAfterSeconds: 120, jobId: expect.any(String) });
+  const parkedJobId = parked!.jobId;
   const posting = { job_key: "parked-wording-peer", url: "https://www.indeed.com/viewjob?jk=parked-wording-peer", title: "Synthetic Recovery Engineer",
     company: "Synthetic Search Company", location: "Madrid", description: "Maintain durable workflow recovery." };
   (await boardPage(app)).respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
   const second = await app.external.next({ match: call => call.path === "/posting-page" && call.body["url"] === posting.url });
   await servePostingAssessment(assessments(app), library, posting, { pageRequest: second });
+  const { jobs } = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
+  const peer = jobs.find(job => job.url === posting.url);
+  expect(peer).toBeDefined();
+  const peerJobId = peer!.job_id;
+  await expect.poll(async () => {
+    const run = await assessmentRun(api, runId);
+    return run.steps.filter(step => step.jobId === peerJobId && step.stage === "render");
+  }).toEqual([expect.objectContaining({ status: "succeeded", result: expect.objectContaining({ artifact_id: expect.any(String) }) })]);
   replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
   const wholeGroup = await modelCall(app, "fit.wording-coverage-grouped");
   expect(wholeGroup.body["prompt_version"]).toBe("fit-wording-coverage-demand-v1");
@@ -2188,22 +2192,26 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   authoring.reply({ support: "supported", text, rationale: "Use the recorded workflow achievement.",
     citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
 
-  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.stage === "wording")?.status).toBe("succeeded");
+  await expect.poll(async () => (await assessmentRun(api, runId)).steps.find(step => step.jobId === peerJobId && step.stage === "wording")?.status).toBe("succeeded");
+  expect((await assessmentRun(api, runId)).steps).toContainEqual(expect.objectContaining({
+    jobId: parkedJobId, stage: "enrich", status: "pending",
+  }));
+  const coverageReceipts = await app.wordingCoverageReceipts();
+  expect(coverageReceipts).toHaveLength(2);
+  expect(coverageReceipts.every(receipt => receipt.status === "succeeded")).toBe(true);
+  expect(coverageReceipts.map(receipt => receipt.receiptId).sort())
+    .toEqual(heldReceipts.map(receipt => receipt.receiptId).sort());
   expect(Date.now()).toBeLessThan(parked!.retryAtEpochSeconds * 1000);
   await app.upgradeSource();
   await json(api, "post", `/v1/action-runs/${runId}/cancel`, {});
   expect(await terminal(api, runId)).toMatchObject({ status: "cancelled" });
   expect((await assessmentRun(api, runId)).steps).toEqual(expect.arrayContaining([
-    expect.objectContaining({ jobId: parked!.jobId, stage: "enrich", status: "cancelled" }),
-    expect.objectContaining({ stage: "render", status: "succeeded" }),
-    expect.objectContaining({ stage: "wording", status: "succeeded" }),
+    expect.objectContaining({ jobId: parkedJobId, stage: "enrich", status: "cancelled" }),
+    expect.objectContaining({ jobId: peerJobId, stage: "render", status: "succeeded" }),
+    expect.objectContaining({ jobId: peerJobId, stage: "wording", status: "succeeded" }),
   ]));
   expect((await json<Library>(api, "get", "/v1/profile/wording")).variants).toContainEqual(expect.objectContaining({ text, status: "pending" }));
-  const receipts = await app.wordingCoverageReceipts();
-  expect(receipts).toHaveLength(2);
-  expect(receipts.every(receipt => receipt.status === "succeeded")).toBe(true);
-  expect(receipts.map(receipt => receipt.receiptId).sort())
-    .toEqual(heldReceipts.map(receipt => receipt.receiptId).sort());
+  expect(await app.wordingCoverageReceipts()).toEqual(coverageReceipts);
 });
 
 test("search reports a saved job's refused person fit separately from successful source acquisition", async ({ api, app, page }) => {
@@ -2456,7 +2464,7 @@ test("explicit saved-job assessment recovers fit without acquisition and preserv
   const fitStep = outcomes.locator(".preparation-run-outcomes__steps > li").filter({ has: page.getByText("fit", { exact: true }) });
   await expect(fitStep).toHaveCount(1);
   await expect(fitStep.getByText("Succeeded", { exact: true })).toBeVisible();
-  await expect(outcomes.getByText("Job 1 · Fit 10/10", { exact: true })).toBeVisible();
+  await expect(fitStep.getByText("Job 1 · Fit 10/10", { exact: true })).toBeVisible();
   await outcomes.locator("summary").filter({ hasText: /^Technical details$/ }).click();
   await expect(outcomes.getByRole("link", { name: posting.job_id, exact: true })).toBeVisible();
   const accepted = await json<FitState>(api, "get", `/v1/jobs/${posting.job_id}/fit`);

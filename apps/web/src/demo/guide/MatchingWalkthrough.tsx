@@ -115,8 +115,8 @@ export function MatchingWalkthrough({ jobId, onNavigate }: {
               <p data-typography="label">Example: wording coverage needs review</p>
               <p data-typography="body">Changing approved wording does not change person qualification or its score. A new approval queues updates for unapplied drafts using that achievement. An edit to the same passage needs review.</p>
             </> : <>
-              <p data-typography="label">Example: saved Fit stays current</p>
-              <p data-typography="body">The catalog combines designing recovery workflows and checking their readiness into one group. The posting and saved evidence are the same, so the 7/10 score stays current. New tailoring can assess the combined group when it needs that qualification.</p>
+              <p data-typography="label">Example: saved Fit remains in history</p>
+              <p data-typography="body">The catalog combines designing recovery workflows and checking their readiness into one scored group. The posting and evidence are unchanged, but the score used the previous groups. The 7/10 score remains in history until an update assesses the current group.</p>
             </>}
           </div>
           <p data-typography="body">A fact or source edit keeps the last accepted assessment available until you request an update.</p>

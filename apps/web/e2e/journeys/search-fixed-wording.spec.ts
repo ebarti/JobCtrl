@@ -21,13 +21,6 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
   previousSearchTest(`previously admitted fixed Search wording checks only the current job before ${mode}`, async ({ api, app, page }) => {
     test.setTimeout(60_000);
     const { library } = await createBaseline(api);
-    // The frozen predecessor renders the real PDF with its original audit.
-    const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
-      api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
-    );
-    await json(api, "post", "/v1/resume-templates/default", {
-      templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
-    });
     const wantsProposal = mode.startsWith("promoted");
     const borrowed = mode === "borrowed authoring";
     const refusedBeforeAdmission = mode === "promoted refused restart";
@@ -148,17 +141,9 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
         if (mode === "promoted approval restart") {
           const currentChoices = await modelCall(app, "fit.wording-coverage-grouped");
           expect(context(currentChoices).binding.approved_variants).toHaveLength(2);
-          try {
-            // Let the independent wording refresh publish while this Search still holds its recheck.
-            await expect.poll(async () => current((await drafts())[0]!)).toMatchObject({
-              selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: promotedApproval!.variantId })]),
-              renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
-            });
-          } finally {
-            currentChoices.reply(groupedCoverageDecision(currentChoices, {
-              evidenceSourceId: evidence, status: "partial", action: "no_meaningful_gap",
-            }));
-          }
+          currentChoices.reply(groupedCoverageDecision(currentChoices, {
+            evidenceSourceId: evidence, status: "partial", action: "no_meaningful_gap",
+          }));
         }
       }
     }
@@ -170,6 +155,10 @@ for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "pro
         readyResumes: 0, assessedJobs: 1,
         failures: expect.arrayContaining([expect.objectContaining({ jobId, stage: "render", code: "search_resume_not_current" })]),
       } });
+      await expect.poll(async () => current((await drafts())[0]!)).toMatchObject({
+        selected_variants: [expect.objectContaining({ variant_id: promotedApproval!.variantId })],
+        renders: [expect.objectContaining({ artifact_id: expect.any(String) })],
+      });
       const maintained = current((await drafts())[0]!);
       expect(maintained.revision_id).not.toBe(current(early).revision_id);
       const refreshed = await api.get(`/v1/resumes/${early.resume_id}/export?format=pdf&artifact_id=${maintained.renders[0]!.artifact_id}`);

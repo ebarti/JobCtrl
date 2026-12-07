@@ -3,9 +3,7 @@
 export const requirementsRetryPredecessor = "e9e02e6e2fc4c402c43adf93478b1153ebd1e0f0";
 export const partitionSourceSlotsPredecessor = "bc1b7f432cf869c9ed81e6aa86a6189d1d58761e";
 export const standaloneFitReceiptPredecessor = partitionSourceSlotsPredecessor;
-
 export const partitionRefreshPredecessor = "6e1b5765054b03cea1402b3ea1f1eeb01066c30c";
-export const postingV13Predecessor = "34a953268a20a8c1e01a1897a166d9647b3d0ac2";
 
 export const groupedSearchWordingPredecessor = "06d51a734e127f9be448fffd57c71812347ac9b8";
 
@@ -43,7 +41,6 @@ export const upgradeRevisions = Object.freeze([
   requirementsRetryPredecessor,
   standaloneFitReceiptPredecessor,
   partitionRefreshPredecessor,
-  postingV13Predecessor,
   groupedSearchWordingPredecessor,
   sharedSearchPredecessor,
   draftReceiptPredecessor,

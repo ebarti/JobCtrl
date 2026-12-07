@@ -38,7 +38,7 @@ const sources = (call: ExternalCall) => call.body["sources"] as Source[];
 const citations = (values: Source[]) =>
   values.map((source) => ({ source_id: source.source_id, quote: source.text }));
 
-test("a legacy tailored draft stays current across a pending wording proposal and detects a changed selection", async ({
+test("a tailored draft stays current across an unused approval and detects a changed selection", async ({
   api, app, page,
 }, testInfo) => {
   const { posting, profile, library, fit } = await createScoredFit(api, app, "legacy-editorial-freshness");
@@ -59,21 +59,28 @@ test("a legacy tailored draft stays current across a pending wording proposal an
   expect(originalBytes.subarray(0, 5).toString()).toBe("%PDF-");
   const listPath = `/v1/resumes?jobId=${posting.job_id}`;
 
-  const beforeProposal = app.external.calls.length;
-  const text = "Implemented a durable recovery process for an operational workflow.";
-  const proposed = await json<Library>(api, "post", "/v1/profile/wording", {
-    expectedProfileVersion: profile.profileVersion,
-    achievementId: achievement.achievement_id, sourceRefs: achievement.source_refs, text,
-  });
-  const alternative = proposed.variants.find((row) => row.text === text)!;
-  expect(alternative).toMatchObject({ status: "pending", approval_id: null });
+  const beforeApproval = app.external.calls.length;
+  const approveAlternative = async (target: typeof achievement, text: string) => {
+    const saved = await json<Library>(api, "get", "/v1/profile/wording");
+    const proposed = await json<Library>(api, "post", "/v1/profile/wording", {
+      expectedProfileVersion: saved.profileVersion, achievementId: target.achievement_id, sourceRefs: target.source_refs, text,
+    });
+    const variant = proposed.variants.find((row) => row.text === text)!;
+    await json<Library>(api, "post", `/v1/profile/wording/${variant.variant_id}/decision`, {
+      expectedProfileVersion: proposed.profileVersion, expectedVariantRevision: variant.revision,
+      exactText: variant.text, decision: "approve",
+    });
+  };
+  const unused = library.roles[1]!.achievements[0]!;
+  expect(revision.selected_variants.map(row => row.achievement_id)).not.toContain(unused.achievement_id);
+  await approveAlternative(unused, "Built tools to verify versioned data imports.");
   const startedAt = performance.now();
   const detail = await getResume(api, draft.resume_id);
   const detailMs = Math.round(performance.now() - startedAt);
   const startedListing = performance.now();
   const list = await json<{ resumes: Resume[] }>(api, "get", listPath);
   const listMs = Math.round(performance.now() - startedListing);
-  await testInfo.attach("legacy-editorial-read-timing", {
+  await testInfo.attach("tailored-draft-read-timing", {
     body: JSON.stringify({ detailMs, listMs }), contentType: "application/json",
   });
   for (const saved of [detail, list.resumes[0]!]) {
@@ -90,13 +97,11 @@ test("a legacy tailored draft stays current across a pending wording proposal an
     expected_version: rendered.version, override_review: false,
   })).resume;
   expect(accepted.accepted_revision_id).toBe(revision.revision_id);
-  expect(app.external.calls.slice(beforeProposal).filter((call) => call.path === "/model")).toHaveLength(0);
+  expect(app.external.calls.slice(beforeApproval).filter((call) => call.path === "/model")).toHaveLength(0);
 
-  await app.restartWorker(undefined, async () => {
-    const approved = await json<Library>(api, "post", `/v1/profile/wording/${alternative.variant_id}/decision`, {
-      expectedProfileVersion: proposed.profileVersion, expectedVariantRevision: alternative.revision,
-      exactText: alternative.text, decision: "approve",
-    });
+  const changedText = "Implemented a durable recovery process for an operational workflow.";
+  const selected = await app.restartWorker(undefined, async () => {
+    await approveAlternative(achievement, changedText);
     const historical = await getResume(api, draft.resume_id);
     expect(historical).toMatchObject({ accepted_revision_id: revision.revision_id,
       composition_freshness: { current: false, stale_reasons: expect.arrayContaining(["profile_changed"]) } });
@@ -107,11 +112,14 @@ test("a legacy tailored draft stays current across a pending wording proposal an
     const exactAccepted = await api.get(`/v1/resumes/${draft.resume_id}/export?format=pdf&accepted=true`);
     expect(exactAccepted.status()).toBe(200);
     expect(await exactAccepted.body()).toEqual(originalBytes);
-    const replacement = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
-      job_id: posting.job_id, expected_profile_revision: approved.profileVersion, mode: "tailored",
-    })).resume;
-    expect(current(replacement).selected_variants.map((row) => row.variant_id)).toContain(alternative.variant_id);
   });
+  expect(selected.current).not.toBe(selected.previous);
+  const updated = await json<Library>(api, "get", "/v1/profile/wording");
+  const alternative = updated.variants.find(row => row.text === changedText)!;
+  const replacement = (await json<{ resume: Resume }>(api, "post", "/v1/resumes", {
+    job_id: posting.job_id, expected_profile_revision: updated.profileVersion, mode: "tailored",
+  })).resume;
+  expect(current(replacement).selected_variants.map((row) => row.variant_id)).toContain(alternative.variant_id);
 });
 
 test("legacy draft editing and explicit wording approval retain the accepted PDF after other approvals", async ({ api, app }) => {

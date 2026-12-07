@@ -239,11 +239,18 @@ description before it can enter assessment. Open **Search details** to inspect
 source outcomes. Discovery can continue finding postings while Fit runs.
 
 When two searches find the same verified vacancy, they can join the same
-assessment or reuse a current result. **Search details** counts joined and reused assessments. In **Activity → Runs**,
+assessment or reuse a current result. Each search keeps its own role decision.
+If a verified link redirects work to another saved copy of the vacancy, JobCtrl
+can carry the recorded match across when both postings have the same title and
+full description. It checks the destination posting again before saving results.
+If the posting changed, that search item stops for review while other jobs
+can continue.
+
+**Search details** counts joined and reused assessments. In **Activity → Runs**,
 open that search to see its résumé cutoff and per-job outcomes. **Technical
-details** shows whether it started, joined or reused each assessment. A similar description, title or company alone cannot
-establish that two openings are the same. In **Jobs → Fit & overview**, open
-**Similar saved postings** to compare descriptions.
+details** shows whether it started, joined or reused each assessment. Verified
+employer-opening evidence establishes vacancy identity. In **Jobs → Fit &
+overview**, open **Similar saved postings** to compare descriptions.
 
 **Start search** checks the saved Fit against this search’s résumé cutoff. A
 later search with a lower cutoff can prepare the same vacancy from the saved

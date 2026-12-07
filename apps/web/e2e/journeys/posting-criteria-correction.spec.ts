@@ -2,7 +2,7 @@ import { action, completed, expect, json, modelCall, test } from "../harness/fix
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
-import { catalogMatching, modelSources, typedExtraction } from "./requirements-data.js";
+import { catalogMatching, modelSources, searchRoleExtraction, typedExtraction } from "./requirements-data.js";
 
 test("Repeated Search preserves a source-bound occurrence correction and uses its corrected priority in Fit", async ({ api, app }) => {
   await createBaseline(api);
@@ -21,10 +21,11 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   const first = await search("Synthetic engineering manager");
   const extracting = await modelCall(app, "requirements.extract");
   const name = "Mentor engineering managers";
-  extracting.reply(typedExtraction(extracting, {
-    requirements: [{ text: preference, localId: "mentoring", category: "skill", name, definition: name, priority: "nice_to_have" }],
-    languages: [{ text: lang, language: "Portuguese", priority: "nice_to_have" }],
-  }));
+  const uncorrected = {
+    requirements: [{ text: preference, localId: "mentoring", category: "skill" as const, name, definition: name, priority: "nice_to_have" as const }],
+    languages: [{ text: lang, language: "Portuguese", priority: "nice_to_have" as const }],
+  };
+  extracting.reply(typedExtraction(extracting, uncorrected));
   const matching = await modelCall(app, "requirements.match_catalog");
   matching.reply(catalogMatching(matching, { mentoring: { verdict: "new" } }));
   const facts = await modelCall(app, "fit.qualification-batch");
@@ -60,14 +61,22 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   expect(corrected.quotes.filter(row => amended.priority_evidence_refs.includes(row.evidence_id)))
     .toMatchObject([{ quote: mandatory, job_id: job }]);
   const before = app.external.calls.filter(row => row.path === "/model").length;
-  const second = await search("Synthetic engineering manager");
+  const second = await search("Synthetic engineering leadership");
+  const secondRole = await modelCall(app, "requirements.extract");
+  secondRole.reply(searchRoleExtraction(secondRole, uncorrected, { verdict: "match" }));
   expect((await completed(api, second)).result).toMatchObject({ newJobs: 0, preparation: { assessedJobs: 1, failedJobs: 0 } });
   const reused = await json<Snapshot>(api, "get", route);
-  expect(reused.revision).toBe(corrected.revision);
-  expect(reused.requirements).toEqual(corrected.requirements);
-  expect(reused.correction_history).toEqual(corrected.correction_history);
+  expect(reused).toMatchObject({ revision: corrected.revision + 1,
+    extraction_determination_id: corrected.extraction_determination_id, correction_history: corrected.correction_history,
+    requirements: [{ requirement_id: original.requirement_id, previous_occurrence_id: amended.occurrence_id,
+      priority: "must_have", correction_determination_id: amended.correction_determination_id }],
+  });
+  const [reusedOccurrence] = reused.requirements;
+  expect(reused.quotes.filter(row => reusedOccurrence!.priority_evidence_refs.includes(row.evidence_id)))
+    .toMatchObject([{ quote: mandatory, job_id: job }]);
   expect(await json(api, "get", `/v1/jobs/${job}/fit`)).toMatchObject({current: true, score: {core_status: "unmet"}});
-  expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(before);
+  expect(app.external.calls.filter(row => row.path === "/model").slice(before).map(row => row.body.operation))
+    .toEqual(["requirements.extract"]);
 
   const changed = await json<{revision: number; source_hash: string}>(api, "patch", `/v1/jobs/${job}`,
     {expectedRevision: reused.posting_revision, title: "Synthetic engineering manager, updated title"});
@@ -75,9 +84,10 @@ test("Repeated Search preserves a source-bound occurrence correction and uses it
   expect(rebound).toMatchObject({revision: reused.revision + 1, posting_revision: changed.revision,
     posting_hash: changed.source_hash, correction_history: corrected.correction_history,
     requirements: [{priority: "must_have", correction_determination_id: amended.correction_determination_id,
-      previous_occurrence_id: amended.occurrence_id, posting_revision: changed.revision}],
+      previous_occurrence_id: reusedOccurrence!.occurrence_id, posting_revision: changed.revision}],
     languages: [{priority: "nice_to_have", posting_revision: changed.revision}]});
   expect(rebound.quotes.filter(row => amended.priority_evidence_refs.includes(row.evidence_id)))
     .toMatchObject([{quote: mandatory, posting_revision: changed.revision, source_hash: changed.source_hash}]);
-  expect(app.external.calls.filter(row => row.path === "/model")).toHaveLength(before);
+  expect(app.external.calls.filter(row => row.path === "/model").slice(before).map(row => row.body.operation))
+    .toEqual(["requirements.extract"]);
 });

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 
 import { action, completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
-// @ts-expect-error The Node harness inventory is shared with the hosted predecessor fetch.
 import { chromeReaderStagePredecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { signedInPostingHeader, withPackagedChrome, withPackagedChromePostingReader } from "./linkedin-chrome-browser.js";

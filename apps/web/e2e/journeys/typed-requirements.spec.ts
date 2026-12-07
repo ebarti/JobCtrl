@@ -11,7 +11,7 @@ type DirectDemand = { requirement_id: string; category: "education" | "language"
 type Snapshot = RequirementSnapshot & { education: DirectDemand[]; languages: DirectDemand[]; status: string };
 type Evidence = { source_id: string; kind: string; text: string; path?: string[] };
 type Assessment = { assessment_id: string; requirement_id: string; category: string; definition: string; kind: string; evidence_route: string | null; wording_support: string; evidence_refs: { source_id: string }[]; provenance: { receipt_id: string }; contribution: { max_points: number; awarded_points: number } };
-type Fit = { current: boolean; stale_reasons: string[]; score: { revision: number; score: number | null; fit_band: string | null; formula_version: string; summary: { assessed_count: number; supported_count: number; qualification_coverage: number | null }; assessments: Assessment[] } | null; coverage: { wording_gaps: unknown[] } };
+type Fit = { current: boolean; score: { revision: number; score: number | null; fit_band: string | null; formula_version: string; summary: { assessed_count: number; supported_count: number; qualification_coverage: number | null }; assessments: Assessment[] } | null; coverage: { wording_gaps: unknown[] } };
 const assess = { expected_revision: 0, prepare_wording: true, prepare_coverage: true };
 const operations = (app: ApplicationStack, since = 0) => app.external.calls.slice(since).filter((call) => call.path === "/model").map((call) => call.body["operation"]);
 
@@ -90,9 +90,9 @@ test("selected Fit score refresh assesses only changed language evidence and kee
   await json(api, "patch", `/v1/jobs/${job.job_id}`, { expectedRevision: job.revision, description: `${job.description}\nUse a new delivery process.` });
   expect(await json(api, "post", "/v1/fit/refresh/score-preview", { job_ids: [job.job_id] }))
     .toMatchObject({ available_job_ids: [], unavailable_jobs: { [job.job_id]: "requirements_not_current" } });
-  const stale = await json<Fit>(api, "get", `/v1/jobs/${job.job_id}/fit`);
-  expect(stale).toMatchObject({ current: false, score: after.score });
-  expect([...stale.stale_reasons].sort()).toEqual(["posting_requirements_out_of_date", "profile_language_evidence_changed"]);
+  expect(await json(api, "get", `/v1/jobs/${job.job_id}/fit`)).toMatchObject({
+    current: false, stale_reasons: ["profile_language_evidence_changed", "posting_requirements_out_of_date"], score: after.score,
+  });
 });
 
 test("removing language evidence preserves uncited missing Fit and keeps cited Fit and PDFs stale", async ({ api, app, page }) => {

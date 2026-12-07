@@ -250,7 +250,6 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
   const achievement = library.roles[0]!.achievements[0]!;
   const scores: FitState["score"][] = [];
   const requirements: NormalizedSnapshot["requirements"][number][] = [];
-  let comparisonFingerprint: string | undefined;
   for (const index of [1, 2, 3]) {
     const job = await captureReusePosting(api, `independent-demand-${index}`, posting(index).description);
     const started = await refreshJob(api, job);
@@ -262,9 +261,7 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
       expect(matching.body.context).toMatchObject({ scope: "full_catalog", candidates: [],
         incoming: [{ local_id: "r1", model_source_id: "incoming:r1" }] });
       expect(catalogSource(matching, "incoming:r1")).toMatchObject({ definition: COMMON_DEMAND });
-      const selection = qualifiedCatalogMatching(matching, { r1: { verdict: "new" } });
-      comparisonFingerprint = normalizationFingerprint(selection);
-      matching.reply(selection);
+      matching.reply(qualifiedCatalogMatching(matching, { r1: { verdict: "new" } }));
     }
     await completed(api, started.runId);
     const snapshot = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${job.job_id}/requirements`);
@@ -297,12 +294,12 @@ test("independent postings keep distinct occurrence IDs and share the canonical 
   for (const [index, row] of requirements.entries()) {
     expect((await json<FitState>(api, "get", `/v1/jobs/${row.job_id}/fit`)).score).toEqual(scores[index]);
   }
-  const [receiptId] = requirements[0]!.equivalence_determination_ids;
-  expect(receiptId).toBeTruthy();
+  const matchingReceipts = await app.requirementsMatchingReceipts();
+  expect(matchingReceipts).toHaveLength(1);
+  expect(matchingReceipts[0]).toMatchObject({ status: "succeeded", receiptId: expect.any(String) });
   for (const occurrence of requirements) {
-    expect(occurrence.equivalence_determination_ids).toEqual([receiptId]);
-    expect(occurrence.provenance.resolution).toMatchObject([{ receipt_id: receiptId,
-      prompt_version: "requirements-qualified-catalog-v1", accepted_result_fingerprint: comparisonFingerprint }]);
+    expect(occurrence.equivalence_determination_ids).toEqual([matchingReceipts[0]!.receiptId]);
+    expect(occurrence.provenance.resolution).toMatchObject([{ receipt_id: matchingReceipts[0]!.receiptId }]);
   }
   expect(modelCount(app, "requirements.extract")).toBe(3);
   expect(modelCount(app, "requirements.match_catalog")).toBe(1);

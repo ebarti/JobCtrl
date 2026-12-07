@@ -25,11 +25,11 @@ const ROUTES = [
   "dashboard", "discovery", "jobs", "job_detail", "evidence", "tailor",
   "artifacts", "artifact_detail", "apply_review", "apply_dry_run", "runs",
   "pipelines", "analytics", "profile", "preferences", "outreach",
-  "contact_detail", "activity", "settings", "requirements", "learning", "docs",
+  "contact_detail", "activity", "settings", "requirements", "learning", "interviews", "docs",
 ] as const;
 const FEATURES = [
   "discovery", "scoring", "pipeline", "evidence", "materials", "artifacts",
-  "apply_review", "apply", "outreach", "demo_tour", "profile", "requirements", "preferences", "appearance",
+  "apply_review", "apply", "outreach", "demo_tour", "profile", "requirements", "preferences", "appearance", "interviews",
 ] as const;
 const ACTIONS = [
   "open", "start", "complete", "fail", "cancel", "retry", "reset",
@@ -180,6 +180,7 @@ export function classifyDemoRoute(pathname: string): DemoRouteName {
     preferences: "preferences",
     requirements: "requirements",
     learning: "learning",
+    interviews: "interviews",
     activity: "activity",
     settings: "settings",
   };

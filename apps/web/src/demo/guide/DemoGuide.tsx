@@ -33,6 +33,7 @@ type DemoGuideFeature =
   | "appearance"
   | "scoring"
   | "materials"
+  | "interviews"
   | "pipeline";
 
 interface DemoGuideState {
@@ -196,6 +197,25 @@ export function DemoGuide() {
               nativeButton={false}
               render={
                 <Link
+                  to="/profile"
+                  search={{ section: "credentials" }}
+                  onClick={() => recordFeatureShortcut("profile")}
+                  role="link"
+                />
+              }
+            >
+              <span>Review synthetic certifications and licenses</span>
+              <IconArrowRight aria-hidden="true" size={15} />
+            </Button>
+          </li>
+          <li>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-auto w-full justify-between px-2 py-2 text-left"
+              nativeButton={false}
+              render={
+                <Link
                   to="/requirements"
                   search={{ q: "" }}
                   onClick={() => recordFeatureShortcut("requirements")}
@@ -279,6 +299,34 @@ export function DemoGuide() {
               }
             >
               <span>Edit and export a synthetic resume</span>
+              <IconArrowRight aria-hidden="true" size={15} />
+            </Button>
+          </li>
+          <li>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-auto w-full justify-between px-2 py-2 text-left"
+              nativeButton={false}
+              render={
+                <Link
+                  to="/interviews"
+                  search={{
+                    q: "",
+                    topic: "",
+                    role: "",
+                    source: "",
+                    format: "",
+                    mode: "list",
+                    card: "",
+                    job: DEMO_JOB_ID,
+                  }}
+                  onClick={() => recordFeatureShortcut("interviews")}
+                  role="link"
+                />
+              }
+            >
+              <span>Explore interview practice sets and playbook</span>
               <IconArrowRight aria-hidden="true" size={15} />
             </Button>
           </li>

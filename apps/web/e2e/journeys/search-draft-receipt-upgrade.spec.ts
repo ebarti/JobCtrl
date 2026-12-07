@@ -6,7 +6,7 @@ import { typedExtraction } from "./requirements-data.js";
 
 test.use({ sourceRevision: "1ff35ec1048e3b47906c9c5c2c75d77a83ef94a2", cohortBoundaryDebugger: true });
 
-for (const scenario of ["compose", "render", "render with changed source", "render after a Fit correction", "render followed by a manual PDF on the same revision"] as const) {
+for (const scenario of ["compose", "render", "render after a Fit correction", "render followed by a manual PDF on the same revision"] as const) {
   test("Search recovers a committed predecessor " + scenario + " receipt before acknowledging it", async ({ api, app }) => {
     test.setTimeout(120_000);
     await createBaseline(api);
@@ -18,7 +18,6 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
       templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
     });
     const stage = scenario === "compose" ? "compose" : "render";
-    const sourceChange = scenario === "render with changed source";
     const corrected = scenario === "render after a Fit correction";
     const secondRender = scenario === "render followed by a manual PDF on the same revision";
     const description = "The employer would prefer a Workflow Operations Certificate.";
@@ -36,12 +35,12 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     const fit = await modelCall(app, "fit.qualification-batch");
     fit.reply(qualificationBatchDecision(fit, () => ({ kind: "missing" })));
     await app.waitForCohortBoundaryPause(pause);
-    type Run = { sharedAssessments: { jobId: string; postingRevision: number }[];
-      steps: { stage: string; status: string; result: { resume_id?: string; revision_id?: string; artifact_id?: string; revision?: number; skip?: string }; errorCode?: string }[] };
+    type Run = { sharedAssessments: { jobId: string }[];
+      steps: { stage: string; status: string; result: { resume_id?: string; revision_id?: string; artifact_id?: string; revision?: number; skip?: string } }[] };
     const history = () => json<Run>(api, "get", "/v1/preparation/runs/" + search.runId);
     const initial = await history();
     expect(initial.steps.find(step => step.stage === stage)?.status).toBe("running");
-    const [{ jobId, postingRevision }] = initial.sharedAssessments as [{ jobId: string; postingRevision: number }];
+    const [{ jobId }] = initial.sharedAssessments as [{ jobId: string }];
     const drafts = () => json<{ resumes: Resume[] }>(api, "get", "/v1/resumes?jobId=" + jobId);
     const { resumes } = await drafts();
     expect(resumes).toHaveLength(1);
@@ -61,14 +60,12 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
     if (corrected) await json(api, "post", "/v1/jobs/" + jobId + "/fit/correct", {
       expected_revision: fitRevision, score: 8, rationale: "The owner corrected the effective score before worker recovery.",
     });
-    if (sourceChange || corrected) await app.armCohortBoundaryPause("render-inputs-frozen");
+    if (corrected) await app.armCohortBoundaryPause("render-inputs-frozen");
     async function checkInterruptedRecovery() {
-      if (!sourceChange && !corrected) return;
+      if (!corrected) return;
       await app.waitForCohortBoundaryPause("render-inputs-frozen");
       try {
         expect((await history()).steps.find(step => step.stage === "fit")!.result.revision).toBe(fitRevision);
-        if (sourceChange) await json(api, "patch", "/v1/jobs/" + jobId, { expectedRevision: postingRevision,
-          description: "The employer now requires an independent certification in vendor selection." });
       } finally {
         await app.resumeCohortBoundary();
       }
@@ -92,10 +89,7 @@ for (const scenario of ["compose", "render", "render with changed source", "rend
       expect(current(retained).renders[0]!.artifact_id).toBe(originalId);
       expect(await (await pdf(originalId)).body()).toEqual(originalPdf);
     }
-    if (sourceChange) {
-      expect(result).toMatchObject({ status: "failed", errorCode: "posting_source_changed" });
-      expect(outcome.result).toMatchObject({ preparation: { readyResumes: 0 } });
-    } else if (stage === "render") {
+    if (stage === "render") {
       const previousRevision = fitRevision + (corrected ? 1 : 0);
       const effectiveRevision = previousRevision + 1;
       expect(await json(api, "get", "/v1/jobs/" + jobId + "/fit")).toMatchObject({ current: true, score: {

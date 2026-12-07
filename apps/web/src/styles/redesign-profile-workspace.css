@@ -409,7 +409,6 @@
   cursor: pointer;
   font-weight: 600;
 }
-.profile-secondary-tools,
 .profile-transfer-tools,
 .profile-resume-template-tools {
   container: profile-auxiliary / inline-size;
@@ -509,6 +508,10 @@
     min-height: 44px;
     white-space: normal;
   }
+}
+/* Keep the native editing disclosure out of size containment when its
+ * fieldset becomes interactive after loading retained Profile changes. */
+@container profile-editor (max-width: 640px) {
   .profile-coaching-panel[data-slot="card"] {
     --card-spacing: 16px;
   }

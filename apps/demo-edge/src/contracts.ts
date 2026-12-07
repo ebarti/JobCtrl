@@ -59,6 +59,7 @@ export const routeNames = [
   "settings",
   "requirements",
   "learning",
+  "interviews",
   "docs",
 ] as const;
 export type RouteName = (typeof routeNames)[number];
@@ -78,6 +79,7 @@ export const featureNames = [
   "requirements",
   "preferences",
   "appearance",
+  "interviews",
 ] as const;
 export type FeatureName = (typeof featureNames)[number];
 

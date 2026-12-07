@@ -214,7 +214,12 @@ The library reads accepted canonical records and retained occurrences. A failed
 assessment or refresh is separate attempt history; it does not become a new
 accepted requirement or overwrite the last accepted resume. A source-history
 page can be old without implying its original posting is currently available.
-Inspect the recorded revisions and staleness reasons before reuse.
+Inspect the recorded revisions and staleness reasons before reuse. When a
+correction or regrouping changes the requirements or their qualification
+bindings, the previous Fit score remains available as history. Follow
+[Scoring](scoring-and-employer-analysis.md#person-fit-and-approved-wording) to
+bring affected jobs up to date.
+
 An exact requirement or history API lookup remains available for a retained
 meaning outside the active list and reports `active_in_library: false`. The
 complete retained canonical inventory remains available to explicit semantic

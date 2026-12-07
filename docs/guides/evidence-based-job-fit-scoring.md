@@ -30,8 +30,8 @@ The scoring boundary deliberately separates employer claims from candidate
 claims:
 
 - the captured posting supplies employer evidence, while Requirements owns
-  reusable Skills/Professional Experience meanings, direct job-local
-  Education/Languages demands and source occurrences;
+  reusable Skills/Professional Experience meanings, direct job-local demands
+  for education, languages, certifications and licenses, and source occurrences;
 - the versioned Candidate Profile owns experience, education, skills,
   Language / Proficiency, achievements,
   preferences, and evidence about the job seeker.
@@ -53,8 +53,9 @@ Fit assesses the typed requirements against permitted saved factual sources.
 Skills can use structured Skills and factual roles/achievements; Professional
 Experience uses factual roles/achievements; Education uses Education records or
 an explicitly offered equivalent-experience alternative; Languages uses only
-structured Language / Proficiency. An education experience route is recorded
-without asserting a degree. A row records the exact canonical or job-local
+structured Language / Proficiency. A certification or license requires a
+directly supporting saved credential record. An education experience route is
+recorded without asserting a degree. A row records the exact canonical or job-local
 demand identity, posting evidence, fit classification and supporting Profile
 sources.
 
@@ -115,11 +116,10 @@ skill and inspect where scoring and generated materials used it.
 
 ## Review Saved Changes When You Choose
 
-Saving facts, reviewing sources, changing a requirement or approving wording
-does not automatically start Fit reassessment, wording preparation or resume
-regeneration. An explicit Requirements correction performs its own source-bound
-model check and catalog comparison; it does not start follow-on Fit work. In the
-current Python source,
+Fit reassessment is explicit after saving facts, reviewing sources or changing
+requirements. A Requirements correction performs its own source-bound model
+check and catalog comparison. If it changes a scored requirement or binding,
+the previous score remains in history. In the current Python source,
 **Update affected matches** deliberately reviews saved inputs against the
 complete shared catalog. Newly saved evidence can affect previously missing
 support; current assessments are reused across jobs that reference the same
@@ -131,9 +131,9 @@ Factual support and approved expression remain separate. Exact current wording
 relations can be reused; remaining supported expression gaps are grouped by
 achievement for a reviewable proposal. A current section-backed match creates no
 achievement-wording gap; an already covered expression is not rewritten for
-stylistic variation. Missing wording does not lower factual fit, and approving
-wording does not prove a new capability or regenerate an
-accepted resume. The [Profile update guide](../user/candidate-profile.md#update-affected-matches)
+stylistic variation. Factual fit depends on saved evidence. Approving a new
+current expression can queue a refresh of an affected unapplied draft. Accepted
+PDFs remain available until a replacement is accepted. The [Profile update guide](../user/candidate-profile.md#update-affected-matches)
 owns the finite work limits, provider-cost caveat, partial results and explicit
 retry/cancellation steps. The source flow does not establish installed-release
 availability.

@@ -2,8 +2,8 @@ import type { APIResponse, Request, Response } from "@playwright/test";
 import { indeedPage } from "./indeed-data.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
-import { serveSavedAssessment } from "./search-assessment-data.js";
-import { modelSources, typedExtraction } from "./requirements-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
+import { typedExtraction } from "./requirements-data.js";
 import { action, terminal, test, expect, json, getJsonAfterIdle, completed, modelCall } from "../harness/fixtures.js";
 
 const storageKey = (operation: "preparation.run" | "preparation.retry") =>
@@ -291,10 +291,7 @@ test("the job pane recovers a dropped selected-job retry without changing its si
     const lookup = await api.get(lookupPath, { headers: lookupHeaders });
     expect(lookup.ok(), await lookup.text()).toBe(true);
     expect(await lookup.json()).toMatchObject({ runId: retry.runId });
-    const extraction = await modelCall(app, "requirements.extract");
-    expect(modelSources(extraction)[0]!.text).toBe(postings[0]!.description);
-    extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "capability", text: postings[0]!.description }] }));
-    await serveSavedAssessment(app, library, { analysisExpected: false, extractionExpected: false });
+    await serveSearchAssessment(app, library, postings[0]!.description);
     await completed(api, retry.runId);
 
     const resumed = await json<{ jobIds: string[]; steps: { jobId: string; stage: string; status: string }[] }>(

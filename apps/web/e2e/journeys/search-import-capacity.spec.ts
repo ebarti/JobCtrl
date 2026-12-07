@@ -16,7 +16,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   const { sources } = await json<{ sources: { path?: string[]; source_id: string }[] }>(api, "get", "/v1/profile/sources");
   const educationId = sources.find((row) => row.path?.[1] === "education_entries")!.source_id;
   const userSettings = await json<{ revision: number; workerActivitySlots: number; laneConcurrency: Record<string, number> }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0, resumeMode: "baseline" });
+  await json(api, "patch", "/v1/settings", { expectedRevision: userSettings.revision, dailyBudgetUsd: 0 });
   const discoverySettings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", {
     expectedRevision: discoverySettings.revision, boards: ["indeed"], hoursOld: 0, newJobLimit: 100, resultsPerSite: 100,
@@ -90,6 +90,7 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
   try {
     await expect(progress).toContainText(/100 new jobs/i);
     await expect(progress).toContainText("0 of 100 jobs assessed");
+    await expect(progress.getByRole("progressbar")).toBeVisible();
     const frozen = await json<{ targetRoute: string; jobIds: string[] }>(api, "get", "/v1/preparation/runs/" + runId);
     expect(frozen.targetRoute).toBe("per_job");
     expect(new Set(frozen.jobIds).size).toBe(100);
@@ -156,7 +157,8 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     }
     expect(qualificationCalls).toBe(1);
     expect(importModelCalls).toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
-    // Publication continues after the final model reply. Use the existing scale deadline.
+    // Owned processing still has to publish up to 100 PDFs after the final
+    // external reply. Use this scale journey's existing overall deadline.
     await expect(progress.getByRole("progressbar")).toHaveCount(0, { timeout: info.timeout });
     const search = await completed(api, runId);
     const searchElapsedMs = Date.now() - searchStartedAt;
@@ -187,7 +189,6 @@ test("Start search for 100 keeps Jobs current and prioritizes a queued URL impor
     expect(browserWrites).not.toContain("/v1/jobs/capture");
     await expect(imports.getByRole("link", { name: "Open job" })).toHaveAttribute("href", new RegExp(imported.job_id));
     await expect(progress.getByText(/^100(?: of 100)? jobs assessed$/)).toBeVisible();
-    await expect(progress.getByRole("progressbar")).toHaveCount(0);
     await expect(page.getByText("50 shown / 101 total", { exact: true })).toBeVisible();
     await expect(page.locator(".connection-pill")).toHaveText("Live");
     await expect.poll(async () => (await projections.get("/v1/digest")?.json())?.newMatches)

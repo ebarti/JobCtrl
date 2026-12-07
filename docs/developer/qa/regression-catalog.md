@@ -130,12 +130,13 @@ bindings using that receipt and complete the draft with no new provider call.
 
 Search rediscovery records source observations while preserving an accepted
 full posting. The Fit grid, detail and attention count must agree on changes
-to the scored evidence or accepted job demands. A same-demand catalog revision
-keeps the score current. A newer posting can await analysis independently of
-the score, and new material preparation still requires current Requirements.
-An accepted regrouping of the same source criteria preserves the score, makes
-zero new model calls on read and leaves new grouped qualifications pending.
-Subsequent qualification requires assessment of those exact groups.
+to the scored evidence or accepted job demands. A catalog revision that changes
+a scored binding makes the earlier score historical. A newer posting can await
+analysis independently of the score, and new material preparation still requires
+current Requirements. After regrouping the same source criteria, verify the
+unchanged historical score and its original evidence, the Jobs warning count,
+and zero new model calls on read. An explicit assessment qualifies the current
+groups before publishing a replacement score.
 
 Post-edit refresh of previously scored jobs requires explicit manual admission.
 A job with no prior score may resolve only its fixed requirement set during

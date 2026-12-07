@@ -21,7 +21,7 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       const signedIn = `<main>${header}
         <div>${about}<div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></div></main>
         <aside><h2>About the job</h2><p>Unrelated side panel.</p></aside>`;
-      const signedInReport = await inspect(signedIn);
+      const signedInReport = await inspect(signedIn, { status: 200 });
       expect(signedInReport).toEqual({ outcome: "captured", capturedUrl: postingUrl,
         description: expect.stringContaining(description), postingText: expect.stringContaining(`${title}\n${company}\n\n${description}`) });
       expect(JSON.stringify(signedInReport)).toContain(requirement);
@@ -46,6 +46,7 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(guest)).toEqual({ outcome: "captured", capturedUrl: postingUrl, description,
         postingText: `${title}\n\n${description}` });
 
+      expect(await inspect(signedIn, { status: 206 })).toEqual({ outcome: "unavailable" });
       expect(await inspect(signedIn, { status: 429 })).toEqual({ outcome: "rate_limited" });
       expect(await inspect(signedIn, { status: 403 })).toEqual({ outcome: "unavailable" });
       expect(await inspect(signedIn, { url: "https://www.linkedin.com/login" })).toEqual({ outcome: "unavailable" });
@@ -72,6 +73,13 @@ test("the packaged Chrome reader captures only the visible exact posting descrip
       expect(await inspect(markedBox(nested))).toEqual(invalidBoundary("prose_tag:div:other:p,em,ul,strong:31"));
       expect(await inspect(markedBox(`<p>${description}</p><ul><div>${requirement}</div></ul>`)))
         .toEqual(invalidBoundary("list_child:ul:div:-:0"));
+      for (const invalidSpacer of ["<span>Unbound text.</span>", '<span tabindex="0"> </span>']) {
+        expect(await inspect(markedBox(`<ul>${invalidSpacer}<li>${requirement}</li></ul>`)))
+          .toEqual(invalidBoundary("list_child:ul:span:-:0"));
+      }
+      for (const invalidList of ["<br><br>", `<br><li>${requirement}</li>`, `<li>${requirement}</li><br tabindex="0">`]) {
+        expect(await inspect(markedBox(`<ul>${invalidList}</ul>`))).toEqual(invalidBoundary("list_child:ul:br:-:0"));
+      }
       const disclosure = '<button type="button" aria-hidden="true" data-testid="expandable-text-button">more</button>';
       expect(await inspect(markedBox(`<p>${description}</p>${disclosure} Unbound trailing text.`)))
         .toEqual(invalidBoundary("toggle_trailing_text:span:button:-:0"));
@@ -281,7 +289,9 @@ test("the packaged Chrome worker expands only the exact posting description and 
       const content = textEllipsis ? `${ellipsisPreview}… ` : mixed ? `${description} <em>${mixedIntro}</em><div><span><strong>${requirement}</strong></span>
         <ul><li>${firstItem}<ol><li><span>${lastLine}</span></li></ol></li></ul></div>` :
         rich ? `<p><strong>${description}</strong></p><p><em>${requirement}</em></p>
-        <ul><li>${firstItem}</li></ul><p>${lastSection}</p><ul><li>${lastLine}</li></ul><p><br></p>` : `<p>${preview}</p>`;
+        <ul><span class="list-spacing"> </span><li>${firstItem}</li><br><br></ul><p>${lastSection}</p>
+        <ul><span class="list-spacing"> </span><li>${lastLine}</li><br><br></ul>
+        <p><br></p>` : `<p>${preview}</p>`;
       const about = wrapped
         ? `<div id="about-description" ${outerPosition}><span${wrapper}>${content}${unrelatedBranch}${moreButton}</span></div>`
         : `<p><span${wrapper}>${preview}${expanded}${concealed} ${moreButton}</span></p>`;

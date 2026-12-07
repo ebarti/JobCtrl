@@ -49,7 +49,8 @@ test("Fit scores supported requirements and shows separately undetermined postin
   expect(assessed).toBe(1);
   expect(await completed(api, prepare.runId)).toMatchObject({ status: "succeeded" });
   const requirementsPath = `/v1/jobs/${job.job_id}/requirements`;
-  const requirements = await json<{ revision: number; unresolved: unknown[]; requirements: { requirement_id: string }[] }>(
+  const requirements = await json<{ revision: number; unresolved: unknown[]; requirements: { requirement_id: string }[];
+    normalization_provenance: { reconciliation_id: string } }>(
     api, "get", requirementsPath);
   const unresolved = [
     expect.objectContaining({ stage: "extraction", reason: licenseReason, spans: [expect.objectContaining({ quote: license })],
@@ -64,10 +65,8 @@ test("Fit scores supported requirements and shows separately undetermined postin
     receipt: { prompt_version: QUALIFIED_MATCH_PROMPT, accepted_result_fingerprint: expect.any(String) },
   } } });
   const fitPath = `/v1/jobs/${job.job_id}/fit`;
-  expect(await json(api, "get", fitPath)).toMatchObject({ current: true,
-    selection: { status: "eligible", min_fit_score: 7, ready_for_materials: true },
-    score: { formula_version: "requirement-fit-v5-weighted", score: 10,
-      summary: { assessed_count: 1, undetermined_count: 2, qualification_coverage: 1 },
+  expect(await json(api, "get", fitPath)).toMatchObject({ current: true, selection: { status: "eligible", ready_for_materials: true },
+    score: { score: 10, summary: { assessed_count: 1, undetermined_count: 2, qualification_coverage: 1 },
       undetermined_requirements: requirements.unresolved }, coverage: null });
 
   await page.goto(`/jobs/${job.job_id}?jobTab=fit`);

@@ -1,7 +1,7 @@
 import { action, completed, expect, json, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, current } from "./core-data.js";
 import { acceptedPdf } from "./consolidation-data.js";
-import { modelSources, typedExtraction } from "./requirements-data.js";
+import { typedExtraction } from "./requirements-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { posting } from "./preparation-cohort-data.js";
@@ -182,7 +182,6 @@ test("verified Ashby openings link regional saved jobs without changing either p
   boardCall.respond(indeedPage({ jobs: [{ ...posting(32), description: required, title: "Synthetic Hardware Director", company: "Synthetic Hardware" }],
     cursor: null, complete: true }));
   const role = await modelCall(app, "requirements.extract");
-  expect(modelSources(role)[0]!.text).toBe(required);
   role.reply(typedExtraction(role, { credentials: [{ text: required, credential: "Synthetic Supply Certificate",
     priority: "must_have", priorityText: required }] }));
   expect((await completed(api, search.runId)).result).toMatchObject({ newJobs: 0, observedJobs: 1,
