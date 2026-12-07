@@ -10,6 +10,13 @@ test("Weighted Fit upgrades current judgments once, preserves manual and submitt
   const profile = structuredClone(baseline);
   profile.resume.language_entries = ["English", "French"].map(language => ({ id: language.toLowerCase(), language, proficiency: "Fluent" }));
   const { profile: savedProfile } = await createBaseline(api, profile);
+  // The predecessor's PDF audit verifies this built-in font on both CI platforms.
+  const { template } = await json<{ template: { templateId: string; activeVersion: { versionId: string } } }>(
+    api, "post", "/v1/resume-templates", { displayName: "Historical serif résumé", theme: { fontFamily: "serif" } },
+  );
+  await json(api, "post", "/v1/resume-templates/default", {
+    templateId: template.templateId, versionId: template.activeVersion.versionId, expectedRevision: 0,
+  });
   const { sources } = await json<{ sources: { source_id: string; path?: string[]; text: string }[] }>(api, "get", "/v1/profile/sources");
   const languages = ["English", "French", "Spanish"].map(language => ({
     language, proficiency: "Fluent", priority: "must_have" as const, text: "Required: fluent " + language + ".",
