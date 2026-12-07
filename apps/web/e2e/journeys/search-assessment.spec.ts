@@ -2551,6 +2551,9 @@ test("search reuses an already checked demand and reports a source edit before f
   expect(await json(api, "get", `/v1/action-runs/${started.runId}`)).toMatchObject({ status: "running" });
 
   next.respond(indeedPage({ jobs: [second], cursor: "owned-final", complete: false }));
+  const secondExtraction = await modelCall(worker, "requirements.extract");
+  expect(modelSources(secondExtraction)[0]!.text).toBe(second.description);
+  secondExtraction.reply(typedExtraction(secondExtraction, { requirements: [{ localId: "capability", text: second.description }] }));
   const finalPage = await boardPage(app);
   await expect.poll(async () => (await json<{ jobs: unknown[] }>(api, "get", "/v1/jobs")).jobs.length).toBe(2);
   const secondId = await saved(second.url);
@@ -2562,8 +2565,9 @@ test("search reuses an already checked demand and reports a source edit before f
   });
   const peerRequirement = (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${secondId}/requirements`)).requirements[0]!;
   expect(peerRequirement.requirement_id).toBe(requirement.requirement_id);
-  for (const operation of ["requirements.extract", "requirements.match_catalog"])
-    expect(app.external.calls.filter(call => call.body?.["operation"] === operation), operation).toHaveLength(1);
+  expect(peerRequirement.spans).toContainEqual(expect.objectContaining({ quote: second.description }));
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "requirements.extract")).toHaveLength(2);
+  expect(app.external.calls.filter(call => call.body?.["operation"] === "requirements.match_catalog")).toHaveLength(1);
   expect(peerRequirement.normalized_demand.demand_fingerprint).toBe(requirement.normalized_demand.demand_fingerprint);
   for (const fit of [original, peer])
     expect(fit.score).toMatchObject({ score: 10, core_status: "met", score_range: { low: 10, high: 10 },
