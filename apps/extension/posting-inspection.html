@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JobCtrl posting inspection</title>
+    <script type="module" src="/src/posting-inspection.ts"></script>
+    <style>
+      body { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; padding: 0 1rem; }
+      textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0 1rem; }
+      button { font: inherit; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Posting inspection</h1>
+      <p id="status" role="status"></p>
+      <button id="start" type="button" hidden></button>
+      <section id="result" hidden>
+        <label for="evidence">Captured evidence</label>
+        <textarea id="evidence" readonly rows="18"></textarea>
+        <a id="download" download>Save evidence</a>
+      </section>
+    </main>
+  </body>
+</html>

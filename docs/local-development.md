@@ -495,6 +495,29 @@ application journeys; see the [coverage ledger](developer/qa/python-journeys.md)
 and use an owned synthetic workspace. A build alone does not establish that the
 extension is paired or that a browser journey passed.
 
+### Inspect one Chrome posting
+
+Use the extension ID shown by Chrome in the following internal page URLs. The
+posting ID is the numeric ID in the LinkedIn job URL.
+
+- Open `chrome-extension://EXTENSION_ID/posting-inspection.html#TAB_ID/POSTING_ID`
+  and choose **Watch selected tab**. The page waits up to 90 seconds for that
+  tab to show the matching document and gives the normal reader up to 12
+  seconds to decide. Navigate the selected tab yourself if needed.
+- Open `chrome-extension://EXTENSION_ID/posting-inspection.html#POSTING_ID`
+  and choose **Arm next capture**. The arm is valid for 10 minutes and applies
+  once to JobCtrl's next owned acquisition of the exact posting. Trigger the
+  ordinary capture from JobCtrl. The extension saves the evidence to Chrome
+  session storage before it closes the owned tab.
+
+**Captured evidence** and **Save evidence** expose the same local JSON. It
+pairs the finalized reader result with the rendered sample that contributed
+to that result, when Chrome provided one. The sample records time, navigation
+response status when available, viewport, and bounded posting geometry and
+text. An unreachable document may yield a result without a rendered sample.
+The inspection itself makes no source request and sends no diagnostic content
+to the local API. Keep downloads private and out of version control.
+
 ## Docs Site
 
 The documentation under `docs/` (minus internal planning docs) is also a

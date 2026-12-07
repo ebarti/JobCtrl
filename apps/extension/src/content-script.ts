@@ -1,3 +1,4 @@
+import { PostingEvidenceCollector } from "./posting-inspection-evidence";
 import { leverPage, observeSelection, readControl, validatePage } from "./lever-controls";
 import {
   linkedinPosting, POSTING_CAPTURE_MESSAGE, POSTING_CAPTURE_TEXT_LIMIT, type DescriptionStage, type PostingCapturePageResponse,
@@ -50,7 +51,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message && typeof message === "object" && "type" in message) {
     const request = message as Record<string, unknown>;
     if (request.type === POSTING_CAPTURE_MESSAGE) {
-      sendResponse(readPostingDescription(request.jobId));
+      const evidence = request.inspect === true ? new PostingEvidenceCollector() : undefined;
+      const response = readPostingDescription(request.jobId, evidence);
+      let sample;
+      try { sample = evidence?.finish(); } catch { /* Diagnostics cannot change the reader decision. */ }
+      sendResponse(sample ? { ...response, sample } : response);
       return;
     }
     if (request.type === "jobctrl.lever.inspect" || request.type === "jobctrl.lever.observe" || request.type === "jobctrl.lever.check" || request.type === "jobctrl.lever.validate") {
@@ -80,7 +85,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return undefined;
 });
 
-function readPostingDescription(expectedJobId: unknown): PostingCapturePageResponse {
+function readPostingDescription(expectedJobId: unknown, evidence?: PostingEvidenceCollector): PostingCapturePageResponse {
   const posting = linkedinPosting(location.href);
   if (window !== window.top || !posting || posting.jobId !== expectedJobId) {
     return { outcome: "unavailable" };
@@ -88,13 +93,19 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
   const status = navigation?.responseStatus;
   // History API changes can update the address without loading new content.
-  if (linkedinPosting(navigation?.name)?.jobId !== posting.jobId || typeof status !== "number") {
-    return { outcome: "unavailable" };
+  const navigationMatches = linkedinPosting(navigation?.name)?.jobId === posting.jobId;
+  if (!navigationMatches) return { outcome: "unavailable" };
+  evidence?.match(status);
+  if (typeof status !== "number") return { outcome: "unavailable" };
+  if (evidence) {
+    for (const main of document.querySelectorAll<HTMLElement>("main, [role='main']")) evidence.note("main", main);
   }
   if (status === 429) return { outcome: "rate_limited" };
   if (status < 200 || status >= 300) return { outcome: "unavailable" };
   const modal = "dialog:modal, [aria-modal='true']";
-  if (Array.from(document.querySelectorAll<HTMLElement>(modal)).some(isVisiblePostingElement)) {
+  const openModal = Array.from(document.querySelectorAll<HTMLElement>(modal)).find(isVisiblePostingElement);
+  if (openModal) {
+    evidence?.note("modal", openModal);
     return { outcome: "loading", reason: "modal_open" };
   }
   const legacyDescriptions = document.querySelectorAll<HTMLElement>(
@@ -105,6 +116,7 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   let emptyLegacyRegion = false;
   for (const candidate of legacyDescriptions) {
     if (candidate.closest(OUTSIDE_POSTING)) continue;
+    evidence?.note("description_candidate", candidate);
     const candidateText = visiblePostingText(candidate);
     if (!candidateText) {
       emptyLegacyRegion = true;
@@ -118,13 +130,14 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
       return { outcome: "loading", reason: "description_not_ready", stage: "sections_conflict" };
     }
     if (candidateText.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
-    const panel = readPostingPanel(candidate, candidateText, posting.jobId);
+    evidence?.note("description", candidate, true);
+    const panel = readPostingPanel(candidate, candidateText, posting.jobId, evidence);
     if (!text) postingText = panel;
     else if (postingText !== panel) postingText = undefined;
     text = candidateText;
   }
   if (!text) {
-    const description = readSignedInPostingDescription();
+    const description = readSignedInPostingDescription(evidence);
     if (typeof description === "string") {
       const stage = description === "section_missing" && emptyLegacyRegion ? "visible_prose_missing" : description;
       return { outcome: "loading", reason: "description_not_ready", stage };
@@ -132,7 +145,8 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
     text = visiblePostingText(description);
     if (!text) return { outcome: "loading", reason: "description_not_ready", stage: "visible_prose_missing" };
     if (text.length > POSTING_CAPTURE_TEXT_LIMIT) return { outcome: "unavailable" };
-    const heading = readSignedInPostingHeading(description, posting.jobId);
+    evidence?.note("description", description, true);
+    const heading = readSignedInPostingHeading(description, posting.jobId, evidence);
     if (heading) postingText = boundedPostingText(heading, text);
   }
   return {
@@ -141,13 +155,14 @@ function readPostingDescription(expectedJobId: unknown): PostingCapturePageRespo
   };
 }
 
-function readSignedInPostingDescription(): HTMLElement | DescriptionStage {
+function readSignedInPostingDescription(evidence?: PostingEvidenceCollector): HTMLElement | DescriptionStage {
   const mains = Array.from(document.querySelectorAll<HTMLElement>("main, [role='main']")).filter(isVisiblePostingElement);
   if (mains.length > 1) return "sections_conflict";
   const primary = mains[0] ?? document;
   const headings = Array.from(primary.querySelectorAll<HTMLHeadingElement>("h2")).filter(heading =>
     !heading.closest(OUTSIDE_POSTING) && visiblePostingText(heading).toLowerCase() === "about the job",
   );
+  for (const heading of headings) evidence?.note("description_heading", heading, true);
   const [heading] = headings;
   if (!heading) return "section_missing";
   if (headings.length !== 1) return "sections_conflict";
@@ -157,6 +172,9 @@ function readSignedInPostingDescription(): HTMLElement | DescriptionStage {
   const label = heading.parentElement;
   const group = label?.parentElement;
   const description = label?.nextElementSibling;
+  if (label instanceof HTMLElement) evidence?.note("heading_wrapper", label);
+  if (group instanceof HTMLElement) evidence?.note("description_group", group);
+  if (description instanceof HTMLElement) evidence?.note("description_candidate", description);
   if (!(label instanceof HTMLDivElement) || label.childElementCount !== 1 ||
       !(group instanceof HTMLDivElement) || group.firstElementChild !== label ||
       group.querySelectorAll("h2").length !== 1 || !(description instanceof HTMLDivElement)) {
@@ -170,7 +188,7 @@ function readSignedInPostingDescription(): HTMLElement | DescriptionStage {
   return Array.from(prose).some(isVisiblePostingElement) ? description : "visible_prose_missing";
 }
 
-function readSignedInPostingHeading(description: HTMLElement, jobId: string): string | undefined {
+function readSignedInPostingHeading(description: HTMLElement, jobId: string, evidence?: PostingEvidenceCollector): string | undefined {
   const main = description.closest("main, [role='main']");
   const group = description.parentElement;
   const titleParts = document.title.trim().split(" | ");
@@ -202,11 +220,17 @@ function readSignedInPostingHeading(description: HTMLElement, jobId: string): st
       return url.origin === location.origin && url.pathname.startsWith("/company/") && isVisiblePostingElement(link) &&
         !hasConcealedPostingText(link);
     });
-    const visibleCompany = companyLinks.map(visiblePostingText).find(text => text === employer);
-    if (visibleCompany) return [`${titleText}\n${visibleCompany}`];
-    return companyLinks.some(link => link.getAttribute("aria-label") === `Company, ${employer}.`) ? [titleText] : [];
+    const visibleCompany = companyLinks.find(link => visiblePostingText(link) === employer);
+    if (visibleCompany || companyLinks.some(link => link.getAttribute("aria-label") === `Company, ${employer}.`)) {
+      return [{ title, company: visibleCompany ?? null, text: visibleCompany ? `${titleText}\n${employer}` : titleText }];
+    }
+    return [];
   });
-  return headings.length === 1 ? headings[0] : undefined;
+  const [heading] = headings;
+  if (!heading || headings.length !== 1) return undefined;
+  evidence?.note("title", heading.title, true);
+  evidence?.note("company", heading.company, true);
+  return heading.text;
 }
 
 function hasConcealedPostingText(element: HTMLElement): boolean {
@@ -219,7 +243,7 @@ function hasConcealedPostingText(element: HTMLElement): boolean {
   });
 }
 
-function readPostingPanel(description: HTMLElement, text: string, jobId: string): string | undefined {
+function readPostingPanel(description: HTMLElement, text: string, jobId: string, evidence?: PostingEvidenceCollector): string | undefined {
   const memberPane = description.closest(".jobs-details__main-content, .jobs-search__job-details--container");
   const pane = memberPane ?? description.closest(".core-rail");
   if (!pane) return undefined;
@@ -238,6 +262,9 @@ function readPostingPanel(description: HTMLElement, text: string, jobId: string)
   const location = pane.querySelector<HTMLElement>(memberPane
     ? ".job-details-jobs-unified-top-card__primary-description-container [itemprop='jobLocation'], .jobs-unified-top-card__bullet"
     : ".top-card-layout .topcard__flavor--bullet");
+  evidence?.note("title", title, true);
+  evidence?.note("company", employer, true);
+  evidence?.note("location", location, true);
   const heading = [titleText, visiblePostingText(employer), visiblePostingText(location)]
     .filter(Boolean).join("\n");
   return boundedPostingText(heading, text);

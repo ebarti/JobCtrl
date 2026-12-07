@@ -39,6 +39,7 @@ export default defineConfig({
       input: {
         background: resolve(rootDir, "src/background.ts"),
         popup: resolve(rootDir, "popup.html"),
+        "posting-inspection": resolve(rootDir, "posting-inspection.html"),
       },
       output: {
         entryFileNames: "[name].js",

@@ -13,6 +13,7 @@ import {
   postExtensionCapture,
 } from "./local-api";
 import { CaptureQueueUnavailableError, clearCaptureQueue, discardQueuedCapture, enqueueCapture, flushCaptureQueue, loadCaptureQueue } from "./queue";
+import { ARM_POSTING_INSPECTION } from "./posting-inspection-protocol";
 import { registerPostingCapture } from "./posting-capture";
 
 const TOKEN_STORAGE_KEY = "jobctrlExtensionCapabilityToken";
@@ -58,6 +59,7 @@ const savePostingCapturePairing = registerPostingCapture(browserApi, TOKEN_STORA
 const captureQueueStorage = browserApi.storage.local;
 
 browserApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message && typeof message === "object" && "type" in message && message.type === ARM_POSTING_INSPECTION) return;
   void handleMessage(browserApi, message).then(sendResponse, (error: unknown) => {
     sendResponse(errorResponse(error));
   });
