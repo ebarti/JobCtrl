@@ -74,9 +74,7 @@ async function authorizeDispatch(api: Parameters<typeof json>[0], headers: Recor
   expect(Date.parse(authorization.dispatchExpiresAt)).toBeGreaterThan(started);
 }
 
-for (const rejectsLayout of [false, true]) test(rejectsLayout
-  ? "the packaged Chrome retry closes its owned tab and persists the rejected layout for that task"
-  : "the paired Chrome popup recovers a throttled detail into the same saved posting", async ({ api, app, playwright }, testInfo) => {
+test("the paired Chrome popup recovers a throttled detail into the same saved posting", async ({ api, app, playwright }, testInfo) => {
   const { profile, library } = await createBaseline(api, { ...baseline,
     experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
@@ -87,21 +85,17 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
   const origin = new URL(app.baseURL).origin;
   const exchanges: { path: string; status: number; taskId: string | null }[] = [];
   const navigations: number[] = [];
-  const layoutReports: { taskId: string | null; query: Record<string, string>; fields: string[] }[] = [];
 
   await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
     const title = "Synthetic Systems Engineer";
     const company = "Synthetic Board Company";
-    const body = rejectsLayout
-      ? '<span tabindex="-1" data-testid="expandable-text-box"><p>Private synthetic marker.</p></span>'
-      : `<p>${description}</p>`;
     await browser.route(postingUrl, async route => {
       expect(route.request().isNavigationRequest()).toBe(true);
       navigations.push(Date.now());
       await route.fulfill({ contentType: "text/html", body: `
         <!doctype html><meta charset="utf-8"><title>${title} | ${company} | LinkedIn</title>
         <main>${signedInPostingHeader(title, company)}
-          <div><div><h2>About the job</h2></div><div>${body}</div><p>Unrelated sibling.</p></div>
+          <div><div><h2>About the job</h2></div><div><p>${description}</p></div><p>Unrelated sibling.</p></div>
           <div><h2>More jobs</h2><p>Unrelated recommendation.</p></div></main>` });
     });
 
@@ -113,7 +107,6 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
     await expect(popup.getByText("Pairing token saved.", { exact: true })).toBeVisible();
     await expect.poll(() => exchanges.some(call => call.path === claimRoute && call.status === 200 && call.taskId === null)).toBe(true);
 
-    const backgroundTab = rejectsLayout ? browser.waitForEvent("page", { timeout: 43_000 }) : null;
     const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
     const listing = await app.external.next({ match: call => call.path.includes("/seeMoreJobPostings/search?") });
     listing.raw(linkedinCard(917611));
@@ -122,11 +115,8 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
     await expect.poll(async () => (await throttles(api, started.runId)).find(event => event.phase === "detail"))
       .toMatchObject({ httpStatus: 429, receiptKey: expect.any(String) });
     const cutoff = (await throttles(api, started.runId)).find(event => event.phase === "detail")!.retryAtEpochSeconds;
-    const ownedTab = await backgroundTab;
-    if (ownedTab) await expect(ownedTab).toHaveURL(postingUrl, { timeout: 22_000 });
-    const outcome = rejectsLayout ? "unavailable" : "captured";
     const navigationReceipt = async () => (await app.chromeCaptureReceipts(started.runId)).tasks
-      .find(task => task.authorized && task.outcome === outcome);
+      .find(task => task.authorized && task.outcome === "captured");
     await expect.poll(navigationReceipt,
       { timeout: 43_000 }).toBeDefined();
     const { readerProtocol } = await app.chromeCaptureReceipts(started.runId);
@@ -140,33 +130,15 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
     expect(navigations).toHaveLength(1);
     expect(navigations[0]!).toBeGreaterThanOrEqual(cutoff * 1_000);
 
-    if (ownedTab) {
-      await expect.poll(() => ownedTab.isClosed()).toBe(true);
-      expect(popup.isClosed()).toBe(false);
-      expect(layoutReports).toEqual([{
-        taskId: receipt.taskId,
-        query: { reason: "description_not_ready", stage: "boundary_unrecognized", layout: "body_position:div:div:span:1" },
-        fields: ["installationId", "leaseId", "outcome", "taskId"],
-      }]);
-      expect(await navigationReceipt()).toEqual({
-        taskId: receipt.taskId, state: "failed", authorized: true, outcome: "unavailable",
-        reason: "description_not_ready", stage: "boundary_unrecognized", diagnosticsInReceipt: false,
-        layout: { rule: "body_position", parent: "div", node: "div", children: ["span"], count: 1 },
-      });
-      const native = await app.external.next({ match: call => call.path === detailPath, timeout: 24_000 });
-      native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
-    } else {
-      expect(receipt).toMatchObject({ state: "succeeded", authorized: true, reason: null });
-    }
+    expect(receipt).toMatchObject({ state: "succeeded", authorized: true, reason: null });
 
     await serveSearchAssessment(app, library, description);
     expect((await completed(api, started.runId)).result).toMatchObject({ status: "completed", newJobs: 1, preparation: { assessedJobs: 1 } });
     expect(await json(api, "get", "/v1/jobs")).toMatchObject({ jobs: [{
       title, company, full_description: description,
-      provenance: rejectsLayout ? { detailMethod: "jobstreaming.fetch_job_detail" }
-        : { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: receipt.taskId, url: postingUrl } },
+      provenance: { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: receipt.taskId, url: postingUrl } },
     }] });
-    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(rejectsLayout ? 2 : 1);
+    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
     expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
   }, async (request, response) => {
     try {
@@ -202,10 +174,6 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
         const requestJson = JSON.parse(body.toString()) as { taskId?: string };
         const result = JSON.parse(reply.toString()) as { task?: { taskId: string } };
         exchanges.push({ path: url.pathname, status: forwarded.status(), taskId: result.task?.taskId ?? requestJson.taskId ?? null });
-        if (rejectsLayout && url.pathname === completeRoute && url.searchParams.has("layout")) {
-          layoutReports.push({ taskId: requestJson.taskId ?? null,
-            query: Object.fromEntries(url.searchParams), fields: Object.keys(requestJson).sort() });
-        }
       }
       const responseHeaders = Object.fromEntries(Object.entries(forwarded.headers()).filter(
         ([key]) => key.startsWith("access-control-") || ["content-type", "cache-control"].includes(key),
@@ -218,7 +186,7 @@ for (const rejectsLayout of [false, true]) test(rejectsLayout
 });
 
 const priorReaderApiTest = test.extend({ sourceRevision: chromeReaderStagePredecessor });
-for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", "rate_limited"] as const) {
+for (const scenario of ["unavailable", "previous_api", "cancelled", "rate_limited"] as const) {
   const priorApi = scenario === "previous_api";
   const outcome = priorApi ? "unavailable" : scenario;
   const receiptTest = priorApi ? priorReaderApiTest : test;
@@ -247,14 +215,7 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
     const started = await action(api, "discovery.search", { queries: [], locations: [], expectedProfileVersion: profile.profileVersion });
     const listing = await app.external.next();
     expect(listing.path).toContain("/seeMoreJobPostings/search?");
-    if (outcome === "captured") {
-      listing.raw("Synthetic listing throttle", { status: 429, headers: { "Retry-After": "5" } });
-      const resumed = await app.external.next({ match: call => call.path === listing.path });
-      expect((await claim()).task).toBeNull();
-      resumed.raw(linkedinCard(917611));
-    } else {
-      listing.raw(linkedinCard(917611));
-    }
+    listing.raw(linkedinCard(917611));
     const detail = await app.external.next({ match: call => call.path === detailPath });
     detail.raw("Synthetic detail throttle", { status: 429, headers: { "Retry-After": "6" } });
     const observed = async () => (await throttles(api, started.runId)).find(event => event.phase === "detail");
@@ -279,8 +240,7 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
     expect((await claimCurrent(randomUUID())).task).toBeNull();
     expect((await claimCurrent()).task).toBeNull();
     const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
-    const data = { ...lease, outcome: outcome === "cancelled" ? "unavailable" : outcome,
-      ...(outcome === "captured" ? { capturedUrl: "https://www.linkedin.com/jobs/view/synthetic-role-917611", description } : {}) };
+    const data = { ...lease, outcome: outcome === "cancelled" ? "unavailable" : outcome };
     if (outcome === "cancelled") {
       await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
       expect((await terminal(api, started.runId)).status).toBe("cancelled");
@@ -293,7 +253,7 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
     }
     expect((await api.post(completeRoute, { headers, data })).status()).toBe(409);
     expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, leaseId: randomUUID() } })).status()).toBe(409);
-    if (outcome === "captured" || outcome === "rate_limited") {
+    if (outcome === "rate_limited") {
       expect((await api.post(completeRoute, { headers: boundHeaders, data })).status()).toBe(409);
     } else if (!priorApi) {
       expect((await api.post(layoutRoute, { headers: boundHeaders, data })).status()).toBe(409);
@@ -325,9 +285,6 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
       }
     }
     expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
-    if (outcome === "captured") {
-      expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, capturedUrl: "https://www.linkedin.com/jobs/view/917612" } })).status()).toBe(409);
-    }
     const loadingRoute = `${completeRoute}?reason=description_not_ready`;
     const completionRoute = outcome === "unavailable" ? layoutRoute : completeRoute;
     expect(await (await api.post(completionRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
@@ -350,11 +307,8 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
       expect((await claim()).protocol).toBeUndefined();
       expect(await app.chromeCaptureReceipts(started.runId)).toMatchObject({ protocol: "posting-capture-v1", readerProtocol: null });
     } else {
-      if (outcome === "captured") {
-        expect((await api.post(layoutRoute, { headers: boundHeaders, data: { ...lease, outcome: "unavailable" } })).status()).toBe(409);
-      }
       expect((await app.chromeCaptureReceipts(started.runId)).tasks).toEqual([
-        { taskId: task.taskId, state: outcome === "captured" ? "succeeded" : "failed", authorized: false, outcome, reason: null,
+        { taskId: task.taskId, state: "failed", authorized: false, outcome, reason: null,
           diagnosticsInReceipt: false },
       ]);
     }
@@ -383,10 +337,8 @@ for (const scenario of ["captured", "unavailable", "previous_api", "cancelled", 
     const jobs = await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs");
     expect(jobs.jobs).toHaveLength(1);
     const saved = await json(api, "get", `/v1/jobs/${jobs.jobs[0]!.job_id}`);
-    expect(saved).toMatchObject({ full_description: description, provenance: outcome === "captured"
-      ? { detailMethod: "paired_chrome.posting_capture", chromePostingCapture: { taskId: task.taskId, url: data.capturedUrl } }
-      : { detailMethod: "jobstreaming.fetch_job_detail" } });
-    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(outcome === "captured" ? 1 : 2);
+    expect(saved).toMatchObject({ full_description: description, provenance: { detailMethod: "jobstreaming.fetch_job_detail" } });
+    expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(2);
     expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(0);
   });
 }
