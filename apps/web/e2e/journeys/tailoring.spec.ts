@@ -194,13 +194,13 @@ test("legacy draft editing and explicit wording approval retain the accepted PDF
   expect(app.external.calls.slice(calls).filter((call) => call.path === "/model")).toHaveLength(0);
 });
 
-test("Prepare resume retries a Profile change during grouped wording coverage", async ({ api, app }) => {
+test("Fit retries a Profile change during grouped wording coverage before resume preparation", async ({ api, app }) => {
   const { posting, library, fit } = await createScoredFit(api, app, "coverage-profile-retry");
   const achievement = library.roles[0]!.achievements[0]!;
   const evidenceSourceId = `evidence:${achievement.source_refs[0]!.source_id}`;
   const coverageCallsBefore = app.external.calls.length;
-  const run = await action(api, "preparation.run", {
-    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  const assessing = api.post(`/v1/jobs/${posting.job_id}/fit/assess`, {
+    data: { expected_revision: fit.score.revision, prepare_wording: false, prepare_coverage: true },
   });
   const replyWithApprovedWording = (call: ExternalCall) => call.reply(groupedCoverageDecision(call, {
     evidenceSourceId,
@@ -221,6 +221,12 @@ test("Prepare resume retries a Profile change during grouped wording coverage", 
   const binding = (freshCoverage.body["context"] as GroupedCoverageContext).binding;
   expect(binding.requirements.map((row) => row.assessment_id)).toEqual(fit.score!.assessments.map((row) => row.assessment_id));
   replyWithApprovedWording(freshCoverage);
+  const coverage = await assessing;
+  expect(coverage.status(), await coverage.text()).toBe(200);
+  expect(await coverage.json()).toMatchObject({ coverage_preparation: { assessed_relations: 1 } });
+  const run = await action(api, "preparation.run", {
+    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  });
   await completed(api, run.runId);
   expect(app.external.calls.slice(coverageCallsBefore).filter((call) => call.path === "/model")
     .map((call) => call.body["operation"])).toEqual(["fit.wording-coverage-grouped", "fit.wording-coverage-grouped"]);
@@ -231,7 +237,7 @@ test("Prepare resume retries a Profile change during grouped wording coverage", 
   expect(composed.renders).toHaveLength(1);
 });
 
-test("Prepare resume retains grouped coverage across two unrelated Requirements publications", async ({ api, app }) => {
+test("Fit retains grouped wording coverage across two unrelated Requirements publications before resume preparation", async ({ api, app }) => {
   const { posting, library, fit, requirements } = await createScoredFit(api, app, "coverage-catalog-retry");
   const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
   // The scoring and Requirements lanes can overlap when no monetary cap serializes them.
@@ -244,8 +250,8 @@ test("Prepare resume retains grouped coverage across two unrelated Requirements 
     reusableVariantId: achievement.baseline_variant_id,
   }));
   const before = app.external.calls.length;
-  const run = await action(api, "preparation.run", {
-    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  const assessing = api.post(`/v1/jobs/${posting.job_id}/fit/assess`, {
+    data: { expected_revision: fit.score.revision, prepare_wording: false, prepare_coverage: true },
   });
   const held = await modelCall(app, "fit.wording-coverage-grouped");
   for (const demand of [
@@ -258,6 +264,12 @@ test("Prepare resume retains grouped coverage across two unrelated Requirements 
   expect(await json(api, "get", `/v1/jobs/${posting.job_id}/requirements`))
     .toMatchObject({ revision: requirements.revision, stale: false });
   replyWithApprovedWording(held);
+  const coverage = await assessing;
+  expect(coverage.status(), await coverage.text()).toBe(200);
+  expect(await coverage.json()).toMatchObject({ coverage_preparation: { assessed_relations: 1 } });
+  const run = await action(api, "preparation.run", {
+    recipe: "prepare", scope: "selected", job_ids: [posting.job_id], resume_mode: "tailored",
+  });
   await completed(api, run.runId);
   expect(app.external.calls.slice(before).filter((call) => call.path === "/model").map((call) => call.body["operation"]))
     .toEqual(["fit.wording-coverage-grouped", "requirements.extract", "requirements.match_catalog",
