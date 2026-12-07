@@ -118,24 +118,23 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     expect(importResponse.ok()).toBe(true);
     expect(importResponse.request().postDataJSON()).toEqual({ url: importedPosition.url });
     const importId = (await importResponse.json()).runId;
-    const importPage = await app.external.next({ match: (call) => call.path === "/posting-page" && call.body["url"] === importedPosition.url });
-    expect(importPage.path).toBe("/posting-page");
-    expect(importPage.body["url"]).toBe(importedPosition.url);
-    respondProducer(importPage, [importedPosition]);
     const imports = page.getByRole("region", { name: "Recent URL imports" });
-    await expect(imports).toContainText("Queued for model capacity");
-    await expect(imports).toContainText(importedPosition.url);
+    await expect(imports).toContainText(`${importedPosition.url} · Queued`);
     await expect(progress).toBeInViewport();
     await expect(imports).toBeInViewport();
     expect((await json<{ imports: unknown[] }>(api, "get", "/v1/jobs/url-imports")).imports).toContainEqual(
-      expect.objectContaining({ runId: importId, url: importedPosition.url, status: "waiting_for_capacity" }));
+      expect.objectContaining({ runId: importId, url: importedPosition.url, status: "queued" }));
+    expect(app.external.calls.filter(call => call.path === "/posting-page" && call.body["url"] === importedPosition.url)).toHaveLength(0);
     expect(app.external.calls.filter(call => call.body?.["operation"] === "page_interpretation")).toHaveLength(1);
     await info.attach("queued-url-and-search", { contentType: "image/png", body: await page.screenshot({ animations: "disabled" }) });
+    // The queued import needs a free worker slot before it can read its posting.
     respondProducer(searchLane, postings);
     const importModelCalls: string[] = [];
+    const expectedDescriptions = new Set(positions.map(posting => posting.description));
+    const extractedDescriptions = new Set<string>();
     let importElapsedMs: number | undefined;
     let qualificationCalls = 0;
-    while (qualificationCalls < positions.length || importModelCalls.length < 3) {
+    while (extractedDescriptions.size < positions.length || !qualificationCalls || importModelCalls.length < 3) {
       const call = await app.external.next();
       if (call.path === "/posting-page") {
         respondProducer(call, postings);
@@ -144,6 +143,10 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
       expect(call.path).toBe("/model");
       const operation = call.body["operation"];
       if (operation === "requirements.extract") {
+        const description = modelSources(call)[0]!.text;
+        expect(expectedDescriptions.has(description)).toBe(true);
+        expect(extractedDescriptions.has(description)).toBe(false);
+        extractedDescriptions.add(description);
         call.reply(typedExtraction(call, { education: [{ qualification: degree, text: requirement }] }));
       } else if (operation === "fit.qualification-batch") {
         qualificationCalls += 1;
@@ -164,6 +167,8 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
         }
       }
     }
+    expect(extractedDescriptions).toEqual(expectedDescriptions);
+    expect(qualificationCalls).toBe(1);
     expect(importModelCalls).toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
     // Publication continues after the final model reply. Use the existing scale deadline.
     await expect(progress.getByRole("progressbar")).toHaveCount(0, { timeout: info.timeout });
@@ -172,6 +177,11 @@ test("Start search for 100 keeps Jobs current while a URL import waits for enric
     const result = search["result"] as { newJobIds: string[] };
     expect(result).toMatchObject({ newJobs: 100, preparation: { assessedJobs: 100, failedJobs: 0, skippedJobs: 0 } });
     expect(new Set(result.newJobIds)).toEqual(new Set(frozen.jobIds));
+    const extractionReceipts = await app.requirementsExtractionReceipts();
+    expect(extractionReceipts).toHaveLength(100);
+    expect(extractionReceipts.every(receipt => receipt.status === "succeeded")).toBe(true);
+    expect(new Set(extractionReceipts.map(receipt => receipt.inputFingerprint)).size).toBe(100);
+    expect(await app.fitProviderReceipts()).toMatchObject([{ status: "succeeded" }]);
     const imported = (await completed(api, importId))["result"] as { job_id: string };
     expect(imported).toMatchObject({ url: importedPosition.url, title: importedPosition.title });
     expect(frozen.jobIds).not.toContain(imported.job_id);
