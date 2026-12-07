@@ -29,9 +29,15 @@ assessment success. A catalog revision that preserves the score’s validity
 keeps the success recorded. A source change that invalidates the assessment
 produces an explicit partial outcome and preserves the accepted score.
 The frozen cohort contains only newly committed job IDs; it never scans
-unrelated pending jobs or automatically reassesses prior scores. Coverage,
-wording and resume stages are excluded. Preparation's explicit `assess` recipe
-uses the same prerequisites for selected saved IDs without acquisition.
+unrelated pending jobs or automatically reassesses prior scores. A search
+admitted with draft preparation in tailored mode adds a wording checkpoint
+between factual Fit and composition. It requires a complete current Fit and the
+admitted minimum score, then reuses job-scoped Fit coverage against the exact
+accepted qualification and Requirements inputs. Profile owns authoring and
+approval. Pending proposals do not delay composition from approved wording.
+A coverage refusal retains Fit and lets a retry start at the unfinished wording
+checkpoint. Baseline drafts skip wording. Assessment-only search and the explicit
+`assess` recipe end at factual Fit.
 New preparation actions that refresh Requirements pin the same complete,
 compact catalog request as standalone refresh. Already admitted actions keep
 their original request format across recovery.

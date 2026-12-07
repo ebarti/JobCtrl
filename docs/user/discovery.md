@@ -249,10 +249,14 @@ many listings were received, already saved, excluded or still pending. A newly
 saved job and its independent assessment enter the database together. The worker
 can begin checking that job while another page or query is still pending.
 **Start search** also prepares a reviewable PDF for each eligible new posting
-that meets the saved minimum Fit score. It uses the saved résumé mode and
-approved wording. Search progress counts ready résumés after rendering. Open a
-job’s **Resume** tab to review its draft. An incomplete assessment, a score below
-the threshold, or a recorded eligibility blocker skips this step.
+that meets the saved minimum Fit score. In tailored mode, search checks which
+approved achievement wording covers the job's requirements and can prepare
+source-backed wording proposals for review. The PDF uses only currently
+approved wording. Search progress reports rendered drafts and proposals prepared
+for review separately. Open the **Resume** tab for the PDF and the **Fit** tab
+for wording gaps and proposal status. An incomplete assessment, a score below
+the threshold, or a recorded eligibility blocker skips wording and the PDF.
+Baseline mode uses the full approved baseline without wording checks.
 
 A previously saved job is counted as an observation and keeps its accepted Fit.
 If LinkedIn lists the same Ashby requisition under several cities, JobCtrl

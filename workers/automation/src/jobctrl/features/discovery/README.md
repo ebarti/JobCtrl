@@ -182,11 +182,13 @@ The complete application composes that existing action with Preparation's
 `search` recipe, using the same public run ID for source progress, checkpointed
 job stages and cancellation. Only newly committed `newJobIds` enter initial
 assessment. The Jobs launch requests `prepareResumes: true`, which adds
-composition and rendering for eligible jobs at the saved Fit threshold. This
-uses approved wording and leaves the draft ready for review. Its result adds
-`preparationAvailable: true` and `preparation` with `status`, `assessedJobs`,
-`failedJobs`, `readyResumes` for draft-enabled runs, and per-job
-`{jobId, stage, code}` failures. Existing `failures`
+composition and rendering for eligible jobs at the saved Fit threshold.
+Tailored draft admissions also run job-scoped wording preparation after factual
+Fit. Profile keeps any new proposal pending and composition uses approved wording.
+The result adds `preparationAvailable: true` and `preparation` with `status`,
+`assessedJobs`, `failedJobs`, `readyResumes` for draft-enabled runs, recorded
+`wordingProposals` and `wordingIssues` when wording preparation settles, and
+per-job `{jobId, stage, code}` failures. Existing `failures`
 contains source failures only. Either kind makes the overall result `partial`.
 The composite's `ok` is true only on complete success; `acquisitionStatus` retains
 the independent source status. `search_outcome(run_id)` returns that exact

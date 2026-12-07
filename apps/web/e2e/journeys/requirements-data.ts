@@ -24,10 +24,11 @@ const V18_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partiti
 const V19_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v19-job-refresh-demand-scope";
 const V20_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v20-job-refresh-source-passages";
 const V21_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v21-job-refresh-source-paths";
-export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse";
+const V22_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse";
+export const REFRESH_NORMALIZATION_PROMPT_VERSION = "requirements-capability-demand-partition-v23-job-refresh-qualification-scope";
+const SOURCE_PATH_PROMPTS = [V21_NORMALIZATION_PROMPT_VERSION, V22_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
 const SOURCE_SLOT_PROMPTS = [V15_NORMALIZATION_PROMPT_VERSION, V16_NORMALIZATION_PROMPT_VERSION, V17_NORMALIZATION_PROMPT_VERSION,
-  V18_NORMALIZATION_PROMPT_VERSION, V19_NORMALIZATION_PROMPT_VERSION, V20_NORMALIZATION_PROMPT_VERSION,
-  V21_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION];
+  V18_NORMALIZATION_PROMPT_VERSION, V19_NORMALIZATION_PROMPT_VERSION, V20_NORMALIZATION_PROMPT_VERSION, ...SOURCE_PATH_PROMPTS];
 const CITED_OCCURRENCE_PROMPTS = [V11_NORMALIZATION_PROMPT_VERSION, V12_NORMALIZATION_PROMPT_VERSION,
   V13_NORMALIZATION_PROMPT_VERSION, V14_NORMALIZATION_PROMPT_VERSION, ...SOURCE_SLOT_PROMPTS];
 const v7CohortPrompt = "requirements-capability-demand-partition-v7-cohort";
@@ -240,7 +241,7 @@ export function citationSelections(call: ExternalCall, references: CitationRefer
 
 export function modelCitationSelections(call: ExternalCall, references: CitationReference[]): ModelCitation[] {
   const selections = citationSelections(call, references);
-  if (![V21_NORMALIZATION_PROMPT_VERSION, REFRESH_NORMALIZATION_PROMPT_VERSION].includes(String(call.body["prompt_version"])))
+  if (!SOURCE_PATH_PROMPTS.includes(String(call.body["prompt_version"])))
     return selections;
   const context = call.body["context"] as {
     citation_segments: Record<string, [number, number]>;

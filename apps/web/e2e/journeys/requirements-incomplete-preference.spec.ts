@@ -1,7 +1,9 @@
 import { action, completed, expect, json, modelCall, test } from "../harness/fixtures.js";
-import { createBaseline } from "./core-data.js";
+import { baseline, createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
+import { qualificationBindings } from "./qualification-data.js";
 import { catalogContext, catalogMatching, catalogSource, EXTRACTION_PROMPT_VERSION, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION, typedExtraction } from "./requirements-data.js";
+import { captureReusePosting } from "./reuse-data.js";
 import { serveQualification } from "./search-assessment-data.js";
 
 test("an unfinished optional preference leaves the supported Fit demands assessable", async ({ api, app }) => {
@@ -70,4 +72,54 @@ test("catalog comparison retains the cited complete part of an unfinished option
   const fit = await fitting;
   expect(fit.status(), await fit.text()).toBe(200);
   expect(await json(api, "get", "/v1/jobs/" + job.job_id + "/fit")).toMatchObject({ current: true, score: { score: 10 } });
+});
+
+test("catalog normalization keeps an excluded employment condition out of Fit while preserving the mixed source quote", async ({ api, app }) => {
+  const name = "Warehouse lift control circuit diagnosis";
+  const definition = "Diagnose control circuit faults in warehouse lifts.";
+  const condition = "be available to travel on quarterly site visits";
+  const quote = `You must diagnose control circuit faults in warehouse lifts and ${condition}.`;
+  const authored = structuredClone(baseline);
+  authored.resume.experience_entries[0]!.bullets[0] = "Diagnosed control circuit faults in warehouse lifts and documented test sequences.";
+  const { library } = await createBaseline(api, authored);
+  const job = await captureReusePosting(api, "mixed-employment-condition", quote);
+  const path = `/v1/jobs/${job.job_id}`;
+
+  const refreshing = api.post(`${path}/requirements`, { data: { expected_posting_revision: job.revision, expected_revision: 0 } });
+  const extraction = await modelCall(app, "requirements.extract");
+  expect(extraction.body["instructions"]).toContain("Exclude location, travel, work authorization");
+  extraction.reply(typedExtraction(extraction, { requirements: [{ localId: "circuit", text: quote, category: "skill", name, definition }] }));
+  const matching = await modelCall(app, "requirements.match_catalog");
+  expect(matching.body["prompt_version"]).toBe(REFRESH_NORMALIZATION_PROMPT_VERSION);
+  expect(matching.body["instructions"]).toContain("Apply the extraction scope exclusions when interpreting evidence");
+  const context = catalogContext(matching);
+  expect(context.occurrences).toHaveLength(1);
+  expect(catalogSource(matching, context.occurrences[0]!.source_id)).toMatchObject({
+    original: { category: "skill", name, definition, spans: [expect.objectContaining({ quote })] },
+  });
+  matching.reply(catalogMatching(matching, { circuit: { verdict: "new" } }));
+  const published = await refreshing;
+  expect(published.status(), await published.text()).toBe(200);
+  const snapshot = await published.json();
+  expect(snapshot.requirements).toMatchObject([{
+    definition, spans: [expect.objectContaining({ quote })], canonical: { category: "skill", name, definition },
+    normalized_demand: { definition, demand_fingerprint: expect.any(String) },
+  }]);
+  const [requirement] = snapshot.requirements;
+
+  const fitting = api.post(`${path}/fit/assess`, { data: { expected_revision: 0, prepare_wording: false, prepare_coverage: false } });
+  await serveQualification(app, library, { beforeQualification: async (call) => {
+    const bindings = qualificationBindings(call);
+    expect(bindings).toMatchObject([{
+      requirement_id: requirement.requirement_id, demand_fingerprint: requirement.normalized_demand.demand_fingerprint, category: "skill",
+    }]);
+    const source = modelSources(call).find((row) => row.source_id === bindings[0]!.source_id)!;
+    expect(source.text).toContain(definition);
+    expect(source.text).not.toContain(condition);
+  } });
+  const assessed = await fitting;
+  expect(assessed.status(), await assessed.text()).toBe(200);
+  expect(await json(api, "get", `${path}/fit`)).toMatchObject({ current: true, score: { score: 10, assessments: [
+    { requirement_id: requirement.requirement_id, kind: "matched", strength: "direct" },
+  ] } });
 });
