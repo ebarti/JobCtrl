@@ -293,6 +293,9 @@ The **Not assessed** filter includes jobs without an accepted score.
 
 The search stays active until acquisition and the admitted assessments settle.
 It verifies each score against the current posting, requirements and Profile.
+The search banner counts jobs that still need attention. When a retry or a
+wording choice delivers the missing result for the same posting, its failure
+drops out of the banner. Preparation history retains the original attempt.
 Source failures and failed assessments are reported separately. Even if every
 source subsequently fails, jobs already admitted still receive assessment.
 Use **Request stop** to stop this search. An assessment another search still needs can continue. Accepted jobs, checks and scores

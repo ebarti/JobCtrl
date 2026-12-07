@@ -50,6 +50,12 @@ const runSchema = z.object({
   })).optional(),
   jobIds: z.array(z.string()), retryableJobIds: z.array(z.string()).optional(), createdAt: z.string(), updatedAt: z.string(), steps: z.array(stepSchema),
 });
+const searchProgressSchema = runSchema.extend({ currentPreparation: z.object({
+  status: z.enum(["partial", "succeeded"]), assessedJobs: z.number().int(), failedJobs: z.number().int(),
+  readyResumes: z.number().int().optional(), skippedJobs: z.number().int(), belowCutoff: z.number().int(),
+  skipped: z.array(z.object({ jobId: z.string(), reason: z.string() })),
+  failures: z.array(z.object({ jobId: z.string(), stage: z.string(), code: z.string().nullable() })),
+}).optional() });
 const executionSchema = z.object({ runId: z.string(), status: z.string(), errorCode: z.string().nullable().optional(),
   cancellationRequested: z.boolean(), cancellationDelivery: cancellationDeliverySchema }).passthrough();
 const listSchema = z.object({ runs: z.array(runSchema) });
@@ -108,6 +114,7 @@ export const preparationKeys = {
   all: (tenantId: string) => ["tenant", tenantId, "preparation"] as const,
   runs: (tenantId: string) => [...preparationKeys.all(tenantId), "runs"] as const,
   detail: (tenantId: string, runId: string) => [...preparationKeys.all(tenantId), "detail", runId] as const,
+  searchProgress: (tenantId: string) => [...preparationKeys.all(tenantId), "search-progress"] as const,
   reassessments: (tenantId: string) => [...preparationKeys.all(tenantId), "fit-reassessment"] as const,
 };
 
@@ -152,15 +159,32 @@ export function usePreviousPreparationRetry(record: SessionRequestIdentity, jobI
   });
 }
 
-/** The header and Jobs projections share the same workspace-bound bulk read. */
+/** Follow the selected search and recoveries belonging to its exact saved postings. */
 export function useSearchPreparationProgress({ runId, databaseInstanceId, enabled, active }: {
   runId: string | null; databaseInstanceId: string | undefined; enabled: boolean; active: boolean;
 }) {
-  const runs = usePreparationRuns({ enabled: enabled && Boolean(runId && databaseInstanceId), databaseInstanceId, active });
+  const tenantId = useTenantId();
+  const { http } = usePorts();
+  const runQuery = useQuery({
+    queryKey: [...preparationKeys.searchProgress(tenantId), databaseInstanceId, runId],
+    enabled: enabled && Boolean(runId && databaseInstanceId),
+    queryFn: async () => {
+      if (!runId || !databaseInstanceId) return null;
+      try {
+        return searchProgressSchema.parse(await http.json<unknown>("GET",
+          `/v1/preparation/runs/${encodeURIComponent(runId)}?view=search-progress`, { expectedDatabaseInstanceId: databaseInstanceId }));
+      } catch (error) {
+        if (error instanceof JobCtrlApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+    refetchInterval: active ? 3000 : false,
+    meta: { suppressGlobalErrorToast: true },
+  });
   const data = useMemo(() => {
     if (!enabled || !runId || !databaseInstanceId) return null;
-    const run = runs.data?.find((item) => item.runId === runId && item.recipe === "search");
-    if (!run) return null;
+    const run = runQuery.data;
+    if (!run || run.runId !== runId || run.recipe !== "search") return null;
     const targets = new Set(run.jobIds);
     const targetSteps = run.steps.filter((step) => step.jobId !== null && targets.has(step.jobId));
     const discovered = run.steps.some((step) => step.jobId === null && step.stage === "discover" && ["succeeded", "warning"].includes(step.status));
@@ -203,16 +227,17 @@ export function useSearchPreparationProgress({ runId, databaseInstanceId, enable
     return { phase: !active ? null : preparing ? "preparing" as const : discovered ? "assessing" as const : "acquiring" as const,
       checkpoint,
       readyResumes,
+      currentPreparation: run.currentPreparation,
       joined: run.sharedAssessments?.filter((item) => item.disposition === "joined").length ?? 0,
       reused: run.sharedAssessments?.filter((item) => item.disposition === "reused").length ?? 0,
-      belowCutoff: targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
+      belowCutoff: run.currentPreparation?.belowCutoff ?? targetSteps.filter((step) => step.stage === "compose" && step.result?.skip === "below_fit_threshold").length,
       postingRetryAt,
       assessedJobs: haveTargets ? fits.size : null,
       failedJobs: haveTargets ? new Set(failures.map((failure) => failure.jobId)).size : null,
       skippedJobs: haveTargets ? skipped.length : null, skipped,
       totalJobs: haveTargets ? targets.size : null, failures };
-  }, [runs.data, runId, databaseInstanceId, enabled, active]);
-  return { data, isError: runs.isError, error: runs.error };
+  }, [runQuery.data, runId, databaseInstanceId, enabled, active]);
+  return { data, isError: runQuery.isError, error: runQuery.error };
 }
 
 /** Actions may be queued before Preparation has opened its own checkpoint row. */
@@ -339,8 +364,16 @@ export function usePreparationCommands() {
 }
 
 export const preparationInvalidation: FeatureEventHandler = {
-  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated"] as const,
+  eventTypes: ["PreparationUpdated", "FitAssessed", "ProfileUpdated", "RequirementsUpdated", "JobUpdated", "ResumeRendered", "ResumeEdited", "FitCorrected", "FitRequirementCorrected", "ProfileWordingUpdated", "JobSourceObserved", "ActionCompleted"] as const,
   handle(event, invalidate) {
-    invalidate(event.eventType === "PreparationUpdated" ? preparationKeys.all(event.tenantId) : preparationKeys.reassessments(event.tenantId));
+    if (event.eventType === "ActionCompleted") {
+      if (event.feature === "preparation") invalidate(preparationKeys.searchProgress(event.tenantId));
+      return;
+    }
+    if (event.eventType === "PreparationUpdated") invalidate(preparationKeys.all(event.tenantId));
+    else {
+      invalidate(preparationKeys.searchProgress(event.tenantId));
+      invalidate(preparationKeys.reassessments(event.tenantId));
+    }
   },
 };

@@ -365,6 +365,14 @@ For a newer saved revision, the event belongs to the retry and records the
 current revision without an intake receipt key. Cancelling the retry stops its
 outstanding children and preserves completed stages.
 
+`GET /v1/preparation/runs/{runId}?view=search-progress` adds `currentPreparation`
+when a selected job's retry or wording continuation resolves an earlier failure.
+It checks the original search, job, posting revision and source hash, current Fit,
+and any delivered PDF. A submitted PDF keeps its delivery status. A valid retry that
+skips a draft reports the saved Fit or language outcome and zero PDFs. If the
+retry encounters a different failing stage, the summary identifies that stage.
+The ordinary run detail and the action receipt retain the original attempts.
+
 Older searches that were admitted with a supplemental wording step retain the
 following recovery behavior. After such a search registers a current PDF from fixed approved wording, any
 supplemental wording check can remain pending while runnable saved jobs still

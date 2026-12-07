@@ -5,6 +5,7 @@ from starlette.routing import Route
 
 from jobctrl.app.errors import AppError
 from jobctrl.app.preparation import PreparationService
+from jobctrl.app.preparation_search_progress import search_progress
 
 
 def build_routes(service: PreparationService, reassessment) -> tuple[Route, ...]:
@@ -15,7 +16,10 @@ def build_routes(service: PreparationService, reassessment) -> tuple[Route, ...]
         return JSONResponse(service.list_runs(int(raw)))
 
     async def detail(request):
-        return JSONResponse(service.get_run(request.path_params["run_id"]))
+        run_id = request.path_params["run_id"]
+        if request.query_params.get("view") == "search-progress":
+            return JSONResponse(search_progress(service, run_id))
+        return JSONResponse(service.get_run(run_id))
 
     async def preview_reassessment(request):
         return JSONResponse(reassessment.preview(request.path_params["run_id"], request.path_params["job_id"]))
