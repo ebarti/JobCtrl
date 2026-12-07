@@ -1091,7 +1091,9 @@ class ResumesService:
         binding = _draft_fit_binding or revision.get("draft_fit_binding")
         if binding and binding.get("job_id", state["job_id"]) != state["job_id"]:
             raise ResumeError("vacancy_identity_changed")
-        binding = self._fence_revision(revision, None, draft_fit=binding, check_selection_scope=not revision["renders"])
+        # An approved-text-first composition pins its selection before supplemental coverage.
+        check_selection_scope = not revision["renders"] and not revision.get("fixed_wording_coverage")
+        binding = self._fence_revision(revision, None, draft_fit=binding, check_selection_scope=check_selection_scope)
         try:
             artifact = self.render_revision(resume_id, revision)
             attempt = {"status": "rendered", "artifact_id": artifact["artifact_id"], "created_at": now()}
@@ -1104,7 +1106,7 @@ class ResumesService:
         def mutate(latest, conn):
             if cancelled():
                 raise ResumeError("resume_action_cancelled")
-            self._fence_revision(revision, conn, draft_fit=binding, check_selection_scope=not revision["renders"])
+            self._fence_revision(revision, conn, draft_fit=binding, check_selection_scope=check_selection_scope)
             if _draft_fit_binding:
                 self._assert_search_revision(latest, state["job_id"], revision["revision_id"], binding, conn)
             if self.frozen(latest["job_id"], conn):
