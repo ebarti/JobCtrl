@@ -2062,8 +2062,15 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   const second = await app.external.next({ match: call => call.path === "/posting-page" && call.body["url"] === posting.url });
   await servePostingAssessment(assessments(app), library, posting, { pageRequest: second });
   replyWordingGroup(await modelCall(app, "fit.wording-coverage-grouped"), library);
-  await confirmSearchWordingGap(app, library);
+  const wholeGroup = await modelCall(app, "fit.wording-coverage-grouped");
+  expect(wholeGroup.body["prompt_version"]).toBe("fit-wording-coverage-demand-v1");
+  // The held call owns the running receipt after the fixed-job receipt settles.
+  const heldReceipts = await app.wordingCoverageReceipts();
+  expect(heldReceipts.map(receipt => receipt.status).sort()).toEqual(["running", "succeeded"]);
+  const wholeGroupReceipt = heldReceipts.find(receipt => receipt.status === "running")!;
+  replyWordingGroup(wholeGroup, library);
   const authoring = await modelCall(app, "profile.wording_authoring");
+  expect(authoring.body["context"]).toMatchObject({ support_receipt_id: wholeGroupReceipt.receiptId });
   const achievement = library.roles[0]!.achievements[0]!;
   const text = "Documented the recovery process for the durable workflow service I implemented.";
   authoring.reply({ support: "supported", text, rationale: "Use the recorded workflow achievement.",
@@ -2083,9 +2090,8 @@ previousSearchTest("a parked Search posting leaves supplemental wording availabl
   const receipts = await app.wordingCoverageReceipts();
   expect(receipts).toHaveLength(2);
   expect(receipts.every(receipt => receipt.status === "succeeded")).toBe(true);
-  expect(receipts.map(receipt => receipt.receiptId)).toContain(
-    (authoring.body["context"] as { support_receipt_id: string }).support_receipt_id,
-  );
+  expect(receipts.map(receipt => receipt.receiptId).sort())
+    .toEqual(heldReceipts.map(receipt => receipt.receiptId).sort());
 });
 
 test("search reports a saved job's refused person fit separately from successful source acquisition", async ({ api, app, page }) => {
