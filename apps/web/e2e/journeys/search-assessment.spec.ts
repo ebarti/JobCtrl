@@ -2458,10 +2458,11 @@ test("search cancellation after a worker kill during fit seals preparation and r
   source.respond(indeedPage({ jobs: [posting], cursor: null, complete: true }));
   let cohort: string[] = [];
   await serveSearchAssessment(app, library, posting.description, { beforeQualification: async (call) => {
-    const preparing = await json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
-    expect(preparing.cohortFrozen).toBe(true);
-    expect(preparing.jobIds).toHaveLength(1);
-    cohort = preparing.jobIds;
+    const preparing = () => json<{ cohortFrozen: boolean; jobIds: string[] }>(api, "get", `/v1/preparation/runs/${started.runId}`);
+    // Shared Fit can start while acquisition still owns the cohort.
+    await expect.poll(async () => (await preparing()).cohortFrozen).toBe(true);
+    cohort = (await preparing()).jobIds;
+    expect(cohort).toHaveLength(1);
     // Once restarted, the worker can immediately settle the lost provider reply.
     // Request cancellation while the old worker has exited and the search is still active.
     const replacement = await app.restartWorker(undefined, async () => {
