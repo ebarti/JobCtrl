@@ -763,9 +763,18 @@ test("a complete catalog above one MiB reaches the provider and a refusal preser
   const fresh = await captureReusePosting(api, "full-input-first-attempt", revisedDescription);
   expect(await latest(fresh.job_id)).toBeNull();
   const beforeFirst = app.external.calls.length;
-  const attempting = api.post(`/v1/jobs/${fresh.job_id}/requirements`, {
+  const attempt = () => api.post(`/v1/jobs/${fresh.job_id}/requirements`, {
     data: { expected_posting_revision: fresh.revision, expected_revision: 0, force: true },
   });
+  const blocked = await attempt();
+  expect(blocked.status(), await blocked.text()).toBe(409);
+  expect(await blocked.json()).toMatchObject({ error: { code: "spend_accounting_unresolved" } });
+  expect(app.external.calls).toHaveLength(beforeFirst);
+  // The earlier provider refusal did not settle spending. Explicitly select
+  // unlimited monetary policy to exercise fresh work without inventing usage.
+  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
+  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
+  const attempting = attempt();
   const firstExtraction = await modelCall(app, "requirements.extract");
   firstExtraction.reply(extracted(firstExtraction, true));
   const firstMatching = await modelCall(app, "requirements.match_catalog");
