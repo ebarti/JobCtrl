@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { TestInfo } from "@playwright/test";
 import { indeedPage } from "./indeed-data.js";
 import { linkedinCard, linkedinLocatedCard } from "./linkedin-data.js";
 import { test, expect, getJsonAfterIdle, json, action, completed, terminal, modelCall, type ApplicationStack, type ExternalCall } from "../harness/fixtures.js";
@@ -324,23 +325,7 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   authoring.reply({ support: "supported", text: "Documented the recovery process for the durable workflow service I implemented.",
     rationale: "Only the recorded recovery work is expressed.", citations: citeSources(authoring, [achievement.source_refs[0]!.source_id]) });
   for (const _posting of postings.slice(1)) {
-    const local = await modelCall(app, "fit.wording-coverage-grouped").catch(async error => {
-      const [preparation, receipts] = await Promise.allSettled([
-        api.get(`/v1/preparation/runs/${search.runId}`, { timeout: 3_000 }).then(async response => {
-          if (!response.ok()) return { httpStatus: response.status() };
-          const { status, steps } = await response.json() as {
-            status: string; steps: { jobId: string; stage: string; status: string; errorCode: string | null }[];
-          };
-          return { status, steps: steps.map(({ jobId, stage, status, errorCode }) => ({ jobId, stage, status, errorCode })) };
-        }),
-        app.wordingCoverageReceipts(),
-      ]);
-      await testInfo.attach("supplemental-wording-state", {
-        contentType: "application/json",
-        body: JSON.stringify({ runId: search.runId, preparation, receipts }),
-      }).catch(() => undefined);
-      throw error;
-    });
+    const local = await searchWordingCall(api, app, search.runId, testInfo);
     const binding = (local.body["context"] as GroupedCoverageContext).binding;
     expect(binding.requirements).toHaveLength(1);
     expect((local.body["context"] as GroupedCoverageContext).missing_relations.every(row =>
@@ -518,7 +503,7 @@ test("individual approval during a paid Fit retains factual authority and select
 previousSearchTest.describe("approval after the Fit checkpoint", () => {
   test.use({ cohortBoundaryDebugger: true });
 
-  previousSearchTest("approval before legacy Search composes selects the new current wording without replacing Fit", async ({ api, app }) => {
+  previousSearchTest("approval before legacy Search composes selects the new current wording without replacing Fit", async ({ api, app }, testInfo) => {
     const { profile, library } = await createBaseline(api);
     const achievement = library.roles[0]!.achievements[0]!;
     const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -548,7 +533,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     } finally {
       await app.resumeCohortBoundary();
     }
-    const coverage = await modelCall(app, "fit.wording-coverage-grouped");
+    const coverage = await searchWordingCall(api, app, started.runId, testInfo);
     const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
     const early = (await json<{ resumes: Resume[] }>(api, "get", path)).resumes;
     expect(early).toHaveLength(1);
@@ -935,7 +920,7 @@ previousSearchTest.describe("checkpointed search composition", () => {
   test.use({ cohortBoundaryDebugger: true });
 
   for (const change of ["pending wording", "authored facts"] as const) {
-    previousSearchTest(`search compose checkpoint compares effective Profile after ${change} change`, async ({ api, app }) => {
+    previousSearchTest(`search compose checkpoint compares effective Profile after ${change} change`, async ({ api, app }, testInfo) => {
       const { library, profile } = await createBaseline(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const started = await admitPreviousSearch(api, app, { ...draftSearch, prepareResumes: true });
@@ -964,7 +949,7 @@ previousSearchTest.describe("checkpointed search composition", () => {
         await app.resumeCohortBoundary();
       }
       if (change === "pending wording") {
-        const grouped = await modelCall(app, "fit.wording-coverage-grouped");
+        const grouped = await searchWordingCall(api, app, started.runId, testInfo);
         grouped.reply(groupedCoverageDecision(grouped, {
           evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,
           status: "covered", action: "reuse_approved", reusableVariantId: achievement.baseline_variant_id,
@@ -1391,6 +1376,34 @@ function replyWordingGroup(call: ExternalCall, library: Library, covered = false
       : { status: "not_covered", action: "propose_wording", gapRequirementIds: binding.requirements.map((row) => row.requirement_id) }),
   }));
   return achievement.achievement_id;
+}
+
+async function searchWordingCall(api: Parameters<typeof json>[0], app: ApplicationStack, runId: string, testInfo: TestInfo) {
+  try {
+    return await modelCall(app, "fit.wording-coverage-grouped");
+  } catch (error) {
+    async function read<T>(path: string): Promise<T> {
+      const response = await api.get(path, { timeout: 3_000 });
+      if (!response.ok()) throw new Error(`GET ${path}: ${response.status()}`);
+      return response.json() as Promise<T>;
+    }
+    type ActionState = { action: string; runId: string; status: string; errorCode: string | null; updatedAt: string };
+    type StageState = { jobId: string; stage: string; status: string; errorCode: string | null; updatedAt: string };
+    const actionState = ({ action, runId, status, errorCode, updatedAt }: ActionState) => ({ action, runId, status, errorCode, updatedAt });
+    const [parent, children, preparation, receipts] = await Promise.allSettled([
+      read<ActionState>(`/v1/action-runs/${runId}`).then(actionState),
+      read<{ runs: ActionState[] }>("/v1/action-runs?action=preparation.assess_discovered").then(({ runs }) => runs.map(actionState)),
+      read<{ status: string; steps: StageState[] }>(`/v1/preparation/runs/${runId}`).then(({ status, steps }) => ({
+        status, steps: steps.map(({ jobId, stage, status, errorCode, updatedAt }) => ({ jobId, stage, status, errorCode, updatedAt })),
+      })),
+      app.wordingCoverageReceipts(),
+    ]);
+    await testInfo.attach("search-wording-state", {
+      contentType: "application/json",
+      body: JSON.stringify({ runId, parent, children, preparation, receipts }),
+    }).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function confirmSearchWordingGap(app: ApplicationStack, library: Library) {
