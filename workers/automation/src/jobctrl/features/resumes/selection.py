@@ -1,6 +1,9 @@
 """Choose achievements by recorded, job-local requirement evidence. Never author résumé text."""
 
 import asyncio
+import re
+from collections import Counter
+from copy import deepcopy
 from uuid import uuid4
 
 from jobctrl.app.errors import AppError
@@ -9,6 +12,7 @@ from jobctrl.app.model_custody import current_owner, model_call_scope
 from jobctrl.features.profile import current_wording
 from jobctrl.features.requirements import snapshot_items
 from jobctrl.semantic import DeterminationModel
+from jobctrl.semantic.schema import literal_schema_fits
 
 from .domain import ResumeError, digest, variants_for
 
@@ -115,6 +119,18 @@ def evidence_scope(rows, pending):
                    "pending": {row["requirement_id"]: [row["candidate_achievement_ids"], row["excluded_variant_ids"]] for row in pending}})
 
 
+def _incomplete_baseline_id(returned, expected):
+    # Profile's baseline identifiers carry a SHA-256 digest. Only recognize an
+    # incomplete copy with one contiguous omission; it never identifies a source.
+    prefix = "profile:baseline-wording:"
+    short = returned.removeprefix(prefix)
+    full = expected.removeprefix(prefix)
+    return (returned.startswith(prefix) and expected.startswith(prefix)
+            and re.fullmatch("[0-9a-f]{1,63}", short) is not None
+            and re.fullmatch("[0-9a-f]{64}", full) is not None
+            and any(full.startswith(short[:i]) and full.endswith(short[i:]) for i in range(len(short) + 1)))
+
+
 def _validate(value, pending, candidates, resolved_quotes):
     from pydantic import ValidationError
     try:
@@ -122,7 +138,8 @@ def _validate(value, pending, candidates, resolved_quotes):
     except ValidationError:
         raise ResumeError("resume_selection_invalid") from None
     by_id = {r["requirement_id"]: r for r in pending}
-    texts = {(key, v["variant_id"]): v["text"] for key, vs in candidates.items() for v in vs}
+    variants = {v["variant_id"]: v for vs in candidates.values() for v in vs}
+    text_counts = Counter(v["text"] for v in variants.values())
     result = {}
     seen = set()
     for row in answer.decisions:
@@ -141,11 +158,31 @@ def _validate(value, pending, candidates, resolved_quotes):
             raise ResumeError("resume_selection_invalid", "The selection did not cite the supplied requirement.")
         ids = [e.achievement_id for e in row.evidence]
         allowed = by_id[row.requirement_id]["candidate_achievement_ids"]
-        if (len(set(ids)) != len(ids) or not set(ids).issubset(allowed)
-                or any(e.variant_id in by_id[row.requirement_id]["excluded_variant_ids"] or not e.quote.strip()
-                       or e.quote not in texts.get((e.achievement_id, e.variant_id), "") for e in row.evidence)):
-            raise ResumeError("resume_selection_invalid", "The selection did not cite the offered approved achievement wording.")
-        result[row.requirement_id] = {"achievement_ids": ids, "citations": row.model_dump()}
+        invalid = "The selection did not cite the offered approved achievement wording."
+        if len(set(ids)) != len(ids) or not set(ids).issubset(allowed):
+            raise ResumeError("resume_selection_invalid", invalid)
+        citations = row.model_dump()
+        bindings = []
+        for evidence in citations["evidence"]:
+            achievement = evidence["achievement_id"]
+            returned = evidence["variant_id"]
+            quote = evidence["quote"]
+            variant = variants.get(returned)
+            if variant is None and len(candidates[achievement]) == 1 and text_counts[quote] == 1:
+                only = candidates[achievement][0]
+                if only["text"] == quote and _incomplete_baseline_id(returned, only["variant_id"]):
+                    variant = only
+                    evidence["variant_id"] = only["variant_id"]
+                    bindings.append({"method": "unique_full_approved_wording_v1", "achievement_id": achievement,
+                                     "returned_variant_id": returned, "variant_id": only["variant_id"],
+                                     "revision": only["revision"], "approval_id": only["approval_id"]})
+            if (variant is None or variant["achievement_id"] != achievement
+                    or variant["variant_id"] in by_id[ident]["excluded_variant_ids"]
+                    or not quote.strip() or quote not in variant["text"]):
+                raise ResumeError("resume_selection_invalid", invalid)
+        result[ident] = {"achievement_ids": ids, "citations": citations}
+        if bindings:
+            result[ident]["citation_bindings"] = bindings
     if result.keys() != by_id.keys():
         raise ResumeError("resume_selection_invalid", "The model did not return each offered requirement exactly once.")
     return result
@@ -205,6 +242,14 @@ async def _supplement(service, candidates, pending, rows, job, *, cancelled, ope
         "instructions": _instructions("Return one decision per entry of context.requirements, with its exact requirement_id "
             "and a verbatim requirement_quote. Omit context.resolved_requirements from the answer: their selected "
             "achievements are fixed and supplied only to avoid redundant examples.")}
+    contextual = request
+    schema = deepcopy(contextual["response_schema"])
+    variant_ids = [w["variant_id"] for achievement in achievements for w in achievement["wordings"]]
+    schema["$defs"]["Evidence"]["properties"]["variant_id"]["enum"] = variant_ids
+    if literal_schema_fits(schema):
+        request = {**contextual, "prompt_version": "job-relevance-selection-v3-wording-ids", "response_schema": schema}
+    wires = (request, contextual, legacy) if request is not contextual else (contextual, legacy)
+    offered_candidates = {key: vs for key, vs in candidates.items() if key in offered}
     # Keep the original source key across wire versions and model settings.
     source_key = digest(legacy)
     work_key = "resume-selection:" + source_key
@@ -218,7 +263,7 @@ async def _supplement(service, candidates, pending, rows, job, *, cancelled, ope
     reference = {"operation_id": "selection-reference:" + digest([source_owner, job["job_id"]]), "input_hash": source_key}
 
     def checked_result(value, provenance):
-        return _validate(value, pending, candidates, resolved_quotes), {key: provenance[key] for key in
+        return _validate(value, pending, offered_candidates, resolved_quotes), {key: provenance[key] for key in
             ("receipt_id", "input_fingerprint", "provider", "model", "lane", "prompt_version")}
 
     async def attempt():
@@ -247,7 +292,6 @@ async def _supplement(service, candidates, pending, rows, job, *, cancelled, ope
                 # A crash can leave another source revision's provider charge unsettled.
                 model.receipts_for_child_owners(search_owner, OPERATION, require_settled=True)
             execution = model.freeze_execution()
-            wires = (request, legacy)
             fingerprints = [model.fingerprint(**wire, execution=execution) for wire in wires]
             if binding:
                 original_wire = next((wire for wire in wires if wire["prompt_version"] == receipt["prompt_version"]), None)

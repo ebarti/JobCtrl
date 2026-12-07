@@ -23,7 +23,13 @@ source inputs can reuse a validated result. The selector decides only requiremen
 still awaiting a choice. A response may quote a fixed requirement with an empty
 evidence list. JobCtrl preserves its existing achievement selection and uses only
 the requested decisions. A retry revalidates older paid responses against their
-exact source inputs. The revision’s `achievement_selection`
+exact source inputs. The current schema enumerates offered wording IDs when
+they fit provider limits. A retained response may contain a baseline ID with a
+contiguous part of its digest missing. The selector can bind it to the selected
+achievement’s sole eligible wording only when the complete quoted text matches
+that wording and uniquely identifies it in the offered inventory. A recovered
+citation records the raw ID, resolved ID, approval, revision and binding method.
+The original model receipt stays immutable. The revision’s `achievement_selection`
 records job, Fit, requirement and Profile revisions, included and omitted
 achievement IDs, and the decisions behind them. Each printed bullet uses exact
 approved wording, in authored order. A historical achievement with ambiguous
