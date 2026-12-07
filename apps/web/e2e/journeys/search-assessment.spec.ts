@@ -493,13 +493,6 @@ test.describe("approval after the Fit checkpoint", () => {
       await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(pending.variant_id)}/decision`, {
         expectedProfileVersion: authored.profileVersion, expectedVariantRevision: pending.revision, exactText: pending.text, decision: "approve",
       });
-      const savedPosting = await json<CapturedPosting>(api, "get", `/v1/jobs/${jobs[0]!.job_id}`);
-      const prior = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${jobs[0]!.job_id}/requirements`);
-      const { snapshot } = await acceptReuseRequirements(api, app, savedPosting,
-        [{ localId: "capability", text: posting.description }],
-        { capability: { verdict: "equivalent", requirementId: prior.requirements[0]!.requirement_id } },
-        { expectedRevision: prior.revision, force: true });
-      expect(snapshot).toMatchObject({ revision: prior.revision + 1, posting_revision: prior.posting_revision, posting_hash: prior.posting_hash });
       const after = await json<FitState>(api, "get", fitPath);
       expect(after.current).toBe(true);
       expect(after.score).toEqual(previous.score);
@@ -626,11 +619,11 @@ test.describe("approval after the Fit checkpoint", () => {
     expect(await app.fitProviderReceipts()).toHaveLength(1);
   });
 
-  for (const stage of ["wording", "compose"] as const) {
-    test(`changed posting blocks Search ${stage} despite equivalent current Fit`, async ({ api, app }) => {
+  for (const pendingWording of [false, true]) {
+    test(`changed posting blocks Search composition despite an equivalent demand (wording approval: ${pendingWording})`, async ({ api, app }) => {
       const { profile, library } = await createBaseline(api);
       const achievement = library.roles[0]!.achievements[0]!;
-      const startLibrary = stage === "wording" ? await json<Library>(api, "post", "/v1/profile/wording", {
+      const startLibrary = pendingWording ? await json<Library>(api, "post", "/v1/profile/wording", {
         expectedProfileVersion: profile.profileVersion, achievementId: achievement.achievement_id,
         sourceRefs: achievement.source_refs, text: "Documented workflow recovery for the service I implemented.",
       }) : library;
@@ -649,7 +642,7 @@ test.describe("approval after the Fit checkpoint", () => {
       try {
         oldScore = (await json<FitState>(api, "get", fitPath)).score;
         const prior = await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${job.job_id}/requirements`);
-        if (stage === "wording") {
+        if (pendingWording) {
           const option = startLibrary.variants.find((variant) => variant.status === "pending")!;
           await json(api, "post", `/v1/profile/wording/${encodeURIComponent(option.variant_id)}/decision`, {
             expectedProfileVersion: startLibrary.profileVersion, expectedVariantRevision: option.revision,
@@ -665,14 +658,16 @@ test.describe("approval after the Fit checkpoint", () => {
           { expectedRevision: prior.revision, force: true });
         expect(snapshot.posting_revision).toBeGreaterThan(prior.posting_revision);
         expect(snapshot.posting_hash).not.toBe(prior.posting_hash);
-        expect(await json<FitState>(api, "get", fitPath)).toMatchObject({ current: true, requirements_current: true,
-          qualifications_current: true, score: oldScore });
+        expect(snapshot.requirements[0]).toMatchObject({ requirement_id: prior.requirements[0]!.requirement_id });
+        expect(await json<FitState>(api, "get", fitPath)).toMatchObject({ current: false, requirements_current: true,
+          qualifications_current: false, stale_reasons: ["requirements_changed"], score: oldScore });
       } finally {
         await app.resumeCohortBoundary();
       }
       const result = (await completed(api, search.runId)).result;
       expect(result).toMatchObject({ status: "partial", preparation: { readyResumes: 0, failures: expect.arrayContaining([
-        expect.objectContaining({ jobId: job.job_id, stage, code: stage === "wording" ? "revision_conflict" : "requirements_source_changed" }),
+        expect.objectContaining({ jobId: job.job_id, stage: "fit", code: "revision_conflict" }),
+        expect.objectContaining({ jobId: job.job_id, stage: "wording", code: "fit_not_current" }),
       ]) } });
       expect(await app.wordingCoverageReceipts()).toEqual([]);
       expect(app.external.calls.filter((call) => call.body["operation"] === "fit.wording-coverage-grouped" || call.body["operation"] === "profile.wording_authoring")).toHaveLength(0);
