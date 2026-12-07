@@ -114,6 +114,12 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
   const rendered = revision.renders.at(-1);
   const freshness = latest.current_revision === session.current_revision ? latest.composition_freshness : session.composition_freshness;
   const sourcesChanged = Boolean(freshness && (!freshness.current || freshness.revision_id !== session.current_revision));
+  const fixedCoverage = (latest.revisions.find((item) => item.revision_id === revision.revision_id) ?? revision).fixed_wording_coverage;
+  const coverageManifest = fixedCoverage ? fixedCoverage.status === "checked" ? fixedCoverage.manifest : undefined : revision.coverage_manifest;
+  const coverageLabel = fixedCoverage ? {
+    pending: "Wording coverage pending", checked: "Wording coverage checked", failed: "Wording coverage check failed",
+    stale: "Wording coverage changed since the check", not_recorded: "Wording coverage has not been recorded",
+  }[fixedCoverage.status] : null;
   const readyToAccept = !sourcesChanged && revision.mechanical.status === "valid" && Boolean(rendered) && !(rendered?.layout_conflicts?.length);
   const changedBullets = revision.document.experience.flatMap((role) => role.bullets.filter((bullet) => {
     const selected = revision.selected_variants.find((variant) => variant.achievement_id === (bullet.achievement_id ?? bullet.id));
@@ -137,9 +143,10 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
   const acceptedSource = latest.acceptances.findLast((item) => item.revision_id === latest.accepted_revision_id);
   const renderFailure = revision.render_attempts.at(-1);
   return <div>
-    <p>{revision.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {revision.number}</p>
+    <p>{fixedCoverage ? "Approved-text draft" : revision.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {revision.number}</p>
+    {coverageLabel ? <p role="status">{coverageLabel}</p> : null}
     {session.accepted_revision_id ? <p role="status">Accepted copy {session.accepted_revision_id === session.current_revision ? "matches this document" : "is retained separately"}{acceptance ? `; review ${reviewStatusLabel(acceptance.review_status)}${acceptance.review_override ? " with explicit override" : ""}` : ""}.</p> : <p>No resume has been accepted yet.</p>}
-    {sourcesChanged ? <p role="status">Recorded profile, coverage or current wording changed. Prepare again when ready. Your saved edits and accepted resume remain available.</p> : null}
+    {sourcesChanged ? <p role="status">{fixedCoverage ? "The Profile or job inputs changed." : "Recorded profile, coverage or current wording changed."} Prepare again when ready. Your saved edits and accepted resume remain available.</p> : null}
     <ResumeTemplateAssignment disabled={busy || dirty || latestChanged} run={run} />
     {latestChanged ? <div role="alert"><p>The saved resume changed while this editor was open. Your local edits remain here; saving against the older version will be rejected.</p><Button type="button" variant="outline" onClick={() => { setSession(latest); setPlate(null); setChanges([]); setRestoredPlate(null); updateDirty(false); setEditError(""); }}>Discard local edits and load saved version</Button></div> : null}
     {retained && dirty && restoredGeneration.current === resetVersion ? <p role="status">Your unsaved resume edits were restored.</p> : null}
@@ -159,8 +166,8 @@ function ResumeWorkspace({ latest, onDirtyChange, onProfileChanged, managedPrepa
       <ul>{changedBullets.map((bullet) => <li key={bullet.id}>{bullet.text}</li>)}</ul>
       <Button type="button" disabled={busy || dirty || latestChanged} onClick={() => run("approve-edits", { user_confirmed: true })}>Approve these exact edits</Button>
     </section> : null}
-    <details><summary>Document coverage and source version</summary><p>Profile revision {revision.profile_revision}. Coverage: {revision.coverage_manifest.status ?? "recorded"}. This describes document wording, separately from person fit.</p>
-    {revision.coverage_manifest.requirements?.length ? <ul>{revision.coverage_manifest.requirements.map((item, index) => {
+    <details><summary>Document coverage and source version</summary><p>Profile revision {revision.profile_revision}. Coverage: {coverageManifest?.status ?? fixedCoverage?.status ?? "recorded"}. This describes document wording, separately from person fit.</p>
+    {coverageManifest?.requirements?.length ? <ul>{coverageManifest.requirements.map((item, index) => {
       const row = item as { requirement_id?: string; covered?: boolean; wording_eligible?: boolean };
       return <li key={`${row.requirement_id ?? "requirement"}:${index}`}>{row.requirement_id ?? "Requirement"}: {row.wording_eligible === false ? "supported by Profile section; achievement wording not required" : row.covered ? "covered" : "not covered"}</li>;
     })}</ul> : null}</details>
@@ -322,7 +329,7 @@ export function ResumePanel({ jobId, profileVersion, defaultMode, onProfileChang
     {list.error ? <p role="alert">{list.error.message}</p> : null}
     {list.data && list.data.length > 1 ? <label>Saved resume<select disabled={dirty} value={selected?.resume_id ?? ""} onChange={(event) => setSelectedId(event.currentTarget.value)}>
       {list.data.map((item) => { const current = item.revisions.find((revision) => revision.revision_id === item.current_revision);
-        return <option value={item.resume_id} key={item.resume_id}>{current?.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {current?.number ?? "unknown"}{item.accepted_revision_id ? " · accepted copy available" : " · draft"}</option>;
+        return <option value={item.resume_id} key={item.resume_id}>{current?.fixed_wording_coverage ? "Approved-text draft" : current?.mode === "baseline_copy" ? "Full baseline" : "Tailored resume"} · revision {current?.number ?? "unknown"}{item.accepted_revision_id ? " · accepted copy available" : " · draft"}</option>;
       })}
     </select></label> : null}
     {selected ? <ResumeWorkspace key={selected.resume_id} latest={selected} managedPreparation={managedPreparation} onDirtyChange={onDirtyChange} {...(onProfileChanged ? { onProfileChanged } : {})} /> : !list.isPending && !list.error ? <p>{managedPreparation ? "Choose a resume type above and select Prepare resume. Your document will open here for review." : "No resume has been composed for this job."}</p> : null}

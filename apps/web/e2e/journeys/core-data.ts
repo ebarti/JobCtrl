@@ -115,6 +115,7 @@ export type ResumeRevision = {
   }[];
   render_attempts: { status: string }[];
   coverage_manifest: { status: string; requirements: unknown[] };
+  fixed_wording_coverage?: { status: string; manifest?: { status: string; requirements: unknown[] } };
 };
 export type Resume = {
   resume_id: string;
@@ -127,6 +128,7 @@ export type Resume = {
     document_sha256: string;
     review_status: string;
     review_override: boolean;
+    wording_coverage_status?: string;
     pdf: unknown;
   }[];
 };
