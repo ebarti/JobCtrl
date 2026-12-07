@@ -6,13 +6,16 @@ permissions:
   contents: read
 jobs:
   shards:
-    name: Journeys (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: Journeys (${{ matrix.shard == 'capacity' && 'capacity' || format('shard {0}/{1}', matrix.shard, matrix.shard-count) }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        shard-count: [18]
+        include:
+          - shard: capacity
     env:
       UV_PYTHON: '3.12'
       UV_LOCKED: '1'
@@ -72,7 +75,16 @@ jobs:
       - name: Build once and run this shard of real application journeys
         # Reserve two minutes beyond the suite ceiling for build and owned cleanup.
         timeout-minutes: 14
-        run: corepack pnpm e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ matrix.shard-count }}
+        run: |
+          capacity_spec='search-import-capacity\.spec\.ts '
+          if [[ "$SHARD" == capacity ]]; then
+            corepack pnpm e2e -- --grep "$capacity_spec" --workers=2
+          else
+            corepack pnpm e2e -- --fully-parallel --shard="$SHARD/$SHARD_COUNT" --grep-invert "$capacity_spec" --workers=2
+          fi
       - name: Require unchanged dependency locks
         if: always()
         run: git diff --exit-code -- pnpm-lock.yaml workers/automation/uv.lock
@@ -85,7 +97,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: python-application-journeys-shard-${{ matrix.shard }}-of-${{ strategy.job-total }}-${{ github.run_attempt }}
+          name: python-application-journeys-${{ matrix.shard == 'capacity' && 'capacity' || format('shard-{0}-of-{1}', matrix.shard, matrix.shard-count) }}-${{ github.run_attempt }}
           path: |
             /tmp/jobctrl-transform-1428/e2e-*/timings.json
             /tmp/jobctrl-transform-1428/e2e-*/junit.xml

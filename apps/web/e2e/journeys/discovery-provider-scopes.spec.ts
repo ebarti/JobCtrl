@@ -2,6 +2,7 @@ import { DiscoverySettingsResponseSchema } from "@jobctrl/contracts";
 import { test, expect, json, completed, terminal, action, type ApplicationStack } from "../harness/fixtures.js";
 import { indeedRequest, pageOf, posting, preferences, settings } from "./discovery-indeed-fixtures.js";
 import { serveExplicitRemoteMatch, serveRoleTarget } from "./discovery-role-scope-data.js";
+import { linkedinCard } from "./linkedin-data.js";
 import type { APIRequestContext } from "@playwright/test";
 
 // These are actual acquisition/recovery journeys. Full initial assessment is
@@ -29,6 +30,37 @@ function expectAcknowledgedReceipts(checkpoint: Awaited<ReturnType<ApplicationSt
     expect(adapter.emittedCount).toBe(received.length);
   }
 }
+
+test("an empty LinkedIn listing fragment ends the search and retains jobs from the previous page", async ({ api, app }) => {
+  const search = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 12 });
+  const listing = await app.external.next();
+  expect(new URL(listing.path, "http://localhost").searchParams.get("start")).toBe("0");
+  listing.raw(Array.from({ length: 10 }, (_, index) => linkedinCard(20100 + index)
+    .replace("Synthetic Systems Engineer", `Synthetic Systems Engineer ${index}`)).join(""));
+  const empty = await app.external.next();
+  expect(new URL(empty.path, "http://localhost").searchParams.get("start")).toBe("10");
+  empty.raw("<!DOCTYPE html>\n\n<!-- -->  ");
+  expect(await runResult(api, search.runId)).toMatchObject({ status: "completed", newJobs: 10, failures: [] });
+  const saved = await app.discoveryCheckpoint(search.runId);
+  expect(saved.units).toEqual([expect.objectContaining({ status: "completed", result: expect.objectContaining({
+    termination: "source_exhausted", linkedinListingEnding: { httpStatus: 200, emptyDocument: true, sameEndpoint: true },
+  }) })]);
+  expectAcknowledgedReceipts(saved);
+  expect(app.external.calls).toHaveLength(2);
+});
+
+test("an unrecognized LinkedIn page stays an incomplete source", async ({ api, app }) => {
+  const search = await action(api, "discovery.search", { queries: ["Synthetic engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 12 });
+  (await app.external.next()).raw("<!DOCTYPE html><!-- Synthetic upstream error without a listing result. -->");
+  expect((await terminal(api, search.runId)).status).toBe("failed");
+  const saved = await app.discoveryCheckpoint(search.runId);
+  expect(saved.units).toEqual([expect.objectContaining({ status: "failed", result: expect.objectContaining({
+    termination: "unknown", linkedinListingEnding: { httpStatus: 200, emptyDocument: false, sameEndpoint: true },
+    failure: expect.objectContaining({ code: "discovery_provider_unknown" }),
+  }) })]);
+});
 
 for (const legacyCap of [1, 100]) {
   test(`native source pagination ignores legacy cap ${legacyCap}, commits exactly five new jobs after known and filtered listings, and acknowledges before stopping`, async ({ api, app }, testInfo) => {

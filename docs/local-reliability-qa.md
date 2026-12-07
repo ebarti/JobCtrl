@@ -24,7 +24,11 @@ Run `corepack pnpm e2e` for the recurring suite. It builds the web application
 once, starts real Python HTTP and worker processes with real PostgreSQL and DBOS, and
 creates fresh owned workspaces. Focus with a normal Playwright filter, for
 example `corepack pnpm e2e -- --grep 'approved baseline'`. There are zero test
-retries. Hosted source CI runs the same suite across ten Playwright shards with two workers per shard.
+retries. Hosted source CI runs the 100-posting Search and URL import capacity
+journey in a dedicated job. It distributes the remaining individual journeys
+across eighteen Playwright shards using `--fully-parallel`. Every job allows
+two workers and has a 720-second suite deadline. The capacity job and all
+shards must pass.
 The run reports build, journey and total elapsed time; the hosted job
 also measures dependency preparation. See the exact scenario and coverage
 ledger in [Python application journeys](developer/qa/python-journeys.md). For

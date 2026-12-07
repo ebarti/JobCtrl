@@ -1,5 +1,5 @@
 import { spawn, execFile as execFileCallback } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import {
   lstat,
@@ -52,15 +52,26 @@ export async function waitFor(
   );
 }
 
-async function port() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const value = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return value;
+async function port(root) {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const value = server.address().port;
+      // Preserve the lease across worker processes and API restarts. Claim
+      // while the kernel socket is still bound, before starting the child.
+      await writeFile(path.join(root, `.port-${value}`), "", { flag: "wx", mode: 0o600 });
+      return value;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  throw new Error("Could not reserve a unique port for the owned E2E run");
 }
 
 /** New runtimes inherit tool locations, never provider keys, user's HOME or
@@ -334,7 +345,7 @@ export async function applicationStack(
     { flag: "wx", mode: 0o600 },
   );
   const external = await externalBoundaries(token);
-  const baseURL = `http://127.0.0.1:${await port()}`;
+  const baseURL = `http://127.0.0.1:${await port(root)}`;
   const env = {
     ...environment(home),
     JOBCTRL_DIR: workspace,
@@ -379,6 +390,7 @@ export async function applicationStack(
   const services = [];
   let worker;
   let server;
+  let expectedWorkspaceId;
   let serverGeneration = 0;
   let replacementWorkspace;
   let upgraded = false;
@@ -409,7 +421,18 @@ export async function applicationStack(
     services.push(worker);
     return worker.pid;
   }
+  async function ownedHealth() {
+    server.assertRunning();
+    const response = await fetch(`${baseURL}/v1/health`, { signal: AbortSignal.timeout(2_000) });
+    if (!response.ok) return null;
+    const health = await response.json();
+    server.assertRunning();
+    if (health.workspaceId !== expectedWorkspaceId)
+      throw new ProcessExited(`Python HTTP listener does not match the owned workspace at ${baseURL}`);
+    return health;
+  }
   async function startServer(selected = workspace, selectedEnv = env) {
+    expectedWorkspaceId = createHash("sha256").update(await realpath(selected)).digest("hex");
     server = await launch(
       ++serverGeneration === 1 ? "api" : `api-${serverGeneration}`,
       sqlitePredecessor && !upgraded ? predecessorPython : pythonExecutable,
@@ -418,10 +441,7 @@ export async function applicationStack(
       { directory, env: selectedEnv },
     );
     services.push(server);
-    await waitFor(async () => {
-      server.assertRunning();
-      return (await fetch(`${baseURL}/v1/health`, { signal: AbortSignal.timeout(2_000) })).ok;
-    }, "Python HTTP health");
+    await waitFor(ownedHealth, "owned Python HTTP health");
   }
   async function disableCompensationAutomation() {
     // Isolate unrelated background work through the ordinary Settings boundary.
@@ -528,10 +548,7 @@ export async function applicationStack(
       await startWorker();
       await waitFor(async () => {
         worker.assertRunning();
-        const health = await fetch(`${baseURL}/v1/health`, {
-          signal: AbortSignal.timeout(2_000),
-        });
-        return (await health.json()).worker?.healthy === true;
+        return (await ownedHealth())?.worker?.healthy === true;
       }, "live Python worker registration");
     }
     if (!preflight) await disableCompensationAutomation();
@@ -590,8 +607,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
           await startWorker(undefined, selected, selectedEnv);
           await waitFor(async () => {
             worker.assertRunning();
-            const health = await fetch(`${baseURL}/v1/health`, { signal: AbortSignal.timeout(2_000) });
-            return (await health.json()).worker?.healthy === true;
+            return (await ownedHealth())?.worker?.healthy === true;
           }, "replacement workspace worker registration");
           await disableCompensationAutomation();
         }
@@ -738,7 +754,7 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         await startWorker();
         await waitFor(async () => {
           worker.assertRunning();
-          return (await (await fetch(`${baseURL}/v1/health`)).json()).worker?.healthy === true;
+          return (await ownedHealth())?.worker?.healthy === true;
         }, "migrated Python worker registration");
         return { first, repeated };
       },
@@ -778,7 +794,7 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         await startWorker();
         await waitFor(async () => {
           worker.assertRunning();
-          return (await (await fetch(`${baseURL}/v1/health`)).json()).worker?.healthy === true;
+          return (await ownedHealth())?.worker?.healthy === true;
         }, "upgraded Python worker registration");
         upgraded = true;
         return { previous, current: worker.pid, backup, candidateOrigin: origin, mode: installed ? "installed" : "source" };
@@ -865,7 +881,7 @@ with psycopg.connect(os.environ['JOBCTRL_DATABASE_URL']) as connection:
         const readArchive = async () => JSON.parse((await execFile(pythonExecutable,
           ["-c", inspection, runId], { env: scratchEnv, timeout: 10_000 })).stdout);
         const archived = await readArchive();
-        const clonePort = String(await port());
+        const clonePort = String(await port(root));
         async function trial(args) {
           try {
             await execFile(pythonExecutable, args, { env: scratchEnv, cwd: repo, timeout: 25_000 });
@@ -1058,10 +1074,7 @@ print(json.dumps({"adapters": adapters, "received": received, "receipts": receip
           throw new Error("Worker restart did not change process identity");
         await waitFor(async () => {
           worker.assertRunning();
-          const health = await fetch(`${baseURL}/v1/health`, {
-            signal: AbortSignal.timeout(2_000),
-          });
-          return (await health.json()).worker?.healthy === true;
+          return (await ownedHealth())?.worker?.healthy === true;
         }, "replacement Python worker registration");
         return { previous: previous.pid, current: next };
       },
@@ -1120,7 +1133,7 @@ export async function demoStack() {
   const staticDir = path.join(directory, "web");
   await mkdir(home, { mode: 0o700 });
   const identity = await lstat(home, { bigint: true });
-  const apiPort = await port();
+  const apiPort = await port(root);
   const env = {
     ...environment(home),
     VITE_JOBCTRL_APP_MODE: "demo",
@@ -1227,7 +1240,7 @@ export async function demoStack() {
       { mode: 0o600 },
     );
     const buildMs = Math.round(performance.now() - buildStarted);
-    const webPort = await port();
+    const webPort = await port(root);
     const baseURL = `http://127.0.0.1:${webPort}`;
     const preview = await launch(
       "demo",
