@@ -16,7 +16,7 @@ def build_feature(runtime: Runtime, *, profile, jobs, requirements, fit, resumes
         resumes=resumes, discovery=discovery,
     )
     if discovery is not None and discovery.chrome_capture is not None:
-        discovery.chrome_capture.bind_assessment_target(service.chrome_assessment_target)
+        discovery.chrome_capture.bind_assessment(service.chrome_assessment_target, service.defer_chrome_assessment)
 
     def admit(run_id, payload, connection):
         service.admit(run_id, payload, runtime.settings.snapshot(connection), connection)

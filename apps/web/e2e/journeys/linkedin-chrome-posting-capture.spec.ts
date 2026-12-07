@@ -8,12 +8,32 @@ import { citeSources, modelSources } from "./requirements-data.js";
 import { serveSavedAssessment } from "./search-assessment-data.js";
 
 const claimRoute = "/v1/extension/posting-capture/claim";
+const dispatchRoute = "/v1/extension/posting-capture/dispatch";
 const completeRoute = "/v1/extension/posting-capture/complete";
 const postingUrl = "https://www.linkedin.com/jobs/view/917611";
 const detailPath = "/jobstreaming/linkedin/jobs/view/917611";
 const description = "Maintain durable workflow recovery.";
 type Task = { taskId: string; leaseId: string; url: string; expiresAt: string };
+type Lease = { installationId: string; taskId: string; leaseId: string };
 type Claim = { ok: true; databaseInstanceId: string; task: Task | null };
+type Throttle = {
+  captureTransport?: string;
+  phase: string;
+  httpStatus: number;
+  jobId?: string;
+  postingRevision?: number;
+  receiptKey?: string;
+  taskId?: string;
+  retryAfterSeconds: number | null;
+  retryAtEpochSeconds: number;
+  limitedAtEpochSeconds: number;
+  retryAttempt: number;
+};
+
+async function throttles(api: Parameters<typeof json>[0], runId: string) {
+  return (await json<{ events: { payload: Throttle }[] }>(api, "get",
+    `/v1/events?aggregateId=${runId}&type=DiscoverySourceRateLimited`)).events.map(event => event.payload);
+}
 
 async function pairChrome(api: Parameters<typeof json>[0]) {
   const pairing = await api.get("/v1/extension/pairing-token", { headers: { "Sec-Fetch-Site": "same-origin" } });
@@ -29,16 +49,25 @@ async function pairChrome(api: Parameters<typeof json>[0]) {
   return { headers, installationId, claim };
 }
 
-async function claimPosting(claim: () => Promise<Claim>) {
+async function claimPosting(claim: () => Promise<Claim>, expectedUrl = postingUrl) {
   const claimed = { task: null as Task | null };
   await expect.poll(async () => {
     claimed.task = (await claim()).task;
     return claimed.task?.url;
-  }, { timeout: 22_000 }).toBe(postingUrl);
+  }, { timeout: 22_000 }).toBe(expectedUrl);
   return claimed.task!;
 }
 
-for (const outcome of ["captured", "unavailable", "cancelled"] as const) {
+async function authorizeDispatch(api: Parameters<typeof json>[0], headers: Record<string, string>, lease: Lease) {
+  const started = Date.now();
+  const response = await api.post(dispatchRoute, { headers, data: lease });
+  expect(response.status()).toBe(200);
+  const authorization = await response.json() as { ok: boolean; authorized: boolean; dispatchExpiresAt: string };
+  expect(authorization).toMatchObject({ ok: true, authorized: true });
+  expect(Date.parse(authorization.dispatchExpiresAt)).toBeGreaterThan(started);
+}
+
+for (const outcome of ["captured", "unavailable", "cancelled", "rate_limited"] as const) {
   test(`a paired Chrome ${outcome} receipt settles only the exact due LinkedIn detail`, async ({ api, app }) => {
     const { profile, library } = await createBaseline(api, { ...baseline,
       experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
@@ -69,10 +98,10 @@ for (const outcome of ["captured", "unavailable", "cancelled"] as const) {
     }
     const detail = await app.external.next({ match: call => call.path === detailPath });
     detail.raw("Synthetic detail throttle", { status: 429, headers: { "Retry-After": "6" } });
-    const observed = async () => (await json<{ events: { payload: { phase: string; retryAtEpochSeconds: number } }[] }>(api, "get",
-      `/v1/events?aggregateId=${started.runId}&type=DiscoverySourceRateLimited`)).events.find(event => event.payload.phase === "detail");
+    const observed = async () => (await throttles(api, started.runId)).find(event => event.phase === "detail");
     await expect.poll(observed).toBeDefined();
-    const deadline = (await observed())!.payload.retryAtEpochSeconds;
+    const nativeThrottle = (await observed())!;
+    const deadline = nativeThrottle.retryAtEpochSeconds;
     expect((await claim()).task).toBeNull();
 
     const task = await claimPosting(claim);
@@ -80,12 +109,14 @@ for (const outcome of ["captured", "unavailable", "cancelled"] as const) {
     expect(Date.parse(task.expiresAt) - Date.now()).toBeGreaterThan(60_000);
     expect((await claim(randomUUID())).task).toBeNull();
     expect((await claim()).task).toBeNull();
-    const data = { installationId, taskId: task.taskId, leaseId: task.leaseId, outcome: outcome === "cancelled" ? "unavailable" : outcome,
+    const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
+    const data = { ...lease, outcome: outcome === "cancelled" ? "unavailable" : outcome,
       ...(outcome === "captured" ? { capturedUrl: "https://www.linkedin.com/jobs/view/synthetic-role-917611", description } : {}) };
     const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
     if (outcome === "cancelled") {
       await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
       expect((await terminal(api, started.runId)).status).toBe("cancelled");
+      expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
       expect((await api.post(completeRoute, { headers: boundHeaders, data })).status()).toBe(409);
       expect((await claim()).task).toBeNull();
       expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
@@ -94,14 +125,34 @@ for (const outcome of ["captured", "unavailable", "cancelled"] as const) {
     }
     expect((await api.post(completeRoute, { headers, data })).status()).toBe(409);
     expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, leaseId: randomUUID() } })).status()).toBe(409);
+    if (outcome === "captured" || outcome === "rate_limited") {
+      expect((await api.post(completeRoute, { headers: boundHeaders, data })).status()).toBe(409);
+    }
+    await authorizeDispatch(api, boundHeaders, lease);
+    expect((await api.post(dispatchRoute, { headers: boundHeaders, data: lease })).status()).toBe(409);
     if (outcome === "captured") {
       expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...data, capturedUrl: "https://www.linkedin.com/jobs/view/917612" } })).status()).toBe(409);
     }
     expect(await (await api.post(completeRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
     expect(await (await api.post(completeRoute, { headers: boundHeaders, data })).json()).toEqual({ ok: true });
 
-    if (outcome === "unavailable") {
+    const browserThrottle = outcome === "rate_limited"
+      ? (await throttles(api, started.runId)).filter(event => event.captureTransport === "paired_chrome")
+      : [];
+    if (outcome === "rate_limited") {
+      expect(browserThrottle).toEqual([expect.objectContaining({ phase: "detail", httpStatus: 429, taskId: task.taskId,
+        receiptKey: nativeThrottle.receiptKey, retryAfterSeconds: null, retryAttempt: 2 })]);
+      const renewed = browserThrottle[0]!;
+      expect(renewed.retryAtEpochSeconds - renewed.limitedAtEpochSeconds).toBeGreaterThanOrEqual(8);
+      expect(renewed.retryAtEpochSeconds - renewed.limitedAtEpochSeconds).toBeLessThanOrEqual(16);
+      expect((await claim()).task).toBeNull();
+      expect(app.external.calls.filter(call => call.path === detailPath)).toHaveLength(1);
+    }
+    if (outcome === "unavailable" || outcome === "rate_limited") {
       const native = await app.external.next({ match: call => call.path === detailPath, timeout: 24000 });
+      if (outcome === "rate_limited") {
+        expect(native.receivedAtMs).toBeGreaterThanOrEqual(Math.floor(browserThrottle[0]!.retryAtEpochSeconds * 1000));
+      }
       native.raw(`<div class="show-more-less-html__markup"><p>${description}</p></div>`);
     }
     await serveRoleTarget(app, "match");
@@ -143,7 +194,9 @@ test("a paired Chrome assessment receipt refreshes the same saved posting throug
 
   const task = await claimPosting(claim);
   const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
-  const receipt = { installationId, taskId: task.taskId, leaseId: task.leaseId, outcome: "captured", capturedUrl: postingUrl, description };
+  const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
+  await authorizeDispatch(api, boundHeaders, lease);
+  const receipt = { ...lease, outcome: "captured", capturedUrl: postingUrl, description };
   expect((await api.post(completeRoute, { headers: boundHeaders, data: receipt })).status()).toBe(409);
   expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...receipt, postingText: description } })).status()).toBe(409);
   const title = "Synthetic Systems Engineer";
@@ -179,4 +232,88 @@ test("a paired Chrome assessment receipt refreshes the same saved posting throug
   expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({ revision: 2, full_description: description,
     provenance: { captureProvenance: { sourceKind: "paired_chrome_posting_capture", taskId: task.taskId } } });
   expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
+});
+
+test("a paired Chrome assessment 429 renews the same saved-posting cooldown across worker restart", async ({ api, app }) => {
+  await createBaseline(api);
+  const { headers, installationId, claim } = await pairChrome(api);
+  const { databaseInstanceId, task: idle } = await claim();
+  expect(idle).toBeNull();
+  const started = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 1, resultsPerSite: 1 });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(917611));
+  const native = await app.external.next({ match: call => call.path === "/posting-page" });
+  expect(native.body).toEqual({ url: postingUrl });
+  native.respond({ finalUrl: postingUrl, statusCode: 429, html: "", navigation: {
+    requestedAt: new Date(native.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter: "5",
+  } });
+
+  const task = await claimPosting(claim);
+  const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
+  const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
+  await authorizeDispatch(api, boundHeaders, lease);
+  const report = { ...lease, outcome: "rate_limited" };
+  expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...report, retryAfter: "5" } })).status()).toBe(400);
+  expect(await (await api.post(completeRoute, { headers: boundHeaders, data: report })).json()).toEqual({ ok: true });
+  expect(await (await api.post(completeRoute, { headers: boundHeaders, data: report })).json()).toEqual({ ok: true });
+  const events = await throttles(api, started.runId);
+  const browser = events.filter(event => event.captureTransport === "paired_chrome");
+  const original = events.find(event => event.phase === "assessment" && !event.captureTransport)!;
+  expect(browser).toEqual([expect.objectContaining({ phase: "assessment", taskId: task.taskId, httpStatus: 429,
+    retryAfterSeconds: null, jobId: original.jobId, postingRevision: original.postingRevision })]);
+  const renewed = browser[0]!;
+  expect(renewed.retryAtEpochSeconds - renewed.limitedAtEpochSeconds).toBeGreaterThanOrEqual(60);
+  expect(renewed.retryAtEpochSeconds).toBeGreaterThan(original.retryAtEpochSeconds);
+  const waiting = () => json(api, "get", `/v1/preparation/runs/${started.runId}`);
+  const paused = { status: "running", steps: expect.arrayContaining([expect.objectContaining({
+    jobId: original.jobId, stage: "enrich", status: "pending",
+    result: { reason: "linkedin_rate_limited", retryAtEpochSeconds: renewed.retryAtEpochSeconds },
+  })]) };
+  expect(await waiting()).toMatchObject(paused);
+  await app.restartWorker();
+  expect(await waiting()).toMatchObject(paused);
+  expect((await claim()).task).toBeNull();
+  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
+  await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
+  expect((await terminal(api, started.runId)).status).toBe("cancelled");
+});
+
+test("a paired Chrome dispatch is refused when another posting renews the shared cooldown after claim", async ({ api, app }) => {
+  await createBaseline(api);
+  const { headers, installationId, claim } = await pairChrome(api);
+  const { databaseInstanceId } = await claim();
+  const started = await action(api, "discovery.search", { queries: ["Synthetic systems engineer"], locations: ["Madrid"],
+    boards: ["linkedin"], hoursOld: 0, newJobLimit: 2, resultsPerSite: 2 });
+  const listing = await app.external.next();
+  expect(listing.path).toContain("/seeMoreJobPostings/search?");
+  listing.raw(linkedinCard(917611) + linkedinCard(917612).replace("Synthetic Systems Engineer", "Synthetic Research Engineer"));
+  const first = await app.external.next({ match: call => call.path === "/posting-page" });
+  const second = await app.external.next({ match: call => call.path === "/posting-page" });
+  const answerThrottle = (call: typeof first, retryAfter: string) => {
+    call.respond({ finalUrl: String(call.body["url"]), statusCode: 429, html: "", navigation: {
+      requestedAt: new Date(call.receivedAtMs).toISOString(), receivedAt: new Date().toISOString(), retryAfter,
+    } });
+  };
+  answerThrottle(first, "5");
+  const task = await claimPosting(claim, String(first.body["url"]));
+  const lease = { installationId, taskId: task.taskId, leaseId: task.leaseId };
+  const boundHeaders = { ...headers, "Expected-Database-Instance-Id": databaseInstanceId };
+
+  answerThrottle(second, "25");
+  await expect.poll(async () => (await throttles(api, started.runId)).map(event => event.retryAfterSeconds))
+    .toContain(25);
+  const denied = await api.post(dispatchRoute, { headers: boundHeaders, data: lease });
+  expect(denied.status()).toBe(409);
+  expect(await denied.json()).toMatchObject({ error: { code: "revision_conflict", message: expect.stringContaining("cooling down") } });
+  expect((await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "rate_limited" } })).status()).toBe(409);
+  expect(await (await api.post(completeRoute, { headers: boundHeaders, data: { ...lease, outcome: "unavailable" } })).json())
+    .toEqual({ ok: true });
+  const renewed = (await throttles(api, started.runId)).find(event => event.retryAfterSeconds === 25)!;
+  expect(renewed.retryAtEpochSeconds * 1000).toBeGreaterThan(Date.now());
+  expect((await claim()).task).toBeNull();
+  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(2);
+  await json(api, "post", `/v1/action-runs/${started.runId}/cancel`, {});
+  expect((await terminal(api, started.runId)).status).toBe("cancelled");
 });

@@ -87,7 +87,7 @@
 .job-workspace-header .job-preparation-inspection > label > input { flex: 0 0 auto; margin-block-start: 4px; }
 .job-preparation-task > [role="status"],
 .job-preparation-task > [role="alert"] { font-size: 13px; }
-.job-workspace-tabs__list { display: flex; max-inline-size: 100%; overflow-x: auto; block-size: auto; min-block-size: 40px; }
+.job-workspace-tabs__list { display: flex; max-inline-size: 100%; overflow-x: auto; block-size: auto; min-block-size: 40px; margin-block-start: 12px; }
 .job-workspace-tabs__list > button { flex: 0 0 auto; }
 .job-workspace-section { padding-block: 18px; border-block-end: 1px solid var(--border); }
 .job-workspace-section > h2 { margin-block: 0 12px; }

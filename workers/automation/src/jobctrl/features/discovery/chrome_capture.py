@@ -18,11 +18,12 @@ PROTOCOL = "posting-capture-v1"
 PRESENCE_SECONDS = 75
 CLAIM_SECONDS = 40
 CAPTURE_SECONDS = 65
+DISPATCH_SECONDS = 1
 
 
 def close_chrome_capture_tasks(conn, run_id):
     conn.execute(
-        "UPDATE extension_browser_tasks SET state='failed' WHERE run_id=? AND source_id=? AND state IN ('pending','leased')",
+        "UPDATE extension_browser_tasks SET state='failed' WHERE run_id=? AND source_id=? AND state IN ('pending','leased','dispatched')",
         (run_id, SOURCE),
     )
 
@@ -53,9 +54,11 @@ class ChromePostingCapture:
         self.repository = repository
         self.database = repository.database
         self.assessment_target = None
+        self.defer_assessment = None
 
-    def bind_assessment_target(self, target):
+    def bind_assessment(self, target, defer):
         self.assessment_target = target
+        self.defer_assessment = defer
 
     @staticmethod
     def close_run(conn, run_id):
@@ -85,7 +88,8 @@ class ChromePostingCapture:
         observations = self.repository._board_responses(conn, run_id, "linkedin")
         state = self.repository._linkedin_retry_state(conn, run_id, observations)
         turn = due_retry(state, unit_id, "detail", receipt_key, clock)
-        if not turn or turn.get("phase") != "detail" or turn.get("receiptKey") != receipt_key or "limitedAtEpochSeconds" not in turn:
+        if (not turn or turn.get("phase") != "detail" or turn.get("receiptKey") != receipt_key
+                or turn.get("chromeCaptureRateLimited") or "limitedAtEpochSeconds" not in turn):
             return None
         return {"unitId": unit_id, "receiptKey": receipt_key, "url": posting["url"], "limitedAt": turn["limitedAtEpochSeconds"]}
 
@@ -151,7 +155,7 @@ class ChromePostingCapture:
             return {**json.loads(row["result_json"]), "taskId": task_id}
         if row["state"] == "failed":
             return None
-        deadline = row["lease_deadline"] if row["state"] == "leased" else row["deadline"]
+        deadline = row["lease_deadline"] if row["state"] in {"leased", "dispatched"} else row["deadline"]
         if deadline > clock:
             return {"wakeAt": min(deadline, clock + 2)}
         conn.execute("UPDATE extension_browser_tasks SET state='failed' WHERE task_id=?", (task_id,))
@@ -185,7 +189,8 @@ class ChromePostingCapture:
             if installed is None:
                 return None
             if conn.execute(
-                "SELECT 1 FROM extension_browser_tasks WHERE source_id=? AND installation_id=? AND state='leased' AND lease_deadline>?",
+                "SELECT 1 FROM extension_browser_tasks WHERE source_id=? AND installation_id=? "
+                "AND state IN ('leased','dispatched') AND lease_deadline>?",
                 (SOURCE, installation_id, clock),
             ).fetchone():
                 return None
@@ -202,7 +207,8 @@ class ChromePostingCapture:
                 return None
             if row["deadline"] <= time.time():
                 return None
-            gate = self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS, connection=conn)
+            gate = self.repository.reserve_board_request(None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS,
+                                                         connection=conn, reserve=False)
             if gate["cooldown"] or gate["pace"]:
                 return None
             lease_id = str(uuid4())
@@ -212,25 +218,52 @@ class ChromePostingCapture:
             return {"taskId": row["task_id"], "leaseId": lease_id, "url": request["url"],
                     "expiresAt": datetime.fromtimestamp(expires, tz=timezone.utc).isoformat()}
 
+    @staticmethod
+    def _lease(conn, installation_id, task_id, lease_id):
+        installed = conn.execute(
+            "SELECT installation_id FROM extension_installation WHERE id=1 AND version=?", (PROTOCOL,),
+        ).fetchone()
+        if not installed or installed["installation_id"] != installation_id:
+            raise ConflictError("The paired Chrome installation changed.")
+        row = conn.execute(
+            "SELECT * FROM extension_browser_tasks WHERE task_id=? AND source_id=? AND installation_id=? AND lease_id=?",
+            (task_id, SOURCE, installation_id, lease_id),
+        ).fetchone()
+        if not row:
+            raise ConflictError("This Chrome capture lease is unknown.")
+        return row
+
+    def dispatch(self, installation_id, task_id, lease_id):
+        with self.database.transaction() as conn:
+            clock = time.time()
+            row = self._lease(conn, installation_id, task_id, lease_id)
+            if row["state"] != "leased" or row["lease_deadline"] <= clock or self._current(conn, row, clock) is None:
+                raise ConflictError("The Chrome capture lease no longer authorizes navigation.")
+            # Hold the pacing slot through the last permitted start plus
+            # the ordinary minimum interval between navigation starts.
+            gate = self.repository.reserve_board_request(
+                None, "linkedin", LINKEDIN_REQUEST_INTERVAL_SECONDS + DISPATCH_SECONDS, connection=conn,
+            )
+            if gate["cooldown"] or gate["pace"]:
+                raise ConflictError("LinkedIn is cooling down or waiting for the next request slot.")
+            clock = time.time()
+            if row["lease_deadline"] <= clock:
+                raise ConflictError("The Chrome capture lease expired before navigation.")
+            conn.execute("UPDATE extension_browser_tasks SET state='dispatched' WHERE task_id=?", (task_id,))
+            expires = min(row["lease_deadline"], clock + DISPATCH_SECONDS)
+            return datetime.fromtimestamp(expires, tz=timezone.utc).isoformat()
+
     def complete(self, installation_id, task_id, lease_id, result):
         with self.database.transaction() as conn:
             clock = time.time()
-            installed = conn.execute(
-                "SELECT installation_id FROM extension_installation WHERE id=1 AND version=?", (PROTOCOL,),
-            ).fetchone()
-            if not installed or installed["installation_id"] != installation_id:
-                raise ConflictError("The paired Chrome installation changed.")
-            row = conn.execute(
-                "SELECT * FROM extension_browser_tasks WHERE task_id=? AND source_id=? AND installation_id=? AND lease_id=?",
-                (task_id, SOURCE, installation_id, lease_id),
-            ).fetchone()
-            if not row:
-                raise ConflictError("This Chrome capture lease is unknown.")
+            row = self._lease(conn, installation_id, task_id, lease_id)
             if row["state"] in {"succeeded", "failed"} and row["result_json"]:
                 prior = json.loads(row["result_json"])
                 prior.pop("receivedAt", None)
                 if prior == result:
                     return
+            if row["state"] != "dispatched" and not (row["state"] == "leased" and result["outcome"] == "unavailable"):
+                raise ConflictError("This lease has no authorized navigation for the reported outcome.")
             request = self._current(conn, row, clock)
             if request is None:
                 raise ConflictError("The LinkedIn retry no longer owns this posting.")
@@ -243,9 +276,13 @@ class ChromePostingCapture:
                         raise ConflictError("Chrome did not return the exact posting details needed for this assessment.")
             state = "succeeded" if result["outcome"] == "captured" else "failed"
             changed = conn.execute(
-                "UPDATE extension_browser_tasks SET state=?,result_json=? WHERE task_id=? AND state='leased' AND lease_deadline>?",
+                "UPDATE extension_browser_tasks SET state=?,result_json=? WHERE task_id=? AND state IN ('leased','dispatched') AND lease_deadline>?",
                 (state, json.dumps({**result, "receivedAt": datetime.fromtimestamp(clock, tz=timezone.utc).isoformat()}),
                  task_id, time.time()),
             ).rowcount
             if not changed:
                 raise ConflictError("This Chrome capture lease expired or was already completed.")
+            if result["outcome"] == "rate_limited":
+                cutoff = self.repository.chrome_posting_rate_limit(conn, row["run_id"], request, task_id, clock)
+                if assessment := request.get("assessment"):
+                    self.defer_assessment(conn, assessment, cutoff)

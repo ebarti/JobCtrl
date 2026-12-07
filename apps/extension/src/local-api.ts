@@ -7,6 +7,8 @@ import {
   type ExtensionCaptureIngestResponse,
 } from "@jobctrl/contracts";
 
+import type { PostingCaptureResult } from "./posting-capture-protocol";
+
 export const LOOPBACK_API_ORIGINS = ["http://127.0.0.1:8766", "http://localhost:8766"] as const;
 
 export type LoopbackApiOrigin = (typeof LOOPBACK_API_ORIGINS)[number];
@@ -34,6 +36,88 @@ export interface LocalApiOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+const POSTING_CAPTURE_API_TIMEOUT_MS = 5_000;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export interface PostingCaptureTask {
+  taskId: string;
+  leaseId: string;
+  url: string;
+  expiresAt: string;
+}
+
+export interface PostingCaptureClaim {
+  databaseInstanceId: string;
+  task: PostingCaptureTask | null;
+}
+
+type PostingCaptureLease = { installationId: string; taskId: string; leaseId: string };
+
+export async function claimPostingCapture(
+  token: string,
+  installationId: string,
+  expectedDatabaseInstanceId?: string,
+): Promise<PostingCaptureClaim> {
+  const body = await postPostingCapture("claim", token, { installationId }, expectedDatabaseInstanceId);
+  if (typeof body.databaseInstanceId !== "string" || !/^[a-f0-9]{64}$/.test(body.databaseInstanceId) ||
+      !(body.task === null || isPostingCaptureTask(body.task))) {
+    throw new LocalApiError("Local JobCtrl API returned an invalid posting capture lease.");
+  }
+  return { databaseInstanceId: body.databaseInstanceId, task: body.task };
+}
+
+export async function authorizePostingDispatch(
+  token: string,
+  databaseInstanceId: string,
+  lease: PostingCaptureLease,
+): Promise<number> {
+  const body = await postPostingCapture("dispatch", token, lease, databaseInstanceId);
+  const deadline = typeof body.dispatchExpiresAt === "string" ? Date.parse(body.dispatchExpiresAt) : NaN;
+  if (body.authorized !== true || !Number.isFinite(deadline)) {
+    throw new LocalApiError("Local JobCtrl API did not authorize posting navigation.");
+  }
+  return deadline;
+}
+
+export async function completePostingCapture(
+  token: string,
+  databaseInstanceId: string,
+  completion: PostingCaptureResult & PostingCaptureLease,
+): Promise<void> {
+  await postPostingCapture("complete", token, completion, databaseInstanceId);
+}
+
+function isPostingCaptureTask(value: unknown): value is PostingCaptureTask {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const task = value as Record<string, unknown>;
+  return typeof task.taskId === "string" && UUID.test(task.taskId) &&
+    typeof task.leaseId === "string" && UUID.test(task.leaseId) &&
+    typeof task.url === "string" && typeof task.expiresAt === "string" && Number.isFinite(Date.parse(task.expiresAt));
+}
+
+async function postPostingCapture(
+  action: "claim" | "dispatch" | "complete",
+  token: string,
+  payload: object,
+  databaseInstanceId?: string,
+): Promise<Record<string, unknown>> {
+  const result = await fetchJsonBodyWithTimeout(fetch, `${LOOPBACK_API_ORIGINS[0]}/v1/extension/posting-capture/${action}`, {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    headers: {
+      authorization: `Bearer ${requireBearerToken(token)}`,
+      "content-type": "application/json",
+      ...(databaseInstanceId ? { "expected-database-instance-id": databaseInstanceId } : {}),
+    },
+    body: JSON.stringify(payload),
+  }, POSTING_CAPTURE_API_TIMEOUT_MS);
+  if (!result || typeof result !== "object" || Array.isArray(result) || !("ok" in result) || result.ok !== true) {
+    throw new LocalApiError("Local JobCtrl API did not acknowledge posting capture.");
+  }
+  return result as Record<string, unknown>;
 }
 
 export async function checkLocalApiReady(options: LocalApiOptions = {}): Promise<boolean> {

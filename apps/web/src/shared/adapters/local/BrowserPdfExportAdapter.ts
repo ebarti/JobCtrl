@@ -133,6 +133,16 @@ export interface PdfMeasuredTextFragment {
   readonly text: string;
   readonly topPx: number;
   readonly widthPx: number;
+  readonly wrappedTokens?: readonly PdfWrappedToken[];
+}
+
+interface PdfWrappedToken {
+  /** Offsets in the containing fragment's original text. */
+  readonly start: number;
+  readonly end: number;
+  readonly hasLeadingSpace: boolean;
+  readonly hasTrailingSpace: boolean;
+  readonly parts: readonly PdfMeasuredTextFragment[];
 }
 
 interface PdfDocument {
@@ -817,10 +827,9 @@ function appendMeasuredTextFragment(
   endOffset: number,
   lineTop: number,
   sourceRect: DOMRect,
+  wrappedTokens: readonly PdfWrappedToken[] = [],
 ): void {
-  const text = normalizedSearchableFragmentText(
-    (node.textContent ?? "").slice(startOffset, endOffset),
-  );
+  const text = (node.textContent ?? "").slice(startOffset, endOffset);
   if (!text) return;
   range.setStart(node, startOffset);
   range.setEnd(node, endOffset);
@@ -838,7 +847,45 @@ function appendMeasuredTextFragment(
     text,
     topPx: top - sourceRect.top,
     widthPx: right - left,
+    ...(wrappedTokens.length > 0 && {
+      wrappedTokens: wrappedTokens.map((token) => ({
+        ...token,
+        start: token.start - startOffset,
+        end: token.end - startOffset,
+      })),
+    }),
   });
+}
+
+function measureWrappedTokenParts(
+  range: Range,
+  node: Node,
+  token: string,
+  tokenStart: number,
+  sourceRect: DOMRect,
+): readonly PdfMeasuredTextFragment[] {
+  const parts: PdfMeasuredTextFragment[] = [];
+  let partStart = tokenStart;
+  let partTop: number | undefined;
+  let offset = tokenStart;
+  for (const character of token) {
+    const nextOffset = offset + character.length;
+    range.setStart(node, offset);
+    range.setEnd(node, nextOffset);
+    const rect = visibleRangeRects(range)[0];
+    if (rect) {
+      if (partTop !== undefined && Math.abs(rect.top - partTop) > PDF_TEXT_LINE_TOLERANCE_PX) {
+        appendMeasuredTextFragment(parts, range, node, partStart, offset, partTop, sourceRect);
+        partStart = offset;
+      }
+      partTop = rect.top;
+    }
+    offset = nextOffset;
+  }
+  if (partTop !== undefined) {
+    appendMeasuredTextFragment(parts, range, node, partStart, offset, partTop, sourceRect);
+  }
+  return parts;
 }
 
 export function collectSearchableTextFragments(
@@ -863,6 +910,7 @@ export function collectSearchableTextFragments(
     let lineStart: number | undefined;
     let lineEnd = 0;
     let lineTop = 0;
+    const wrappedTokens: PdfWrappedToken[] = [];
     const firstWord = nodeText.search(/\S/u);
     for (const match of nodeText.matchAll(/\S+/gu)) {
       const start = match.index;
@@ -871,9 +919,9 @@ export function collectSearchableTextFragments(
       range.setEnd(node, end);
       // Keep tokens intact even when CSS wraps them at a hyphen or anywhere
       // inside a long word. PDF readers otherwise insert an inferred separator.
-      // Anchor the complete token to its widest visible piece; the bitmap still
-      // draws every piece at the browser's original position.
-      const anchor = visibleRangeRects(range).reduce<DOMRect | undefined>(
+      // Keep the individual spans available until the raster page cuts are known.
+      const rects = visibleRangeRects(range);
+      const anchor = rects.reduce<DOMRect | undefined>(
         (widest, rect) => (!widest || rect.width > widest.width ? rect : widest),
         undefined,
       );
@@ -882,8 +930,18 @@ export function collectSearchableTextFragments(
         lineStart !== undefined &&
         Math.abs(anchor.top - lineTop) > PDF_TEXT_LINE_TOLERANCE_PX
       ) {
-        appendMeasuredTextFragment(fragments, range, node, lineStart, lineEnd, lineTop, sourceRect);
+        appendMeasuredTextFragment(fragments, range, node, lineStart, lineEnd, lineTop, sourceRect, wrappedTokens);
         lineStart = undefined;
+        wrappedTokens.length = 0;
+      }
+      if (rects.some((rect) => Math.abs(rect.top - anchor.top) > PDF_TEXT_LINE_TOLERANCE_PX)) {
+        wrappedTokens.push({
+          start,
+          end,
+          hasLeadingSpace: /\s/u.test(nodeText[start - 1] ?? ""),
+          hasTrailingSpace: /\s/u.test(nodeText[end] ?? ""),
+          parts: measureWrappedTokenParts(range, node, match[0], start, sourceRect),
+        });
       }
       lineStart ??= start === firstWord ? 0 : start;
       lineEnd = end;
@@ -891,7 +949,7 @@ export function collectSearchableTextFragments(
     }
     if (lineStart !== undefined) {
       const end = nodeText.trimEnd().length === lineEnd ? nodeText.length : lineEnd;
-      appendMeasuredTextFragment(fragments, range, node, lineStart, end, lineTop, sourceRect);
+      appendMeasuredTextFragment(fragments, range, node, lineStart, end, lineTop, sourceRect, wrappedTokens);
     }
   }
   return fragments;
@@ -933,6 +991,52 @@ function measurePdfTextLayout(source: HTMLElement): PdfTextLayout {
   };
 }
 
+function pdfTextPageIndex(
+  fragment: PdfMeasuredTextFragment,
+  pages: readonly PdfRasterizedPage[],
+): number {
+  const centerPx = fragment.topPx + fragment.heightPx / 2;
+  const pageIndex = pages.findIndex(
+    (page, index) =>
+      centerPx >= page.slice.startPx &&
+      (centerPx < page.slice.endPx || index === pages.length - 1),
+  );
+  return pageIndex >= 0 ? pageIndex : Math.max(0, pages.length - 1);
+}
+
+function fragmentsOnVisiblePages(
+  fragment: PdfMeasuredTextFragment,
+  pages: readonly PdfRasterizedPage[],
+): readonly PdfMeasuredTextFragment[] {
+  if (!fragment.wrappedTokens) return [fragment];
+  const anchorPage = pdfTextPageIndex(fragment, pages);
+  const before: PdfMeasuredTextFragment[] = [];
+  const after: PdfMeasuredTextFragment[] = [];
+  let text = "";
+  let offset = 0;
+  for (const token of fragment.wrappedTokens) {
+    if (token.parts.every((part) => pdfTextPageIndex(part, pages) === anchorPage)) continue;
+    const anchorIndex = token.parts.findIndex((part) =>
+      Math.abs(part.topPx - fragment.topPx) <= PDF_TEXT_LINE_TOLERANCE_PX,
+    );
+    const anchor = token.parts[anchorIndex];
+    if (!anchor) continue;
+    text += fragment.text.slice(offset, token.start) + anchor.text;
+    for (const [index, part] of token.parts.entries()) {
+      if (index === anchorIndex) continue;
+      // A word that spans pages keeps the geometry of each original line.
+      // Preserve authored spaces next to any independently placed pieces.
+      const leading = token.hasLeadingSpace && index === 0 ? " " : "";
+      const trailing = token.hasTrailingSpace && index === token.parts.length - 1 ? " " : "";
+      (index < anchorIndex ? before : after).push({ ...part, text: leading + part.text + trailing });
+    }
+    offset = token.end;
+  }
+  // PDF viewers may insert whitespace between pages. Keeping each page's
+  // substring here makes the visible text selectable locally without duplicates.
+  return [...before, { ...fragment, text: text + fragment.text.slice(offset) }, ...after];
+}
+
 export function searchableTextLayer(
   source: HTMLElement,
   pages: readonly PdfRasterizedPage[],
@@ -942,18 +1046,11 @@ export function searchableTextLayer(
   const pageWidthPx = layout.pageWidthPx > 0 ? layout.pageWidthPx : geometry.widthPx;
   const pageLeftPx = layout.pageLeftPx;
   const fragments: PdfSearchableTextFragment[] = [];
-  for (const fragment of layout.fragments) {
+  for (const fragment of layout.fragments.flatMap((item) => fragmentsOnVisiblePages(item, pages))) {
+    const text = normalizedSearchableFragmentText(fragment.text);
+    if (!text) continue;
     const topPx = fragment.topPx;
-    const centerPx = topPx + fragment.heightPx / 2;
-    const matchingPageIndex = pages.findIndex(
-      (page, index) =>
-        centerPx >= page.slice.startPx &&
-        (centerPx < page.slice.endPx || index === pages.length - 1),
-    );
-    const pageIndex =
-      matchingPageIndex >= 0
-        ? matchingPageIndex
-        : Math.max(0, pages.length - 1);
+    const pageIndex = pdfTextPageIndex(fragment, pages);
     const page = pages[pageIndex] ?? pages[0];
     if (!page) continue;
     const relativeTopPx = Math.max(0, topPx - page.slice.startPx) +
@@ -988,7 +1085,7 @@ export function searchableTextLayer(
     fragments.push({
       fontSizePt,
       pageNumber: pageIndex + 1,
-      text: fragment.text,
+      text,
       widthMm,
       xMm,
       yMm,

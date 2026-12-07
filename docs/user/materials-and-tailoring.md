@@ -25,9 +25,10 @@ reports that a replacement requires an explicit re-tailor; it does not start a
 replacement automatically. A newer incomplete generation may be cleared for
 recovery while the earlier approved material remains available.
 
-If you save Profile while **Prepare resume** checks approved wording, JobCtrl
-can retry that check once with the latest Profile while the same job
-requirements and Fit assessment are current.
+If Profile or the requirements relevant to the wording change while **Prepare
+resume** checks approved wording, JobCtrl can retry that check once with current
+inputs while the same job requirements and Fit assessment are current.
+Requirements saved for unrelated jobs can proceed during the check.
 
 Profile facts and approved wording provide the evidence for the resume. A job
 posting supplies employer requirements and context; it does not establish a
