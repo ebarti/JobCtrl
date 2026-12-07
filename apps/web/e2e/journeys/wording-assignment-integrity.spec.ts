@@ -404,9 +404,11 @@ test("resume freshness follows its fixed wording and posting while assignment ed
   ).resumes.find((row) => row.resume_id === resume.resume_id)!;
   expect(listedRelevant.composition_freshness.current).toBe(true);
 
-  await json(api, "patch", `/v1/jobs/${posting.job_id}`, {
-    expectedRevision: posting.revision,
-    description: `${posting.description}\nThe employer added production recovery duties.`,
+  const postingPath = `/v1/jobs/${posting.job_id}`;
+  const savedPosting = await json<{ revision: number; description: string }>(api, "get", postingPath);
+  await json(api, "patch", postingPath, {
+    expectedRevision: savedPosting.revision,
+    description: `${savedPosting.description}\nThe employer added production recovery duties.`,
   });
   const afterPosting = await getFreshResume(api, resume.resume_id);
   expect(afterPosting.composition_freshness).toMatchObject({
