@@ -1,9 +1,12 @@
 import { action, completed, test, expect, json, modelCall, terminal, type ExternalCall } from "../harness/fixtures.js";
+import { partitionRefreshPredecessor } from "../harness/upgrade-revisions.mjs";
 import { captureReusePosting } from "./reuse-data.js";
 import { catalogContext, catalogMatching, demandCitationPaths, modelCitationSelections, occurrenceRoots, typedExtraction } from "./requirements-data.js";
 import { authoredPartition, readCatalog, requirementsPath, retainedCapability, type NormalizedSnapshot } from "./consolidation-data.js";
 import { createBaseline } from "./core-data.js";
 import { serveQualification } from "./search-assessment-data.js";
+
+test.use({ sourceRevision: partitionRefreshPredecessor });
 
 test("demand evidence excludes offered prior definitions while exact reuse and cross-job bindings remain valid", async ({ api, app }) => {
   const { library } = await createBaseline(api);
@@ -120,6 +123,11 @@ test("demand evidence excludes offered prior definitions while exact reuse and c
   expect(await app.requirementsReconciliation(requirement.normalized_demand.provenance.reconciliation_id)).toEqual(firstAudit);
   expect(audit.selection).toEqual(valid);
   expect(audit.authority_receipt.value).toEqual(valid);
+
+  await app.upgradeSource();
+  expect(await json(api, "get", requirementsPath(first.job_id))).toMatchObject({ requirements: firstAccepted.requirements });
+  expect(await json(api, "get", requirementsPath(second.job_id))).toMatchObject({ requirements: accepted.requirements });
+  expect(await app.requirementsReconciliation(peer.normalized_demand.provenance.reconciliation_id)).toEqual(audit);
   expect(app.external.calls.slice(callsBefore).map((call) => call.body["operation"])).toEqual([
     "requirements.extract", "requirements.match_catalog", "requirements.match_catalog", "requirements.match_catalog", "fit.qualification-batch",
   ]);

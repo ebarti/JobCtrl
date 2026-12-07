@@ -1,7 +1,7 @@
 import { test, expect, json, modelCall, completed } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline } from "./core-data.js";
 import { captureReusePosting } from "./reuse-data.js";
-import { partitionCatalogMatching, citationSelections, CITATION_BINDER_VERSION, memberRoots, PARTITION_BINDER_VERSION,
+import { partitionCatalogMatching, qualifiedCatalogMatching, citationSelections, CITATION_BINDER_VERSION, memberRoots, PARTITION_BINDER_VERSION,
   NORMALIZATION_STORAGE_VERSION, modelSources, normalizationFingerprint, QUALIFIED_CONSOLIDATION_PROMPT_VERSION,
   typedExtraction, type CatalogContext } from "./requirements-data.js";
 import { acceptedPdf, authoredPartition, NORMALIZATION_VERSION, readCatalog, requirementsPath,
@@ -17,9 +17,8 @@ test("consolidation keeps original receipts across worker restart and binds new 
   const extraction = await modelCall(app, "requirements.extract");
   extraction.reply(typedExtraction(extraction, { requirements: clauses.map((text, index) => ({ localId: localIds[index]!, text, category: "skill" })) }));
   const initial = await modelCall(app, "requirements.match_catalog");
-  initial.reply(authoredPartition(initial, clauses.map((text, index) => ({ groupId: localIds[index]!,
-    memberIds: ["incoming:" + localIds[index]!], category: "skill", name: text, definition: text })),
-  clauses.map((definition, index) => ({ groupId: localIds[index]!, definition, jobIds: [posting.job_id] }))));
+  initial.reply(qualifiedCatalogMatching(initial, Object.fromEntries(localIds.map(localId =>
+    [localId, { verdict: "new" as const }]))));
   const initialResponse = await extracting;
   expect(initialResponse.status(), await initialResponse.text()).toBe(200);
   const split = await initialResponse.json() as NormalizedSnapshot;

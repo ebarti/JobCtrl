@@ -1,10 +1,13 @@
 import { completed, expect, json, modelCall, terminal, test } from "../harness/fixtures.js";
+import { partitionRefreshPredecessor } from "../harness/upgrade-revisions.mjs";
 import { baseline, createBaseline } from "./core-data.js";
 import { type NormalizedSnapshot } from "./consolidation-data.js";
 import { qualificationBatchDecision } from "./qualification-data.js";
 import { catalogContext, catalogMatching, modelSources, REFRESH_NORMALIZATION_PROMPT_VERSION,
   typedExtraction, type ReusableDemand } from "./requirements-data.js";
 import { captureReusePosting } from "./reuse-data.js";
+
+test.use({ sourceRevision: partitionRefreshPredecessor });
 
 test("an explicit new comparison can retain alternative prior backgrounds as one demand after an uncertain result", async ({ api, app }) => {
   test.setTimeout(120_000);
@@ -86,6 +89,8 @@ test("an explicit new comparison can retain alternative prior backgrounds as one
   expect((await refusal).status()).toBe(422);
   expect(await json(api, "get", path)).toEqual(accepted);
   expect(await json(api, "get", `/v1/jobs/${additional.job_id}/requirements`)).toBeNull();
+  await app.upgradeSource();
+  expect(await json(api, "get", path)).toMatchObject({ requirements: accepted.requirements });
   expect(app.external.calls.filter(call => call.path === "/model").map(call => call.body["operation"])).toEqual([
     "requirements.extract", "requirements.match_catalog", "requirements.match_catalog", "fit.qualification-batch",
     "requirements.extract", "requirements.match_catalog",
