@@ -81,8 +81,8 @@ for (const [name, refusal] of [
     held.reply(invalid);
     const result = (await completed(api, search.runId)).result;
     expect(result).toMatchObject({ preparation: { assessedJobs: 1, failedJobs: 2, failures: expect.arrayContaining([
-      { jobId: id(first.url), stage: "fit", code: "fit_foreign_source_id" },
-      { jobId: id(twin.url), stage: "fit", code: "fit_foreign_source_id" },
+      { jobId: id(first.url), stage: "fit", code: "model_schema_violation" },
+      { jobId: id(twin.url), stage: "fit", code: "model_schema_violation" },
     ]) } });
     expect(billedShared()).toHaveLength(1);
     const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [id(twin.url)] });

@@ -17,6 +17,7 @@ from jobctrl.app.model_capacity import wait_for_model_capacity
 from jobctrl.app.model_custody import assert_retryable_owners, model_call_scope
 from jobctrl.app.model_run_usage import model_usage_run
 from jobctrl.app.preparation_ports import PreparationCheckpoints, PreparationSettings, RunReader
+from jobctrl.features.fit.api import initial_qualification_owner
 from jobctrl.features.resumes.domain import ResumeError
 
 RECIPES = {"run", "discover", "search", "assess", "enrich", "analyze", "score", "tailor", "prepare"}
@@ -218,7 +219,12 @@ class PreparationService:
             if previous["status"] in {"failed", "partial", "cancelled"}:
                 eligible = self._retry_jobs(previous)
                 selected = eligible if requested is None else eligible.intersection(requested)
-                assert_retryable_owners((_operation(parent, job, "fit") for job in selected), connection)
+                operations = self.checkpoints.step_operation_ids(parent, "fit", selected, connection)
+                operations.update(_operation(parent, job, "fit") for job in selected)
+                # Normal initial scoring owns qualification under its Fit namespace.
+                # The stage's own namespace also holds grouped wording operations.
+                assert_retryable_owners((owner for operation in operations
+                                         for owner in (operation, initial_qualification_owner(operation))), connection)
                 for step in previous["steps"]:
                     job = step["jobId"]
                     if job in selected and step["stage"] == "requirements" and step["status"] == "failed":
@@ -478,7 +484,7 @@ class PreparationService:
             prepare_expression = request["recipe"] not in {"search", "assess"} and request["resume_mode"] != "baseline"
             return {"expected_revision": current["score"]["revision"] if current["score"] else 0,
                     "force": request["force"] and request["recipe"] != "tailor", "prepare_wording": prepare_expression,
-                    "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True}
+                    "prepare_coverage": prepare_expression, "_restrict_achievement_ids": True, "_restrict_citation_ids": True}
         if stage == "wording":
             gate = self._resume_fit_gate(job_id, request, prior)
             if "skip" in gate:
@@ -612,12 +618,14 @@ class PreparationService:
             cohort_operation = inputs.pop("_cohort_operation_id", None)
             # A retained step keeps the response schema of its original paid call.
             restrict_achievement_ids = inputs.pop("_restrict_achievement_ids", False)
+            restrict_citation_ids = inputs.pop("_restrict_citation_ids", False)
             if cohort_operation:
                 value = await self.fit.assess_cohort_job(job_id, cohort_operation_id=cohort_operation,
                     expected_revision=inputs["expected_revision"], operation_id=op, cancelled=cancelled)
             else:
                 value = await self.fit.assess_job(job_id, **inputs, operation_id=op, cancelled=cancelled,
-                                                  restrict_achievement_ids=restrict_achievement_ids)
+                                                  restrict_achievement_ids=restrict_achievement_ids,
+                                                  restrict_citation_ids=restrict_citation_ids)
             summary = {"revision": value["score"]["revision"], "score": value["score"]["score"],
                        "coverageFailureCode": value.get("coverage_failure_code")}
             if count := value["score"]["summary"].get("undetermined_count"):
