@@ -71,6 +71,11 @@ appear with no bullets. You can have as many relevant achievements as the job
 calls for. Open **Achievement selection** in the job’s **Resume** tab to see
 which bullets were included and the requirements they support.
 
+If you switch an approved wording while Search is preparing your first draft,
+it keeps working. A change to a bullet under consideration is checked against
+the job before the PDF is saved. Changing another bullet leaves that selection
+in place.
+
 **Full baseline** includes all your achievements and uses no model calls. Neither
 mode changes your global résumé. You can request a separate coherence review
 before accepting the PDF.

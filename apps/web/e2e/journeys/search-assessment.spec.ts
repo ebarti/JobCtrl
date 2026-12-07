@@ -504,7 +504,7 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
 
   for (const [boundary, when] of [["compose-inputs-frozen", "after early PDF inputs freeze"],
     ["compose-before-publication", "at early PDF publication"]] as const) {
-    test(`approval ${when} fences the stale composition and preserves Fit for a retry`, async ({ api, app }) => {
+    test(`approval ${when} publishes only the current wording and preserves Fit`, async ({ api, app }) => {
       const { profile, library } = await createBaseline(api);
       const achievement = library.roles[0]!.achievements[0]!;
       const authored = await json<Library>(api, "post", "/v1/profile/wording", {
@@ -534,24 +534,27 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
       } finally {
         await app.resumeCohortBoundary();
       }
-      const job = jobs[0]!.job_id;
       const settled = await completed(api, search.runId);
-      expect(settled.result).toMatchObject({ status: "partial", preparation: { readyResumes: 0,
-        failures: expect.arrayContaining([expect.objectContaining({ jobId: job, stage: "compose", code: "profile_revision_conflict" })]) } });
-      expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
-      const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [job] });
-      await completed(api, retry.runId);
+      expect(settled.result).toMatchObject({ status: "completed", preparation: { readyResumes: 1, failures: [] } });
       const { resumes } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
       expect(resumes).toHaveLength(1);
-      expect(current(resumes[0]!)).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
+      const resume = resumes[0]!;
+      expect(resume.revisions).toHaveLength(1);
+      const published = current(resume);
+      expect(published).toMatchObject({ selected_variants: expect.arrayContaining([expect.objectContaining({ variant_id: alternate.variant_id })]),
         renders: [expect.objectContaining({ artifact_id: expect.any(String) })] });
-      expect(current(resumes[0]!).fixed_wording_coverage).toBeUndefined();
+      expect(published.fixed_wording_coverage).toBeUndefined();
+      const pdf = await api.get(`/v1/resumes/${resume.resume_id}/export?format=pdf&artifact_id=${published.renders[0]!.artifact_id}`);
+      expect(pdf.ok()).toBe(true);
+      const text = (await app.inspectPdf(await pdf.body())).text.replace(/\s+/g, " ");
+      expect(text).toContain(alternate.text);
+      expect(text).not.toContain(library.variants.find(row => row.variant_id === achievement.baseline_variant_id)!.text);
       expect((await json<FitState>(api, "get", fitPath)).score).toEqual(fit.score);
       expect(await app.fitProviderReceipts()).toHaveLength(1);
     });
   }
 
-  test("a retried Search PDF uses the Fit evidence after an unrelated wording was approved", async ({ api, app }) => {
+  test("Search keeps the Fit-backed PDF selection when an unrelated wording is approved", async ({ api, app }) => {
     const { profile, library } = await createBaseline(api);
     const recovery = library.roles[0]!.achievements[0]!;
     const unrelated = library.roles[0]!.achievements[1]!;
@@ -582,12 +585,11 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
       await app.resumeCohortBoundary();
     }
     const settled = await completed(api, search.runId);
-    expect(settled.result).toMatchObject({ status: "partial", preparation: { readyResumes: 0,
-      failures: expect.arrayContaining([expect.objectContaining({ stage: "compose", code: "profile_revision_conflict" })]) } });
-    expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
-    const retry = await action(api, "preparation.retry", { run_id: search.runId, job_ids: [jobs[0]!.job_id] });
-    await completed(api, retry.runId);
-    const { resumes: [draft] } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
+    expect(settled.result).toMatchObject({ status: "completed", preparation: { readyResumes: 1, failures: [] } });
+    const { resumes } = await json<{ resumes: Resume[] }>(api, "get", resumesPath);
+    expect(resumes).toHaveLength(1);
+    const [draft] = resumes;
+    expect(draft!.revisions).toHaveLength(1);
     const early = current(draft!);
     const selected = library.variants.find(row => row.variant_id === recovery.baseline_variant_id)!;
     const assessment = fit.score.assessments[0]!;
