@@ -3,7 +3,7 @@ import { indeedPage } from "./indeed-data.js";
 import { createBaseline } from "./core-data.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
 import { servePostingAssessment } from "./search-assessment-data.js";
-import { action, terminal, test, expect, json, completed } from "../harness/fixtures.js";
+import { action, terminal, test, expect, json, getJsonAfterIdle, completed } from "../harness/fixtures.js";
 
 const storageKey = (operation: "preparation.run" | "preparation.retry") =>
   `jobctrl:request-recovery:local:${encodeURIComponent(JSON.stringify(["local", operation, "preparation"]))}`;
@@ -331,8 +331,8 @@ test.describe("imported shared-cohort retry scope", () => {
     expect(previous.exitCode, previous.stderr).toBe(0);
     const { runId, status } = JSON.parse(previous.stdout) as { runId: string; status: string };
     expect(status).toBe("partial");
-    const before = await json<{ jobIds: string[]; steps: unknown[]; executionPolicy: { version: string } }>(
-      api, "get", `/v1/preparation/runs/${runId}`);
+    const before = await getJsonAfterIdle<{ jobIds: string[]; steps: unknown[]; executionPolicy: { version: string } }>(
+      api, `/v1/preparation/runs/${runId}`);
     expect(before.executionPolicy.version).toBe("search-cohort-v1");
     expect(before.jobIds).toHaveLength(2);
     const callsBeforeImport = app.external.calls.length;
