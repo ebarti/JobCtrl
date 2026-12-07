@@ -607,10 +607,6 @@ test("a complete catalog above one MiB reaches the provider and a refusal preser
   app,
 }, info) => {
   const { profile } = await createBaseline(api);
-  // This synthetic transport refusal leaves usage unknown. The follow-up tests
-  // catalog admission independently of workspace spend enforcement.
-  const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
-  await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });
   const posting = await json<Posting>(api, "post", "/v1/jobs/capture", {
     url: "https://example.com/jobs/full-input-refusal",
     title: "Synthetic Engineering Leader",
