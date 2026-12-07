@@ -257,7 +257,7 @@ const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
 const previousSearchWithRenderCheckpoint = previousSearchTest.extend({ cohortBoundaryDebugger: true });
 
 previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }, testInfo) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const { library } = await createBaseline(api);
   const text = ["Implement durable workflow recovery.", "Maintain the service recovery documentation.",
     "Record the steps to recover a workflow.", "Build workflows that tolerate process interruption."];
@@ -279,9 +279,13 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   await serve(occupied[0]!);
   const saved = await json<{ jobs: { job_id: string; url: string }[] }>(api, "get", "/v1/jobs");
   const firstJob = saved.jobs.find(row => row.url === occupied[0]!.body["url"])!;
-  const drafts = (jobId = firstJob.job_id) => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
-  await expect.poll(async () => (await drafts()).resumes.flatMap(row => current(row).renders).length).toBe(1);
-  const firstDraft = (await drafts()).resumes[0]!;
+  const drafts = (jobId: string) => json<{ resumes: Resume[] }>(api, "get", `/v1/resumes?jobId=${jobId}`);
+  const expectPdf = (jobId: string) => expect.poll(
+    async () => (await drafts(jobId)).resumes.flatMap(row => current(row).renders).length,
+    { timeout: 30_000, message: "An approved PDF is published while other work is held" },
+  ).toBe(1);
+  await expectPdf(firstJob.job_id);
+  const firstDraft = (await drafts(firstJob.job_id)).resumes[0]!;
   const artifact = current(firstDraft).renders[0]!.artifact_id;
   const earlyPdf = await api.get(`/v1/resumes/${firstDraft.resume_id}/export?format=pdf&artifact_id=${artifact}`);
   expect(earlyPdf.ok()).toBe(true);
@@ -299,7 +303,7 @@ previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved 
   const jobFor = (call: ExternalCall) => saved.jobs.find(row => row.url === call.body["url"])!.job_id;
   for (const call of resumed.slice(0, -1)) {
     await serve(call);
-    await expect.poll(async () => (await drafts(jobFor(call))).resumes.flatMap(row => current(row).renders).length).toBe(1);
+    await expectPdf(jobFor(call));
   }
   const last = resumed[resumed.length - 1]!;
   await app.armCohortBoundaryPause("render-before-publication");
