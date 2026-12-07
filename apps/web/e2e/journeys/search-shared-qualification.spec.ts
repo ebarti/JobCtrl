@@ -2,8 +2,7 @@ import { action, completed, expect, json, modelCall, test, type ApplicationStack
 import { createBaseline } from "./core-data.js";
 import { indeedPage } from "./indeed-data.js";
 import { qualificationBatchDecision, qualificationBindings } from "./qualification-data.js";
-import { respondProducer } from "./preparation-cohort-data.js";
-import { servePostingAssessment } from "./search-assessment-data.js";
+import { serveSearchAssessment } from "./search-assessment-data.js";
 import type { NormalizedSnapshot } from "./consolidation-data.js";
 import type { FitState } from "./fit-data.js";
 
@@ -24,53 +23,33 @@ for (const [name, refusal] of [
   const twin = { ...first, job_key: "owned-concurrent-b", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-b", title: "Synthetic Second Engineer" };
   const other = { ...first, job_key: "owned-concurrent-c", url: "https://www.indeed.com/viewjob?jk=owned-concurrent-c",
     title: "Synthetic Third Engineer", description: "Design controlled supplier payments." };
-  const jobs = [first, twin, other];
   const search = await action(api, "discovery.search", { boards: ["indeed"], queries: ["Synthetic Engineer"],
     locations: ["Madrid"], newJobLimit: 3, hoursOld: 0 });
-  const board = await app.external.next();
-  expect(board.path).toBe("/jobstreaming/indeed");
-  board.respond(indeedPage({ jobs, cursor: null, complete: true }));
-  const pages = await Promise.all(jobs.map((job) => app.external.next({ match: (call) =>
-    call.path === "/posting-page" && call.body["url"] === job.url })));
-  const model = matching(app, (call) => call.path === "/model" && call.body["operation"] !== "fit.qualification-batch");
+  const board = () => app.external.next({ match: call => call.path === "/jobstreaming/indeed" });
+  (await board()).respond(indeedPage({ jobs: [first], cursor: "second-page", complete: false }));
+  const secondPage = await board();
+  const model = matching(app, call => call.path === "/model" && call.body?.["operation"] !== "fit.qualification-batch");
+  await serveSearchAssessment(model, library, first.description, { qualificationExpected: false });
+  const held = await modelCall(app, "fit.qualification-batch");
+  const sharedRequirement = qualificationBindings(held)[0]!.requirement_id;
+
+  // Release two more real vacancies while the first qualification is still open.
+  // The twin reuses the extraction and the mapping. The independent job can finish.
+  secondPage.respond(indeedPage({ jobs: [twin, other], cursor: null, complete: true }));
+  await serveSearchAssessment(model, library, other.description, { qualificationExpected: false });
   const currentJobs = (await json<{ jobs: { url: string; job_id: string }[] }>(api, "get", "/v1/jobs")).jobs;
   const id = (url: string) => currentJobs.find((job) => job.url === url)!.job_id;
+  expect(new Set(currentJobs.map(job => job.job_id)).size).toBe(3);
   const readFit = (url: string) => json<FitState>(api, "get", `/v1/jobs/${id(url)}/fit`);
   const readRequirement = async (url: string) =>
-    (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${id(url)}/requirements`)).requirements[0]!;
-
-  // All three jobs are admitted. Hold the first actual provider call open.
-  await servePostingAssessment(model, library, first, { pageRequest: pages[0]!, qualificationExpected: false });
-  const held = await modelCall(app, "fit.qualification-batch");
-  const firstRequirement = await readRequirement(first.url);
-  const sharedRequirement = firstRequirement.requirement_id;
-  expect(qualificationBindings(held)[0]!.requirement_id).toBe(sharedRequirement);
-
-  const beforeTwin = app.external.calls.length;
-  respondProducer(pages[1]!, [twin]);
-  for (const operation of ["page_interpretation", "posting_extraction", "description_quality"]) {
-    respondProducer(await modelCall(model, operation), [twin]);
-  }
-  const twinRunning = async () => {
-    const run = await json<{ steps: { jobId: string; stage: string; status: string }[] }>(api, "get", `/v1/preparation/runs/${search.runId}`);
-    return run.steps.find((step) => step.jobId === id(twin.url) && step.stage === "fit")?.status;
-  };
-  await expect.poll(twinRunning).toBe("running");
-  const twinRequirement = await readRequirement(twin.url);
-  expect(twinRequirement).toMatchObject({ job_id: id(twin.url), requirement_id: sharedRequirement,
-    requirement_revision: firstRequirement.requirement_revision,
-    extraction_determination_id: firstRequirement.extraction_determination_id,
-    equivalence_determination_ids: firstRequirement.equivalence_determination_ids });
-  expect(twinRequirement.occurrence_id).not.toBe(firstRequirement.occurrence_id);
-  expect(app.external.calls.slice(beforeTwin).filter(call => call.path === "/model").map(call => call.body["operation"]))
-    .toEqual(["page_interpretation", "posting_extraction", "description_quality"]);
-
-  // An unrelated, independent scoring call must complete while the equivalent
-  // job waits. This establishes real overlap and excludes a global Fit lock.
-  await servePostingAssessment(model, library, other, { pageRequest: pages[2]!, qualificationExpected: false });
-  const otherCall = await app.external.next({ match: (call) => call.body["operation"] === "fit.qualification-batch"
+    (await json<NormalizedSnapshot>(api, "get", `/v1/jobs/${id(url)}/requirements`)).requirements[0]?.requirement_id;
+  await expect.poll(() => readRequirement(twin.url)).toBe(sharedRequirement);
+  expect(await readRequirement(first.url)).toBe(sharedRequirement);
+  for (const operation of ["requirements.extract", "requirements.match_catalog"])
+    expect(app.external.calls.filter(call => call.body?.["operation"] === operation), operation).toHaveLength(2);
+  const otherCall = await app.external.next({ match: (call) => call.body?.["operation"] === "fit.qualification-batch"
     && qualificationBindings(call)[0]?.requirement_id !== sharedRequirement });
-  expect(qualificationBindings(otherCall)[0]!.requirement_id).toBe((await readRequirement(other.url)).requirement_id);
+  expect(qualificationBindings(otherCall)[0]!.requirement_id).toBe(await readRequirement(other.url));
   const achievement = library.roles[0]!.achievements[0]!;
   const answer = (call: ExternalCall) => call.reply(qualificationBatchDecision(call, () => ({
     achievementIds: [achievement.achievement_id], evidenceSourceIds: [`evidence:${achievement.source_refs[0]!.source_id}`],
@@ -78,7 +57,7 @@ for (const [name, refusal] of [
   answer(otherCall);
   await expect.poll(async () => (await readFit(other.url)).current).toBe(true);
   expect(held.closed).not.toBe(true);
-  const billedShared = () => app.external.calls.filter((call) => call.body["operation"] === "fit.qualification-batch"
+  const billedShared = () => app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch"
     && qualificationBindings(call)[0]?.requirement_id === sharedRequirement);
   expect(billedShared()).toHaveLength(1);
   if (refusal) {
