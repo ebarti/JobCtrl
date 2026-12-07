@@ -90,7 +90,7 @@ test.describe("accepted posting and run history migration", () => {
     ]));
     const history = await json<{ versions: FitState["score"][] }>(api, "get", `${jobPath}/fit/history`);
     expect(history.versions).toHaveLength(2);
-    expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v4-priority" });
+    expect(history.versions[0]).toMatchObject({ revision: fit.score.revision + 1, formula_version: "requirement-fit-v5-weighted" });
     expect(history.versions[1]).toEqual(fit.score);
     expect(app.external.calls.slice(callsBeforeImport).map(call => call.body["operation"] ?? call.path)).toEqual([
       "/jobstreaming/indeed", "requirements.extract", "requirements.match_catalog",
