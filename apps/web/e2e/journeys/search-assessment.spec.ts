@@ -1117,9 +1117,11 @@ test("search refuses to publish pending wording after a posting correction durin
 test("saved-role LinkedIn discovery fetches details only for new postings", async ({ api, app }) => {
   const { profile, library } = await createBaseline(api, { ...baseline,
     experience: { target_role: "Synthetic systems engineer", target_locations: "Madrid" } });
+  const savedDescription = "Maintain reliability for synthetic systems in Madrid.";
+  const newDescription = "Maintain durable workflow recovery.";
   const saved = await json<{ job_id: string; revision: number }>(api, "post", "/v1/jobs/capture", {
     url: "https://www.linkedin.com/jobs/view/1234", title: "Saved Synthetic Engineer",
-    company: "Synthetic Board Company", description: "Previously accepted posting details.",
+    company: "Synthetic Board Company", description: savedDescription,
   });
   const settings = await json<{ revision: number }>(api, "get", "/v1/discovery/settings");
   await json(api, "patch", "/v1/discovery/settings", { expectedRevision: settings.revision, boards: ["linkedin"], hoursOld: 0, newJobLimit: 1 });
@@ -1128,29 +1130,37 @@ test("saved-role LinkedIn discovery fetches details only for new postings", asyn
   const listing = await app.external.next();
   expect(listing.path).toContain("/jobstreaming/linkedin/jobs-guest/jobs/api/seeMoreJobPostings/search?");
   listing.raw(linkedinCard(1234) + linkedinCard(1235) + linkedinCard(1236));
+  await serveRoleTarget(roleTargetStream(app), "match");
+  await serveSavedAssessment(assessments(app), library);
   const detail = await app.external.next();
   expect(detail.path).toBe("/jobstreaming/linkedin/jobs/view/1235");
-  detail.raw('<div class="show-more-less-html__markup"><p>Maintain durable workflow recovery.</p></div>');
-  await serveRoleTarget(app, "match");
-  await serveSavedAssessment(app, library);
+  detail.raw(`<div class="show-more-less-html__markup"><p>${newDescription}</p></div>`);
+  await serveRoleTarget(roleTargetStream(app), "match");
+  await serveSavedAssessment(assessments(app), library);
 
   const result = (await completed(api, search.runId)).result as { newJobIds: string[] };
   expect(result).toMatchObject({
     status: "completed", newJobs: 1, observedJobs: 2,
     jobIds: expect.arrayContaining([saved.job_id]),
-    roleTargetObservations: { match: 1 },
-    preparation: { status: "succeeded", assessedJobs: 1 },
+    roleTargetObservations: { match: 2 },
+    preparation: { status: "succeeded", assessedJobs: 2 },
   });
   expect(result.newJobIds).toHaveLength(1);
   expect(result.newJobIds).not.toContain(saved.job_id);
   expect(await json(api, "get", `/v1/resumes?jobId=${result.newJobIds[0]}`)).toMatchObject({ resumes: [] });
   expect(await json(api, "get", `/v1/jobs/${saved.job_id}`)).toMatchObject({
-    revision: saved.revision, title: "Saved Synthetic Engineer", description: "Previously accepted posting details.",
+    revision: saved.revision, title: "Saved Synthetic Engineer", description: savedDescription,
   });
   expect((await app.discoveryCheckpoint(search.runId)).receipts).toEqual({ accepted: 2 });
   expect(app.external.calls.filter((call) => call.path.includes("/jobstreaming/linkedin/jobs/view/")).map((call) => call.path))
     .toEqual(["/jobstreaming/linkedin/jobs/view/1235"]);
-  expect(app.external.calls.filter((call) => call.path === "/model" && call.body?.["operation"] === "discovery.role_target_match")).toHaveLength(1);
+  expect(app.external.calls.filter((call) => call.path === "/posting-page")).toHaveLength(0);
+  const modelCalls = app.external.calls.filter(call => call.path === "/model");
+  const reviews = modelCalls.filter(call => call.body["operation"] === "discovery.role_target_match");
+  expect(reviews.map(call => modelSources(call).find(source => source.source_id === "posting:description")?.text))
+    .toEqual([savedDescription, newDescription]);
+  const extractions = modelCalls.filter(call => call.body["operation"] === "requirements.extract");
+  expect(extractions.map(call => modelSources(call)[0]!.text)).toEqual([savedDescription, newDescription]);
 });
 
 test("explicit LinkedIn search assesses exact provider detail acquired during duplicate review", async ({ api, app }) => {
