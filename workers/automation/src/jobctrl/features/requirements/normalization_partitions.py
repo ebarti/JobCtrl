@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+from functools import reduce
+from operator import or_
 from typing import Literal
 
 from pydantic import Field, StrictInt, StrictStr, create_model
 from typing_extensions import TypeAliasType
 
+from .catalog_transport import _citation_paths
 from .domain import QualifiedMeaning, RequirementError, Value, _nonblank, fingerprint
 from .normalization_citations import CitationSelection
 from .normalization_partitions_v4 import SlotValue, UnresolvedSlot, _id_type
@@ -24,8 +27,9 @@ V19_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v19-job-refre
 V20_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v20-job-refresh-source-passages"
 V21_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v21-job-refresh-source-paths"
 V22_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v22-job-refresh-scoped-reuse"
-JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v23-job-refresh-qualification-scope"
-SCOPED_REUSE_REFRESH_PROMPTS = (V22_JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
+V23_JOB_REFRESH_PROMPT = "requirements-capability-demand-partition-v23-job-refresh-qualification-scope"
+JOB_PARTIAL_REFRESH_PROMPT = "requirements-capability-demand-partition-v24-job-refresh-demand-paths"
+SCOPED_REUSE_REFRESH_PROMPTS = (V22_JOB_REFRESH_PROMPT, V23_JOB_REFRESH_PROMPT, JOB_PARTIAL_REFRESH_PROMPT)
 SOURCE_PATH_REFRESH_PROMPTS = (V21_JOB_REFRESH_PROMPT, *SCOPED_REUSE_REFRESH_PROMPTS)
 JOB_PARTIAL_REFRESH_PROMPTS = (V18_JOB_REFRESH_PROMPT, V19_JOB_REFRESH_PROMPT, V20_JOB_REFRESH_PROMPT, *SOURCE_PATH_REFRESH_PROMPTS)
 JOB_REFRESH_PROMPTS = (JOB_REFRESH_PROMPT, *JOB_PARTIAL_REFRESH_PROMPTS)
@@ -110,6 +114,25 @@ def _demand_evidence_sources(context):
     return tuple(ident for ident in context["citation_segments"] if ident in allowed)
 
 
+def _bound_demand_path_citation(source_ids, context):
+    _, offered = _citation_paths(context["citation_segments"], stable=True)
+    layouts = {}
+    for source_id in sorted(source_ids):
+        layout = tuple(sorted(offered[source_id].values()))
+        layouts.setdefault(layout, []).append(source_id)
+    if not layouts or () in layouts:
+        raise RequirementError("citation_segment_catalog_invalid")
+    # Equal layouts share one branch. Each branch permits only same-source
+    # pairs, without enumerating every retained capability in the demand schema.
+    citations = [
+        create_model(f"DemandEvidenceCitationLayout{index}", __base__=SlotValue,
+            source_id=(_id_type(f"DemandEvidenceSourceLayout{index}", sources), ...),
+            path_id=(StrictInt, Field(json_schema_extra={"enum": list(paths)})))
+        for index, (paths, sources) in enumerate(layouts.items())
+    ]
+    return TypeAliasType("DemandEvidenceCitation", reduce(or_, citations))
+
+
 def partition_selection_schema(context):
     return _partition_selection_schema(context, offered_citations=True)
 
@@ -162,10 +185,10 @@ def source_slot_partition_schema(context):
                                        demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True)
 
 
-def job_refresh_partition_schema(context, *, source_paths=False, scoped_reuse=False):
+def job_refresh_partition_schema(context, *, source_paths=False, scoped_reuse=False, bound_demand_paths=False):
     return _partition_selection_schema(context, offered_citations=True, shared_slot_schema=True,
         demand_choices=True, cited_occurrences=True, member_reuse=True, source_slots=True, job_refresh=True,
-        source_paths=source_paths, scoped_reuse=scoped_reuse)
+        source_paths=source_paths, scoped_reuse=scoped_reuse, bound_demand_paths=bound_demand_paths)
 
 
 def _capability_choice_schema(citation, *, has_retained, retained_sources=None):
@@ -191,7 +214,7 @@ def partition_selection_schema_v5(context):
     return _partition_selection_schema(context, offered_citations=False)
 
 
-def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None, job_refresh=False, source_paths=False, scoped_reuse=False):
+def _partition_selection_schema(context, *, offered_citations, cohort=False, retained_reuse_only=False, shared_slot_schema=False, demand_choices=False, cited_occurrences=False, member_reuse=False, source_slots=False, segment_field=None, job_refresh=False, source_paths=False, scoped_reuse=False, bound_demand_paths=False):
     member_ids = tuple(row["member_id"] for row in context["members"])
     occurrence_ids = tuple(row["occurrence_id"] for row in context["occurrences"])
     if len(set(member_ids)) != len(member_ids) or len(set(occurrence_ids)) != len(occurrence_ids):
@@ -212,7 +235,9 @@ def _partition_selection_schema(context, *, offered_citations, cohort=False, ret
     capability_fields = {"reuse_requirement_id": (reuse_id, ...)}
     if offered_citations:
         citation = _citation_type("Offered", tuple(context["citation_segments"]), context, segment_field=segment_field, source_paths=source_paths)
-        demand_citation = _citation_type("DemandEvidence", _demand_evidence_sources(context), context, segment_field=segment_field, source_paths=source_paths)
+        demand_source_ids = _demand_evidence_sources(context)
+        demand_citation = (_bound_demand_path_citation(demand_source_ids, context) if bound_demand_paths else
+                           _citation_type("DemandEvidence", demand_source_ids, context, segment_field=segment_field, source_paths=source_paths))
         capability_fields["citations"] = (list[citation], Field(min_length=1))
         demand = (_demand_choice_schema(context, demand_citation, scoped_reuse=scoped_reuse) if demand_choices else
                   create_model("DemandGroup", __base__=(DemandGroup, SlotValue), citations=(list[demand_citation], Field(min_length=1))))

@@ -156,7 +156,7 @@ authority. There is no top-k selection, paging, chunking, lexical fallback or
 separate novelty judgment. Existing-only repair and every semantic ingestion or
 correction use this mandatory gate.
 
-New single-job refreshes use `requirements-capability-demand-partition-v13-optional-scope`.
+Single-job refreshes from transport v13 onward use packed catalog tables.
 The request supplies named column lists for repeated object shapes, a dictionary
 of repeated whole strings across context and sources, and shared citation path
 layouts. Packed source rows are sent directly as JSON. Each source retains its
@@ -202,16 +202,21 @@ final decision. Earlier table comparisons retain their original response schema.
 
 The durable `requirements.refresh` action records its transport in its original
 admission transaction. Searches record it in their initial preparation request
-and keep it during recovery. New single-job refreshes use catalog transport v23
+and keep it during recovery. New single-job refreshes use catalog transport v24
 and extraction v13. The model selects IDs from bounded passages in the frozen
 posting. The owner binds each ID to the original text and Unicode offsets before
 catalog matching. Catalog citations select path IDs offered by each source.
-The owner resolves them to exact recorded segments. Normalization preserves
+The demand response schema pairs source IDs with the paths offered by their
+own layouts. The owner independently resolves each pair to an exact recorded
+segment and still checks that it supports the assigned demand. Normalization preserves
 the original evidence when a passage mixes a qualification and an excluded
 employment condition. Capability and demand definitions retain the in-scope
 qualification only. A demand can select a saved definition from the retained
 capability it was assigned to when its scope still applies. A newly admitted
-retry of an independently assessed search result uses the current transport.
+retry of an independently assessed search result or failed selected-job
+Requirements operation uses the current transport. A cancelled sibling whose
+operation ID is retained on the same retry keeps its original transport and
+can recover its exact committed result.
 It can reuse a validated extraction with the same source and execution binding.
 
 Earlier admissions retain their original instructions, exact fingerprints and

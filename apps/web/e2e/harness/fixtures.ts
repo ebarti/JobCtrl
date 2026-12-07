@@ -59,8 +59,8 @@ export type ApplicationStack = {
   upgradeSource(options?: { whileWorkerSuspended?: () => Promise<void> }): Promise<{ previous: number; current: number; backup: string; candidateOrigin: string; mode: "source" | "installed" }>;
   armFitRecoveryPause(operation: "fit.catalog-impact" | "fit.qualification-batch"): Promise<void>;
   waitForFitRecoveryPause(): Promise<void>;
-  armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen"): Promise<void>;
-  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen"): Promise<void>;
+  armCohortBoundaryPause(boundary?: "final-currentness-guard" | "compose-inputs-frozen" | "requirements-result"): Promise<void>;
+  waitForCohortBoundaryPause(boundary?: "final-currentness-guard" | "fit-receipt" | "compose-inputs-frozen" | "requirements-result"): Promise<void>;
   resumeCohortBoundary(): Promise<void>;
   armModelReceiptPause(operation?: "fit.qualification-batch" | "fit.wording-coverage-grouped"): Promise<void>;
   waitForModelReceiptPause(): Promise<string>;

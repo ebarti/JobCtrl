@@ -1,5 +1,7 @@
 """Opt-in admission waiting for an already owned, cancellable action."""
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -22,15 +24,67 @@ class _RetryWithFreshInputs(Exception):
         super().__init__(busy.code)
 
 
+class ScoringAdmission:
+    """Keep waiting scoring calls in order within one worker's gateway."""
+
+    def __init__(self):
+        self._waiters: dict[_ScoringTurn, None] = {}
+
+    def busy(self, lane_busy: bool) -> bool:
+        turn = _scoring_turn.get()
+        if turn is None:
+            return lane_busy
+        if lane_busy or (self._waiters and next(iter(self._waiters)) is not turn):
+            self._defer(turn)
+            return True
+        return False
+
+    def retain_weekly_wait(self, lane_busy: bool) -> None:
+        turn = _scoring_turn.get()
+        if turn is not None and (lane_busy or turn.queued_at is self):
+            self._defer(turn)
+
+    def _defer(self, turn: _ScoringTurn) -> None:
+        self._waiters[turn] = None
+        turn.queued_at = self
+        turn.deferred_this_attempt = True
+
+
+class _ScoringTurn:
+    def __init__(self):
+        self.queued_at: ScoringAdmission | None = None
+        self.deferred_this_attempt = False
+
+    def release(self) -> None:
+        if self.queued_at is not None:
+            self.queued_at._waiters.pop(self, None)
+            self.queued_at = None
+
+    async def attempt(self, admit: Callable[[], Awaitable[_Admission]]) -> _Admission:
+        token = _scoring_turn.set(self)
+        keep_turn = False
+        self.deferred_this_attempt = False
+        try:
+            return await admit()
+        except ModelCapacityBusy:
+            keep_turn = self.deferred_this_attempt
+            raise
+        finally:
+            if not keep_turn:
+                self.release()
+            _scoring_turn.reset(token)
+
+
 @dataclass(frozen=True)
 class _CapacityWait:
     cancelled: Callable[[], bool]
     on_wait: Callable[[str], None] | None
     lane: str | None
-    refresh_inputs: bool = False
+    fresh_input_turn: _ScoringTurn | None = None
 
 
 _waiting: ContextVar[_CapacityWait | None] = ContextVar("model_capacity_wait", default=None)
+_scoring_turn: ContextVar[_ScoringTurn | None] = ContextVar("scoring_admission_turn", default=None)
 
 
 @contextmanager
@@ -53,22 +107,32 @@ async def admit_model_call(lane: str, admit: Callable[[], Awaitable[_Admission]]
     policy = _waiting.get()
     if policy is None or policy.lane is not None and policy.lane != lane:
         return await admit()
-    if policy.refresh_inputs:
+    turn = policy.fresh_input_turn or _ScoringTurn()
+
+    async def attempt():
+        return await turn.attempt(admit) if lane == "scoring" else await admit()
+
+    if policy.fresh_input_turn is not None:
         try:
-            return await admit()
+            return await attempt()
         except ModelCapacityBusy as busy:
             raise _RetryWithFreshInputs(busy) from None
-    return await _wait_for_capacity(policy, admit, ModelCapacityBusy)
+    try:
+        return await _wait_for_capacity(policy, attempt, ModelCapacityBusy)
+    finally:
+        turn.release()
 
 
 async def retry_with_fresh_model_inputs(lane: str, operation: Callable[[], Awaitable[_Admission]],
                                         cancelled: Callable[[], bool], *, on_wait: Callable[[str], None]) -> _Admission:
     """Re-read the owning state after a pre-admission refusal in the selected lane."""
-    policy = _CapacityWait(cancelled, on_wait, lane, refresh_inputs=True)
+    turn = _ScoringTurn()
+    policy = _CapacityWait(cancelled, on_wait, lane, fresh_input_turn=turn)
     token = _waiting.set(policy)
     try:
         return await _wait_for_capacity(policy, operation, _RetryWithFreshInputs)
     finally:
+        turn.release()
         _waiting.reset(token)
 
 

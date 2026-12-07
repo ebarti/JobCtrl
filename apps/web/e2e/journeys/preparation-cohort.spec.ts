@@ -400,9 +400,11 @@ test("an unsupported-language posting is skipped while its English sibling is as
     url: spanish.url, title: spanish.title, company: spanish.company, description: "A new English-language posting describes a different position.",
   });
   expect(updated.job_id).toBe(spanishId);
-  await expect(fitPanel).toContainText("No person-fit assessment has been recorded yet.");
+  await expect(fitPanel).toContainText("This preparation run checked an earlier posting revision. The current posting has no saved Fit score.");
+  await expect(fitPanel.getByRole("link", { name: "View preparation run" })).toHaveAttribute("href", `/runs/${started.runId}`);
+  expect(await json(api, "get", `/v1/jobs/${spanishId}/fit`)).toMatchObject({ score: null });
   await page.goto("/jobs?fit_state=unassessed");
-  await expect(row.getByRole("cell", { name: "Not assessed", exact: true })).toBeVisible();
+  await expect(row.getByRole("link", { name: "Not assessed · posting changed", exact: true })).toHaveAttribute("href", `/runs/${started.runId}`);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "requirements.match_catalog")).toHaveLength(1);
   expect(app.external.calls.filter((call) => call.body?.["operation"] === "fit.qualification-batch")).toHaveLength(1);
 });
