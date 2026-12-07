@@ -288,8 +288,11 @@ unavailable provider/durable actions. It is an illustration of the candidate,
 not a connection to your local Profile, a real search, a submitted application or
 proof of live-provider behavior. Reading the walkthrough never grants a network
 or mutation permission. See the [demo data boundary](data-and-safety.md#public-demo).
-Its typed examples distinguish reusable Skills/Professional Experience from
-job-local Education/Languages and keep authored Language / Proficiency entries
-in the synthetic Profile. The matching walkthrough shows first assessment during
-search, preservation of the full saved posting on rediscovery, and the saved
-Fit score staying current when the same source demands are regrouped.
+The Demo guide links to synthetic Profile certifications and licenses, saved
+Fit examples, résumé editing and export, and the interview practice sets and
+preparation playbook. Fit distinguishes reusable Skills and Professional
+Experience from job-local Education, Languages, and Certifications and
+licenses. The matching walkthrough shows first assessment during search and
+preservation of the full saved posting on rediscovery. When regrouping changes
+scored items or qualification bindings, the previous Fit score remains in
+history until an update assesses the current groups.

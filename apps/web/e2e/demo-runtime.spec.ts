@@ -117,7 +117,13 @@ test("demo tour retains local exact wording approval, durable edits and a real a
   await expect(
     page.getByRole("button", { name: "Open demo guide", exact: true }),
   ).toBeVisible();
-  await page.goto("/interviews?job=6e2f4a10-20be-4d5f-98a4-a4bb9a877a35");
+  await page.getByRole("button", { name: "Open demo guide" }).click();
+  await page.getByRole("link", { name: "Review synthetic certifications and licenses" }).click();
+  await expect(page.getByRole("heading", { name: "Certifications and licenses", level: 1 })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Credential name" })).toHaveValue("Service Recovery Practice Certification");
+
+  await page.getByRole("button", { name: "Open demo guide" }).click();
+  await page.getByRole("link", { name: "Explore interview practice sets and playbook" }).click();
   const workbooks = page.getByRole("region", { name: "Round workbooks" });
   await expect(workbooks.getByRole("link", { name: "Install JobCtrl" })).toBeVisible();
   await expect(workbooks.getByRole("button", { name: "New round workbook" })).toHaveCount(0);
@@ -583,7 +589,7 @@ test("demo tour retains local exact wording approval, durable edits and a real a
     const regrouping = walkthrough.getByRole("button", { name: "Regroup existing requirements", exact: true });
     await regrouping.click();
     await expect(regrouping).toHaveAttribute("aria-pressed", "true");
-    await expect(walkthrough.getByRole("status")).toContainText("the 7/10 score stays current");
+    await expect(walkthrough.getByRole("status")).toContainText("The 7/10 score remains in history until an update assesses the current group");
     await testInfo.attach("demo-fit-regrouping-mobile", {
       contentType: "image/png",
       body: await walkthrough.screenshot(),
