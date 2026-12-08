@@ -204,21 +204,50 @@ test("accepted PDFs preserve contact spacing and reading order across pages", as
   expect(inspected.images).toHaveLength(inspected.pages);
   if (process.platform === "darwin") expect(inspected.pdfKitSelection).toBeTruthy();
   if (usePreview) expect(inspected.previewPaste).toBeTruthy();
-  // Pagination and copy preserve the sequence even when metadata is placed
-  // to the right of a title, with other right-aligned rows immediately below.
-  const readers = [inspected.text, ...(inspected.pdfKitSelection ? [inspected.pdfKitSelection] : []),
-    ...(inspected.previewPaste ? [inspected.previewPaste] : [])];
-  for (const text of readers) {
+  const entries = [
+    ...companies.map((entry) => ({
+      anchor: entry.company, body: [entry.title, entry.summary, ...entry.bullets],
+      metadata: [entry.location, "2023 - 2026"],
+      tagged: [entry.location, entry.title, "2023 - 2026", entry.summary, ...entry.bullets],
+    })),
+    ...education.map((entry) => ({
+      anchor: entry.institution, body: [entry.degree], metadata: [entry.location, entry.date],
+      tagged: [entry.location, entry.date, entry.degree],
+    })),
+  ];
+  const readers = [
+    { name: "bundled PDF reader", text: inspected.text },
+    { name: "PDFKit selection", text: inspected.pdfKitSelection },
+    { name: "Preview clipboard", text: inspected.previewPaste },
+  ];
+  for (const { name, text } of readers) {
+    if (!text) continue;
     const plain = text.normalize("NFC").replace(/\s+/gu, " ");
-    expect(plain).toContain(`${phone} •`);
-    expect(plain).toContain(`${email} •`);
-    expect(plain.split(roleSummary)).toHaveLength(companies.length + 1);
-    let offset = 0;
-    for (const field of [...companies.flatMap((entry) => [entry.company, entry.location, entry.title, ...entry.bullets]),
-      ...education.flatMap((entry) => [entry.institution, entry.location, entry.date, entry.degree])]) {
-      const match = plain.indexOf(field, offset);
-      expect(match, `Source field follows the preceding field: ${field}`).toBeGreaterThanOrEqual(offset);
-      offset = match + field.length;
+    try {
+      expect(plain, name).toContain(`${phone} •`);
+      expect(plain, name).toContain(`${email} •`);
+      expect(plain.split(roleSummary), name).toHaveLength(companies.length + 1);
+      for (const [index, entry] of entries.entries()) {
+        const start = plain.indexOf(entry.anchor);
+        expect(start, `${name}: entry ${entry.anchor}`).toBeGreaterThanOrEqual(0);
+        const nextAnchor = entries[index + 1]?.anchor;
+        const end = nextAnchor ? plain.indexOf(nextAnchor) : plain.length;
+        expect(end, `${name}: boundary after ${entry.anchor}`).toBeGreaterThan(start);
+        const copiedEntry = plain.slice(start + entry.anchor.length, end);
+        // Native selection may group the right-aligned fields differently.
+        // All the fields must still be copied intact with their own entry.
+        for (const field of entry.metadata) expect(copiedEntry, name).toContain(field);
+        const ordered = name === "bundled PDF reader" ? entry.tagged : entry.body;
+        let offset = 0;
+        for (const field of ordered) {
+          const match = copiedEntry.indexOf(field, offset);
+          expect(match, `${name}: source field follows the preceding field: ${field}`).toBeGreaterThanOrEqual(offset);
+          offset = match + field.length;
+        }
+      }
+    } catch (error) {
+      await testInfo.attach(name, { body: text, contentType: "text/plain" });
+      throw error;
     }
   }
 });
