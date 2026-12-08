@@ -138,12 +138,18 @@ test("the packaged Chrome worker reports why authorized navigation ended", async
   const token = "synthetic-pairing-token-" + randomUUID();
   const databaseInstanceId = "a".repeat(64);
   const observedProtocols: (string | null)[] = [];
-  const completions: { outcome: unknown; reason: string | null; stage: string | null; bodyHasDiagnostics: boolean }[] = [];
+  const completions: { taskId: unknown; leaseId: unknown; outcome: unknown; reason: string | null; stage: string | null; bodyHasDiagnostics: boolean }[] = [];
   let task: { taskId: string; leaseId: string; url: string; expiresAt: string } | null = null;
   let negotiate = true;
   await withPackagedChrome(playwright.chromium, testInfo, async (browser, worker) => {
     const popup = await browser.newPage();
     await popup.goto(`chrome-extension://${new URL(worker.url()).hostname}/popup.html`);
+    const navigationResponses: { url: string; status: number }[] = [];
+    browser.on("response", response => {
+      if (response.request().isNavigationRequest()) {
+        navigationResponses.push({ url: response.url(), status: response.status() });
+      }
+    });
     const cases = [
       { status: 0, outcome: "unavailable", reason: "no_content_script_reply", negotiate: true },
       { status: 200, outcome: "unavailable", reason: "description_not_ready", negotiate: true },
@@ -152,18 +158,31 @@ test("the packaged Chrome worker reports why authorized navigation ended", async
       { status: 200, outcome: "unavailable", reason: null, negotiate: false },
     ];
     for (const [index, fixture] of cases.entries()) {
-      negotiate = fixture.negotiate;
-      task = { taskId: randomUUID(), leaseId: randomUUID(), url: postingUrl,
-        expiresAt: new Date(Date.now() + 60_000).toISOString() };
-      await browser.route(postingUrl, route => fixture.status === 0 ? route.abort("failed") : route.fulfill({
-        status: fixture.status, contentType: "text/html", body: "<!doctype html><title>Synthetic document</title><p>Placeholder.</p>",
-      }), { times: 1 });
-      await popup.getByLabel("Local API address").fill(origin);
-      await popup.getByLabel("Pairing token").fill(token);
-      await popup.getByRole("button", { name: "Save", exact: true }).click();
-      await expect.poll(() => completions[index], { timeout: 20_000 })
-        .toEqual({ outcome: fixture.outcome, reason: fixture.reason,
+      await test.step(`Navigation status ${fixture.status} with diagnostics ${fixture.negotiate}`, async () => {
+        const url = new URL(`./${917611 + index}`, postingUrl).href;
+        const taskId = randomUUID();
+        const leaseId = randomUUID();
+        let navigations = 0;
+        await browser.route(url, route => {
+          expect(route.request().isNavigationRequest()).toBe(true);
+          navigations += 1;
+          return fixture.status === 0 ? route.abort("failed") : route.fulfill({
+            status: fixture.status, contentType: "text/html", body: "<!doctype html><title>Synthetic document</title><p>Placeholder.</p>",
+          });
+        }, { times: 1 });
+        negotiate = fixture.negotiate;
+        task = { taskId, leaseId, url, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        await popup.getByLabel("Local API address").fill(origin);
+        await popup.getByLabel("Pairing token").fill(token);
+        await popup.getByRole("button", { name: "Save", exact: true }).click();
+        const completion = () => completions.find(row => row.taskId === taskId);
+        await expect.poll(completion, { timeout: 20_000 }).toBeDefined();
+        expect(navigations).toBe(1);
+        expect(navigationResponses.filter(response => response.url === url).map(response => response.status))
+          .toEqual(fixture.status === 0 ? [] : [fixture.status]);
+        expect(completion()).toEqual({ taskId, leaseId, outcome: fixture.outcome, reason: fixture.reason,
           stage: fixture.reason === "description_not_ready" ? "section_missing" : null, bodyHasDiagnostics: false });
+      });
     }
     expect(observedProtocols).toEqual(cases.map(() => "posting-capture-v3"));
   }, async (request, response) => {
@@ -185,7 +204,8 @@ test("the packaged Chrome worker reports why authorized navigation ended", async
       const chunks = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-      completions.push({ outcome: body["outcome"], reason: url.searchParams.get("reason"), stage: url.searchParams.get("stage"),
+      completions.push({ taskId: body["taskId"], leaseId: body["leaseId"], outcome: body["outcome"],
+        reason: url.searchParams.get("reason"), stage: url.searchParams.get("stage"),
         bodyHasDiagnostics: "reason" in body || "stage" in body });
       reply({ ok: true });
     } else {
@@ -195,6 +215,8 @@ test("the packaged Chrome worker reports why authorized navigation ended", async
 });
 
 test("the packaged Chrome worker expands only the exact posting description and requires new prose", async ({ playwright }, testInfo) => {
+  // Several negative cases exercise the full reader deadline before the final inspection.
+  test.setTimeout(120_000);
   const origin = "http://127.0.0.1:8766";
   const token = `synthetic-pairing-token-${randomUUID()}`;
   const databaseInstanceId = "a".repeat(64);

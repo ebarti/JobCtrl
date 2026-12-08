@@ -3,6 +3,7 @@ import type { APIRequestContext, Locator, Page, TestInfo } from "@playwright/tes
 import { expect, json } from "../harness/fixtures.js";
 
 const widths = [1440, 390] as const;
+const maxFullPageHeight = 12_000;
 
 export const evidenceMapPanelTitles = [
   "Profile sources",
@@ -144,9 +145,12 @@ export async function captureExpanded(page: Page, testInfo: TestInfo, name: stri
     await testInfo.attach(`${name}-${width}-overflow-diagnostics`, {
       contentType: "application/json", body: JSON.stringify({ viewport: width, documentWidth: geometry.scrollWidth, elements: overflow }),
     });
+    // Expanded audit histories can exceed 40,000 pixels. Keep complete geometry
+    // and capture readable top and bottom viewports for those pages.
+    const fullPage = geometry.scrollHeight <= maxFullPageHeight && geometry.scrollWidth <= 2 * width;
     if (geometry.scrollWidth > width) {
-      await testInfo.attach(`${name}-${width}-overflow-full`, {
-        contentType: "image/png", body: await page.screenshot({ fullPage: true, animations: "disabled" }),
+      await testInfo.attach(`${name}-${width}-overflow-${fullPage ? "full" : "upper-viewport"}`, {
+        contentType: "image/png", body: await page.screenshot({ fullPage, animations: "disabled" }),
       });
     }
     await testInfo.attach(`${name}-${width}-expanded-geometry`, {
@@ -155,11 +159,10 @@ export async function captureExpanded(page: Page, testInfo: TestInfo, name: stri
     expect(geometry.scrollWidth, `${name} expanded content at ${width}px`).toBeLessThanOrEqual(width);
     expect(geometry.disclosures.filter((item) => !item.open), `${name} closed disclosures at ${width}px`).toEqual([]);
     expect(geometry.configuration.filter((item) => item.expanded !== "true"), `${name} closed configuration at ${width}px`).toEqual([]);
-    await testInfo.attach(`${name}-${width}-expanded-full`, {
-      contentType: "image/png", body: await page.screenshot({ fullPage: true, animations: "disabled" }),
+    await testInfo.attach(`${name}-${width}-expanded-${fullPage ? "full" : "upper-viewport"}`, {
+      contentType: "image/png", body: await page.screenshot({ fullPage, animations: "disabled" }),
     });
-    // A fresh normal-scale lower viewport supplements the full-page record:
-    // the controls and borders below the fold must remain reviewable at 1:1.
+    // Keep controls and borders below the fold reviewable at normal scale.
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await testInfo.attach(`${name}-${width}-expanded-lower-viewport`, {
       contentType: "image/png", body: await page.screenshot({ animations: "disabled" }),

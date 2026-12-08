@@ -110,7 +110,9 @@ test.describe("complete retained catalog after the supported SQLite import", () 
   test.use({ sqlitePredecessor: true });
 
   test("one complete single-job comparison sends all 100 canonical roots and only the incoming posting and occurrence slots", async ({ api, app }, info) => {
-    test.setTimeout(240_000);
+    // Ten predecessor searches, a database import and a cold candidate start
+    // precede the catalog comparison on shared macOS runners.
+    test.setTimeout(360_000);
     await createBaseline(api);
     const settings = await json<{ revision: number }>(api, "get", "/v1/settings");
     await json(api, "patch", "/v1/settings", { expectedRevision: settings.revision, dailyBudgetUsd: 0 });

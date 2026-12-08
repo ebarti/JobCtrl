@@ -449,7 +449,8 @@ export async function applicationStack(
       { directory, env: selectedEnv },
     );
     services.push(server);
-    await waitFor(ownedHealth, "owned Python HTTP health");
+    // A cold installed interpreter imports the application before Uvicorn can answer health.
+    await waitFor(ownedHealth, "owned Python HTTP health", { timeout: 60_000 });
   }
   async function waitForWorkerRegistration(description) {
     // The worker has a 30-second queue probe after initializing its database and queues.

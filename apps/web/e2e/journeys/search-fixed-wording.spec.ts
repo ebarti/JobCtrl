@@ -19,7 +19,6 @@ function context(call: Awaited<ReturnType<typeof modelCall>>) {
 for (const mode of ["covered", "no gap", "protected incumbent", "promoted", "promoted pending restart",
   "promoted approval restart", "promoted failed restart", "promoted refused restart", "borrowed authoring"] as const) {
   previousSearchTest(`previously admitted fixed Search wording checks only the current job before ${mode}`, async ({ api, app, page }) => {
-    test.setTimeout(60_000);
     const { library } = await createBaseline(api);
     const wantsProposal = mode.startsWith("promoted");
     const borrowed = mode === "borrowed authoring";

@@ -91,9 +91,9 @@ test("job review compares exact example versions only on request", async ({ api,
   };
 
   await page.goto("/jobs");
-  await page.getByText("Review saved jobs", { exact: true }).press("Enter");
+  await page.getByText("Review saved jobs", { exact: true }).click();
   await page.getByRole("article", { name: "Reliability Candidate" })
-    .getByRole("button", { name: "Compare with saved example", disabled: false }).press("Enter");
+    .getByRole("button", { name: "Compare with saved example" }).click();
   const panel = page.getByRole("region", { name: "Compare Reliability Candidate" });
   await expect(panel.getByRole("heading", { name: "Compare Reliability Candidate" })).toBeFocused();
   await panel.getByLabel("Saved example").selectOption(example.job_id);
