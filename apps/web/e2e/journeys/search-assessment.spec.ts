@@ -537,6 +537,9 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
     } finally {
       await app.resumeCohortBoundary();
     }
+    await expect.poll(async () => (await assessmentRun(api, started.runId)).steps.find(
+      (step) => step.jobId === jobs[0]!.job_id && step.stage === "render",
+    )?.status, { timeout: 30_000, message: "The approved PDF is rendered before the wording check" }).toBe("succeeded");
     const coverage = await searchWordingCall(api, app, started.runId, testInfo);
     const path = `/v1/resumes?jobId=${jobs[0]!.job_id}`;
     const early = (await json<{ resumes: Resume[] }>(api, "get", path)).resumes;

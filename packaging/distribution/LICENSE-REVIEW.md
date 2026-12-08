@@ -52,6 +52,11 @@ production and release builders own the transitive proof.
   `psycopg-binary-notices.lock.json`. It ships the upstream notices for the
   PostgreSQL client, OpenSSL, MIT Kerberos, and OpenLDAP alongside the wheel's
   LGPL license. The same records identify Psycopg's corresponding source.
+- The builder matches the macOS arm64 HTTPCloak 1.7.4 native library hash before
+  including its MIT license and the notices for the Go runtime and embedded
+  modules. The notice lists the module checksums from the native library and
+  the matching sources. The HTTP fork declares the same BSD license as Go's
+  net/http, and the notice includes that license.
 - Provider terms are checked independently of an open-source package label.
   Ambiguity resolves to `official-download` or `exclude`, never implicit
   republication.

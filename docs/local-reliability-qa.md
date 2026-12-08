@@ -51,16 +51,16 @@ clusters are removed, including during timed-out runs. A configured
 journey or historical result does not prove the candidate passed it.
 
 Hosted Ubuntu CI uses bounded metadata probes to order its three existing
-Ubuntu mirrors. When all three outcomes are known and at least one mirror is
-usable, usable mirrors precede confirmed failures. The usual HTTPS-first
-order breaks ties. If both HTTPS mirrors time out and Azure responds, Azure
-gets first priority without changing the configured mirror set. An
-indeterminate probe leaves the list as supplied by the runner.
+Ubuntu mirrors. CI recognizes the Ubuntu HTTPS archive and security mirrors
+alongside the runner's Azure, EC2 us-east-1, or EC2 us-west-2 archive.
+When all three outcomes are known and at least one mirror is usable, usable
+mirrors precede confirmed failures. The usual HTTPS-first order breaks ties.
+An indeterminate probe leaves the list as supplied by the runner.
 
 Only when all three original probes report failure may CI add the fixed
 Ubuntu-listed, operator-verified HTTPS fallback. A separate bounded GET to that
-candidate must exit zero with HTTP 200. If any required original mirror URL is
-absent, CI leaves the list byte-for-byte unchanged and reports the refused
+candidate must exit zero with HTTP 200. For unsupported mirror layouts, CI
+leaves the list byte-for-byte unchanged and reports the refused
 update. The actual verified APT install must still succeed before the checks run.
 Original mirrors, suites,
 `Signed-By`, archive keys and signature/hash/freshness verification remain, as

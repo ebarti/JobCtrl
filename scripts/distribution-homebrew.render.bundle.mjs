@@ -10542,6 +10542,14 @@ async function collectPythonLicenseEvidence(payloadRoot, contracts, cacheDirecto
       invariant3(name && version, `${entry.name}: Python METADATA is missing Name or Version`);
       let evidence = await findLicenseFiles(path3.join(sitePackages, entry.name));
       if (canonicalPackageName(name) === "jobctrl" && evidence.length === 0) evidence = [path3.join(REPO_ROOT, "LICENSE")];
+      if (canonicalPackageName(name) === "httpcloak") {
+        const wheelLibrary = path3.join(sitePackages, "httpcloak", "lib", "libhttpcloak-darwin-arm64.dylib");
+        invariant3(
+          version === "1.7.4" && await sha256File2(wheelLibrary) === "103295ac4dd522387224c39f13cecba47d5c1d8476b75db97b2352a7ed306329",
+          "httpcloak native library does not match the reviewed notices"
+        );
+        evidence.push(path3.join(DISTRIBUTION_DIR, "licenses", "httpcloak-1.7.4.txt"));
+      }
       const license = await resolvePythonLicense(metadata, evidence);
       invariant3(license && !/unknown|noassertion/i.test(license), `${name}: Python package has unresolved license metadata`);
       if (evidence.length === 0) {
