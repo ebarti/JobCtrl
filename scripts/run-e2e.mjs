@@ -37,6 +37,10 @@ for (let index = 0; index < arguments_.length; index += 1) {
   }
   testArguments.push(argument);
 }
+// Let Playwright distribute installed release cases individually across runners.
+if (installed && testArguments.some((argument) => argument === "--shard" || argument.startsWith("--shard="))) {
+  testArguments.push("--fully-parallel");
+}
 if (
   installed &&
   (!path.isAbsolute(process.env.JOBCTRL_E2E_PYTHON ?? "") ||

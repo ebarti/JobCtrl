@@ -2316,7 +2316,7 @@ async function planInstalledApplicationJourneys() {
 
 export async function runInstalledApplicationJourneys({ payloadRoot, contracts, shard }) {
   const args = [path.join(REPO_ROOT, "scripts", "run-e2e.mjs"), "--installed", "--project=chromium"];
-  if (shard !== undefined) args.push("--fully-parallel", `--shard=${shard}/${INSTALLED_JOURNEY_SHARDS}`);
+  if (shard !== undefined) args.push(`--shard=${shard}/${INSTALLED_JOURNEY_SHARDS}`);
   const result = await run(process.execPath, args, {
     cwd: REPO_ROOT,
     env: {
