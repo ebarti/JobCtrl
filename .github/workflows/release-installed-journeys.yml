@@ -101,6 +101,7 @@ jobs:
             /private/tmp/jobctrl-transform-1428/e2e-*/junit.xml
             /private/tmp/jobctrl-transform-1428/e2e-*/results.json
             /private/tmp/jobctrl-transform-1428/e2e-*/playwright/**/error-context.md
+            /private/tmp/jobctrl-transform-1428/e2e-*/playwright/**/trace.zip
             /private/tmp/jobctrl-transform-1428/e2e-*/application-*/api*.log
             /private/tmp/jobctrl-transform-1428/e2e-*/application-*/worker-*.log
             /private/tmp/jobctrl-transform-1428/e2e-*/postgres-*.log
