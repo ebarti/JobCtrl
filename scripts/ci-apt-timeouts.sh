@@ -32,11 +32,6 @@ def report(kind, **values):
         print("APT diagnostics: " + json.dumps({"kind": kind, **values}, sort_keys=True), flush=True)
 
 
-archives = (
-    ("archive.ubuntu.com", "https://archive.ubuntu.com/ubuntu/dists/noble/InRelease"),
-    ("security.ubuntu.com", "https://security.ubuntu.com/ubuntu/dists/noble/InRelease"),
-    ("azure.archive.ubuntu.com", "http://azure.archive.ubuntu.com/ubuntu/dists/noble/InRelease"),
-)
 transport = {
     "HTTP_TIMEOUT": "Acquire::http::Timeout",
     "HTTPS_TIMEOUT": "Acquire::https::Timeout",
@@ -129,20 +124,23 @@ def http(host, url):
         return {"state": "indeterminate"}
 
 
-# Only a fixed operation or three locally classified probe results cross sudo.
+# Inspect the same allowlisted layout before probing and again before writing.
 update_mirrors = r"""
 import os, re, stat, sys
 path = "/etc/apt/apt-mirrors.txt"
-originals = (b"https://archive.ubuntu.com/ubuntu/", b"https://security.ubuntu.com/ubuntu/",
-             b"http://azure.archive.ubuntu.com/ubuntu/")
+https_archives = (b"https://archive.ubuntu.com/ubuntu/", b"https://security.ubuntu.com/ubuntu/")
+providers = (b"http://azure.archive.ubuntu.com/ubuntu/",
+             b"http://us-east-1.ec2.archive.ubuntu.com/ubuntu/",
+             b"http://us-west-2.ec2.archive.ubuntu.com/ubuntu/")
 fallback = b"https://mirrors.edge.kernel.org/ubuntu/"
 row = fallback + b"\tpriority:0\n"
-states = sys.argv[1:]
-append = states == ["append"]
-if not append and (len(states) != len(originals) or "usable" not in states
-                   or any(state not in ("usable", "failed") for state in states)):
+operation, *arguments = sys.argv[1:]
+if operation not in ("inspect", "append", "reorder"):
     raise SystemExit(2)
-fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | (os.O_APPEND if append else 0))
+mode = os.O_RDONLY if operation == "inspect" else os.O_RDWR
+if operation == "append":
+    mode |= os.O_APPEND
+fd = os.open(path, mode | os.O_NOFOLLOW | os.O_NONBLOCK)
 try:
     identity = os.fstat(fd)
     if not stat.S_ISREG(identity.st_mode) or identity.st_size > 65536:
@@ -151,16 +149,31 @@ try:
     if len(data) > 65536 or (data and not data.endswith(b"\n")):
         raise SystemExit(2)
     lines = data.decode("utf-8").splitlines(keepends=True)
-    urls = [line.split()[0].encode("utf-8") if line.strip() else b"" for line in lines]
-    if any(urls.count(url) != 1 for url in originals):
+    urls = []
+    for line in lines:
+        fields = line.split()
+        urls.append(fields[0].encode("utf-8") if fields and not fields[0].startswith("#") else b"")
+    matches = [url for url in urls if url in providers]
+    if len(matches) != 1 or any(urls.count(url) != 1 for url in https_archives):
+        raise SystemExit(2)
+    originals = (*https_archives, matches[0])
+    if any(url not in (*originals, fallback, b"") for url in urls):
+        raise SystemExit(2)
+    if fallback in urls and (urls.count(fallback) != 1 or row not in data.splitlines(keepends=True)):
         raise SystemExit(2)
     current = os.stat(path, follow_symlinks=False)
     if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
         raise SystemExit(2)
-    if append:
+    if operation == "inspect":
+        print(*(url.decode("ascii") for url in originals), sep="\n")
+        raise SystemExit(0)
+    provider, *states = arguments
+    if provider.encode("ascii") != matches[0]:
+        raise SystemExit(2)
+    if operation == "append":
+        if states:
+            raise SystemExit(2)
         if fallback in urls:
-            if row not in data.splitlines(keepends=True):
-                raise SystemExit(2)
             print("already_present")
         else:
             if os.write(fd, row) != len(row):
@@ -168,6 +181,9 @@ try:
             os.fsync(fd)
             print("appended")
     else:
+        if (len(states) != len(originals) or "usable" not in states
+                or any(state not in ("usable", "failed") for state in states)):
+            raise SystemExit(2)
         # Keep the existing HTTPS-first order within each health outcome.
         order = sorted(zip(originals, states), key=lambda entry: entry[1] != "usable")
         for priority, (url, _) in enumerate(order, 1):
@@ -197,6 +213,22 @@ finally:
 """
 
 
+try:
+    inspected = subprocess.run([sys.executable, "-I", "-c", update_mirrors, "inspect"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, timeout=3, check=False)
+    if inspected.returncode != 0:
+        report("mirror_decision", decision="update_refused", exit_code=inspected.returncode)
+        report("complete")
+        raise SystemExit(0)
+    archives = inspected.stdout.splitlines()
+    provider = archives[-1]
+except (OSError, subprocess.SubprocessError):
+    report("mirror_decision", decision="update_unavailable_or_timed_out")
+    report("complete")
+    raise SystemExit(0)
+
+
 def update_originals_or_fallback(arguments, expected, reason):
     try:
         updated = subprocess.run(["sudo", "-n", "timeout", "--signal=KILL", "2s",
@@ -215,9 +247,10 @@ def update_originals_or_fallback(arguments, expected, reason):
 with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
     futures = []
     http_futures = []
-    for host, url in archives:
+    for url in archives:
+        host = url.split("/")[2]
         futures.extend(pool.submit(dns, host, identity) for identity in ("runner", "_apt"))
-        request = pool.submit(http, host, url)
+        request = pool.submit(http, host, url + "dists/noble/InRelease")
         http_futures.append(request)
         futures.append(request)
     for future in concurrent.futures.as_completed(futures):
@@ -226,12 +259,13 @@ states = [future.result()["state"] for future in http_futures]
 if all(state == "failed" for state in states):
     candidate = http("mirrors.edge.kernel.org", "https://mirrors.edge.kernel.org/ubuntu/dists/noble/InRelease")
     if candidate.get("exit_code") == 0 and candidate.get("http_status") == 200:
-        update_originals_or_fallback(["append"], {"appended", "already_present"},
+        update_originals_or_fallback(["append", provider], {"appended", "already_present"},
                                      "all_existing_http_probes_failed_and_fallback_http_200")
     else:
         report("mirror_decision", decision="keep_existing", reason="fallback_not_http_200")
 elif all(state in ("usable", "failed") for state in states):
-    update_originals_or_fallback(states, {"reordered", "already_ordered"}, "confirmed_original_mirror_health")
+    update_originals_or_fallback(["reorder", provider, *states], {"reordered", "already_ordered"},
+                                 "confirmed_original_mirror_health")
 else:
     report("mirror_decision", decision="keep_existing", reason="original_probe_indeterminate")
 report("complete")
