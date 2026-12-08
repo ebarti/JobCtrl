@@ -46,8 +46,10 @@ export async function withPackagedChrome<T>(
     proxy.listen(0, "127.0.0.1", listening);
   });
   try {
+    const executablePath = process.env["JOBCTRL_E2E_EXTENSION_CHROMIUM"];
     const browser = await chromium.launchPersistentContext(testInfo.outputPath("extension-profile"), {
       channel: "chromium", headless: true,
+      ...(executablePath ? { executablePath } : {}),
       proxy: { server: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, bypass: "<-loopback>" },
       args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
