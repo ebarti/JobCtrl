@@ -174,7 +174,7 @@ control, and left zero live receipts. Its fixture archive hashes were
 
 On 1 December the source-backed journey on `200f54fc9` exported the Profile PDF through the UI and downloaded the accepted job PDF. On an unlocked Mac, a separate Preview instance opened each synthetic document, selected its text with Command-A, and copied it with Command-C. A native text view pasted the result. Both paste results, both PDFKit selections and both `pypdf` outputs contained the expected multilingual paragraph with its word boundaries intact across the line break. The browser invocation passed in 18.7 seconds. Both files rendered as one A4 page in Poppler. Visual inspection found the profile, both roles, dates, education and skills inside the page without clipping or overlap. These observations cover the two stated fixture documents. Multi-page layout and other templates need their own specimens.
 
-## Build blocker
+## Earlier build blocker
 
 On the exact source candidate the full distribution build stopped at
 `httpcloak: Python production dependency has no wheel license/notice file or locked fallback`.
@@ -192,12 +192,11 @@ Its native module inventory includes
 whose tagged source and checksum-matched Go module omit license and notice files.
 The wheel's MIT declaration does not supply attribution for that native closure.
 
-The httpcloak maintainer can supply authority for the fork and complete native
-notices tied to the exact wheel. The JobStreaming maintainer can release a
-compatible version with an attributable transport. Earlier JobStreaming
-releases use a different transport and do not establish parity with the
-current shared-session, pacing and system-trust integration.
-[SDK integration change](https://github.com/ebarti/JobCtrl/pull/1546)
+The fork's [tagged README](https://github.com/sardanioss/http/blob/a5c3cf6aa4c37ce8865b39c938483e4fd0fc92eb/README.md#license)
+identifies Go's BSD 3-Clause license as the applicable license. The installer
+builder now checks this native library hash and includes the notices for the
+wheel, its Go runtime, and its embedded modules. See the
+[packaging review](../../../packaging/distribution/LICENSE-REVIEW.md).
 
 ## Staged runtime observations
 
