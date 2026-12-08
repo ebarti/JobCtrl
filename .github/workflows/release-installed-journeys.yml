@@ -50,6 +50,11 @@ jobs:
         with:
           node-version: 22.21.1
 
+      - name: Set up pinned uv for the SQLite predecessor
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.7
+
       - name: Fetch the fixed source-upgrade predecessors
         run: node scripts/fetch-e2e-predecessors.mjs
 
@@ -60,6 +65,16 @@ jobs:
             HOMEBREW_NO_AUTO_UPDATE=1 brew install poppler
           fi
           pdftoppm -v
+
+      - name: Install locked full Chromium for extension journeys
+        run: |
+          # Only extension fixtures use this executable. Ordinary journeys use the bundled headless shell.
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/extension-browsers"
+          corepack pnpm --filter @jobctrl/web exec playwright install --no-shell chromium
+          chromium="$(corepack pnpm --filter @jobctrl/web exec node -p "require('@playwright/test').chromium.executablePath()")"
+          test -x "$chromium"
+          printf 'JOBCTRL_E2E_EXTENSION_CHROMIUM=%s\n' "$chromium" >> "$GITHUB_ENV"
+        shell: bash
 
       - name: Run this shard against the extracted unsigned archive
         run: |
@@ -84,6 +99,10 @@ jobs:
           path: |
             /private/tmp/jobctrl-transform-1428/e2e-*/timings.json
             /private/tmp/jobctrl-transform-1428/e2e-*/junit.xml
+            /private/tmp/jobctrl-transform-1428/e2e-*/results.json
             /private/tmp/jobctrl-transform-1428/e2e-*/playwright/**/error-context.md
+            /private/tmp/jobctrl-transform-1428/e2e-*/application-*/api*.log
+            /private/tmp/jobctrl-transform-1428/e2e-*/application-*/worker-*.log
+            /private/tmp/jobctrl-transform-1428/e2e-*/postgres-*.log
           if-no-files-found: ignore
           retention-days: 7

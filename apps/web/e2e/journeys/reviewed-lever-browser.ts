@@ -78,9 +78,11 @@ export async function inspectWithPackagedExtension(options: {
 }) {
   const proxy = await ownedExtensionProxy(options.api);
   try {
+    const executablePath = process.env["JOBCTRL_E2E_EXTENSION_CHROMIUM"];
     const browser = await options.chromium.launchPersistentContext(options.profilePath, {
       channel: "chromium",
       headless: true,
+      ...(executablePath ? { executablePath } : {}),
       proxy: { server: proxy.address, bypass: "<-loopback>" },
       args: [`--disable-extensions-except=${options.extensionPath}`, `--load-extension=${options.extensionPath}`],
     });

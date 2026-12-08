@@ -451,6 +451,15 @@ export async function applicationStack(
     services.push(server);
     await waitFor(ownedHealth, "owned Python HTTP health");
   }
+  async function waitForWorkerRegistration(description) {
+    // The worker has a 30-second queue probe after initializing its database and queues.
+    await waitFor(async () => {
+      worker.assertRunning();
+      const status = (await ownedHealth())?.worker;
+      if (status?.healthy === true) return true;
+      throw new Error(status?.reason ?? status?.status ?? "no worker health response");
+    }, description, { timeout: 60_000 });
+  }
   async function disableCompensationAutomation() {
     // Isolate unrelated background work through the ordinary Settings boundary.
     const settings = await (await fetch(`${baseURL}/v1/settings`)).json();
@@ -556,10 +565,7 @@ export async function applicationStack(
     await startServer();
     if (!preflight && !sqlitePredecessor) {
       await startWorker();
-      await waitFor(async () => {
-        worker.assertRunning();
-        return (await ownedHealth())?.worker?.healthy === true;
-      }, "live Python worker registration");
+      await waitForWorkerRegistration("live Python worker registration");
     }
     if (!preflight) await disableCompensationAutomation();
     async function inspectProviderReceipts(operation) {
@@ -615,10 +621,7 @@ print(json.dumps([dict(zip(("receiptId","ownerKey","status","inputFingerprint","
         await startServer(selected, selectedEnv);
         if (freshWorkspace) {
           await startWorker(undefined, selected, selectedEnv);
-          await waitFor(async () => {
-            worker.assertRunning();
-            return (await ownedHealth())?.worker?.healthy === true;
-          }, "replacement workspace worker registration");
+          await waitForWorkerRegistration("replacement workspace worker registration");
           await disableCompensationAutomation();
         }
       },
@@ -782,10 +785,7 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
         upgraded = true;
         await startServer();
         await startWorker();
-        await waitFor(async () => {
-          worker.assertRunning();
-          return (await ownedHealth())?.worker?.healthy === true;
-        }, "migrated Python worker registration");
+        await waitForWorkerRegistration("migrated Python worker registration");
         return { first, repeated };
       },
       async upgradeSource({ whileWorkerSuspended } = {}) {
@@ -828,10 +828,7 @@ print(json.dumps({key: state[key] for key in ('calls', 'checkpoints', 'impact_se
           throw new Error("The upgraded application did not load its exact candidate source or installed payload.");
         await startServer();
         await startWorker();
-        await waitFor(async () => {
-          worker.assertRunning();
-          return (await ownedHealth())?.worker?.healthy === true;
-        }, "upgraded Python worker registration");
+        await waitForWorkerRegistration("upgraded Python worker registration");
         upgraded = true;
         return { previous, current: worker.pid, backup, candidateOrigin: origin, mode: installed ? "installed" : "source" };
       },
@@ -1168,10 +1165,7 @@ print(json.dumps({"adapters": adapters, "received": received, "receipts": receip
         const next = await startWorker(workerFeatures);
         if (next === previous.pid)
           throw new Error("Worker restart did not change process identity");
-        await waitFor(async () => {
-          worker.assertRunning();
-          return (await ownedHealth())?.worker?.healthy === true;
-        }, "replacement Python worker registration");
+        await waitForWorkerRegistration("replacement Python worker registration");
         return { previous: previous.pid, current: next };
       },
       async file(relative) {
