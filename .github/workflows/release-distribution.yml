@@ -273,6 +273,8 @@ jobs:
           python3 scripts/release_check.py --strict-prompt --release-tag "$RELEASE_TAG"
 
       - name: Assemble unsigned candidate and check the extracted runtime
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: node scripts/distribution-release.mjs prepare --output "$RUNNER_TEMP/pre-sign" --channel "$RELEASE_CHANNEL" --build-id "$RELEASE_BUILD_ID" --source-date-epoch "$SOURCE_DATE_EPOCH" --installed-journeys deferred
 
       - name: Retain failed build evidence
