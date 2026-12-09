@@ -108,7 +108,7 @@ function environment(home) {
   return result;
 }
 
-export async function removeAllocated(directory, identity) {
+async function verifyAllocated(directory, identity) {
   const current = await lstat(directory, { bigint: true });
   if (
     current.isSymbolicLink() ||
@@ -118,6 +118,10 @@ export async function removeAllocated(directory, identity) {
     (await realpath(directory)) !== directory
   )
     throw new Error("Owned E2E directory identity changed; cleanup refused");
+}
+
+export async function removeAllocated(directory, identity) {
+  await verifyAllocated(directory, identity);
   await rm(directory, { recursive: true });
 }
 
@@ -276,6 +280,7 @@ export async function postgresStack() {
   // Each private socket directory is unique, so workers can share this port.
   const pgPort = 5432;
   await execFile(pgCommand("initdb"), ["-D", data, "-U", "jobctrl", "-A", "trust", "--no-locale", "--encoding=UTF8"], { env, timeout: 60_000 });
+  const dataIdentity = await lstat(data, { bigint: true });
   async function start() {
     const service = await launch("postgres", pgCommand("postgres"),
       ["-D", data, "-h", "", "-p", String(pgPort), "-k", directory], {
@@ -298,6 +303,23 @@ export async function postgresStack() {
     return service;
   }
   let service = await start();
+  async function stop() {
+    if (!service) return;
+    if (await ownedRun() !== root) throw new Error("PostgreSQL fixture run directory changed");
+    await verifyAllocated(directory, identity);
+    await verifyAllocated(data, dataIdentity);
+    service.assertRunning();
+    const pidFile = path.join(data, "postmaster.pid");
+    const [pid, directoryInFile, , portInFile, socketInFile] = (await readFile(pidFile, "utf8")).split("\n");
+    if (pid !== String(service.pid) || directoryInFile !== data || portInFile !== String(pgPort) || socketInFile !== directory) {
+      throw new Error("Owned PostgreSQL process identity changed; shutdown refused");
+    }
+    // PostgreSQL children create their own process groups. Wait for the
+    // postmaster to confirm shutdown before reaping the launcher or deleting WAL.
+    await execFile(pgCommand("pg_ctl"), ["-D", data, "-m", "fast", "-t", "25", "-w", "stop"], { env, timeout: 30_000 });
+    await service.stop();
+    service = null;
+  }
   let retainState = false;
   return {
     async createDatabase() {
@@ -305,11 +327,11 @@ export async function postgresStack() {
       await execFile(pgCommand("createdb"), ["-h", directory, "-p", String(pgPort), "-U", "jobctrl", name], { env, timeout: 10_000 });
       return `postgresql://jobctrl@/${name}?host=${encodeURIComponent(directory)}&port=${pgPort}`;
     },
-    async pause() { await service.stop(); service = null; },
+    pause: stop,
     async resume() { service = await start(); },
     retainForDiagnosis() { retainState = true; },
     async close() {
-      await service?.stop();
+      await stop();
       if (!retainState) await removeAllocated(directory, identity);
     },
   };

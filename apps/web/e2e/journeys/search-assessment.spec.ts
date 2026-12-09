@@ -257,7 +257,9 @@ const draftSearch = { boards: ["indeed"], newJobLimit: 1, hoursOld: 0,
 const previousSearchWithRenderCheckpoint = previousSearchTest.extend({ cohortBoundaryDebugger: true });
 
 previousSearchWithRenderCheckpoint("Search releases approved PDF slots to saved jobs before supplemental wording", async ({ api, app }, testInfo) => {
-  test.setTimeout(90_000);
+  // Four sequential PDF checkpoints and an intentional worker restart must
+  // leave the final durable-action poll time to observe completion.
+  test.setTimeout(150_000);
   const { library } = await createBaseline(api);
   const text = ["Implement durable workflow recovery.", "Maintain the service recovery documentation.",
     "Record the steps to recover a workflow.", "Build workflows that tolerate process interruption."];
