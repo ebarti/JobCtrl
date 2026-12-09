@@ -6,6 +6,10 @@ on:
       - ".github/workflows/release-distribution.yml"
       - ".github/workflows/release-installed-journeys.yml"
       - ".github/workflows/release-shell-compat.yml"
+      - "package.json"
+      - "packaging/homebrew/**"
+      - "scripts/audit-release-homebrew.sh"
+      - "scripts/distribution-homebrew*.mjs"
       - "scripts/release-resume-pypi.sh"
   workflow_dispatch:
     inputs:
@@ -24,6 +28,7 @@ concurrency:
 jobs:
   system-bash:
     name: Release gates on macOS system Bash
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.installed_bundle }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -35,6 +40,8 @@ jobs:
           node-version: 22.21.1
       - name: Parse release recovery with the actual system Bash
         run: /bin/bash --noprofile --norc -n scripts/release-resume-pypi.sh
+      - name: Audit the rendered Homebrew formula
+        run: /bin/bash scripts/audit-release-homebrew.sh "$RUNNER_TEMP"
 
   installed-bundle:
     name: Build an unsigned macOS bundle
@@ -56,6 +63,12 @@ jobs:
           version: 0.11.7
       - name: Install locked workspace dependencies
         run: corepack pnpm install --frozen-lockfile
+      - name: Run the release preflight before installed qualification
+        run: |
+          set -euo pipefail
+          /bin/bash --noprofile --norc -n scripts/release-resume-pypi.sh
+          node scripts/check-release-authority-bundles.mjs
+          /bin/bash scripts/audit-release-homebrew.sh "$RUNNER_TEMP"
       - name: Assemble the unsigned bundle and check the extracted runtime
         run: |
           node scripts/distribution-build.mjs real --output "$RUNNER_TEMP/unsigned" \
