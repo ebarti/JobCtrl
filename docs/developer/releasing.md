@@ -188,6 +188,36 @@ Confirm the account action, recheck the candidate and current channel, then
 resume the existing run when its source is unchanged. Do not rotate credentials
 or bypass notarization to work around an agreement requirement.
 
+### Resume stable publication after immutable upload
+
+If the signed build is already public at its immutable build URL but the
+public smoke stopped before stable promotion, keep the application tag and
+the signed installer. Rerun the failed job when its inputs are correct. If a
+reviewed Homebrew formula repair is required, merge it and use a separate
+operational tag on the reviewed recovery commit.
+
+The release workflow verifies the original successful signing, installed
+qualification, released upgrade and immutable upload. It checks the signed
+artifact against the public immutable files, renders the repaired formula,
+and runs the public installer and Homebrew lifecycle again before promotion.
+It uses the original descriptor sequence, safety floor, revocations and
+application tag. The original signed artifact remains the published ZIP.
+
+```bash
+git tag -a vVERSION-publication-resume.RUN_ID REVIEWED_MAIN_SHA -m 'Resume stable publication'
+git push origin refs/tags/vVERSION-publication-resume.RUN_ID
+gh workflow run release-distribution.yml --repo ebarti/JobCtrl \
+  --ref vVERSION-publication-resume.RUN_ID \
+  -f release_tag=vVERSION -f channel=stable -f resume_publication_from_run=RUN_ID \
+  -f sequence=SIGNED_SEQUENCE -f minimum_safe_sequence=SIGNED_FLOOR \
+  -f revoked_build_ids='SIGNED_REVOCATIONS_JSON' \
+  -f expected_channel_pointer_sha256=LIVE_PREDECESSOR_POINTER_SHA256
+```
+
+Use the original release workflow’s run ID. Its signed assets and upgrade
+evidence must still be retained in GitHub Actions. If the stable pointer moved,
+reconcile its current state before attempting recovery.
+
 ### Resume PyPI after a partially completed release
 
 If the GitHub Release is already public and immutable but its original workflow
