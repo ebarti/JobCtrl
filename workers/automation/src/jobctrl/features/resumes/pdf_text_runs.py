@@ -43,7 +43,12 @@ def _coalesce(block, fonts):
     matrix, position_operator = block[1]
     glyph_ops = block[2:]
     if (font_operator != b"Tf" or len(font_args) != 2 or position_operator != b"Tm"
-            or len(matrix) != 6 or tuple(matrix[:4]) != (1, 0, 0, -1) or len(glyph_ops) % 2 == 0):
+            or len(matrix) != 6 or len(glyph_ops) % 2 == 0):
+        return None
+    a, b, shear, d, _, _ = matrix
+    # Chromium shears synthetic italics horizontally. The preserved text
+    # matrix still maps every horizontal advance onto the same page-space axis.
+    if (a, b, d) != (1, 0, -1) or not isinstance(shear, (int, float)) or not isfinite(shear):
         return None
     font, size = font_args
     if not isinstance(size, (int, float)) or not isfinite(size) or size <= 0 or not (metrics := fonts.get(font)):
