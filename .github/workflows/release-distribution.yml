@@ -48,6 +48,11 @@ on:
         required: false
         default: false
         type: boolean
+      resume_publication_from_run:
+        description: Original workflow run ID after immutable stable upload and before promotion
+        required: false
+        default: ""
+        type: string
 
 permissions:
   actions: read
@@ -89,11 +94,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RESUME_PUBLICATION_RUN_ID: ${{ inputs.resume_publication_from_run }}
         run: |
           set -euo pipefail
           head_sha="$(git rev-parse HEAD)"
-          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
-          test "$GITHUB_SHA" = "$head_sha"
+          if [[ -z "$RESUME_PUBLICATION_RUN_ID" ]]; then
+            test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+            test "$GITHUB_SHA" = "$head_sha"
+          else
+            [[ "$RESUME_PUBLICATION_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+            test "$RELEASE_CHANNEL" = stable
+            recovery_tag="$RELEASE_TAG-publication-resume.$RESUME_PUBLICATION_RUN_ID"
+            test "$GITHUB_REF" = "refs/tags/$recovery_tag"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$recovery_tag" --jq '.sha')" = "$GITHUB_SHA"
+            recovery_relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq '.status')"
+            case "$recovery_relation" in ahead|identical) ;; *) echo "Recovery is not in main history" >&2; exit 1 ;; esac
+          fi
           main_relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$head_sha...main" --jq '.status')"
           case "$main_relation" in ahead|identical) ;; *) echo "Release commit is not in main history" >&2; exit 1 ;; esac
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')" = "$head_sha"
@@ -153,6 +170,7 @@ jobs:
   publication-preflight:
     name: Preflight checkout-free GitHub publication access
     needs: resolve
+    if: ${{ inputs.resume_publication_from_run == '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -207,6 +225,7 @@ jobs:
   prepare:
     name: Build unsigned candidate once
     needs: resolve
+    if: ${{ inputs.resume_publication_from_run == '' }}
     runs-on: macos-15
     outputs:
       candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}
@@ -905,9 +924,112 @@ jobs:
           upload_immutable "$release/release-descriptor.json" "$immutable/release-descriptor.json"
           upload_immutable "$release/channel-pointer.json" "$immutable/channel-pointer.json"
 
+  resume-publication-candidate:
+    name: Verify the original immutable candidate and render its corrected formula
+    needs: resolve
+    if: ${{ inputs.resume_publication_from_run != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      channel_pointer_sha256: ${{ steps.recovery.outputs.channel_pointer_sha256 }}
+      formula_sha256: ${{ steps.recovery.outputs.formula_sha256 }}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_REF: ${{ needs.resolve.outputs.release_ref }}
+      RELEASE_BUILD_ID: ${{ needs.resolve.outputs.release_build_id }}
+      RESUME_PUBLICATION_RUN_ID: ${{ inputs.resume_publication_from_run }}
+      JOBCTRL_RELEASE_PUBLIC_KEY: ${{ needs.resolve.outputs.release_public_key }}
+      JOBCTRL_RELEASE_KEY_ID: ${{ needs.resolve.outputs.release_key_id }}
+      EXPECTED_CHANNEL_POINTER_SHA256: ${{ inputs.expected_channel_pointer_sha256 || 'absent' }}
+      RELEASE_SEQUENCE: ${{ inputs.sequence }}
+      MINIMUM_SAFE_SEQUENCE: ${{ inputs.minimum_safe_sequence }}
+      REVOKED_BUILD_IDS: ${{ inputs.revoked_build_ids || '[]' }}
+    steps:
+      - name: Check out the audited publication recovery tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned Node for publication recovery
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.21.1
+
+      - name: Download the publication-ready artifact from its original run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jobctrl-release-candidate-${{ inputs.resume_publication_from_run }}
+          path: ${{ runner.temp }}/release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_publication_from_run }}
+
+      - name: Download the exact candidate's released-upgrade proof
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jobctrl-released-upgrade-evidence-${{ inputs.resume_publication_from_run }}
+          path: ${{ runner.temp }}/original-upgrade-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_publication_from_run }}
+
+      - name: Bind recovery to the signed installer and render the formula
+        id: recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          release="$RUNNER_TEMP/release"
+          evidence="$RUNNER_TEMP/publication-resume.json"
+          node scripts/verify-publication-resume.mjs "$release" > "$evidence"
+          pointer_sha="$(jq -er '.channelPointerSha256 | select(test("^[0-9a-f]{64}$"))' "$evidence")"
+          archive_sha="$(jq -er '.artifact.sha256' "$release/release-descriptor.json")"
+          jq -e --arg build "$RELEASE_BUILD_ID" --arg archive "$archive_sha" '
+            .schemaVersion == 2 and .status == "passed" and .qualification == "signed-latest-stable-and-candidate" and
+            .executables == "actual-latest-stable-and-signed-candidate" and .candidateBuildId == $build and
+            .candidateArtifactSha256 == $archive and (.results | length == 1) and .results[0].status == "passed" and
+            .results[0].targetApplication.storage == "postgresql" and .results[0].targetApplication.workflow == "dbos"' \
+            "$RUNNER_TEMP/original-upgrade-evidence/released-upgrade-smoke.json" >/dev/null
+          test -f "$release/jobctrl.rb" && test ! -L "$release/jobctrl.rb"
+          if grep -Eq '^[0-9a-f]{64}  jobctrl[.]rb$' "$release/SHA256SUMS"; then
+            echo "Refusing to change a formula inside the signed checksum closure" >&2
+            exit 1
+          fi
+          (cd scripts && sha256sum -c distribution-homebrew.render.bundle.mjs.sha256)
+          descriptor_url="$(jq -er '.descriptor.url' "$release/channel-pointer.json")"
+          node scripts/distribution-homebrew.render.bundle.mjs render \
+            --descriptor "$release/release-descriptor.json" \
+            --signature "$release/release-descriptor.json.sig" \
+            --descriptor-url "$descriptor_url" \
+            --trust "$release/release-keys.json" \
+            --output "$release/jobctrl.rb"
+          (cd "$release" && sha256sum -c SHA256SUMS)
+          printf 'channel_pointer_sha256=%s\nformula_sha256=%s\n' \
+            "$pointer_sha" "$(sha256sum "$release/jobctrl.rb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Retain the publication recovery evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jobctrl-publication-resume-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/publication-resume.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the original signed assets and corrected formula for smoke testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jobctrl-release-candidate-${{ github.run_id }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 14
+
   smoke-and-verify:
     name: Smoke public assets and verify the native and Homebrew lifecycles
-    needs: [resolve, sign, package-signed-candidate, publish-immutable]
+    needs: [resolve, sign, publish-immutable, resume-publication-candidate]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs['publish-immutable'].result == 'success' || needs['resume-publication-candidate'].result == 'success') }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
@@ -916,12 +1038,13 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       RELEASE_REF: ${{ needs.resolve.outputs.release_ref }}
-      EXPECTED_FORMULA_SHA256: ${{ needs.sign.outputs.formula_sha256 }}
+      VERIFICATION_REF: ${{ needs['resume-publication-candidate'].result == 'success' && github.sha || needs.resolve.outputs.release_ref }}
+      EXPECTED_FORMULA_SHA256: ${{ needs['resume-publication-candidate'].outputs.formula_sha256 || needs.sign.outputs.formula_sha256 }}
     steps:
       - name: Check out the exact audited verification source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.release_ref }}
+          ref: ${{ env.VERIFICATION_REF }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -938,7 +1061,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_REF"
+          test "$(git rev-parse HEAD)" = "$VERIFICATION_REF"
           main_relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_REF...main" --jq '.status')"
           case "$main_relation" in ahead|identical) ;; *) echo "Release commit is not in main history" >&2; exit 1 ;; esac
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')" = "$RELEASE_REF"
@@ -1084,8 +1207,8 @@ jobs:
 
   publish-homebrew:
     name: Publish the verified stable Homebrew formula
-    needs: [resolve, sign, smoke-and-verify, promote-channel-pointer]
-    if: ${{ inputs.channel == 'stable' }}
+    needs: [resolve, sign, resume-publication-candidate, smoke-and-verify, promote-channel-pointer]
+    if: ${{ !cancelled() && inputs.channel == 'stable' && needs.resolve.result == 'success' && needs['smoke-and-verify'].result == 'success' && needs['promote-channel-pointer'].result == 'success' }}
     runs-on: ubuntu-24.04
     environment:
       name: release-publication
@@ -1096,7 +1219,7 @@ jobs:
     env:
       RELEASE_REF: ${{ needs.resolve.outputs.release_ref }}
       RELEASE_TAG: ${{ inputs.release_tag }}
-      EXPECTED_FORMULA_SHA256: ${{ needs.sign.outputs.formula_sha256 }}
+      EXPECTED_FORMULA_SHA256: ${{ needs['resume-publication-candidate'].outputs.formula_sha256 || needs.sign.outputs.formula_sha256 }}
     steps:
       - name: Download the exact verified formula
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1170,8 +1293,8 @@ jobs:
 
   promote-channel-pointer:
     name: Atomically promote only the signer-rooted pointer
-    needs: [resolve, sign, package-signed-candidate, smoke-and-verify]
-    if: ${{ always() && needs.sign.result == 'success' && needs['package-signed-candidate'].result == 'success' && needs['smoke-and-verify'].result == 'success' }}
+    needs: [resolve, sign, package-signed-candidate, resume-publication-candidate, smoke-and-verify]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs['smoke-and-verify'].result == 'success' && ((needs.sign.result == 'success' && needs['package-signed-candidate'].result == 'success') || needs['resume-publication-candidate'].result == 'success') }}
     runs-on: ubuntu-24.04
     environment:
       name: release-publication
@@ -1185,7 +1308,7 @@ jobs:
       RELEASE_REF: ${{ needs.resolve.outputs.release_ref }}
       RELEASE_BUILD_ID: ${{ needs.resolve.outputs.release_build_id }}
       EXPECTED_CHANNEL_POINTER_SHA256: ${{ inputs.expected_channel_pointer_sha256 || 'absent' }}
-      EXPECTED_SIGNER_POINTER_SHA256: ${{ needs.sign.outputs.channel_pointer_sha256 }}
+      EXPECTED_SIGNER_POINTER_SHA256: ${{ needs['resume-publication-candidate'].outputs.channel_pointer_sha256 || needs.sign.outputs.channel_pointer_sha256 }}
     steps:
       - name: Download the untouched signer/package candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1361,8 +1484,8 @@ jobs:
 
   publish-github-release:
     name: Publish the verified GitHub Release
-    needs: [resolve, sign, package-signed-candidate, smoke-and-verify, publish-homebrew, promote-channel-pointer]
-    if: ${{ always() && needs['smoke-and-verify'].result == 'success' && needs['promote-channel-pointer'].result == 'success' && (needs['publish-homebrew'].result == 'success' || needs['publish-homebrew'].result == 'skipped') }}
+    needs: [resolve, smoke-and-verify, publish-homebrew, promote-channel-pointer]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs['smoke-and-verify'].result == 'success' && needs['promote-channel-pointer'].result == 'success' && (inputs.channel != 'stable' || needs['publish-homebrew'].result == 'success') }}
     runs-on: ubuntu-24.04
     environment:
       name: release-publication
@@ -1507,7 +1630,7 @@ jobs:
 
   resume-pypi-authority:
     name: Verify the published release authority for PyPI resumption
-    if: ${{ inputs.resume_pypi && inputs.channel == 'stable' }}
+    if: ${{ inputs.resume_pypi && inputs.resume_publication_from_run == '' && inputs.channel == 'stable' }}
     runs-on: ubuntu-24.04
     environment:
       name: release-verification

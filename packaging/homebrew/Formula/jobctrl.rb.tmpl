@@ -49,13 +49,6 @@ class Jobctrl < Formula
     end
   end
 
-  def managed_headless_shell
-    candidates = Dir[(buildpath/"chromium").join("**", "chrome-headless-shell")]
-    candidates.select! { |candidate| File.file?(candidate) && File.executable?(candidate) }
-    odie "JobCtrl release has no managed Chromium headless shell to verify" if candidates.length != 1
-    Pathname.new(candidates.first)
-  end
-
   def install
     # Formula installation remains entirely prefix-owned. The executable in
     # libexec/bootstrap is a native bootstrap, not the runtime selector: on its first
@@ -67,7 +60,14 @@ class Jobctrl < Formula
     # payload before activation. Homebrew's sandbox remains unchanged.
     verify_developer_id_executable!(buildpath/"launcher/jobctrl")
     verify_developer_id_executable!(buildpath/"launcher/jobctrl-installer")
-    verify_developer_id_executable!(managed_headless_shell)
+    headless_shells = Dir[(buildpath/"chromium").join("**", "chrome-headless-shell")]
+    odie "JobCtrl release must contain one managed Chromium headless shell" unless headless_shells.one?
+
+    headless_shell = headless_shells.first
+    if File.symlink?(headless_shell) || !File.file?(headless_shell) || !File.executable?(headless_shell)
+      odie "JobCtrl managed Chromium headless shell must be a regular executable file"
+    end
+    verify_developer_id_executable!(headless_shell)
     bootstrap = libexec/"bootstrap"
     bootstrap.install buildpath/"launcher/jobctrl"
     bootstrap.install buildpath/"launcher/jobctrl-installer"
