@@ -956,6 +956,9 @@ previousSearchTest.describe("checkpointed search composition", () => {
         await app.resumeCohortBoundary();
       }
       if (change === "pending wording") {
+        await expect.poll(async () => (await assessmentRun(api, started.runId)).steps.find(
+          (step) => step.stage === "render",
+        )?.status, { timeout: 30_000, message: "The approved PDF is rendered before the wording check" }).toBe("succeeded");
         const grouped = await searchWordingCall(api, app, started.runId, testInfo);
         grouped.reply(groupedCoverageDecision(grouped, {
           evidenceSourceId: `evidence:${achievement.source_refs[0]!.source_id}`,

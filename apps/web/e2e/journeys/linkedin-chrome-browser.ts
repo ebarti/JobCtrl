@@ -1,6 +1,7 @@
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, type BrowserContext, type BrowserType, type TestInfo, type Worker } from "@playwright/test";
 import { build } from "vite";
@@ -81,21 +82,36 @@ export async function withPackagedChromePostingReader<T>(
       if (historyUrl) await page.evaluate(location => history.replaceState(null, "", location), historyUrl);
       await page.bringToFront();
       let report: PostingCapturePageResponse | undefined;
-      await expect.poll(async () => {
-        report = await worker.evaluate(async expectedJobId => {
-          const { chrome } = globalThis as unknown as {
-            chrome: { tabs: {
-              query(options: object): Promise<{ id: number }[]>;
-              sendMessage(tabId: number, message: object, options: object): Promise<PostingCapturePageResponse>;
-            } };
-          };
-          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          if (!tab) throw new Error("No active synthetic posting tab.");
-          return chrome.tabs.sendMessage(tab.id,
-            { type: "jobctrl.linkedin.capturePosting", jobId: expectedJobId }, { frameId: 0 }).catch(() => undefined);
-        }, jobId);
-        return report;
-      }).toBeDefined();
+      let phase = "not started";
+      try {
+        await expect.poll(async () => {
+          const timer = new AbortController();
+          const evaluated = worker.evaluate(async expectedJobId => {
+            const { chrome } = globalThis as unknown as {
+              chrome: { tabs: {
+                query(options: object): Promise<{ id: number }[]>;
+                sendMessage(tabId: number, message: object, options: object): Promise<PostingCapturePageResponse>;
+              } };
+            };
+            const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+            if (!tab) return { phase: "no active posting tab", report: undefined };
+            return chrome.tabs.sendMessage(tab.id,
+              { type: "jobctrl.linkedin.capturePosting", jobId: expectedJobId }, { frameId: 0 }).then(
+              report => ({ phase: "posting reply", report }),
+              () => ({ phase: "posting message rejected", report: undefined }),
+            );
+          }, jobId).catch(() => ({ phase: "worker evaluation rejected", report: undefined }));
+          // A stuck Chrome call must give the assertion time to poll again.
+          ({ phase, report } = await Promise.race([
+            evaluated,
+            delay(2_000, { phase: "worker evaluation timed out", report: undefined }, { signal: timer.signal }),
+          ]).finally(() => timer.abort()));
+          return report;
+        }).toBeDefined();
+      } catch (error) {
+        await testInfo.attach("posting-reader-phase", { body: phase, contentType: "text/plain" });
+        throw error;
+      }
       return report!;
     });
   });
