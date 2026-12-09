@@ -413,10 +413,9 @@ export async function scenario(old, candidate, root) {
     await command(candidate.installer, installArgs(candidate, runtime, true), env);
     await assertPythonApplicationDeclaration(candidate.manifest, payload);
     const homebrew = await formulaCache(candidate, prefix, payload);
-    // The staged signed candidate owns activation, including migration from
-    // the authenticated predecessor. Its acquisition path is the formula cache.
+    // Activation starts and health-checks the staged candidate before switching
+    // the selector. Its acquisition path is the authenticated formula cache.
     await command(homebrew.installer, installArgs(homebrew, runtime), env);
-    await command(selector, ["start", "--no-open"], env);
     const activated = await status();
     assert.equal(activated.status, "running");
     for (const name of ["postgres", "worker", "api"]) assert.equal(activated.components[name].state, "running");
@@ -431,11 +430,14 @@ export async function scenario(old, candidate, root) {
         expectedRevision: baseline.settings.revision, targetCriteria: "Owned rollback probe",
       });
       await command(selector, ["rollback", "--to", old.descriptor.buildId], env);
-      await command(selector, ["start", "--no-open"], env);
+      assert.equal((await status()).status, "running");
+      assert.equal((await publicRequest("/v1/health")).worker.status, "healthy");
       assert.equal(JSON.parse((await command(selector, ["version", "--json"], env)).output).buildId, old.descriptor.buildId);
       assertRetainedBusinessState(await businessState(), baseline);
       await command(homebrew.installer, installArgs(homebrew, runtime), env);
-      await command(selector, ["start", "--no-open"], env);
+      assert.equal((await status()).status, "running");
+      assert.equal((await publicRequest("/v1/health")).worker.status, "healthy");
+      assert.equal(JSON.parse((await command(selector, ["version", "--json"], env)).output).buildId, candidate.descriptor.buildId);
       assertRetainedBusinessState(await businessState(), baseline);
       checked.push("explicit-postgresql-rollback-restores-predecessor-state", "candidate-reselected-after-postgresql-rollback");
     }
