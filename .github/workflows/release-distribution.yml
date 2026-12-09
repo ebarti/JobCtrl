@@ -254,11 +254,6 @@ jobs:
         with:
           node-version: 22.21.1
 
-      - name: Set up pinned uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.7
-
       - name: Reassert audited refs before dependency execution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -273,17 +268,16 @@ jobs:
         run: corepack pnpm install --frozen-lockfile
 
       - name: Rebuild and verify tracked release-authority bundles
-        run: |
-          set -euo pipefail
-          corepack pnpm exec esbuild scripts/distribution-release-finalizer-entry.mjs --bundle --platform=node --format=esm --target=node22 --outfile="$RUNNER_TEMP/distribution-release.finalizer.bundle.mjs"
-          corepack pnpm exec esbuild scripts/distribution-homebrew-render-entry.mjs --bundle --platform=node --format=esm --target=node22 --outfile="$RUNNER_TEMP/distribution-homebrew.render.bundle.mjs"
-          cmp scripts/distribution-release.finalizer.bundle.mjs "$RUNNER_TEMP/distribution-release.finalizer.bundle.mjs"
-          cmp scripts/distribution-homebrew.render.bundle.mjs "$RUNNER_TEMP/distribution-homebrew.render.bundle.mjs"
-          (
-            cd scripts
-            shasum -a 256 -c distribution-release.finalizer.bundle.mjs.sha256
-            shasum -a 256 -c distribution-homebrew.render.bundle.mjs.sha256
-          )
+        run: node scripts/check-release-authority-bundles.mjs
+
+      - name: Audit the rendered Homebrew formula before building or signing
+        if: ${{ inputs.channel == 'stable' }}
+        run: /bin/bash scripts/audit-release-homebrew.sh "$RUNNER_TEMP"
+
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.7
 
       - name: Run pre-sign release gates
         run: |

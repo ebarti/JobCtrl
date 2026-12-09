@@ -586,6 +586,15 @@ previousSearchTest.describe("approval after the Fit checkpoint", () => {
       try {
         fit = await json<FitState>(api, "get", fitPath);
         expect(fit.current).toBe(true);
+        if (boundary === "compose-before-publication") {
+          const heartbeat = async () => {
+            const { worker } = await json<{ worker: { pid: number; heartbeatAt: string | null } }>(api, "get", "/v1/health");
+            return worker.pid === app.workerPid ? Date.parse(worker.heartbeatAt ?? "") : 0;
+          };
+          const before = await heartbeat();
+          expect(before).toBeGreaterThan(0);
+          await expect.poll(heartbeat, { message: "Worker heartbeat advances while composition is paused" }).toBeGreaterThan(before);
+        }
         expect((await json<{ resumes: Resume[] }>(api, "get", resumesPath)).resumes).toHaveLength(0);
         await json<Library>(api, "post", `/v1/profile/wording/${encodeURIComponent(alternate.variant_id)}/decision`, {
           expectedProfileVersion: authored.profileVersion, expectedVariantRevision: alternate.revision, exactText: alternate.text, decision: "approve",
