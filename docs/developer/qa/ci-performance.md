@@ -250,14 +250,42 @@ The fixed fallback still requires three confirmed failures and its own HTTP
 metadata response cannot guarantee a successful package fetch, so hosted
 package installation on the revised ordering remains to be observed.
 
+### Current 18-shard PR cohort
+
+Ten distinct non-Dependabot heads each passed all 31 jobs, including 18 browser
+shards, on the first attempt. The median wall time from workflow creation to the
+last job completing was **19:19**. The median setup time across runs was **1:34**
+and the median slowest browser job was **11:00**. Browser jobs used **161:33**
+of runner time and all jobs used **200:12**, measured as medians per run.
+Job queue time includes GitHub scheduling. The median of each run's median
+queue time was **0:04**, and the median of each run's longest wait was **10:09**.
+
+| Workflow run | Head | Wall | Longest queue | Slowest browser job |
+| --- | --- | ---: | ---: | ---: |
+| [48212412725](https://github.com/ebarti/JobCtrl/actions/runs/48212412725) | `1037c9044` | 15:44 | 5:43 | 9:30 |
+| [48192523401](https://github.com/ebarti/JobCtrl/actions/runs/48192523401) | `f0049bbc2` | 23:17 | 8:47 | 9:23 |
+| [48192074558](https://github.com/ebarti/JobCtrl/actions/runs/48192074558) | `82e7ffea8` | 16:12 | 7:01 | 11:59 |
+| [48179403030](https://github.com/ebarti/JobCtrl/actions/runs/48179403030) | `171d43720` | 19:24 | 11:30 | 11:01 |
+| [48170813809](https://github.com/ebarti/JobCtrl/actions/runs/48170813809) | `db002cf10` | 14:39 | 5:17 | 10:59 |
+| [47952272174](https://github.com/ebarti/JobCtrl/actions/runs/47952272174) | `9dd3d16de` | 19:13 | 7:22 | 11:21 |
+| [47921929746](https://github.com/ebarti/JobCtrl/actions/runs/47921929746) | `769eeba80` | 20:50 | 13:30 | 11:17 |
+| [47888008838](https://github.com/ebarti/JobCtrl/actions/runs/47888008838) | `1c1e75f54` | 19:11 | 12:44 | 11:11 |
+| [47826796681](https://github.com/ebarti/JobCtrl/actions/runs/47826796681) | `c0e0fcf74` | 3h 52m 52s | 3h 45m 34s | 6:15 |
+| [47814391735](https://github.com/ebarti/JobCtrl/actions/runs/47814391735) | `490ee0d9e` | 1h 13m 20s | 55:01 | 7:11 |
+
+The two longest runs spent most of their elapsed time waiting for a job to
+start. These observations measure the current workload. Attribution of
+a 30% suite improvement or a one-third wall-time result requires a matched
+base, head, case inventory and runner load.
+
 ## Release publication
 
-The latest published release as of this audit is [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
+[v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0) is the
+pre-parallel-qualification baseline.
 Its [distribution run](https://github.com/ebarti/JobCtrl/actions/runs/44547661945)
 took **2h 58m 53s** from dispatch through workflow success across two attempts.
 GitHub marked the immutable release published after **2h 56m 37s** and the
-workflow then finished PyPI verification and publication. The run is a
-pre-parallel-qualification baseline.
+workflow then finished PyPI verification and publication.
 
 | Phase | Observed time |
 | --- | --- |
@@ -283,16 +311,40 @@ inside the unsigned build before any protected job executed.
 and moved installed qualification to four macOS jobs on one prepared archive.
 The protected signer needs the complete archive-bound reports, and the
 distribution, stable transition and public verification gates still apply.
-The distribution dispatch history contains no later execution as of this audit,
-so there is no published comparison for the revised qualification path. The
-earlier [unsigned qualification benchmark](https://github.com/ebarti/JobCtrl/actions/runs/44588540457)
-completed all four shard jobs in 22:26 from bundle build start to the last
-shard finishing. The final coverage-verifier job failed on its `ajv` import.
-That benchmark measures the pre-sign segment and leaves protected signing,
-stable transition and public channel timing open. Use the
-next authorized release to record unsigned build and four shard timings, signing
-approval and scheduling, public promotion and channel verification, plus all
-rerun occupancy. For comparison, one-third of the v0.5.0 dispatch-to-success
-time is approximately 59:38 across both attempts, and one-third of the successful
-attempt is approximately 43:46. Report both bases and any qualification-scope
-change with the measurement.
+
+### Published v0.6.0 with parallel installed qualification
+
+[v0.6.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.6.0) took
+**6h 37m 58s** from the first captured distribution dispatch to successful
+publication. The final signed candidate took **2h 11m 21s**, including the
+public smoke failure, repair and recovery with the same signed archive.
+Both times end at the successful publication workflow's terminal update.
+
+| Milestone | Observed time |
+| --- | ---: |
+| [Earlier bundle failure](https://github.com/ebarti/JobCtrl/actions/runs/48174012862) | 24:20 overall across attempts |
+| [Earlier installed journey failure](https://github.com/ebarti/JobCtrl/actions/runs/48183137465) | 53:26 |
+| [Earlier upgrade harness failure](https://github.com/ebarti/JobCtrl/actions/runs/48196557391) | 1:47:15 overall, 48:08 in its final attempt |
+| [Final candidate through Homebrew audit failure](https://github.com/ebarti/JobCtrl/actions/runs/48214910670) | 1:14:58 |
+| Final candidate dispatch to unsigned build completion | 12:29, including 4:12 before the job started and 8:17 on its runner |
+| Unsigned build completion to last installed shard completion | 41:32, including runner scheduling. The slowest shard ran for 38:33 |
+| Protected environment waiting to queued / queued to in progress | 2:58 / 0:04 |
+| Protected signing job | 6:58 |
+| Signed stable transition / publish immutable candidate | 5:09 / 1:17 on their runners |
+| Public smoke failure to [resumed publication dispatch](https://github.com/ebarti/JobCtrl/actions/runs/48229683404) | 40:52, including the Homebrew repair and verification |
+| Resumed public smoke, promotion and publication | 15:31 |
+| Stable pointer promotion through PyPI completion | 3:13 including handoffs |
+| Runner occupancy, final candidate / resumed publication | 175:13 / 9:21 |
+| Runner occupancy across the captured distribution runs and their attempts | 12h 00m 48s |
+
+The [signing deployment timeline](https://github.com/ebarti/JobCtrl/deployments/activity_log?environment=release-signing)
+records waiting at 03:34:09 UTC, queued at 03:37:07 UTC and in progress at
+03:37:11 UTC. Its waiting-to-queued transition is the observable approval
+boundary. Runner occupancy sums jobs with start and completion times on each
+attempt, including failed jobs and excluding skipped or reused jobs.
+
+The earlier attempts and final candidate exercised PostgreSQL/DBOS, with
+558 installed Chromium cases on the final candidate and a signed migration
+from the previous release. The v0.5.0 wall-time targets are 59:38 across both
+attempts and 43:46 for its successful attempt. The revised path exceeded both
+targets, even when measured from the dispatch of the final candidate.

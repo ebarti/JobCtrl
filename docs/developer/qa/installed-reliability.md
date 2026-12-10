@@ -21,6 +21,14 @@ needs its own evidence at the current owner.
   Manifest SHA-256 `6ba54d4169c66f215c1036641835977857f62f94119f3a6617fcc3b6b857f0cc`.
   [Published smoke](https://github.com/ebarti/JobCtrl/releases/download/v0.5.0/published-candidate-smoke.json)
   · [Release run](https://github.com/ebarti/JobCtrl/actions/runs/44547661945)
+- **Published v0.6.0.** The signed and notarized archive carries PostgreSQL
+  and DBOS. Build ID
+  `0.6.0-f06c935c9ab05652b394704f3e4426c81e183f08-darwin-arm64`.
+  Archive SHA-256 `b924b72122f9a2922e67d509a22b1c9378927d2ede18f47979ec08fe23662ca9`.
+  Manifest SHA-256 `45f95ef9498ee14a625d484ed0829319f37fc98716d691ebb7b98d17e21e6bda`.
+  [Release](https://github.com/ebarti/JobCtrl/releases/tag/v0.6.0)
+  · [Signing and transition](https://github.com/ebarti/JobCtrl/actions/runs/48214910670)
+  · [Public acquisition and publication](https://github.com/ebarti/JobCtrl/actions/runs/48229683404)
 - **PostgreSQL/DBOS source candidate.** Source
   `875b5886b9d051c6e5dd2c72ec09e25f150a045c` was evaluated on macOS 27.2.1
   (26B131), arm64, against PostgreSQL 17.12 and DBOS 3.6.0 in owned workspaces.
@@ -44,11 +52,10 @@ bytes and boundaries exercised.
 | Landed tree's staged runtime on macOS 27.2.1 arm64 | All 15 focused Chromium journeys passed in 103.139 s. The harness used staged Python, web, Chromium and PostgreSQL files. It exercised API restart, worker kill and recovery, PostgreSQL outage, database-identity refusal, SQLite workspace import and retry, uncertain submission, and accepted PDF preservation and PDFKit selection. The staged inventory of 5,657 paths had SHA-256 `1067d871019a77fb17404bcca6f45b731ccc4a8c37513a7aca3e78edfdbc97dc`. |
 | Landed tree's compiled synthetic native fixtures on hosted macOS 15 arm64 | Lifecycle passed 15/15, custody 7/7, and reduced-feature and credential migration 5/5. Every partition retired its execution receipts. Custody verified all eight tracked descendants absent and preserved the unrelated process. [Hosted run](https://github.com/ebarti/JobCtrl/actions/runs/46663151600) |
 
-The distribution build stopped before generating a final manifest and archive.
-The staged-runtime and compiled fixture reports establish pre-publication
-behavior at their tested boundaries. Official archive acquisition and signing
-verification for the landed tree, its signed transition from public v0.5.0,
-and its public package lifecycle require a final release artifact.
+The distribution build for this earlier candidate stopped before generating
+a final manifest and archive. The staged-runtime and compiled fixture reports
+record pre-publication behavior for that tree. Published v0.6.0 has its own
+evidence below.
 
 ### Complete staged Chromium inventory
 
@@ -119,12 +126,23 @@ same source tree and real disposable native credential namespaces, with
 [Windows](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201214)
 and [Linux](https://github.com/ebarti/JobCtrl/actions/runs/46663151600/job/142698201049).
 
-The staged pack checks exercise locked bytes and application readiness before
-publication. The actual signed v0.5.0 Python reader refused each of the
-three newer activation records before checking its tree and preserved the
-recorded metadata. The native launcher path using a final authenticated
-provider lock, a signed installed transition and a configured real provider
-request remain separate acceptance checks.
+The actual signed v0.5.0 Python reader refused each of the three newer
+activation records before checking its tree and preserved the recorded
+metadata. The native launcher path with a final authenticated provider lock
+was later qualified on v0.6.0.
+
+## Published v0.6.0 qualification
+
+| Platform and entry point | Observed result |
+| --- | --- |
+| Hosted macOS 15 arm64, installed Chromium | 558/558 cases passed across four shards (140, 140, 139, 139) on the shared unsigned archive before signing. [Qualification](https://github.com/ebarti/JobCtrl/actions/runs/48214910670) |
+| Hosted macOS 15 arm64, signed stable transition | The signed v0.6.0 candidate passed the transition from public v0.5.0 in the owned upgrade workspace. [Stable transition](https://github.com/ebarti/JobCtrl/actions/runs/48214910670/job/148028185597) |
+| Hosted macOS 15 arm64, public acquisition | The recovery workflow reused the same signed archive and passed native and Homebrew lifecycle checks before publication. [Public smoke](https://github.com/ebarti/JobCtrl/actions/runs/48229683404/job/148052775127) |
+| macOS 27.2.1 arm64, installed CLI | A separate disposable workspace used the notarized installer and immutable public pointer. With a system PATH and `umask 022`, acquisition, start, exact build readback, doctor and stop passed. The installed `provider-pack-install` command activated the published Codex 0.171.0, Claude 0.2.186 and Antigravity 0.1.24 packs together. Doctor succeeded and reported that all three providers required configuration in this workspace. |
+| macOS 27.2.1 arm64, restrictive file-creation mask | The published installer refused its own archive under `umask 077`. Extracted files inherited the mask and their modes disagreed with the signed manifest. A locally compiled installer with the repair and the stable release trust key accepted the exact same public archive under `umask 077`, returning the archive and manifest digests above. The existing reduced native lifecycle suite passed 5/5 with the restrictive mask, using a local fixture archive and real Python, PostgreSQL and DBOS processes. |
+
+The installed pack probe used no account credentials. Configured inference
+and native credential fault cases still need their own observations.
 
 ## Native lifecycle observations
 
@@ -271,11 +289,11 @@ requalifying a case. A journey reference alone does not count as a pass.
 | REL-067 | Jobs permanent deletion and owned files. Use the actual public action and interrupt at commit/file boundaries; verify canonical readback and recoverable owned files. |
 | REL-068 | PostgreSQL backup/restore and migration. Native lifecycle owns coherent backup and explicit rollback. Qualify a complete restore using the documented supported source workflow separately. |
 | REL-069 | Jobs permanent delete and readback after ambiguous response. Confirm pre-commit preservation and post-commit canonical reconciliation without duplicate effects. |
-| REL-070 | Protected signing and release acquisition. The published v0.5.0 run qualifies that payload, within the platform exercised. The current PostgreSQL/DBOS candidate still requires a signed archive, published predecessor transition, and a clean macOS 15 arm64 run. |
+| REL-070 | Protected signing and release acquisition. Published v0.6.0 passed signed transition from v0.5.0 and public acquisition on hosted macOS 15 arm64. The source fix for the restrictive-mask refusal passed the compiled local lifecycle and acquired the same signed v0.6.0 archive under that mask. |
 | REL-071 | Source PostgreSQL tools, Python server and DBOS executor. The native harness and standalone doctor probe demonstrate local composition with locked dependencies on 27.2.1. Clean-machine start from the documented developer workflow is a separate result. |
 
-Keep qualification open for real managed provider packs and native credentials,
-the configured provider task, and unresolved incident-specific proof above.
+Keep qualification open for native credential fault cases, the configured
+provider task, and unresolved incident-specific proof above.
 Use [Reliability & QA](../../local-reliability-qa.md) and
 [Doctor diagnostic coverage](doctor-diagnostics.md) for the applicable
 entry points.
