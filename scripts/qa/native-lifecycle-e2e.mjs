@@ -120,7 +120,12 @@ async function payload(sequence){
  await put(path.join(out,'descriptor.sig'),JSON.stringify({schemaVersion:1,status:'unsigned-local',algorithm:'ed25519',keyId:'local-development',signature:null})+'\n');
  return {buildId,out,payload};
 }
-async function install(release,{stage=false,commandEnv=env}={}){return run(installer,['--allow-unsigned-local','--home',runtime,'--descriptor-file',path.join(release.out,'descriptor.json'),'--signature-file',path.join(release.out,'descriptor.sig'),'--archive-file',path.join(release.out,'payload.zip'),'--json',...(stage?['--stage-only']:[])],{commandEnv});}
+async function install(release,{stage=false,commandEnv=env}={}){
+ return run('/bin/sh',['-c','umask 077; exec "$@"','jobctrl-qa-installer',installer,
+  '--allow-unsigned-local','--home',runtime,'--descriptor-file',path.join(release.out,'descriptor.json'),
+  '--signature-file',path.join(release.out,'descriptor.sig'),'--archive-file',path.join(release.out,'payload.zip'),
+  '--json',...(stage?['--stage-only']:[])],{commandEnv});
+}
 async function verifyCurlReinstall(candidate) {
   const directory = path.join(root, 'curl-reinstall');
   const user = path.join(directory, 'user');

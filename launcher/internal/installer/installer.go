@@ -1563,7 +1563,7 @@ func extractZIP(archivePath, destination string) error {
 		if err != nil {
 			return err
 		}
-		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, item.file.Mode().Perm())
+		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			input.Close()
 			return err
@@ -1573,6 +1573,12 @@ func extractZIP(archivePath, destination string) error {
 		if copyErr != nil || closeInErr != nil || written != int64(item.file.UncompressedSize64) {
 			output.Close()
 			return fmt.Errorf("extract ZIP entry %q: size or stream mismatch", item.file.Name)
+		}
+		// Creation respects the caller's umask. Restore the archive's declared
+		// mode on the open file inside the private stage before verification.
+		if err := output.Chmod(item.file.Mode().Perm()); err != nil {
+			output.Close()
+			return fmt.Errorf("set ZIP entry %q mode: %w", item.file.Name, err)
 		}
 		if err := output.Sync(); err != nil {
 			output.Close()
