@@ -68,6 +68,7 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm check
 corepack pnpm e2e
 corepack pnpm distribution:audit
+node scripts/check-release-authority-bundles.mjs
 python3 scripts/release_check.py --strict-prompt --release-tag vVERSION
 corepack pnpm docs:build
 corepack pnpm docs:check:runtime
@@ -79,6 +80,12 @@ qualification on macOS with the system Bash. The former isolated script-test
 commands are retired; use the current [operational QA gates](../local-reliability-qa.md)
 and retain their real results. Do not rely on `set -e` alone to stop after a
 failed `[[ ... ]]` assertion in the system Bash; make the failure explicit.
+
+Backend CI rebuilds and compares both checked-in release bundles on each PR.
+Release-related PRs also render the Homebrew formula with a disposable signing
+key and run Homebrew's strict audit on macOS. The stable release runs both
+checks before building the unsigned candidate. The signed install and lifecycle
+checks still run before promotion.
 
 Unsigned preparation assembles one archive, verifies its extracted runtime, and
 records the full installed Chromium test inventory. Four macOS runners each
@@ -321,6 +328,11 @@ trust bypass. Exported scenario helpers can support separate owned operational
 proofs, but those reports must say `unqualified-for-release` and cannot satisfy
 the protected publication gate. No signed predecessor/candidate run is claimed
 by a local helper proof or the installed application journey suite.
+
+If the signed upgrade smoke fails, keep the signed candidate and its evidence.
+For a smoke-harness repair, run `released-acquisition-qa.yml` from the repair
+branch with `candidate_run_id` set to the original signed run. Diagnose using
+that exact artifact before dispatching another full release.
 
 Before channel promotion, the public-asset smoke verifies the immutable
 descriptor, installer and artifact, runs the native lifecycle, and audits,
