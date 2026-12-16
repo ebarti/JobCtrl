@@ -16,14 +16,16 @@
         "cffi",
         "claude-agent-sdk",
         "cryptography",
-        "httpx-sse",
+        "httpcore2",
+        "httpx2",
         "mcp",
+        "mcp-types",
         "pycparser",
-        "pydantic-settings",
         "pyjwt",
         "python-multipart",
         "sniffio",
-        "sse-starlette"
+        "sse-starlette",
+        "truststore"
       ],
       "wheels": [
         {
@@ -48,18 +50,32 @@
           "sizeBytes": 3943588
         },
         {
-          "package": "httpx-sse",
-          "version": "0.4.3",
-          "url": "https://files.pythonhosted.org/packages/d2/fd/6668e5aec43ab844de6fc74927e155a3b37bf40d7c3790e49fc0406b6578/httpx_sse-0.4.3-py3-none-any.whl",
-          "sha256": "0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc",
-          "sizeBytes": 8960
+          "package": "httpcore2",
+          "version": "2.16.2",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "sizeBytes": 85551
+        },
+        {
+          "package": "httpx2",
+          "version": "2.16.2",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "sizeBytes": 97893
         },
         {
           "package": "mcp",
-          "version": "1.30.0",
-          "url": "https://files.pythonhosted.org/packages/f5/f4/e58bc33317c92a0203664daaf00bf6f41166cc0149e5d6870a03f7cd004a/mcp-1.30.0-py3-none-any.whl",
-          "sha256": "666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0",
-          "sizeBytes": 234581
+          "version": "2.3.0",
+          "url": "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl",
+          "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
+          "sizeBytes": 368664
+        },
+        {
+          "package": "mcp-types",
+          "version": "2.3.0",
+          "url": "https://files.pythonhosted.org/packages/ce/48/32583066b155bb5d4507e7887dc88ee23118cc4de8e2a12870c49719e2a8/mcp_types-2.3.0-py3-none-any.whl",
+          "sha256": "968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d",
+          "sizeBytes": 69108
         },
         {
           "package": "pycparser",
@@ -67,13 +83,6 @@
           "url": "https://files.pythonhosted.org/packages/0c/c3/44f3fbbfa403ea2a7c779186dc20772604442dde72947e7d01069cbe98e3/pycparser-3.0-py3-none-any.whl",
           "sha256": "b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992",
           "sizeBytes": 48172
-        },
-        {
-          "package": "pydantic-settings",
-          "version": "2.14.2",
-          "url": "https://files.pythonhosted.org/packages/77/c1/6e422f34e569cf8e18df68d1939c81c099d2b61e4f7d9621c8a77560799c/pydantic_settings-2.14.2-py3-none-any.whl",
-          "sha256": "a20c97b37910b6550d5ea50fbcc2d4187defe58cd57070b73863d069419c9440",
-          "sizeBytes": 61715
         },
         {
           "package": "pyjwt",
@@ -102,6 +111,13 @@
           "url": "https://files.pythonhosted.org/packages/dc/67/805710444ea8cc75fbf70b920ed431a560c4bf9c57f7d5a3117213189399/sse_starlette-3.4.4-py3-none-any.whl",
           "sha256": "3f4dd50d8aed2771a091f3a83000323fc3844541c16b4fe585ae2420cc6df973",
           "sizeBytes": 16514
+        },
+        {
+          "package": "truststore",
+          "version": "0.10.5",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "sizeBytes": 19017
         }
       ]
     },
@@ -150,17 +166,19 @@
         "google-antigravity",
         "google-auth",
         "google-genai",
-        "httpx-sse",
+        "httpcore2",
+        "httpx2",
         "mcp",
+        "mcp-types",
         "pyasn1",
         "pyasn1-modules",
         "pycparser",
-        "pydantic-settings",
         "pyjwt",
         "python-multipart",
         "sniffio",
         "sse-starlette",
         "tenacity",
+        "truststore",
         "websockets"
       ],
       "wheels": [
@@ -214,18 +232,32 @@
           "sizeBytes": 822545
         },
         {
-          "package": "httpx-sse",
-          "version": "0.4.3",
-          "url": "https://files.pythonhosted.org/packages/d2/fd/6668e5aec43ab844de6fc74927e155a3b37bf40d7c3790e49fc0406b6578/httpx_sse-0.4.3-py3-none-any.whl",
-          "sha256": "0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc",
-          "sizeBytes": 8960
+          "package": "httpcore2",
+          "version": "2.16.2",
+          "url": "https://files.pythonhosted.org/packages/2a/e8/009c347feac27f8960605aa98d55ed263b5870dd4fd80b82fd1d00d5716c/httpcore2-2.16.2-py3-none-any.whl",
+          "sha256": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
+          "sizeBytes": 85551
+        },
+        {
+          "package": "httpx2",
+          "version": "2.16.2",
+          "url": "https://files.pythonhosted.org/packages/77/de/8c4306a3d6aa2495111986addf33a9e561eff4c47552e4c4b9251160d0ad/httpx2-2.16.2-py3-none-any.whl",
+          "sha256": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
+          "sizeBytes": 97893
         },
         {
           "package": "mcp",
-          "version": "1.30.0",
-          "url": "https://files.pythonhosted.org/packages/f5/f4/e58bc33317c92a0203664daaf00bf6f41166cc0149e5d6870a03f7cd004a/mcp-1.30.0-py3-none-any.whl",
-          "sha256": "666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0",
-          "sizeBytes": 234581
+          "version": "2.3.0",
+          "url": "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl",
+          "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
+          "sizeBytes": 368664
+        },
+        {
+          "package": "mcp-types",
+          "version": "2.3.0",
+          "url": "https://files.pythonhosted.org/packages/ce/48/32583066b155bb5d4507e7887dc88ee23118cc4de8e2a12870c49719e2a8/mcp_types-2.3.0-py3-none-any.whl",
+          "sha256": "968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d",
+          "sizeBytes": 69108
         },
         {
           "package": "pyasn1",
@@ -247,13 +279,6 @@
           "url": "https://files.pythonhosted.org/packages/0c/c3/44f3fbbfa403ea2a7c779186dc20772604442dde72947e7d01069cbe98e3/pycparser-3.0-py3-none-any.whl",
           "sha256": "b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992",
           "sizeBytes": 48172
-        },
-        {
-          "package": "pydantic-settings",
-          "version": "2.14.2",
-          "url": "https://files.pythonhosted.org/packages/77/c1/6e422f34e569cf8e18df68d1939c81c099d2b61e4f7d9621c8a77560799c/pydantic_settings-2.14.2-py3-none-any.whl",
-          "sha256": "a20c97b37910b6550d5ea50fbcc2d4187defe58cd57070b73863d069419c9440",
-          "sizeBytes": 61715
         },
         {
           "package": "pyjwt",
@@ -289,6 +314,13 @@
           "url": "https://files.pythonhosted.org/packages/d7/c1/eb8f9debc45d3b7918a32ab756658a0904732f75e555402972246b0b8e71/tenacity-9.1.4-py3-none-any.whl",
           "sha256": "6095a360c919085f28c6527de529e76a06ad89b23659fa881ae0649b867a9d55",
           "sizeBytes": 28926
+        },
+        {
+          "package": "truststore",
+          "version": "0.10.5",
+          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+          "sizeBytes": 19017
         },
         {
           "package": "websockets",
