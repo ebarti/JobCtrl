@@ -141,8 +141,139 @@ was later qualified on v0.6.0.
 | macOS 27.2.1 arm64, installed CLI | A separate disposable workspace used the notarized installer and immutable public pointer. With a system PATH and `umask 022`, acquisition, start, exact build readback, doctor and stop passed. The installed `provider-pack-install` command activated the published Codex 0.171.0, Claude 0.2.186 and Antigravity 0.1.24 packs together. Doctor succeeded and reported that all three providers required configuration in this workspace. |
 | macOS 27.2.1 arm64, restrictive file-creation mask | The published installer refused its own archive under `umask 077`. Extracted files inherited the mask and their modes disagreed with the signed manifest. A locally compiled installer with the repair and the stable release trust key accepted the exact same public archive under `umask 077`, returning the archive and manifest digests above. The existing reduced native lifecycle suite passed 5/5 with the restrictive mask, using a local fixture archive and real Python, PostgreSQL and DBOS processes. |
 
-The installed pack probe used no account credentials. Configured inference
-and native credential fault cases still need their own observations.
+## December 16 installed and recovery checks
+
+**Keep #1135 open.** On macOS 27.2.1 (26B131) arm64, both public ZIPs and
+manifests matched the digests above. Strict signature verification passed for
+the v0.6.0 installer, launcher and Python and for the v0.5.0 Python reader.
+The [focused browser runs](python-journeys.md#december-16-acceptance-checks)
+used the extracted v0.6.0 interpreter, web assets, Chromium and PostgreSQL
+17.12. The source and native fixture runs used
+[`1a9f2c584`](https://github.com/ebarti/JobCtrl/commit/1a9f2c5846575f87a5e62b93d57ee9bdbadd24a4).
+All local workspaces were disposable. No personal store or provider account
+was used.
+
+### Provider activation and refusal
+
+The published v0.6.0 CLI installed all three locked packs listed above into
+one empty state directory. Each activated with the bundled Python reader.
+The published v0.5.0 reader refused each newer activation as unauthorized
+for that version. The three activation file hashes were unchanged and the
+v0.6.0 reader loaded them again. This qualifies the managed-pack reader
+boundary in REL-065. It does not roll back a PostgreSQL workspace.
+
+With native reads disabled and network and subprocess calls blocked, the
+bundled `ProviderService.status(check_codex_account=False)` gave these results.
+
+| Input to the installed reader | Observation |
+| --- | --- |
+| Empty state apart from packs | 0/3 ready |
+| Deliberately invalid key markers | Claude and Google reported local readiness. Codex reported `key_not_enrolled`. |
+| Add a disposable nonempty CLI enrollment record | 3/3 locally ready, without validating any account |
+| Withhold each activation file in turn after loading all packs | 0/3 ready in that process on each trial. The loader rechecks the full set of loaded packs. |
+| Restore the same bytes after each refusal | 3/3 locally ready each time |
+
+In the separate installed Settings journey with controlled responses, a
+successful Codex sign-in left the connection unchecked. Failed verification
+cleared Codex readiness without disturbing Claude. A delayed, earlier ready
+reply could not override a newer sign-in. Only an explicit fresh connection
+check restored the ready indicator.
+
+For REL-040, obtain permission for a disposable account, selected model,
+effort, lane, request count and spend limit **before** a live check for each
+provider. Verify account and connection separately in Settings. Check the
+remaining budget before admitting one synthetic task, then join its run to
+the model, source IDs, validated result, receipt, usage and any unresolved
+charge. Stop on unknown settlement. Record only non-sensitive outcomes.
+No live generation, compatibility or billing claim follows from these rows.
+
+### Credential failures
+
+- The bundled interpreter and database passed 50/50 checks in
+  `scripts/qa/native-credentials-e2e.py` with its owned helper. These included
+  stale writes, exact rollback after a batch failed, unknown inspection,
+  orphan writer custody, migration replay, concurrent login refusal and
+  preservation of prior authentication after a failed verification. Namespace,
+  API and PostgreSQL cleanup passed. The first startup hit the host's shared
+  memory limit at database initialization. The isolated rerun passed after
+  browser clusters exited.
+- On the source candidate, `codex-account-gate-e2e.py` passed 18 checks with
+  a local app server double, including refusal before thread creation and
+  successful managed refresh. `codex-terminal-settlement-e2e.py` passed both
+  post-start failures. A terminal error recorded failed with cost unavailable.
+  Disconnect recorded uncertain with cost unresolved. Neither invented usage.
+- Existing [#1520 CI](https://github.com/ebarti/JobCtrl/actions/runs/49452732284)
+  tested merge `a6717f18a` (head `ae3c11b99`, base `50399c63d`).
+  [Windows 2025](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126048),
+  [macOS 15](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126113)
+  and [Ubuntu 24.04](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126125)
+  each passed 22 checks with a real disposable native namespace and verified
+  cleanup. Helper checks passed 40/50/50 respectively.
+- On [#1655 Windows attempt 1](https://github.com/ebarti/JobCtrl/actions/runs/48205589986/job/147968882087)
+  (merge `934689982`), all 40 helper checks passed. The first native inspect
+  took 15,141 ms and `initial_metadata` failed with `ReadTimeout` before any
+  native pass. On a [fresh runner at the same head](https://github.com/ebarti/JobCtrl/actions/runs/48205589986/job/147978381223)
+  initial absence took 4,766 ms and 22 checks plus cleanup passed. The first
+  timeout's cause and recovery in the original environment are unresolved.
+  On [#1661](https://github.com/ebarti/JobCtrl/actions/runs/48440649316),
+  the cancelled macOS attempt supplies no native pass. Its
+  [rerun](https://github.com/ebarti/JobCtrl/actions/runs/48440649316/job/148800810130)
+  passed 50 helper and 22 native checks with cleanup.
+
+Actual store lock/denial, interrupted writes and competing native refresh
+still need a disposable OS session. Preserve the prior revision, inspect
+ownership before retry and verify cleanup on that same machine. The helper
+allows controlled faults. The hosted native runs qualify their own OS stores.
+
+### Recovery and accepted output
+
+The source-built `node scripts/qa/native-lifecycle-e2e.mjs --suite recovery`
+run with Go 1.26.4 and a local fixture payload passed 7/7 in 59.415 s.
+The supervisor replaced the API in 4,112 ms and worker in 4,747 ms without
+changing the database or supervisor. Interrupted read-only work settled once
+with its original run and workflow IDs. Repeated failure kept the cause and
+required manual restart. Stop during backoff prevented replacement. The port
+was released and zero execution receipts remained. Launcher SHA-256
+`ce193aa05df689b47e85eae8ab7c2064efe69061107e8ca0e118319e3a10b5f7`,
+installer `a8ab23064f39102f816e55f12c465ba44b1d4c5a2bc06caebf81802a5e882295`.
+The separate [hosted recovery run](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126161)
+recorded 8,719 and 9,331 ms respectively.
+
+On both the installed and source candidates, suspending the owned PostgreSQL
+cluster made health unavailable. Resuming it restored access to the saved job.
+With a provider request in flight, a logical backup retained running and
+pending records. CLI, API and worker refused the restored copy on another
+database, leaving those records unchanged. No extra model call occurred.
+The original database retained the succeeded action. The harness used
+`pg_restore --exit-on-error --single-transaction --no-owner --no-acl`
+on an empty scratch database. This completes the [documented inspection
+path](../../user/data-and-safety.md#back-up-and-restore). Activating a source
+archive as a complete workspace is unsupported.
+
+Six installed export cases covered text order, wrapping, cross-page spacing
+and refusal of faulty renders. Visual inspection of all three A4 pages of
+the long-role PDF in Poppler found no clipping or overlap. The first role
+continued onto page two and the next role continued onto page three, with
+headings attached to content. The native clipboard proof below remains
+limited to the earlier one-page specimens. No paper print was observed.
+
+### Platform and upgrade boundaries
+
+The [supported upgrade](../../user/getting-started.md#updating-a-v0-5-0-workspace-to-v0-6-0)
+is a stopped v0.5.0 Python workspace to v0.6.0. Preserve its SQLite source,
+Temporal history and owned files. After PostgreSQL activation the SQLite
+rollback path is refused. Recovery requires the coherent stopped backup or
+forward repair. The signed transition and separate public acquisition checks
+above cover hosted Apple silicon on macOS 15. The native fixture rollback
+results below apply to compatible paired generations. The provider-reader
+refusal does not imply database downgrade support.
+
+Open checks include a fresh user machine at the macOS 15 floor with a
+released installer containing the restrictive-mask repair, an in-place
+Homebrew migration of a populated predecessor, and first startup on a clean
+development host. Inspect identity, file bindings, accepted bytes and
+unresolved work after migration. Windows and Linux native credential checks
+do not qualify a bundled distribution there.
 
 ## Native lifecycle observations
 
@@ -250,45 +381,60 @@ Signing, actual provider packs and a clean platform-floor install require their 
 
 ## Incident map
 
-The journey names identify the current product entry points to use when
-requalifying a case. A journey reference alone does not count as a pass.
+December 16 evidence key for the table below. **Installed** means the public
+v0.6.0 local run above. **Release shard** means the unsigned macOS 15 arm64
+candidate from [the signing workflow](https://github.com/ebarti/JobCtrl/actions/runs/48214910670).
+The four archived `qualification.json` reports matched the installed Chromium
+listing from `f06c935c9` exactly, with 558 distinct passing IDs, no omissions
+or duplicates. All four bind archive
+`214974042e3eed9a56e5374103e99f6441682f29faaca095bc0bd5d6f75d9a10`
+and manifest `ab6434a1d17a766b8e4186846dd818f4843006db5e89ca21898755510a80c8e5`.
+The listing identifies the cases. The reports establish the passes.
+
+**Hosted native** means the synthetic Darwin payloads in #1520 CI described
+above. The archived results show [21 lifecycle](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126161),
+[eight custody](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126085)
+and [five reduced-feature](https://github.com/ebarti/JobCtrl/actions/runs/49452732284/job/152231126234)
+checks passed with zero remaining execution receipts in each partition.
+An unresolved case has no qualifying observation for the stated failure.
+Earlier scenarios and test names alone receive no credit.
 
 | Historical case | Current owner and acceptance |
 | --- | --- |
-| REL-012 | Applications Gmail OAuth. Match state and deadline, preserve accepted credentials and verify listener cleanup. Callback failure and actual native storage remain open. |
-| REL-013 | Applications submission/handoff. `application-boundary` and `submission-uncertainty` cover exact admission and uncertain submission. Callback/send-specific cancellation ordering needs separate proof where an owned connector can send. |
-| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. `profile-concurrency` covers stale Profile editing and approval; qualify unavailable read/save and declaration-specific consumer behavior separately. |
-| REL-019 | Discovery run admission. `preparation-recovery` exercises a sibling action's lost reply. Qualify loss of the actual Search admission response and reconciliation of the same execution. |
-| REL-020 | Companion capture and credential token persistence. `extension-runtime` owns the current extension flow; partial filesystem failure during token rotation remains open. |
-| REL-021 | Discovery saved Search preferences and Fit policy. `search-preferences` and `discovery-provider-scopes` cover current scope and controlled sources; require exact Spain/work-model and unknown-state evidence across the relevant retained boards. |
-| REL-022 | Jobs visibility and Discovery re-observation. `jobs-query` and `posting-availability` cover current readers and observations; restore and re-observe with both current visibility dispositions. |
+| REL-012 | Applications Gmail OAuth. Unresolved callback failure, state and deadline checks, preservation of accepted native credentials and listener cleanup. No account connected. |
+| REL-013 | Applications. Installed rehearsal refused a changed source, retained the failure on reload and sent nothing. Release shard 4 passed `submission-uncertainty` with a controlled sink. Worker replacement left one intent, one send, verification required, reset refused and accepted PDF unchanged. Callback versus send cancellation ordering remains open. |
+| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. Installed stale Profile save and exact approval conflicts preserved the newer source. Declaration-specific unavailable reads, saves and downstream consumers remain open. |
+| REL-019 | Discovery. Installed and source `search-preferences` passed. Dropping the real 202 response, then reloading, recovered the admitted ID. Exact Stop cancelled that run with one board request, one run and zero model calls. |
+| REL-020 | Extension token persistence. Installed `extension-runtime` returned 503 when a directory obstructed token rotation. Restoring the original file retained pairing. Successful rotation revoked the old token. Capture replay survived worker restart. Interruption inside a file write remains open. |
+| REL-021 | Discovery. Installed preferences, board opt-ins and missing or refused board credentials passed with controlled sources. Spain, work-model and unknown-state behavior across all retained boards remains open. |
+| REL-022 | Jobs visibility. Release shard 4 re-observed the same posting under a matching search. Search-hidden returned to active, operator-hidden stayed hidden and neither created another job. Shard 3 retained accepted bytes through delete and restore. Combined restore and re-observation remains open. |
 | REL-RESOLVER | Applications posting URL/rehearsal and controlled browser. Exercise cancellation of the owned renderer/browser, preservation of unrelated tabs and rejection of late results at the surviving autonomous boundary. Retired resolver-specific commands do not apply. |
-| REL-031 | Preparation retries. The old broad CLI command is retired. `preparation-recovery` exercises the current selected-job retry and lost reply while preserving a sibling. |
-| REL-032 | Launcher custody, HTTP readiness and DBOS executor. Native custody covers the local synthetic launcher stop/start, and `durable-recovery` exercises actual worker loss and a replacement process. |
+| REL-031 | Preparation. Installed and source selected-job retry reconciled a lost reply and preserved its sibling. The former broad CLI retry is retired. |
+| REL-032 | Supervisor, API and DBOS worker. Recovery passed on the December source fixture and hosted native. Installed worker replacement retained identity and saved work. A queued Stop left the next run unaffected. Temporal is retired. |
 | REL-033 | Optional telemetry. Doctor exposes configuration only. Exercise a failed actual exporter and bounded cooperative shutdown during useful work. This is the historical P4 acceptance. |
-| REL-034 | Preparation cohort receipt reader. `preparation-cohort` covers the current cohort, including selected-job outcomes. Retained-history and absent-file distinctions require matching receipt evidence. |
-| REL-PROGRESS | Discovery acquisition and per-job assessment. `discovery-live-fit-progress` and `discovery-retry-progress` cover current progress; verify controlled provider traversal units and unknown totals at the screen. |
-| REL-039 | Model settings, accounting and admission. `model-accounting` covers controlled budgets and observed usage. Current lane and spend admission cannot guarantee an external invoice cap. |
-| REL-040 | Provider readiness and feature-specific model gateway. Doctor reports metadata. Controlled catalog/journey results cannot establish real Codex, Claude or Google request compatibility at the configured model and effort. |
-| REL-041 | Codex managed CLI credential service and runtime kit. Qualify overlapping refresh/login and stale or failed publication with real isolated native credentials. |
-| REL-042 | Launcher stopped credential migration. The native harness uses a synthetic store and checks bad-marker refusal, source preservation and retry. A real interrupted native-store write and competing process remain open. |
-| REL-045 | Fit publication, Requirements inputs and Profile snapshot authority. `manual-refresh-guards` and `fit-refresh-receipt` cover current stale-work fencing; match catalog, job and Profile changes to the exact publication point. |
-| REL-046 | Interviews preparation and notes. Exercise selected-source changes during adoption and verify independent notes through the actual reader. |
-| REL-047 | Résumé publication. `tailoring` covers render/model failures and accepted export preservation. Confirm adverse ordering of competing writes if the current owner admits overlapping publication. |
-| REL-051 | Résumé exports and physical layout/clipboard. `exported-pdf` covers current source-bound export auditing. The separate desktop run above covers native Preview copy/paste, text-reader extraction, and the single-page A4 layout for both synthetic exports. |
-| REL-052 | Résumé artifact serving, launcher backup and database/files transition. Use `tailoring`, `sqlite-postgres-upgrade` and native lifecycle to verify their respective authority boundaries. Check transfer interruption and exact restored artifact readback separately where uncovered. |
-| REL-053 | Legacy resume-only migration is retired. Explicit full-Profile transfer and the admitted Python SQLite-to-PostgreSQL workspace transition have distinct scopes. |
-| REL-060 | Dashboard and selected-evidence readers. `redesign-surfaces` and `jobs-attention` identify current owners; stale and failed responses need specific truthful retained-data proof. |
-| REL-061 | React and extension browser-local state and clipboard. `extension-runtime` and application handoff exercise current entry points. Qualify storage denial and copy rejection at each retained caller. |
-| REL-062 | Extension capture queue and server dismissal. Qualify refused server dismissal and local queue-clear failure separately, preserving accepted Jobs. |
-| REL-063 | Jobs and Preparation bulk selection/receipts. `preparation-recovery` covers the selected retry. Audit a mixed result and retry only unfinished actions at each retained bulk owner. |
+| REL-034 | Preparation cohort. Installed refusal, cancellation, SQLite history import and worker loss after receipt settlement passed. Retained-history versus missing-file diagnostics remain open. |
+| REL-PROGRESS | Discovery. Installed Jobs showed active and queued Fit work during acquisition. Traversal units and unknown totals across providers remain open. |
+| REL-039 | Model admission. Installed weekly reserve interruption, ambiguous and stale replies, and refusal with unresolved usage under finite limits passed. External invoice limits are outside this proof. |
+| REL-040 | Settings and model gateway. Installed pack and metadata checks passed with the limitations above. Configured Codex, Claude and Google inference at the selected model and effort remains open. |
+| REL-041 | Managed Codex login. Installed helper fenced concurrent login and preserved prior state on failed verification. Source SDK checks separated terminal failure from unresolved disconnect. Real overlapping refresh and login with isolated native storage remain open. |
+| REL-042 | Stopped credential migration. Hosted native reduced-feature suite passed a single revision and event with idempotent retry using a synthetic store. Real interrupted writes and a competing native process remain open. |
+| REL-045 | Fit and Requirements. Installed invalid decisions, foreign and non-verbatim citations, stale revisions and a Profile edit during qualification preserved accepted scores. Six prior-receipt cases covered exact, changed effort/source, invalid evidence and unsettled authority. Simultaneous catalog and job changes at publication remain open. |
+| REL-046 | Interviews. Release shard 2 passed source-owned notes and reviewed learning activity in `optional`. Source changes during adoption still need a concurrent observation. |
+| REL-047 | Résumé publication. Installed `approved-wording-drafts` refused conflicting vacancy sources and a manual application recorded during PDF render. Failed refreshes, editing, deferral and rejection retained the accepted PDF. |
+| REL-051 | PDF export. Installed extraction and three-page visual inspection passed as recorded above. Earlier one-page desktop checks cover native copy/paste. Multi-page native clipboard, other templates and printing remain untested here. |
+| REL-052 | Artifacts. Hosted native rejected missing and replaced accepted PDFs before rollback. Installed failed refresh retained the accepted export. Transfer interruption and exact restored artifact readback remain open. |
+| REL-053 | Legacy résumé-only migration retired. Hosted native imported the admitted Python SQLite workspace and verified the source event through PostgreSQL. Full Profile transfer has separate scope. |
+| REL-060 | Jobs attention and dashboard. Installed stale Fit cohort opened and reloaded without starting work. Failed or late responses across selected-evidence readers remain open. |
+| REL-061 | Clipboard and browser-local state. Installed accepted-material handoff copied the selected generation and rejected mixed revisions. Storage denial and copy rejection across React and extension callers remain open. |
+| REL-062 | Extension capture. Installed concurrent refusal and restart replay kept the canonical job. Refused dismissal and failed local queue clearing remain open. |
+| REL-063 | Jobs and Preparation. Installed mixed retry recovered the cancelled sibling and retried refused Requirements. Release shard 2 fenced bulk deletion to the reviewed selection. Other bulk owners still need mixed-outcome proof. |
 | REL-READS | Core React and extension query boundaries. Route-level existing journeys do not establish failed/stale behavior for every reader. Audit each affected current reader with the real failure response. |
-| REL-VISUAL | React appearance, responsive shells and browser accessibility. `appearance`, `expanded-layout`, `operational-layout` and `auxiliary-layout` cover the installed Chromium layouts under test. Human accessibility and device checks remain separate. |
-| REL-065 | Native provider activation/rollback, [#1139](https://github.com/ebarti/JobCtrl/issues/1139). Prove the old reader's refusal or safe read after a new managed-pack activation using actual installed release versions. |
-| REL-066 | Launcher PostgreSQL/DBOS transition and paired-state recovery. Native fixtures exercise malformed/changed pairs, unresolved charges and failed-start forward recovery. Real filesystem write exhaustion/denial is a separate acceptance. |
-| REL-067 | Jobs permanent deletion and owned files. Use the actual public action and interrupt at commit/file boundaries; verify canonical readback and recoverable owned files. |
-| REL-068 | PostgreSQL backup/restore and migration. Native lifecycle owns coherent backup and explicit rollback. Qualify a complete restore using the documented supported source workflow separately. |
-| REL-069 | Jobs permanent delete and readback after ambiguous response. Confirm pre-commit preservation and post-commit canonical reconciliation without duplicate effects. |
+| REL-VISUAL | React. Installed 27 primary surfaces across four viewports, auxiliary and operational screens and all ten appearance palettes passed in Chromium. Human keyboard, assistive technology and device observations remain with [#1136](participant-workflows.md). |
+| REL-065 | [Managed provider packs](https://github.com/ebarti/JobCtrl/issues/1139). Safe refusal passed for all three v0.6.0 activations in the published v0.5.0 reader. Activation bytes survived and v0.6.0 read them again. |
+| REL-066 | Launcher. Hosted native refused changed pairs, unresolved receipts and settlement during drain. Recovery after failed start preserved live state. Disk exhaustion and write denial remain open. |
+| REL-067 | Permanent deletion. Release shard 2 `jobs-query` observed committed deletion, canonical 404 and pending file cleanup with a hard-linked PDF. Retrying the same request after removing the obstruction finished cleanup. An abrupt commit-boundary interruption remains open. |
+| REL-068 | PostgreSQL backup. Hosted native verified coherent readback, rollback and previous-generation retention. Installed and source passed scratch inspection and refused replay on another database as required. Source archive activation is unsupported. |
+| REL-069 | Permanent deletion. Release shard 2 proved cleanup replay after an acknowledged commit. Unresolved pre-commit and lost-response readback need separate observations. |
 | REL-070 | Protected signing and release acquisition. Published v0.6.0 passed signed transition from v0.5.0 and public acquisition on hosted macOS 15 arm64. The source fix for the restrictive-mask refusal passed the compiled local lifecycle and acquired the same signed v0.6.0 archive under that mask. |
 | REL-071 | Source PostgreSQL tools, Python server and DBOS executor. The native harness and standalone doctor probe demonstrate local composition with locked dependencies on 27.2.1. Clean-machine start from the documented developer workflow is a separate result. |
 
