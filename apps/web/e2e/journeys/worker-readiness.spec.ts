@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { expect, json, modelCall, test } from "../harness/fixtures.js";
+import { completed, expect, json, modelCall, test } from "../harness/fixtures.js";
 import { posting, respondProducer } from "./preparation-cohort-data.js";
 
 type Health = {
@@ -18,11 +18,46 @@ test("workspace identity and saved work survive a worker restart", async ({ app,
   await expect(page.getByText("Workspace workspace", { exact: true })).toHaveAttribute("title", app.workspace);
   const saved = await json<{ job_id: string }>(api, "post", "/v1/jobs/capture", posting(158));
 
-  const replacement = await app.restartWorker();
+  const row = posting(159);
+  const retryCapture = () => api.post("/v1/actions/jobs.capture_url", {
+    headers: { "Idempotency-Key": "worker-readiness-capture" },
+    data: { url: row.url },
+  });
+  const runs = async () => (await json<{ runs: { runId: string }[] }>(api, "get", "/v1/action-runs")).runs;
+  const replacement = await app.restartWorker(undefined, async () => {
+    await page.reload();
+    await expect(page.getByText("Worker unavailable", { exact: true })).toBeVisible();
+    const alert = page.getByRole("alert").filter({ hasText: "Start the JobCtrl worker and retry." });
+    const checked = page.waitForResponse(`${app.baseURL}/v1/health`);
+    await alert.getByRole("button", { name: "Check again" }).click();
+    expect(await (await checked).json()).toMatchObject({
+      worker: { healthy: false, reason: "worker_unavailable" },
+    });
+    const refusal = await retryCapture();
+    expect(refusal.status()).toBe(503);
+    expect(await refusal.json()).toMatchObject({ error: { code: "worker_unavailable" } });
+    expect(await runs()).toEqual([]);
+    expect(app.external.calls).toHaveLength(0);
+  });
   const restarted = await json<Health>(api, "get", "/v1/health");
   expect(restarted.runtimeIdentity).toEqual(original.runtimeIdentity);
   expect(restarted.worker).toMatchObject({ healthy: true, pid: replacement.current, build: original.worker.build });
   expect((await json<{ jobs: { job_id: string }[] }>(api, "get", "/v1/jobs")).jobs.map(job => job.job_id)).toEqual([saved.job_id]);
+  // Restoring health cannot dispatch the refused request on the user's behalf.
+  await page.reload();
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  expect(await runs()).toEqual([]);
+  const admitted = await retryCapture();
+  expect(admitted.status()).toBe(202);
+  const { runId } = await admitted.json() as { runId: string };
+  respondProducer(await app.external.next({ match: call => call.path === "/posting-page" }), [row]);
+  for (const operation of ["page_interpretation", "posting_extraction", "description_quality"]) {
+    respondProducer(await modelCall(app, operation), [row]);
+  }
+  await completed(api, runId);
+  expect(await (await retryCapture()).json()).toMatchObject({ runId });
+  expect((await runs()).map(run => run.runId)).toEqual([runId]);
+  expect(app.external.calls.filter(call => call.path === "/posting-page")).toHaveLength(1);
 });
 
 test("a database outage becomes unavailable and recovers without losing accepted work", async ({ app, api, postgres }) => {
