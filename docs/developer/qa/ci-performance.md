@@ -1,9 +1,9 @@
 # Hosted CI and release timing
 
-[Issue #1397](https://github.com/ebarti/JobCtrl/issues/1397) tracks a reduction to
-one-third of comparable PR and release elapsed time, with a 30% improvement target
-for individual suites. The December 16, 2026 audit found no evidence that either
-one-third target was reached. The historical 50.2-minute PR median included
+[Issue #1397](https://github.com/ebarti/JobCtrl/issues/1397) measures PR and
+release elapsed time against a one-third target, with a 30% improvement target
+for individual suites. The December 17, 2026 comparison found that both
+elapsed-time targets were missed. The historical 50.2-minute PR median included
 different checks and a heavily queued burst before the Python application
 transformation.
 
@@ -252,7 +252,7 @@ package installation on the revised ordering remains to be observed.
 
 ### Current 18-shard PR cohort
 
-**Keep #1397 open.** In the December 16 recheck, the closest pair of tested merge trees changed only
+In the December 16 recheck, the closest pair of tested merge trees changed only
 `.github/workflows/release-distribution.yml`. On this unchanged PR workload
 the required interval fell from **20:49 to 19:12** (7.8%). One third would be
 **6:56**. This measures variation without a PR optimization. The pair does
@@ -289,6 +289,58 @@ browser step was 11:21 on the second candidate, above the entire 6:56
 budget. A 30% cut to that step alone still leaves 7:57. A defensible
 speedup needs repeated observations with comparable load, preserved test
 identities and an identified change to the critical path.
+
+#### Matched dependency updates
+
+The December 17 follow-up matched two successful first attempts by change
+class, base, test inputs, required checks and overlapping runner demand.
+The [baseline #1561](https://github.com/ebarti/JobCtrl/actions/runs/47976993029)
+and [comparison #1647](https://github.com/ebarti/JobCtrl/actions/runs/47977166883)
+were npm minor and patch groups created 80 seconds apart on December 8.
+Both used base `2d18084a5`. The two tested merges differ only in four
+package manifests and the pnpm lockfile. Both resolved Playwright 1.65.1
+and ran the same browser tree (`cf0a76eb0`), shard counts, workers and
+560 passing cases described above. All 31 jobs passed on each run. The
+revision table below binds the two heads and tested merges. The expired
+artifacts preclude a separate comparison of individual result IDs.
+
+| Metric (minutes and seconds) | #1561 | #1647 |
+| --- | ---: | ---: |
+| Creation through terminal workflow update | 30:20 | 35:37 |
+| First required job creation through last required completion | 29:46 | 35:36 |
+| Job wait, median / maximum | 7:48 / 18:46 | 14:31 / 24:04 |
+| Median browser setup | 1:27 | 1:28 |
+| Browser / all runner occupancy | 175:39 / 207:17 | 169:15 / 207:50 |
+| Admission | 0:13 | 0:12 |
+| Backend | 1:08 | 0:58 |
+| Frontend | 1:32 | 2:40 |
+| Support | 5:29 | 5:39 |
+| Native launcher | 6:46 | 10:10 |
+| Native credentials | 1:20 | 1:31 |
+| Windows Gmail ACL | 0:34 | 0:34 |
+| Longest browser build and run | 10:56 | 11:30 |
+| Search capacity build and run | 2:50 | 2:43 |
+
+All 38 browser jobs used the same Ubuntu image, CPU count, memory range
+and Node version as #1645 and #1646. All reported uv hits. A pnpm hit was
+visible on 37, with #1647 shard 4 unconfirmed. To estimate load, intersect
+each browser build-and-run interval with the positive running intervals of
+all visible, non-skipped `ubuntu-24.04` jobs in this repository. Include
+the job itself. Divide the summed overlap seconds by the step duration.
+The median across 19 steps was **17.62** concurrent jobs versus **16.86**,
+with a peak of 20. This includes the overlapping
+[failed](https://github.com/ebarti/JobCtrl/actions/runs/47976313132) and
+[cancelled](https://github.com/ebarti/JobCtrl/actions/runs/47975959192)
+runs. Account-wide demand and host contention remain unknown.
+
+The last browser shard changed from 4 to 14. It waited **17:29** versus
+**23:36** and ran for **11:22** versus **11:36**. The extra 6:07 in that
+queue exceeds the 5:17 increase in workflow wall time. Neither run tested
+a CI optimization. The comparison measures variability under load.
+No suite maximum improved by 30%. The longest browser step alone exceeded
+both the **10:07** workflow and **9:55** required-check budgets, even
+excluding queue and setup. Reducing queue time alone cannot meet this
+pair's one-third target.
 
 #### Reconstructed PR measurements
 

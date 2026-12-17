@@ -347,6 +347,41 @@ builder now checks this native library hash and includes the notices for the
 wheel, its Go runtime, and its embedded modules. See the
 [packaging review](../../../packaging/distribution/LICENSE-REVIEW.md).
 
+## December 17 follow-up
+
+The public v0.6.0 arm64 payload and locked Codex pack completed one
+authorized `gpt-6.2-sol` Low request through the Profile coaching route in
+12.82 seconds. Account verification, model availability, weekly allowance
+and Profile lane admission passed. The one successful gateway receipt
+matched the persisted determination ID and input fingerprint. No Profile or
+approved wording changed. The subscription receipt supplied token counts
+but no dollar amount. The token preflight is an admission estimate. No
+retry was issued.
+
+The independent observer stopped when it compared the namespaced
+`profile.required_bullet_coaching` operation to the local
+`required_bullet_coaching` kind. A separate installed synthetic run passed
+the corrected check and the remaining citation assertions. The live result
+has no independent citation audit or human quality assessment. Other
+providers and tasks need separate authorization.
+
+The source credential journey passed 52 checks locally with the owned
+helper, including a failed pre-delete read, HTTP 503 and exact recovery.
+The hosted Linux path in
+[`native-credentials-e2e.py`](../../../scripts/qa/native-credentials-e2e.py)
+additionally denies the native client's access to a private socket, then
+pauses the owned Secret Service through the read deadline in a separate
+trial. Each must preserve the value, metadata, revision and event count
+before the explicit deletion retry. Only a passing hosted native run
+qualifies those paths. They do not simulate an interrupted write or a
+locked macOS Keychain.
+
+The installed three-page A4 specimen also passed an automated PDFKit
+selection through a private AppKit pasteboard into an `NSTextView`.
+The pasted text matched the entire selection. All 24 ordered content
+checks passed, including every milestone and the cross-page summary.
+Preview's Copy command and a physical print remain separate checks.
+
 ## Staged runtime observations
 
 The build assembled the packaged interpreter, application, web, PostgreSQL
@@ -415,13 +450,13 @@ Earlier scenarios and test names alone receive no credit.
 | REL-034 | Preparation cohort. Installed refusal, cancellation, SQLite history import and worker loss after receipt settlement passed. Retained-history versus missing-file diagnostics remain open. |
 | REL-PROGRESS | Discovery. Installed Jobs showed active and queued Fit work during acquisition. Traversal units and unknown totals across providers remain open. |
 | REL-039 | Model admission. Installed weekly reserve interruption, ambiguous and stale replies, and refusal with unresolved usage under finite limits passed. External invoice limits are outside this proof. |
-| REL-040 | Settings and model gateway. Installed pack and metadata checks passed with the limitations above. Configured Codex, Claude and Google inference at the selected model and effort remains open. |
+| REL-040 | Settings and model gateway. Installed pack and metadata checks passed. One configured Codex Profile task succeeded as recorded in the [follow-up](#december-17-follow-up). Other tasks, Claude and Google remain open. |
 | REL-041 | Managed Codex login. Installed helper fenced concurrent login and preserved prior state on failed verification. Source SDK checks separated terminal failure from unresolved disconnect. Real overlapping refresh and login with isolated native storage remain open. |
 | REL-042 | Stopped credential migration. Hosted native reduced-feature suite passed a single revision and event with idempotent retry using a synthetic store. Real interrupted writes and a competing native process remain open. |
 | REL-045 | Fit and Requirements. Installed invalid decisions, foreign and non-verbatim citations, stale revisions and a Profile edit during qualification preserved accepted scores. Six prior-receipt cases covered exact, changed effort/source, invalid evidence and unsettled authority. Simultaneous catalog and job changes at publication remain open. |
 | REL-046 | Interviews. Release shard 2 passed source-owned notes and reviewed learning activity in `optional`. Source changes during adoption still need a concurrent observation. |
 | REL-047 | Résumé publication. Installed `approved-wording-drafts` refused conflicting vacancy sources and a manual application recorded during PDF render. Failed refreshes, editing, deferral and rejection retained the accepted PDF. |
-| REL-051 | PDF export. Installed extraction and three-page visual inspection passed as recorded above. Earlier one-page desktop checks cover native copy/paste. Multi-page native clipboard, other templates and printing remain untested here. |
+| REL-051 | PDF export. Installed extraction, three-page visual inspection and private pasteboard readback passed. Earlier one-page desktop checks cover Preview copy/paste. Multi-page Preview interaction, other templates and printing remain open. |
 | REL-052 | Artifacts. Hosted native rejected missing and replaced accepted PDFs before rollback. Installed failed refresh retained the accepted export. Transfer interruption and exact restored artifact readback remain open. |
 | REL-053 | Legacy résumé-only migration retired. Hosted native imported the admitted Python SQLite workspace and verified the source event through PostgreSQL. Full Profile transfer has separate scope. |
 | REL-060 | Jobs attention and dashboard. Installed stale Fit cohort opened and reloaded without starting work. Failed or late responses across selected-evidence readers remain open. |
@@ -438,8 +473,8 @@ Earlier scenarios and test names alone receive no credit.
 | REL-070 | Protected signing and release acquisition. Published v0.6.0 passed signed transition from v0.5.0 and public acquisition on hosted macOS 15 arm64. The source fix for the restrictive-mask refusal passed the compiled local lifecycle and acquired the same signed v0.6.0 archive under that mask. |
 | REL-071 | Source PostgreSQL tools, Python server and DBOS executor. The native harness and standalone doctor probe demonstrate local composition with locked dependencies on 27.2.1. Clean-machine start from the documented developer workflow is a separate result. |
 
-Keep qualification open for native credential fault cases, the configured
-provider task, and unresolved incident-specific proof above.
+Keep qualification open for the remaining native credential fault cases,
+provider routes and unresolved incident-specific proof above.
 Use [Reliability & QA](../../local-reliability-qa.md) and
 [Doctor diagnostic coverage](doctor-diagnostics.md) for the applicable
 entry points.
