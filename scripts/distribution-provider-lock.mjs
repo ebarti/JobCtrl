@@ -72,6 +72,8 @@ function markerMatchesDarwinArm64Cpython(marker) {
       || (3 === Number(pythonBoundary[2]) && 12 < Number(pythonBoundary[3]));
     return pythonBoundary[1] === "<" ? targetIsBefore : !targetIsBefore;
   }
+  // The jsfetch transport is only part of the Emscripten closure.
+  if (marker === "python_full_version >= '3.12' and sys_platform == 'emscripten'") return false;
   if (marker.includes("sys_platform == 'win32'")) return false;
   if (marker.includes("platform_python_implementation != 'PyPy'")) return true;
   if (/^implementation_name != '(?:pypy|PyPy)'$/.test(marker)) return true;
