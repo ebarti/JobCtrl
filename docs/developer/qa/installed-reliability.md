@@ -222,6 +222,29 @@ an approved outreach message. Granting access and clicking again copied
 the exact approved text. Thread contents stayed unchanged and no message
 was sent. The source pair passed in 22.2 s.
 
+### Local extension queue
+
+On macOS 27.2.1 arm64 the
+[packaged Chrome journey](../../../apps/web/e2e/journeys/extension-queue-recovery.spec.ts)
+used the built extension in a disposable profile with synthetic capture
+content. Chromium stored the queue and ran the service worker. The test
+refused one browser storage operation at a time and dropped a runtime
+reply after a real removal. The previous popup displayed a raw exception
+and retained the wrong status after the lost reply.
+
+In the repaired build, refusing a discard or clear retained the same
+entry, selection and preview. Losing a reply after a successful clear
+reported uncertainty and refreshed the empty queue. Reopening agreed
+with the stored result. An acknowledged clear reported success. The
+bundle passed all four cases including pairing, capture replay and the
+manual Lever check in 35.3 seconds. This is a separate extension build.
+It does not establish server dismissal of an older Discovery capture.
+Current capture ingestion writes canonical jobs directly. The
+[Discovery repository](../../../workers/automation/src/jobctrl/features/discovery/repository.py)
+can update earlier capture rows but has no insertion path for a new
+pending item. Keep the server case open for a supported predecessor
+with an authentic pending record.
+
 ## December 16 installed and recovery checks
 
 **Keep #1135 open.** On macOS 27.2.1 (26B131) arm64, both public ZIPs and
@@ -542,7 +565,7 @@ Earlier scenarios and test names alone receive no credit.
 | REL-053 | Legacy résumé-only migration retired. Hosted native imported the admitted Python SQLite workspace and verified the source event through PostgreSQL. Full Profile transfer has separate scope. |
 | REL-060 | Jobs attention and dashboard. Installed stale Fit cohort opened and reloaded without starting work. The [workspace switch](../../../apps/web/e2e/journeys/shared-event-stream.spec.ts) passed three consecutive source runs with two tabs. Both old Search and URL import reads returned workspace_changed and required reload. Late responses across selected-evidence readers remain open. |
 | REL-061 | Clipboard and browser-local state. Installed accepted-material handoff copied the selected generation and rejected mixed revisions. [The published build failed two quota checks](#december-19-browser-storage). Corrected source passed named views, density, columns, theme and sidebar persistence after retry. The same section records approved draft copy recovery and the contact import fix. Extension storage is tracked in REL-062. |
-| REL-062 | Extension capture. Installed concurrent refusal and restart replay kept the canonical job. Refused dismissal and failed local queue clearing remain open. |
+| REL-062 | Extension capture. Installed concurrent refusal and restart replay kept the canonical job. [Local discard, clear refusal and lost reply passed](#local-extension-queue). Server dismissal of a predecessor record is still open. |
 | REL-063 | Jobs and Preparation. Installed mixed retry recovered the cancelled sibling and retried refused Requirements. Release shard 2 fenced bulk deletion to the reviewed selection. Other bulk owners still need mixed-outcome proof. |
 | REL-READS | Core React and extension query boundaries. Route-level existing journeys do not establish failed/stale behavior for every reader. Audit each affected current reader with the real failure response. |
 | REL-VISUAL | React. Installed 27 primary surfaces across four viewports, auxiliary and operational screens and all ten appearance palettes passed in Chromium. Human keyboard, assistive technology and device observations remain with [#1136](participant-workflows.md). |
