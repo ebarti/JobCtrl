@@ -2032,7 +2032,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
   };
   // Repeat the explicit choices against each new request's actual source IDs;
   // this is not a saved provider-output fixture or a semantic matcher.
-  const respondToPreparation = async (qualityVerdict: "pass" | "fail") => {
+  const respondToPreparation = async (qualityVerdict: "pass" | "fail", beforePublication?: () => Promise<void>) => {
     const plan = await modelCall(app, "interviews.preparation");
     expect((plan.body["response_schema"] as { title: string }).title).toBe(
       "InterviewPlan",
@@ -2129,6 +2129,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
     expect((quality.body["response_schema"] as { title: string }).title).toBe(
       "ArtifactQuality",
     );
+    await beforePublication?.();
     quality.reply({
       verdict: qualityVerdict,
       score: 0.8,
@@ -2218,12 +2219,36 @@ test("interview preparation honors an explicit empty evidence selection and reta
     notePath,
   );
   expect(notes.notes[0]?.noteText).toBe("A separate synthetic note.");
+
+  // Edit the posting while the final model judgment is outstanding. An
+  // otherwise successful reply may only publish against its actual inputs.
+  const revised = "Coordinate incident reviews and recovery for the revised service.";
+  const interrupted = await submit();
+  await respondToPreparation("pass", async () => {
+    const changed = await json<{ revision: number }>(api, "patch", `/v1/jobs/${job.job_id}`, {
+      expectedRevision: job.revision, description: revised,
+    });
+    expect(changed.revision).toBe(job.revision + 1);
+  });
+  expect((await completed(api, interrupted.runId)).result).toMatchObject({
+    status: "failed", itemCount: 0, errors: ["persistence:sources_changed"],
+  });
+  expect(await json(api, "get", latestPath)).toMatchObject({
+    prep: { generation: accepted.generation, items: accepted.items, staleReasons: ["job_changed"] },
+  });
+  expect(await json(api, "get", latestPath + "/history")).toMatchObject({
+    generations: [{ status: "failed" }, { status: "failed" }, { generation: accepted.generation, status: "accepted" }],
+  });
+  expect(await json(api, "get", notePath)).toEqual(notes);
   const retry = await submit();
   await respondToPreparation("pass");
   const retried = await completed(api, retry.runId);
   expect(retried["result"]).toMatchObject({ status: "accepted", itemCount: 1 });
   const latest = (await json<{ prep: Prep }>(api, "get", latestPath)).prep;
   expect(latest.generation).toBeGreaterThan(accepted.generation);
+  expect(latest).toMatchObject({ staleReasons: [], generationContext: {
+    jobContext: { descriptionExcerpt: expect.stringContaining(revised) },
+  } });
   expect(
     latest.generationContext.selectedQuestions[0]?.selectedEvidenceIds,
   ).toEqual([]);

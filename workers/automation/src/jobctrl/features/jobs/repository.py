@@ -881,16 +881,26 @@ class PostgresJobsRepository:
                                                     "searchId": search}, feature="jobs", aggregate_id=job_id)
         return bool(changed)
 
+    @staticmethod
+    def _search_hide_receipt(conn, job_id, state_revision):
+        # The initial receipt predates revision-specific keys. A delete or
+        # restore can carry its authority forward, but a manual Hide never can.
+        root = f"search-role-hide:{job_id}"
+        return conn.execute(
+            "SELECT input_fingerprint,result_json FROM jobs_operations "
+            "WHERE kind='search_role_hide' AND operation_id IN (?,?) "
+            "AND result_json::jsonb->>'job_id'=? AND result_json::jsonb->>'state_revision'=? "
+            "AND NOT EXISTS (SELECT 1 FROM jobs_reviews WHERE job_id=?)",
+            (root, f"{root}:{state_revision}", job_id, str(state_revision), job_id),
+        ).fetchone()
+
     def restore_search_match(self, job_id, search, revision, source_hash, conn):
-        self.assert_current(job_id, revision, source_hash, connection=conn)
-        receipt = conn.execute("SELECT result_json FROM jobs_operations WHERE kind='search_role_hide' AND operation_id=?",
-                               (f"search-role-hide:{job_id}",)).fetchone()
-        if not receipt or conn.execute("SELECT 1 FROM jobs_reviews WHERE job_id=?", (job_id,)).fetchone():
+        posting = self.assert_current(job_id, revision, source_hash, connection=conn)
+        if not posting["hidden"] or not self._search_hide_receipt(conn, job_id, posting["state_revision"]):
             return False
-        state = json.loads(receipt["result_json"])
         changed = conn.execute("UPDATE jobs_jobs SET hidden_at=NULL,updated_at=?,state_revision=state_revision+1 "
                                "WHERE job_id=? AND revision=? AND state_revision=? AND hidden_at IS NOT NULL AND deleted_at IS NULL",
-                               (utc_now(), job_id, revision, state["state_revision"])).rowcount
+                               (utc_now(), job_id, revision, posting["state_revision"])).rowcount
         if changed:
             self.events.append(conn, "JobUpdated", {"jobId": job_id, "action": "unhide", "reason": "matched_search_role",
                                                     "searchId": search}, feature="jobs", aggregate_id=job_id)
@@ -1012,10 +1022,22 @@ class PostgresJobsRepository:
                 else:
                     column = "hidden_at" if action in {"hide", "unhide"} else "deleted_at"
                     value = None if action in {"unhide", "restore"} else utc_now()
-                    conn.execute(
-                        f"UPDATE jobs_jobs SET {column}=?,updated_at=?,state_revision=state_revision+1 WHERE job_id=?",
+                    updated = conn.execute(
+                        f"UPDATE jobs_jobs SET {column}=?,updated_at=?,state_revision=state_revision+1 "
+                        "WHERE job_id=? RETURNING state_revision,hidden_at",
                         (value, utc_now(), job_id),
-                    )
+                    ).fetchone()
+                    if action in {"delete", "restore"} and updated["hidden_at"] is not None:
+                        # Use the revision actually replaced under the row lock. A
+                        # concurrent operator change breaks the chain of receipts.
+                        version = updated["state_revision"]
+                        prior = self._search_hide_receipt(conn, job_id, version - 1)
+                        if prior:
+                            carried = {**json.loads(prior["result_json"]), "state_revision": version}
+                            conn.execute(
+                                "INSERT INTO jobs_operations VALUES(?,'search_role_hide',?,?,?)",
+                                (f"search-role-hide:{job_id}:{version}", prior["input_fingerprint"], json.dumps(carried), utc_now()),
+                            )
                 self.events.append(
                     conn, "JobUpdated", {"jobId": job_id, "action": action}, feature="jobs", aggregate_id=job_id
                 )

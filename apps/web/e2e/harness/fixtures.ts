@@ -85,6 +85,7 @@ export type ApplicationStack = {
     evidenceComplete: boolean; visibilityVerified: boolean; staleRootUnchanged: boolean;
   }>;
   fitRefreshCheckpoint(operationId: string): Promise<{ calls: Record<string, { kind: string; status: string; result?: { value: unknown; provenance: Record<string, unknown> } }>; checkpoints: Record<string, unknown>; impact_selection_scope_version?: string; qualification_transport_version?: string }>;
+  withDeletionConstraint(attempt: () => Promise<void>): Promise<void>;
   databaseSchemaFingerprint(): Promise<string>;
   databaseSchemaInventory(): Promise<{ type: string; name: string; table: string; sql: string | null }[]>;
   inspectPredecessorJobHistory(jobId: string): Promise<unknown>;
@@ -121,6 +122,7 @@ export type ApplicationStack = {
 type WorkerFixtures = {
   postgres: {
     createDatabase(): Promise<string>;
+    withDeletionConstraint(url: string, attempt: () => Promise<void>): Promise<void>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     retainForDiagnosis(): void;
@@ -271,10 +273,12 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   ],
   app: [
     async ({ postgres, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture }, use, testInfo) => {
+      const database = await postgres.createDatabase();
       const runtime: ApplicationStack = await applicationStack(
-        await postgres.createDatabase(),
+        database,
         { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture, createDatabase: () => postgres.createDatabase() },
       );
+      runtime.withDeletionConstraint = (attempt) => postgres.withDeletionConstraint(database, attempt);
       await testInfo.attach("runtime-setup", {
         contentType: "application/json",
         body: JSON.stringify({

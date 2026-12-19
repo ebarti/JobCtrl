@@ -4,7 +4,7 @@ Use one session for the workflow study in [#1136](https://github.com/ebarti/JobC
 
 ## Before the session
 
-**December 16 status — no participant sessions observed.** The proposed
+**December 19 status — no participant sessions observed.** The proposed
 candidate is the [published v0.6.0 arm64 build](installed-reliability.md#candidate-boundaries)
 on macOS, with a fresh Chromium profile. Confirm the actual build, device
 and agreed limits on the blank record below before starting. Neither cohort
@@ -122,6 +122,23 @@ is whether the present proposals save enough review effort while preserving
 the intended claims. No optional job-inspired suggestion was introduced or
 evaluated. Assess distinct usefulness and source support with a consenting
 reviewer before considering that extension.
+
+### December 19 rehearsal without participants
+
+The [December 19 checks](python-journeys.md#december-19-recovery-and-publication)
+used the same two clocks as the December 16 runs. Both candidates preserved
+the accepted PDF across editing, deferral, rejection and failed refresh.
+
+| Candidate | Pending | Visible | Separate ready composition |
+| --- | ---: | ---: | ---: |
+| Installed v0.6.0 | 374 ms | 607 ms | 1,994 ms |
+| Source with Jobs visibility fix | 385 ms | 605 ms | 1,983 ms |
+
+Each observation used controlled wording and zero model calls during ready
+composition. There were no participants, so the observer record stays blank.
+Do not score these runs as unassisted completions or use the service times
+as review-time estimates. Keep exact wording approval. There is no human
+evidence here for changing that decision or adding automatic suggestions.
 
 ## Technical rehearsal on 1 December 2026
 
