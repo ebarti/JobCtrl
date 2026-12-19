@@ -255,6 +255,12 @@ a later correction. Verify that effective outcomes drive repeat prevention,
 follow-ups, descriptive analytics and new mail anchors while independent
 application receipts and existing evidence retain authority. Check committed
 events for private text and duplicate correction IDs.
+[Outcome correction recovery](../../../apps/web/e2e/journeys/outcome-corrections.spec.ts)
+must refuse an absent or foreign database identity and a caller-supplied
+tenant. Force a deferred constraint failure after writing the replacement.
+Compare the original outcomes, corrections and receipts, restart, and
+verify the event count. Reuse the same command after recovery. Keep an
+independent confirmation with identical prose effective throughout.
 
 Outreach creates reviewed drafts and clipboard/manual-send records. It has no
 automatic sender. Contact/source changes fence generation, approval and copy;

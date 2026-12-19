@@ -41,6 +41,8 @@ application or send still requires its own applicable approval and checks.
 If another session changes the record, review the new history before correcting
 it. If the acknowledgement is uncertain, use **Retry reviewed correction**
 to recover the recorded result with the same request identity and values.
+If the workspace changes, reload and review the outcome in the intended
+workspace. The earlier review cannot be submitted to a different database.
 
 ## How Email Becomes An Outcome Suggestion
 

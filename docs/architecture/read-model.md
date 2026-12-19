@@ -52,7 +52,11 @@ Gmail authentication or delivery.
 
 Reviewed corrections append a new record under the original manual outcome.
 The command binds the job and expected correction head together with its
-stable request ID. The correction, any replacement, and the identifier-only
+stable request ID. The browser keys the outcome read and retained review
+by database identity. It reuses that read's database precondition on every
+confirmation. The correction endpoint requires this identity and the API
+middleware checks it against the serving database before dispatch.
+The correction, any replacement, and the identifier-only
 event commit in one transaction. Private history retains the original fact
 and each reviewed replacement. Current timeline and funnel projections,
 outcome analytics, repeat-prevention facts and Gmail scan anchors read the

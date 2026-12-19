@@ -8,6 +8,7 @@ import {
   test,
   expect,
   json,
+  workspaceHeaders,
   modelCall,
   action,
   completed,
@@ -2364,7 +2365,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
     requestId: randomUUID(), kind: "interview", interviewPrepGeneration: accepted.generation, note,
   });
   const correctionPath = `${outcomes}/${original.outcomeId}/corrections`;
-  const invalidCorrection = await api.post(correctionPath, { data: {
+  const invalidCorrection = await api.post(correctionPath, { headers: await workspaceHeaders(api), data: {
     requestId: randomUUID(), expectedHeadId: null, action: "supersede", reason: "Synthetic rejected review.",
     replacement: { kind: "offer", occurredAt: original.occurredAt, note },
   } });

@@ -131,6 +131,13 @@ original reflection. HTTP 201 confirms an accepted correction and HTTP 200
 replays the same saved result. A stale head or conflicting payload returns
 409. A missing, foreign, or ineligible outcome returns 404.
 
+For a correction, capture `databaseInstanceId` from `GET /v1/health` before
+review. Send it as `Expected-Database-Instance-Id` on the outcome read,
+confirmation and every retry. The correction POST now requires this header.
+A missing or malformed value returns 400 (`invalid_database_precondition`).
+A different database returns 409 (`workspace_changed`) before history lookup.
+A client must not refresh the identity on behalf of an old review.
+
 The correction, optional replacement and `ApplicationOutcomeCorrected` event
 commit together. Private reason and outcome text are available in the scoped
 history and correction receipt. The event carries job and outcome IDs,

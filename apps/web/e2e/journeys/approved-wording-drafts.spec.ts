@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { APIRequestContext } from "@playwright/test";
-import { action, completed, terminal, modelCall, test, expect, json } from "../harness/fixtures.js";
+import { action, completed, terminal, modelCall, test, expect, json, workspaceHeaders } from "../harness/fixtures.js";
 import { acceptBaseline, createBaseline, createPosting, current, getResume, type Library, type Resume } from "./core-data.js";
 
 import { indeedPage } from "./indeed-data.js";
@@ -57,7 +57,7 @@ test("approved wording coalesces dependent drafts, preserves edited sections and
     const { correction }: { correction: { correctionId: string } } = await json(api, "post", correctionPath, {
       action: "supersede", requestId: randomUUID(), reason: "Correct submitted date", expectedHeadId: prior,
       replacement: { kind: "applied_confirmation", occurredAt: "2026-03-" + day + "T12:00:00Z", note: "Corrected date" },
-    });
+    }, await workspaceHeaders(api));
     prior = correction.correctionId;
     expect(await json(api, "get", recorded + "/application")).toMatchObject({
       application: { submittedAttachment: { status: "known", ...known } } });

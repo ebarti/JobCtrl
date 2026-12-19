@@ -84,11 +84,11 @@ export function useCorrectApplicationOutcomeMutation() {
   const { http } = usePorts();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async ({ jobId, originalId, body }: {
-      jobId: string; originalId: string; body: OutcomeCorrectionRequest;
+    mutationFn: async ({ databaseId, jobId, originalId, body }: {
+      databaseId: string; jobId: string; originalId: string; body: OutcomeCorrectionRequest;
     }) => {
       const path = `/v1/jobs/${encodeURIComponent(jobId)}/outcomes/${encodeURIComponent(originalId)}/corrections`;
-      const response = await http.json<OutcomeCorrectionResponse>("POST", path, { body });
+      const response = await http.json<OutcomeCorrectionResponse>("POST", path, { body, expectedDatabaseInstanceId: databaseId });
       const correction = response?.correction;
       const replacement = correction?.replacement;
       const replacementMatches = body.action === "void" ? replacement === null :
