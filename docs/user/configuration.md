@@ -78,6 +78,19 @@ immediately and save automatically in this browser. **Restore Graphite & Geist**
 restores the defaults. Resume typography, template layout and accepted export
 bytes stay under the document owner, independent from app appearance.
 
+### If this browser cannot save
+
+When storage is full, JobCtrl keeps your current appearance, navigation
+and table settings in the open tab. The warning identifies which settings
+need attention. Free space or allow browser storage, then choose **Retry
+save** before reloading. You can continue making changes while the warning
+is visible. The retry saves the latest changes together.
+
+If JobCtrl could not read the previous settings or another tab changed them
+before a retry, it leaves the stored version alone. Make a note of any
+changes you want to keep, then reload to read the saved version. Closing
+or reloading the tab discards unsaved preferences.
+
 ## Configuration Sources
 
 | Source | Purpose |
@@ -417,6 +430,12 @@ verified, new Codex subscription work pauses. An in-flight call or another app
 can still consume allowance before a pause takes effect. After checking usage or
 turning the limit off, retry the task you want to continue.
 
+Switching accounts and switching back preserves the earlier weekly check.
+If the percentage drops or the reset time changes before that window ends,
+JobCtrl pauses work under the shared limit. Check again after Codex reports
+a consistent reading. If Codex denied included usage, a new check must also
+explicitly confirm it is available.
+
 **JobCtrl-only allowance** requires a percentage attributable solely to this app.
 The current Codex sign-in exposes account-wide percentages and per-thread credit
 estimates, with no comparable weekly total in credits. JobCtrl displays this
@@ -590,7 +609,9 @@ Use **Limit estimated JobCtrl weekly usage** for an optional stop based on
 Codex usage recorded in this JobCtrl workspace. The setting has no authority
 over other installs and does not provide exact global enforcement. When
 calibrated, JobCtrl converts thread usage using the highest rate in the
-qualifying samples.
+qualifying samples. The estimate shows how many intervals between account
+readings supplied those samples, when the account was checked and when
+the weekly window resets. The shared meter shows total account usage.
 Other clients and provider rounding can skew those samples. A running model
 call can also exceed the threshold before its usage settles. The setting is
 off by default and separate from the shared reserve and the exact allowance.

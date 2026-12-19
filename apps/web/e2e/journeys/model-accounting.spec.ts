@@ -172,6 +172,34 @@ test("weekly checks reject ambiguous periods, stale replies and preserve API-key
   expect(await spend(api)).toMatchObject({ costUsd: 0.05 });
 });
 
+test("returning to a Codex account cannot erase its active weekly window or included-usage refusal", async ({ api, app }) => {
+  const posting = await postingForAnalysis(api);
+  await settings(api, { dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: 80 });
+  const reset = Math.floor(Date.now() / 1000) + 86400;
+  const check = async (metadata: unknown) => {
+    const result = json(api, "post", subscriptionPath, {});
+    (await nextQuota(app)).respond(metadata);
+    return result;
+  };
+  const denied = { ...weeklyReading(50, reset), ordinaryUsageAllowed: false };
+  const other = { ...weeklyReading(4, reset), account: { type: "chatgpt", binding: "owned-other" } };
+  expect(await check(denied)).toMatchObject({ sharedAccount: { status: "unavailable", ordinaryUsageAllowed: false } });
+  expect(await check(other)).toMatchObject({ sharedAccount: { status: "available", usedPercent: 4 } });
+  await app.restartApi();
+  expect(await check({ ...weeklyReading(5, reset), ordinaryUsageAllowed: true }))
+    .toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null } });
+  expect(await check(weeklyReading(51, reset))).toMatchObject({
+    sharedAccount: { status: "unavailable", usedPercent: 51, ordinaryUsageAllowed: false },
+  });
+  const refused = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(weeklyReading(52, reset));
+  expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
+  expect(app.external.calls.every((call) => call.body?.operation === quotaOperation)).toBe(true);
+  expect(await check({ ...weeklyReading(53, reset), ordinaryUsageAllowed: true }))
+    .toMatchObject({ sharedAccount: { status: "available", usedPercent: 53 } });
+  expect(await check(other)).toMatchObject({ sharedAccount: { status: "available", usedPercent: 4 } });
+});
+
 test("unlimited money accepts repeated settled token receipts without inventing spend or reconciliation and finite money still refuses", async ({ api, app, page }, testInfo) => {
   const posting = await postingForAnalysis(api);
   await settings(api, { dailyBudgetUsd: 0 });
@@ -384,6 +412,13 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   await page.getByRole("spinbutton", { name: "Pause when estimated JobCtrl usage reaches (%)" }).fill("8");
   await page.getByRole("button", { name: "Save settings", exact: true }).click();
   await expect(page.getByText("6% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  const meter = page.getByRole("meter", { name: "Estimated JobCtrl weekly usage" });
+  await expect(meter).toHaveAttribute("value", "6");
+  const estimate = page.getByRole("status").filter({ has: meter });
+  await expect(estimate).toContainText("2 intervals between Codex account readings");
+  const observed = await json<{ sharedAccount: { observedAt: string } }>(api, "get", subscriptionPath);
+  await expect(estimate.locator("time").first()).toHaveAttribute("datetime", observed.sharedAccount.observedAt);
+  await expect(estimate.locator("time").last()).toHaveAttribute("datetime", new Date(reset * 1000).toISOString().replace(".000Z", "Z"));
   expect(await json(api, "get", subscriptionPath)).toMatchObject({
     jobctrl: { limitPercent: null, usedPercent: null },
     jobctrlEstimate: { status: "available", usedPercent: 6, sampleCount: 2 },
@@ -401,6 +436,12 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   expect((await spend(api)).costUsd).toBeNull();
   await page.reload();
   await expect(page.getByText("9% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  await expect(meter).toHaveAttribute("value", "9");
+  await expect(estimate).toContainText("New Codex calls are paused.");
+  await expect(meter).toHaveAttribute("high", "8");
+  await testInfo.attach("estimated-weekly-desktop", { contentType: "image/png", body: await estimate.screenshot() });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await estimate.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await testInfo.attach("estimated-weekly-budget-reached", {
     contentType: "image/png", body: await page.getByRole("region", { name: "Codex weekly limits" }).screenshot(),
   });
@@ -417,5 +458,8 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   expect(await json(api, "get", subscriptionPath)).toMatchObject({
     jobctrlEstimate: { status: "unavailable", reason: "attribution_unavailable" },
   });
+  await page.reload();
+  await expect(page.getByText("Estimated budget paused.", { exact: true })).toBeVisible();
+  await expect(meter).toHaveCount(0);
   expect(app.external.calls.filter(call => call.body?.operation === "jobs.role_analysis")).toHaveLength(4);
 });

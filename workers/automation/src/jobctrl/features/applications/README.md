@@ -21,6 +21,12 @@ grammar, `mail_support.py` explicit-path OAuth and atomic token persistence,
 support. Importing these owners does not load the retired global configuration
 or legacy Gmail runtime.
 
+The local authorization listener accepts the first matching callback
+before its deadline. Concurrent handlers settle under a lock. A denial
+or missing code ends that attempt. Repeating a callback during exchange
+cannot change the result. The public CLI proof in
+`scripts/qa/gmail-token-e2e.py` runs with a synthetic loopback provider.
+
 The retained capabilities are:
 
 - Application-bound screening capture, source-selected drafting, user edits,
@@ -126,7 +132,7 @@ review data; failed refreshes preserve previous accepted artifacts.
 | `GET /v1/extension/autofill/profile` | Restricted saved Profile values |
 | `POST /v1/extension/autofill/mapping` | Persisted model proposals bound to captured questions |
 | `GET /v1/outcomes`, `GET/POST /v1/jobs/{id}/outcomes` | Reviewed outcome reads and idempotent writes |
-| `POST /v1/jobs/{id}/outcomes/{outcome}/corrections` | Append a reviewed void or replacement against the current correction head |
+| `POST /v1/jobs/{id}/outcomes/{outcome}/corrections` | Require the reviewed database identity in `Expected-Database-Instance-Id` and append a void or replacement against the current correction head |
 | `POST /v1/outcomes/suggestions/{id}/decision` | Exact review/correction/ignore receipt |
 | `GET /v1/outcomes/suggestions/{id}/audit` | Saved source request and model authority; no rerun |
 | `POST /v1/outcomes/gmail/scan` | Bounded user-started scan with truthful committed progress |

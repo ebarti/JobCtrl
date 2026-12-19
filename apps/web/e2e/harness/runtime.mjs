@@ -165,7 +165,7 @@ async function launch(name, executable, args, {
         return Boolean(payloadPid);
       },
       `${name} process start`,
-      { timeout: 10_000 },
+      { timeout: 10_000, interval: 10 },
     );
   } catch (error) {
     if (leader.connected) leader.send({ type: "stop" });
@@ -228,7 +228,7 @@ async function launch(name, executable, args, {
       await waitFor(
         () => leader.exitCode !== null || leader.signalCode !== null,
         `${name} leader exit`,
-        { timeout: 3_000 },
+        { timeout: 3_000, interval: 10 },
       );
       log.end();
     },
@@ -321,11 +321,55 @@ export async function postgresStack() {
     service = null;
   }
   let retainState = false;
+  const allocated = new Map();
   return {
     async createDatabase() {
       const name = `e2e_${randomUUID().replaceAll("-", "")}`;
       await execFile(pgCommand("createdb"), ["-h", directory, "-p", String(pgPort), "-U", "jobctrl", name], { env, timeout: 10_000 });
-      return `postgresql://jobctrl@/${name}?host=${encodeURIComponent(directory)}&port=${pgPort}`;
+      const url = `postgresql://jobctrl@/${name}?host=${encodeURIComponent(directory)}&port=${pgPort}`;
+      allocated.set(url, name);
+      return url;
+    },
+    async withCommitConstraint(url, operation, attempt) {
+      // A deferred FK fails at the real transaction commit, after domain
+      // and event writes. Only this worker's new database may be modified.
+      const name = allocated.get(url);
+      if (!name || await ownedRun() !== root) throw new Error("Unowned commit fixture");
+      const execute = async (sql) => {
+        await verifyAllocated(directory, identity);
+        service.assertRunning();
+        return execFile(pgCommand("psql"), ["-XAtw", "-v", "ON_ERROR_STOP=1",
+          "-h", directory, "-p", String(pgPort), "-U", "jobctrl", "-d", name, "-c", sql],
+        { env, timeout: 10_000 });
+      };
+      const deletion = operation === "delete";
+      const tables = deletion ? [
+        "jobs_jobs", "jobs_postings", "jobs_observations", "jobs_identity_keys",
+        "jobs_delete_selections", "resumes_documents", "resumes_artifact_retirements",
+      ] : [
+        "application_feedback_outcomes", "application_feedback_corrections", "application_feedback_receipts",
+      ];
+      const inspect = async () => {
+        const { stdout } = await execute(tables.map((table) =>
+          `SELECT '${table}', count(*), md5(jsonb_agg(t ORDER BY to_jsonb(t))::text) FROM ${table} t`).join(";"));
+        return stdout;
+      };
+      await execute(deletion ? `CREATE TABLE qa_protected_jobs (
+        job_id text REFERENCES jobs_jobs(job_id) DEFERRABLE INITIALLY DEFERRED
+      ); INSERT INTO qa_protected_jobs SELECT job_id FROM jobs_jobs WHERE deleted_at IS NOT NULL`
+        : `CREATE TABLE qa_allowed_corrections (id text PRIMARY KEY);
+          ALTER TABLE application_feedback_corrections ADD CONSTRAINT qa_refuse_correction
+          FOREIGN KEY (correction_id) REFERENCES qa_allowed_corrections(id)
+          DEFERRABLE INITIALLY DEFERRED NOT VALID`);
+      try {
+        const before = await inspect();
+        await attempt();
+        if (await inspect() !== before) throw new Error(`${operation} rollback changed the saved records`);
+      } finally {
+        await execute(deletion ? "DROP TABLE qa_protected_jobs" :
+          `ALTER TABLE application_feedback_corrections DROP CONSTRAINT qa_refuse_correction;
+          DROP TABLE qa_allowed_corrections`);
+      }
     },
     pause: stop,
     async resume() { service = await start(); },
@@ -378,6 +422,9 @@ export async function applicationStack(
   const baseURL = `http://127.0.0.1:${await port(root)}`;
   const env = {
     ...environment(home),
+    // Only the composition preflight writes bytecode. Fresh interpreters in
+    // this run may read it, including after worker or server replacement.
+    PYTHONPYCACHEPREFIX: path.join(root, "python-cache"),
     JOBCTRL_DIR: workspace,
     JOBCTRL_API_HOST: "127.0.0.1",
     JOBCTRL_API_PORT: baseURL.split(":")[2],
@@ -393,6 +440,7 @@ export async function applicationStack(
     JOBCTRL_E2E_DNS_URL: `${external.url}/dns`,
     JOBCTRL_POSTING_PROVIDER_ENDPOINT: `${external.url}/posting-page`,
   };
+  if (preflight) delete env.PYTHONDONTWRITEBYTECODE;
   if (nativeAccountingPreflight) {
     // Exercise the ordinary native cost gate, never a model execution. The
     // journey uses only settings/profile/Discovery and denies credential and
@@ -1201,12 +1249,11 @@ print(json.dumps({"adapters": adapters, "received": received, "receipts": receip
       },
       async close({ retainState = false } = {}) {
         const problems = [];
-        for (const service of services.reverse())
-          try {
-            await service.stop();
-          } catch (error) {
-            problems.push(error);
-          }
+        // API and worker own separate process groups. Reap both before
+        // checking external calls or releasing any shared workspace state.
+        const stopped = await Promise.allSettled(services.map((service) => service.stop()));
+        for (const result of stopped)
+          if (result.status === "rejected") problems.push(result.reason);
         try {
           external.assertDrained();
         } catch (error) {

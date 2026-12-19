@@ -7,6 +7,7 @@ import type {
   ContactImportResponse,
 } from "@jobctrl/contracts";
 
+import { isUnconfirmedWrite } from "../../../shared/lib/unconfirmed-write.js";
 import { Button } from "../../../shared/ui/button.js";
 import { Empty } from "../../../shared/ui/empty.js";
 import { Field, FieldLabel } from "../../../shared/ui/field.js";
@@ -78,7 +79,11 @@ export function ContactImportWizard({ onDone }: ContactImportWizardProps) {
     },
   });
 
-  const errorMessage = importContacts.error?.message ?? "";
+  const errorMessage = isUnconfirmedWrite(importContacts.error)
+    ? step === "confirm"
+      ? "Import could not be confirmed. Check Contacts, then preview the list again before retrying."
+      : "Preview unavailable. Your entries are still here. Try the preview again."
+    : importContacts.error?.message ?? "";
 
   const confirmImport = async () => {
     setStatusMessage("");
@@ -96,7 +101,7 @@ export function ContactImportWizard({ onDone }: ContactImportWizardProps) {
   };
 
   return (
-    <div className="contact-import-wizard min-w-0 max-w-full">
+    <div className="contact-import-wizard grid min-w-0 max-w-full gap-3">
       {errorMessage ? <div className="banner inline" role="alert">{errorMessage}</div> : null}
       {statusMessage ? <div className="status-line" role="status">{statusMessage}</div> : null}
 

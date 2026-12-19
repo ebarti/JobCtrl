@@ -328,12 +328,41 @@ qualification, merge, release and deployment remain separately reported.
 
 ## Remaining acceptance for the shipped redesign
 
-The redesign shipped in [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0). Three recovery checks tracked by [#1124](https://github.com/ebarti/JobCtrl/issues/1124) have since landed.
+**December 19 review.** Keep #1124 open. The [current checks](../developer/qa/python-journeys.md#december-19-recovery-and-publication)
+confirmed the saved schedule can still be corrected and manual search remains
+available. Keep additional status and recovery work deferred under #1131.
+The published archive failed [Stop during recovery](../developer/qa/installed-reliability.md#december-19-native-recovery)
+and failed to unhide a restored Search mismatch on a new match. Both fixes
+passed on source. Signed requalification, remaining installed incident cases
+and [human observations](../developer/qa/participant-workflows.md) remain pending.
+
+The [Applications review](../developer/qa/reviewed-workflows.md#application-review-and-follow-through)
+keeps the existing selected-job tasks, explicit handoff and private
+correction history. It records which workflows passed on the release
+and where the [installed evidence](../developer/qa/installed-reliability.md)
+requires another signed build. The participant protocol still covers
+unassisted navigation and the separate wording decision.
+
+**December 16 decision — keep [#1124](https://github.com/ebarti/JobCtrl/issues/1124) open.**
+The redesign shipped in [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
+All three recovery children are closed. The [focused recheck](../developer/qa/python-journeys.md#december-16-acceptance-checks)
+used main `1a9f2c584` and the public v0.6.0 payload. The remaining decision
+depends on the installed exceptions and unassisted observations below.
 
 | Question | Recorded result |
 | --- | --- |
-| Which workspace and build will receive the action? | Workspace/build identity and reconnection are covered by [#1132](https://github.com/ebarti/JobCtrl/issues/1132) and [PR #1513](https://github.com/ebarti/JobCtrl/pull/1513). |
-| Can the selected worker perform the action? | Readiness and manual recovery are covered by [#1133](https://github.com/ebarti/JobCtrl/issues/1133) and [PR #1514](https://github.com/ebarti/JobCtrl/pull/1514). |
-| Was cancellation delivered to the requested run? | Cancellation records and delivery to the selected run are covered by [#1181](https://github.com/ebarti/JobCtrl/issues/1181) and [PR #1518](https://github.com/ebarti/JobCtrl/pull/1518). |
+| Which workspace and build will receive the action? | [#1132](https://github.com/ebarti/JobCtrl/issues/1132) · [#1513](https://github.com/ebarti/JobCtrl/pull/1513). Restart retained the workspace identity, build and saved job. A delayed Profile save stayed with its original workspace despite equal versions. |
+| Can the selected worker perform the action? | [#1133](https://github.com/ebarti/JobCtrl/issues/1133) · [#1514](https://github.com/ebarti/JobCtrl/pull/1514). Check again confirmed unavailability. Capture returned 503 with no run or outside call. After replacement the UI showed Live. Explicit API retry and replay produced one run and one page fetch. |
+| Was the selected run stopped? | [#1181](https://github.com/ebarti/JobCtrl/issues/1181) · [#1518](https://github.com/ebarti/JobCtrl/pull/1518). The queued run ended cancelled under its original workflow ID. Repeating its Stop left the successor running. A separate worker kill preserved cancellation and accepted bytes. The recheck proves terminal state, without measuring a delivery acknowledgement interval. |
 
-The [installed incident ledger](../developer/qa/installed-reliability.md) records 280 of 281 Chromium journeys passing on the staged runtime, the native recovery and provider checks, and the remaining packaging evidence for [#1135](https://github.com/ebarti/JobCtrl/issues/1135). The remaining Settings journey passed on a separate staged copy with the source-owned browser capability policy. What a person can finish without coaching remains open under [#1136](https://github.com/ebarti/JobCtrl/issues/1136). The [participant session](../developer/qa/participant-workflows.md) also measures the effort of reviewing a proposed achievement wording. Keep the parent open until both outcomes are recorded. Schedule improvements for optional new-job searches ([#1131](https://github.com/ebarti/JobCtrl/issues/1131)), automatic component restart ([#1134](https://github.com/ebarti/JobCtrl/issues/1134)), expanded multi-workspace UX and the separate Applications expansion ([#1128](https://github.com/ebarti/JobCtrl/issues/1128)) have their own scope.
+The [installed incident ledger](../developer/qa/installed-reliability.md#december-16-installed-and-recovery-checks) records pack rollback refusal, native credential results, API and worker replacement, database interruption and accepted output. A [configured Codex Profile request](../developer/qa/installed-reliability.md#december-17-follow-up) succeeded. Other providers, native fault recovery and incident-specific gaps remain with [#1135](https://github.com/ebarti/JobCtrl/issues/1135).
+
+The [participant session](../developer/qa/participant-workflows.md) covers what a person can finish without coaching ([#1136](https://github.com/ebarti/JobCtrl/issues/1136)) and the effort and usefulness of reviewing a proposed achievement wording ([#1158](https://github.com/ebarti/JobCtrl/issues/1158)). Participant results remain outstanding.
+
+The installed opt-in schedule rejected an invalid edit, ran when enabled
+and stayed idle at the next UTC boundary after disabling. Manual search
+still worked. Additional scheduling status and outage recovery ([#1131](https://github.com/ebarti/JobCtrl/issues/1131))
+and expanded multi-workspace UX remain deferred. [PR #1574](https://github.com/ebarti/JobCtrl/pull/1574)
+shipped work on automatic component restart ([#1134](https://github.com/ebarti/JobCtrl/issues/1134))
+and the separate Applications expansion ([#1128](https://github.com/ebarti/JobCtrl/issues/1128)).
+Those issues retain their own acceptance decisions outside this parent.

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.1
       - name: Parse release recovery with the actual system Bash
@@ -55,10 +55,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: 0.11.7
       - name: Install locked workspace dependencies
@@ -70,6 +70,9 @@ jobs:
           node scripts/check-release-authority-bundles.mjs
           /bin/bash scripts/audit-release-homebrew.sh "$RUNNER_TEMP"
       - name: Assemble the unsigned bundle and check the extracted runtime
+        env:
+          # Match release preparation when Vite generates hidden source maps.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           node scripts/distribution-build.mjs real --output "$RUNNER_TEMP/unsigned" \
             --build-id "local-qualification-${GITHUB_SHA}" \
@@ -111,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.1
       - name: Download the unsigned archive and inventory

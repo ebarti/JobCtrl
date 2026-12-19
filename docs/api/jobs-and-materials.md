@@ -17,6 +17,14 @@ declares the catalog and job requirement routes; `features/fit/http.py`
 declares job fit, assessment, corrections and coverage. These declarations
 still need composed application and E2E verification.
 
+The Jobs visibility commands increment `state_revision`. Only a recorded
+Search hide for that job and the exact previous state can carry forward
+across `delete` and `restore`. Each transition records a new receipt in the
+same transaction. Manual visibility commands and reviews prevent further
+automatic restoration. When an older transition has no matching receipt,
+the job stays hidden until a user changes it. Only a new matching Search
+decision for a current posting can trigger automatic unhiding.
+
 The `jobs.curated_review` capability adds `GET /v1/jobs/review-queue`.
 Use `decision=pending|saved|skipped`, `offset` and `limit` (1–25) to list
 visible saved jobs. The response includes the recorded source, posting version,

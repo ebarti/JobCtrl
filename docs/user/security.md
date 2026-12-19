@@ -146,9 +146,13 @@ capture and reports that the current page was not saved. Choose **Sync queued
 captures** to retry, or use **Review queued captures** to inspect the locally
 saved content and discard one selected capture while keeping the others.
 Superseded captures are labelled in that review and do not block later syncs.
-**Clear queue** discards all queued captures. An unreadable queue is preserved
-and reported; clearing it discards its stored contents. A capture already being
-sent cannot be recalled by discarding it. Autofill
+**Clear queue** discards all queued captures. An unreadable queue stays in
+storage until you explicitly clear it. If the extension cannot confirm a
+discard or clear, reopen the popup and review what remains before trying
+again. A lost reply can follow a successful removal. Discarding a local
+capture cannot recall a send in progress or delete a saved JobCtrl job.
+
+Autofill
 has page access on ordinary HTTP(S) sites so it is not coupled to a fixed ATS
 host list. After you click **Review autofill**, it reads the current form and
 receives whitelisted profile fields from the loopback API. It shows a review

@@ -9,9 +9,11 @@ only their own file-mode proof; they never stand in for the Windows release gate
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import csv
 import ctypes
 from ctypes import wintypes
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -20,6 +22,7 @@ from pathlib import Path
 import queue
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -57,6 +60,29 @@ def request(url):
             return response.status, dict(response.headers), response.read(8192)
     except HTTPError as error:
         return error.code, dict(error.headers), error.read(8192)
+
+
+def windows_callback_owners(port):
+    # A closed loopback connection can time out on Windows. Check the
+    # listening socket, excluding prior connections in TIME_WAIT. Verify the
+    # live CLI as a positive control before using absence as evidence.
+    netstat = Path(os.environ["SystemRoot"]) / "System32" / "netstat.exe"
+    output = subprocess.check_output([netstat, "-ano", "-p", "tcp"], timeout=5)
+    endpoint = f"127.0.0.1:{port}".encode()
+    return {int(fields[-1]) for line in output.splitlines()
+            if len(fields := line.split()) == 5 and fields[:3] == [b"TCP", endpoint, b"0.0.0.0:0"]}
+
+
+def verify_windows_listener(port, pid):
+    owners = windows_callback_owners(port)
+    require(len(owners) == 1, "The CLI did not expose a unique callback listener.")
+    owner = owners.pop()
+    if owner == pid:
+        return
+    # A Windows virtual environment may run the interpreter via a launcher.
+    command = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={owner}').ParentProcessId"
+    parent = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], timeout=6)
+    require(parent.strip() == str(pid).encode(), "A different process owns the callback listener.")
 
 
 def windows_dacl(path):
@@ -143,7 +169,7 @@ class Denial:
 
 
 class Proof:
-    def __init__(self, root, python):
+    def __init__(self, root, python, payload=None):
         self.root, self.python = root, python
         self.workspace = root / "workspace"
         self.workspace.mkdir(mode=0o700)
@@ -205,27 +231,38 @@ class Proof:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
+        repository = Path(__file__).resolve().parents[2]
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(("JOBCTRL_", "GMAIL_MCP_"))}
+        self.env.update(JOBCTRL_SYNTHETIC_BOUNDARIES="1", JOBCTRL_E2E_TOKEN=self.capability,
+                        JOBCTRL_DIR=str(self.workspace),
+                        PYTHONUNBUFFERED="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", NO_COLOR="1")
+        if payload is None:
+            self.env["PYTHONPATH"] = str(repository / "workers" / "automation" / "src")
+        else:
+            self.env.pop("PYTHONPATH", None)
+            self.env.pop("PYTHONHOME", None)
+            origin = subprocess.check_output(
+                [python, "-c", "import pathlib, jobctrl; print(pathlib.Path(jobctrl.__file__).resolve())"],
+                cwd=root, env=self.env, text=True, timeout=10,
+            ).strip()
+            require(Path(origin).is_relative_to(payload), "Installed OAuth CLI resolved outside the candidate.")
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), External)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.external = f"http://127.0.0.1:{self.server.server_address[1]}/oauth"
-        repository = Path(__file__).resolve().parents[2]
-        self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("JOBCTRL_", "GMAIL_MCP_"))}
-        self.env.update(JOBCTRL_SYNTHETIC_BOUNDARIES="1", JOBCTRL_E2E_TOKEN=self.capability,
-                        JOBCTRL_GMAIL_OAUTH_ROOT=self.external, JOBCTRL_DIR=str(self.workspace),
-                        PYTHONPATH=str(repository / "workers" / "automation" / "src"), PYTHONUNBUFFERED="1", NO_COLOR="1")
-        self.command = [python, "-u", "-m", "jobctrl", "--workspace", str(self.workspace), "gmail-auth", "--no-open", "--timeout", "30"]
+        self.env["JOBCTRL_GMAIL_OAUTH_ROOT"] = self.external
+        self.command = [shutil.which(str(python)) or str(Path(python).absolute()), "-u", "-m", "jobctrl",
+                        "--workspace", str(self.workspace), "gmail-auth", "--no-open"]
 
     def stages(self):
         return list(self.gmail.glob(".token.json.*"))
 
-    def run(self, mode="success", *, wrong_state=False):
-        self.sequence += 1
-        self.mode = mode
-        self.received, self.release = threading.Event(), threading.Event()
-        child = subprocess.Popen(self.command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    @contextmanager
+    def callback(self, timeout=30):
+        child = subprocess.Popen([*self.command, "--timeout", str(timeout)], env=self.env, cwd=self.root,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, encoding="utf-8", errors="replace", bufsize=1)
         self.children.append(child)
         lines, urls = [], queue.Queue()
@@ -239,9 +276,69 @@ class Proof:
         reader = threading.Thread(target=output, daemon=True)
         reader.start()
         try:
-            url = urls.get(timeout=15)
+            try:
+                url = urls.get(timeout=15)
+            except queue.Empty:
+                raise RuntimeError("The CLI did not expose a synthetic authorization URL in time.") from None
+            callback = urlsplit(parse_qs(urlsplit(url).query)["redirect_uri"][0])
+            require(callback.scheme == "http" and callback.hostname == "127.0.0.1" and callback.port
+                    and callback.path == "/oauth2callback", "The CLI did not allocate a loopback callback.")
+            listening = time.monotonic()
+            if os.name == "nt":
+                verify_windows_listener(callback.port, child.pid)
+            yield child, url, listening
+            require(child.poll() is not None, "The authorization process did not finish.")
+            # Check listener retirement without sending any state to a reused port.
+            if os.name == "nt":
+                require(not windows_callback_owners(callback.port), "The CLI callback port still has a listener.")
+            else:
+                with socket.socket() as probe:
+                    probe.settimeout(5)
+                    require(probe.connect_ex(("127.0.0.1", callback.port)) == errno.ECONNREFUSED,
+                            "The CLI callback port did not refuse a new connection.")
+        finally:
+            self.release.set()
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            reader.join(timeout=3)
+            require(not reader.is_alive(), "The public CLI output did not drain.")
+            child.stdout.close()
+            require(self.canary not in "".join(lines), "The public CLI disclosed private OAuth material.")
+
+    def callback_failures(self):
+        before, calls = self.token.read_bytes(), len(self.calls)
+        with self.callback() as (denied, two, _), self.callback(timeout=10) as (timed, one, started):
+            first, second = [parse_qs(urlsplit(url).query) for url in (one, two)]
+            require(first["state"] != second["state"], "Overlapping reviews must have distinct states.")
+            redirect = first["redirect_uri"][0]
+            other = second["redirect_uri"][0]
+            require(redirect != other, "Overlapping reviews shared a listener.")
+            foreign = urlencode({"code": "synthetic-code", "state": second["state"][0]})
+            require(request(redirect + "?" + foreign)[0] == 400, "Another flow's callback was accepted.")
+            denial = urlencode({"state": second["state"][0], "error": "access_denied"})
+            require(request(other + "?" + denial)[0] == 400, "A denial was acknowledged as success.")
+            require(denied.wait(timeout=8) != 0, "A denied callback completed authorization.")
+            require(timed.poll() is None and timed.wait(timeout=15) != 0, "The bounded other flow did not expire.")
+            require(9 <= time.monotonic() - started <= 16, "The callback stopped outside its ten-second timeout window.")
+        with self.callback() as (missing, url, _):
+            values = parse_qs(urlsplit(url).query)
+            query = urlencode({"state": values["state"][0]})
+            require(request(values["redirect_uri"][0] + "?" + query)[0] == 400, "A callback without a code succeeded.")
+            require(missing.wait(timeout=8) != 0, "Missing code completed authorization.")
+        require(len(self.calls) == calls and self.token.read_bytes() == before and not self.stages(),
+                "A failed callback reached exchange or changed the accepted token.")
+
+    def run(self, mode="success", *, wrong_state=False):
+        self.sequence += 1
+        self.mode = mode
+        self.received, self.release = threading.Event(), threading.Event()
+        before = len(self.calls)
+        with self.callback() as (child, url, _):
             values = parse_qs(urlsplit(url).query)
             if wrong_state:
+                wrong_path = values["redirect_uri"][0] + "/other?" + urlencode({"state": values["state"][0], "code": "synthetic-code"})
+                require(request(wrong_path)[0] == 404 and not self.received.is_set(), "Unexpected callback route accepted.")
                 status, _, _ = request(values["redirect_uri"][0] + "?" + urlencode({"state": "wrong-state", "code": "not-authorized"}))
                 require(status == 400 and not self.received.is_set(), "A foreign OAuth state reached the token exchange.")
             status, headers, _ = request(url)
@@ -251,6 +348,7 @@ class Proof:
             require(self.received.wait(10), "The real public OAuth token exchange did not arrive.")
             captured = None
             if mode == "held":
+                require(request(headers["Location"])[0] == 409, "A completed callback was acknowledged twice during exchange.")
                 child.kill()
                 child.wait(timeout=10)
                 self.release.set()
@@ -266,22 +364,12 @@ class Proof:
                 child.wait(timeout=10)
             else:
                 child.wait(timeout=15)
-            reader.join(timeout=3)
-            require(not reader.is_alive(), "The public CLI output did not drain.")
-            require(self.canary not in "".join(lines), "The public CLI disclosed private OAuth material.")
-            return child.returncode, captured
-        finally:
-            self.release.set()
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=10)
-            reader.join(timeout=3)
-            if not reader.is_alive():
-                child.stdout.close()
+        require(len(self.calls) == before + 1, "The callback did not exchange exactly once.")
+        return child.returncode, captured
 
     def refused(self, patch):
         before = len(self.calls)
-        result = subprocess.run(self.command, env={**self.env, **patch}, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(self.command, cwd=self.root, env={**self.env, **patch}, capture_output=True, text=True, timeout=15)
         require(result.returncode != 0 and len(self.calls) == before, "An unowned OAuth selector was admitted.")
         require(self.canary not in result.stdout + result.stderr, "Refused OAuth disclosed private material.")
         require("synthetic_boundary_unowned" in result.stdout + result.stderr and "/authorize?" not in result.stdout,
@@ -292,6 +380,7 @@ class Proof:
         require(code == 0 and self.token.exists(), "Public Gmail OAuth failed to publish its first token.")
         private_file(self.token)
         accepted = self.token.read_bytes()
+        self.callback_failures()
         self.refused({"JOBCTRL_GMAIL_OAUTH_ROOT": "http://192.0.2.1:9/oauth"})
         self.refused({"JOBCTRL_SYNTHETIC_BOUNDARIES": "0"})
         self.refused({"JOBCTRL_E2E_TOKEN": ("1" if self.capability[0] != "1" else "2") + self.capability[1:]})
@@ -337,7 +426,8 @@ class Proof:
                 "windowsDacl": "passed" if os.name == "nt" else "not_executed_on_this_platform",
                 "posixMode": "passed" if os.name != "nt" else "not_applicable",
                 "publicOAuthExchanges": len(self.calls), "checks": ["actual_public_cli_oauth_callback_and_exchange",
-                    "wrong_state_refused", "unowned_boundaries_refused", "outside_credentials_refused", "scope_denial_preserved_token",
+                    "wrong_path_refused", "overlapping_callbacks_isolated", "denied_missing_and_expired_callbacks_refused",
+                    "callback_replay_refused", "callback_listeners_closed", "wrong_state_refused", "unowned_boundaries_refused", "outside_credentials_refused", "scope_denial_preserved_token",
                     "native_replacement_denial_preserved_token", "interrupted_exchange_preserved_token",
                     "real_staging_interruption_preserved_token", "interrupted_stage_private", "public_oauth_recovery",
                     "cli_did_not_disclose_tokens_or_client_secret"], "completedPublicationRaces": publication_races}
@@ -355,7 +445,9 @@ class Proof:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace-root", type=Path, default=Path(tempfile.gettempdir()))
-    parser.add_argument("--python", default=sys.executable)
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument("--python", default=sys.executable)
+    runtime.add_argument("--installed-payload", type=Path, help="Extracted macOS archive with bundled Python and JobCtrl")
     parser.add_argument("--require-windows", action="store_true")
     parser.add_argument("--keep-workspace", action="store_true")
     args = parser.parse_args()
@@ -364,7 +456,12 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="jobctrl-gmail-token-e2e-", dir=args.workspace_root)).resolve()
     proof, result, failure = None, None, None
     try:
-        proof = Proof(root, args.python)
+        payload = args.installed_payload.resolve(strict=True) if args.installed_payload else None
+        python = args.python
+        if payload:
+            python = (payload / "python" / "bin" / "python3").resolve(strict=True)
+            require(python.is_relative_to(payload), "Interpreter escaped the installed candidate.")
+        proof = Proof(root, python, payload)
         result = proof.prove()
     except Exception as error:
         failure = str(error) or type(error).__name__

@@ -114,6 +114,12 @@ role mismatch frees that place so an active search can take another result.
 `roleTargetObservations` groups sightings by recorded verdict. Search details
 keep the counts of received and excluded listings separately.
 
+A later search can return a job to Active if Search hid it for a role
+mismatch and the job now matches. You can still delete it and restore it
+without losing that behavior. If you choose **Hide** yourself, even on an
+already hidden job, it stays hidden until you unhide it. A search cannot
+restore a deleted job for you.
+
 Open **Search details** on Jobs or expand a run in **Recent searches** to see
 what each board returned. The run shows its start, last update and new-job limit.
 Each board shows the last update to its recorded search units and how many
@@ -272,7 +278,9 @@ details to request a separate role analysis.
 If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
 check the account reading or change the limit. Then retry the unfinished
 assessment from the job. Saved postings and earlier accepted assessments stay
-available. [Codex weekly limits](configuration.md#codex-weekly-limits).
+available. Switching accounts and returning to the same weekly
+window preserves any earlier refusal of included usage.
+[Codex weekly limits](configuration.md#codex-weekly-limits).
 
 The Jobs table and job details show when Fit is queued, when the worker is
 checking the posting and requirements, and when it is assessing Fit. These

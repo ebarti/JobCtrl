@@ -85,6 +85,7 @@ export type ApplicationStack = {
     evidenceComplete: boolean; visibilityVerified: boolean; staleRootUnchanged: boolean;
   }>;
   fitRefreshCheckpoint(operationId: string): Promise<{ calls: Record<string, { kind: string; status: string; result?: { value: unknown; provenance: Record<string, unknown> } }>; checkpoints: Record<string, unknown>; impact_selection_scope_version?: string; qualification_transport_version?: string }>;
+  withCommitConstraint(operation: "delete" | "correct", attempt: () => Promise<void>): Promise<void>;
   databaseSchemaFingerprint(): Promise<string>;
   databaseSchemaInventory(): Promise<{ type: string; name: string; table: string; sql: string | null }[]>;
   inspectPredecessorJobHistory(jobId: string): Promise<unknown>;
@@ -121,6 +122,7 @@ export type ApplicationStack = {
 type WorkerFixtures = {
   postgres: {
     createDatabase(): Promise<string>;
+    withCommitConstraint(url: string, operation: "delete" | "correct", attempt: () => Promise<void>): Promise<void>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     retainForDiagnosis(): void;
@@ -153,7 +155,7 @@ type Fixtures = {
       | { method: "GET" | "POST"; status: 409; code: string }
       | { method: "PATCH"; status: 400; code: "invalid_discovery_schedule" }
       | { method: "PATCH"; status: 409; code: "revision_conflict" }
-      | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
+      | { method: "GET"; path: "/v1/discovery/runs" | "/v1/profile" | "/v1/jobs/url-imports"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "PATCH"; status: 409; code: "workspace_changed"; databaseInstanceId: string }
       | { method: "GET"; status: 404; code: "not_found"; action: "preparation.run" | "preparation.retry" | "preparation.reassess_fit" | "requirements.consolidate" | "fit.refresh"; idempotencyKey: string; databaseInstanceId: string },
     forwardedResponse?: APIResponse,
@@ -271,10 +273,12 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   ],
   app: [
     async ({ postgres, features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture }, use, testInfo) => {
+      const database = await postgres.createDatabase();
       const runtime: ApplicationStack = await applicationStack(
-        await postgres.createDatabase(),
+        database,
         { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture, createDatabase: () => postgres.createDatabase() },
       );
+      runtime.withCommitConstraint = (operation, attempt) => postgres.withCommitConstraint(database, operation, attempt);
       await testInfo.attach("runtime-setup", {
         contentType: "application/json",
         body: JSON.stringify({
@@ -297,7 +301,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   api: async ({ playwright, app }, use) => {
     const request = await playwright.request.newContext({
       baseURL: app.baseURL,
-      extraHTTPHeaders: { Origin: app.baseURL },
+      // Both Playwright and Uvicorn expire idle sockets at five seconds.
+      // Control reads after a held action must not race a closing socket.
+      extraHTTPHeaders: { Origin: app.baseURL, Connection: "close" },
       timeout: 20_000,
     });
     try {
@@ -350,13 +356,19 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 
 export { expect };
 
+export async function workspaceHeaders(api: APIRequestContext) {
+  const { databaseInstanceId } = await json<{ databaseInstanceId: string }>(api, "get", "/v1/health");
+  return { "Expected-Database-Instance-Id": databaseInstanceId };
+}
+
 export async function json<T = Record<string, unknown>>(
   api: APIRequestContext,
   method: "get" | "post" | "put" | "patch" | "delete",
   url: string,
   data?: unknown,
+  headers?: Record<string, string>,
 ): Promise<T> {
-  const result = await api[method](url, data === undefined ? {} : { data });
+  const result = await api[method](url, { ...(data === undefined ? {} : { data }), ...(headers ? { headers } : {}) });
   expect(
     result.ok(),
     `${method.toUpperCase()} ${url}: ${await result.text()}`,

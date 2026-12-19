@@ -12,6 +12,22 @@ from copy import deepcopy
 UNRESOLVED_EVIDENCE_REVIEWS = ("disputed", "cannot_confirm")
 
 
+ATTESTATION_KEYS = ("age_18_plus", "background_check_consent", "felony_conviction", "previously_worked_at_employer")
+
+
+def valid_application_declarations(document: dict) -> bool:
+    """Match the Profile wire contract without treating strings or numbers as consent."""
+    answers = document.get("application_attestations", {})
+    preferences = document.get("application_preferences", {})
+    if not isinstance(answers, dict) or not isinstance(preferences, dict):
+        return False
+    extra = answers.get("additional", {})
+    return (all(answers.get(key) is None or isinstance(answers[key], bool) for key in ATTESTATION_KEYS)
+            and isinstance(extra, dict)
+            and all(value is None or isinstance(value, (bool, str)) for value in extra.values())
+            and isinstance(preferences.get("how_heard", ""), str))
+
+
 def canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -93,6 +109,10 @@ class ProfileSnapshot:
     @property
     def document(self) -> dict:
         return self.to_dict()["document"]
+
+    @property
+    def application_declarations_valid(self) -> bool:
+        return valid_application_declarations(self.document)
 
     @property
     def roles(self) -> tuple[dict, ...]:

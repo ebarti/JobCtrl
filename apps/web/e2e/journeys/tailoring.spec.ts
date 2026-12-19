@@ -10,6 +10,7 @@ import {
   type ExternalCall,
 } from "../harness/fixtures.js";
 import {
+  acceptBaseline,
   baseline,
   createBaseline,
   createPosting,
@@ -287,6 +288,54 @@ test("Fit retains grouped wording coverage across two unrelated Requirements pub
   expect(current(resumes[0]!).renders).toHaveLength(1);
 });
 
+test("editing, deferring and rejecting alternatives preserve the current wording and accepted PDF", async ({ api, app, page }) => {
+  const { library } = await createBaseline(api);
+  const achievement = library.roles[0]!.achievements[0]!;
+  const original = library.variants.find(row => row.variant_id === achievement.baseline_variant_id)!;
+  const job = await createPosting(api, "wording-decisions");
+  const accepted = await acceptBaseline(api, job.job_id, library.profileVersion);
+  const exportPdf = async () => {
+    const response = await api.get(`/v1/resumes/${accepted.resume_id}/export?format=pdf&accepted=true`);
+    expect(response.status()).toBe(200);
+    return response.body();
+  };
+  const bytes = await exportPdf();
+  const path = "/v1/profile/wording";
+  const read = () => json<Library>(api, "get", path);
+  const card = (text: string) => page.getByRole("article").filter({ has: page.getByText(text, { exact: true }) });
+  for (const [decision, status, draft] of [
+    ["Defer", "deferred", "Documented recovery for the workflow service."],
+    ["Reject", "rejected", "Implemented a workflow service and documented recovery."],
+  ] as const) {
+    const proposed = await json<Library>(api, "post", path, {
+      expectedProfileVersion: (await read()).profileVersion, achievementId: achievement.achievement_id,
+      sourceRefs: achievement.source_refs, text: draft,
+    });
+    const variant = proposed.variants.find(row => row.text === draft)!;
+    const latest = async () => (await read()).variants.find(row => row.variant_id === variant.variant_id);
+    await page.goto("/profile");
+    let text: string = draft;
+    if (decision === "Defer") {
+      text = "Documented the recovery process for the durable workflow service.";
+      await card(draft).getByRole("button", { name: "Edit draft", exact: true }).click();
+      await card(draft).getByLabel("Wording text").fill(text);
+      await card(draft).getByRole("button", { name: "Save wording draft" }).click();
+      await expect.poll(latest).toMatchObject({
+        text, status: "pending", revision: variant.revision + 1, approval_id: null, source_refs: achievement.source_refs,
+      });
+    }
+    await card(text).getByRole("button", { name: decision, exact: true }).click();
+    await expect.poll(latest).toMatchObject({ text, status, approval_id: null });
+    await page.reload();
+    const saved = await read();
+    expect(saved.variants.find(row => row.variant_id === original.variant_id)).toEqual(original);
+    expect(saved.variants.filter(row => row.achievement_id === achievement.achievement_id && row.status === "approved"))
+      .toEqual([original]);
+    expect(await exportPdf()).toEqual(bytes);
+  }
+  expect(app.external.calls.filter(call => call.path === "/model")).toEqual([]);
+});
+
 test("a tailored draft uses the relevant approved wording and a failed refresh retains the accepted PDF", async ({
   page,
   api,
@@ -383,6 +432,7 @@ test("a tailored draft uses the relevant approved wording and a failed refresh r
     .getByRole("button", { name: "Update affected matches", exact: true })
     .click();
   const firstManualResponse = await firstManualAdmission;
+  const wordingAdmittedAt = performance.now();
   expect(firstManualResponse.status()).toBe(202);
   expect(firstManualResponse.request().postDataJSON()).toMatchObject({ job_ids: [posting.job_id], prepare_wording: true });
   const firstManualRun = (await firstManualResponse.json()) as {
@@ -410,6 +460,7 @@ test("a tailored draft uses the relevant approved wording and a failed refresh r
   const proposedVariant = proposed!.variants.find(
     (variant) => variant.text === alternative,
   )!;
+  const pendingAt = performance.now();
   expect(proposedVariant.approval_id).toBeNull();
   expect(
     (await json<Fit>(api, "get", `/v1/jobs/${posting.job_id}/fit`)).score.score,
@@ -420,6 +471,15 @@ test("a tailored draft uses the relevant approved wording and a failed refresh r
     has: page.getByText(alternative, { exact: true }),
   });
   await expect(wording.getByText(alternative, { exact: true })).toBeVisible();
+  const visibleAt = performance.now();
+  await testInfo.attach("wording-preparation-timing", {
+    body: JSON.stringify({
+      provider: "controlled",
+      admissionToPendingMs: Math.round(pendingAt - wordingAdmittedAt),
+      admissionToVisibleMs: Math.round(visibleAt - wordingAdmittedAt),
+    }),
+    contentType: "application/json",
+  });
   await wording
     .getByRole("button", { name: "Approve exact wording", exact: true })
     .click();

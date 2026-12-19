@@ -32,18 +32,18 @@
     {
       "id": "chromium-core-headless-archive",
       "componentId": "chromium-core",
-      "version": "156.0.8078.4",
-      "url": "https://cdn.playwright.dev/builds/cft/156.0.8078.4/mac-arm64/chrome-headless-shell-mac-arm64.zip",
-      "sha256": "94e4337b70cbc5638f0935fbc46b9f242bc7416f657e3fbe924baf348404b53d",
+      "version": "160.0.8195.19",
+      "url": "https://cdn.playwright.dev/builds/cft/160.0.8195.19/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+      "sha256": "b3d3f679305164de15141ae6d47ee77684aeaf27df18385e0e511601e38ca3da",
       "archiveType": "zip",
       "license": "BSD-3-Clause"
     },
     {
       "id": "playwright-mcp-archive",
       "componentId": "playwright-mcp",
-      "version": "0.0.83",
-      "url": "https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.83.tgz",
-      "sha256": "f0014a13361b1ee2d8607a4e187868ab9a6e8ac637dbcd66e4af43f738d0c8cb",
+      "version": "0.0.87",
+      "url": "https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.87.tgz",
+      "sha256": "f5edce9e8ec1bc03bf6450f2923fba1749e4ce9681969a3426a721fcb7fa3033",
       "archiveType": "tar.gz",
       "license": "Apache-2.0"
     }

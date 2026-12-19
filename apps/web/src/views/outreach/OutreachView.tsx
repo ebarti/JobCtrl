@@ -51,12 +51,9 @@ export function OutreachView() {
         actions={
           <>
             <DueFollowUpsBadge />
-            {!data || hasContacts ? (
-              <>
-                <ContactImportButton />
-                <ContactCreateButton />
-              </>
-            ) : null}
+            {/* Keep dialogs mounted while a commit refreshes the list. */}
+            <ContactImportButton />
+            <ContactCreateButton />
           </>
         }
       />
@@ -107,12 +104,6 @@ export function OutreachView() {
                 filtersActive
                   ? "Adjust the filters, or add a contact for this job or employer."
                   : "Add a contact manually or import CSV or vCard content to build your outreach list."
-              }
-              action={
-                <div className="contacts-empty-actions">
-                  <ContactCreateButton />
-                  <ContactImportButton />
-                </div>
               }
             />
           </div>

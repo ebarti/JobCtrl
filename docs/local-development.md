@@ -18,7 +18,7 @@ scripts/install
 ```
 
 `scripts/install` is the first-run path for new contributors. It checks for
-Node.js 22.13 or newer, Corepack, uv (the Python worker needs Python 3.11 or
+Node.js 22.13 or newer, Corepack, uv (the Python worker needs Python 3.11.5 or
 newer), PostgreSQL 17 runtime tools, and Go 1.24 or newer on macOS, offers
 Homebrew installs for missing machine-level tools when available, then runs the
 repository dependency setup: frozen corepack pnpm install, uv sync, and Playwright
@@ -365,10 +365,10 @@ Maintainer approval remains required for workflow runs from external forks.
 The current CI configuration runs trusted privacy admission, direct static
 checks, and the complete Python/Chromium journey lane defined by
 `.github/workflows/ci-e2e.yml`. Admission examines the candidate before candidate
-code or dependencies run. The journey lane uses eight Playwright shards on
-separate runners. Each builds once and exercises the real application with two
-workers, zero retries, and the same case and suite deadlines as the local
-command above. Every shard retains separately named evidence, even when another
+code or dependencies run. The journey lane uses eighteen Playwright shards
+and a separate Search capacity job. Each builds once and exercises the real
+application with up to two workers, zero retries, and the same case and suite
+deadlines as the local command above. Every shard retains separately named evidence, even when another
 shard fails. The **Browser / UI checks** aggregate requires every shard to pass.
 See [Reliability & QA](local-reliability-qa.md) and the
 [hosted scheduling record](developer/qa/python-journeys.md#hosted-scheduling-follow-up).

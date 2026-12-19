@@ -1,4 +1,4 @@
-import { link, lstat, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { APIRequestContext, Locator, Page, Response } from "@playwright/test";
 
@@ -921,6 +921,110 @@ test("Jobs keeps selected actions compact while secondary workflows preserve the
   await actions.getByRole("button", { name: "Clear selection", exact: true }).click();
   await expect(actions).toHaveCount(0);
   for (const job of [first, second]) await expect(table.getByRole("checkbox", { name: `Select ${job.title}`, exact: true })).not.toBeChecked();
+  expect(app.external.calls).toHaveLength(0);
+});
+
+test("single and all-matching permanent deletion roll back the saved graph and PDF on a failed commit", async ({ api, app }) => {
+  const { profile } = await createBaseline(api);
+  const target = await capture(api, "rollback-target", "Synthetic Rollback Target");
+  const peer = await capture(api, "rollback-peer", "Synthetic Rollback Peer");
+  const late = await capture(api, "rollback-late", "Synthetic Later Deletion");
+  const resume = await acceptBaseline(api, target.job_id, profile.profileVersion);
+  const pdf = path.join(app.workspace, "resumes-artifacts", `${current(resume).renders[0]!.artifact_id}.pdf`);
+  const original = await readFile(pdf);
+  const deleted = async () => (await json<Query>(api, "get", "/v1/jobs/query?job_state=deleted")).rows;
+  for (const job of [target, peer]) await json(api, "post", `/v1/jobs/${job.job_id}/delete`, {});
+  const preview = (data: object) => json<{ jobIds: string[]; selectionId: string }>(api, "post", "/v1/jobs/permanent-delete-selection", data);
+  const single = await preview({ jobIds: [target.job_id] });
+  const all = await preview({ query: {} });
+  expect(all.jobIds.slice().sort()).toEqual([target.job_id, peer.job_id].sort());
+  await json(api, "post", `/v1/jobs/${late.job_id}/delete`, {});
+  const before = await deleted();
+  expect(before).toHaveLength(3);
+  const bulk = "/v1/jobs/bulk-delete-permanent";
+  for (const [route, selection] of [
+    [`/v1/jobs/${target.job_id}/permanent-delete`, single], [bulk, all],
+  ] as const) {
+    await app.withCommitConstraint("delete", async () => {
+      const result = await api.post(route, { data: { selectionId: selection.selectionId } });
+      expect(result.status()).toBe(500);
+      expect(await result.json()).toMatchObject({ error: { code: "internal_error" } });
+    });
+    expect(await deleted()).toEqual(before);
+    expect((await readFile(pdf)).equals(original)).toBe(true);
+  }
+  await app.restartApi();
+  expect(await deleted()).toEqual(before);
+  const retry = () => json<{ jobIds: string[]; replayed: boolean }>(api, "post", bulk, { selectionId: all.selectionId });
+  expect(await retry()).toMatchObject({ jobIds: all.jobIds, replayed: false });
+  expect(await retry()).toMatchObject({ jobIds: all.jobIds, replayed: true });
+  expect((await deleted()).map((row) => row.job.job_id)).toEqual([late.job_id]);
+  await expect(lstat(pdf)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("the reviewed deletion survives a dropped request and a lost commit reply without deleting twice", async ({
+  api, app, page, allowRequestFailure,
+}) => {
+  const target = await capture(api, "lost-reply", "Synthetic Reviewed Opening");
+  const peer = await capture(api, "outside-review", "Synthetic Unselected Opening");
+  const targetPath = `/v1/jobs/${target.job_id}`;
+  for (const job of [target, peer]) await json(api, "post", `/v1/jobs/${job.job_id}/delete`, {});
+  const deleted = async () => (await json<{ jobs: Job[] }>(api, "get", "/v1/jobs?status=deleted&include_hidden=true")).jobs;
+  const before = await deleted();
+  expect(before.map((job) => job.job_id).sort()).toEqual([target.job_id, peer.job_id].sort());
+  const retained = before.filter((job) => job.job_id === peer.job_id);
+  const committed = async () => {
+    const { events } = await json<{ events: { aggregateId: string; payload: { action?: string } }[] }>(
+      api, "get", "/v1/activity?type=JobUpdated&limit=50",
+    );
+    return events.filter((event) => event.aggregateId === target.job_id && event.payload.action === "permanent-delete");
+  };
+  await page.goto("/jobs?grid=v1&job_state=deleted");
+  await page.getByRole("checkbox", { name: `Select ${target.title}`, exact: true }).check();
+  await page.getByRole("button", { name: "Review permanent deletion", exact: true }).click();
+  const review = page.getByRole("region", { name: "Review permanent deletion", exact: true });
+  await review.getByLabel("Type DELETE to confirm", { exact: true }).fill("DELETE");
+  const confirm = review.getByRole("button", { name: "Permanently delete reviewed jobs", exact: true });
+  const path = "**/v1/jobs/bulk-delete-permanent";
+  const drop = async (afterCommit: boolean) => {
+    await page.route(path, async (route) => {
+      if (afterCommit) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        expect(await response.json()).toMatchObject({ deletionCommitted: true, replayed: false, jobIds: [target.job_id] });
+      }
+      const failed = page.waitForEvent("requestfailed", { predicate: (request) => request === route.request() });
+      await route.abort("failed");
+      allowRequestFailure(await failed, "net::ERR_FAILED");
+    }, { times: 1 });
+    const request = page.waitForRequest(path);
+    await confirm.click();
+    await expect(page.getByRole("alert").filter({ hasText: "The saved job selection remains available." })).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    return (await request).postDataJSON();
+  };
+  const reviewed = await drop(false);
+  expect(reviewed).toMatchObject({ jobIds: [target.job_id], selectionId: expect.any(String) });
+  expect(await deleted()).toEqual(before);
+  expect(await committed()).toHaveLength(0);
+  expect(await drop(true)).toEqual(reviewed);
+  expect((await api.get(targetPath)).status()).toBe(404);
+  expect(await deleted()).toEqual(retained);
+  const events = await committed();
+  expect(events).toHaveLength(1);
+  const retry = page.waitForResponse(path);
+  await confirm.click();
+  const replay = await retry;
+  expect(replay.request().postDataJSON()).toEqual(reviewed);
+  expect(await replay.json()).toMatchObject({ deletionCommitted: true, replayed: true, jobIds: [target.job_id] });
+  await expect(review).toHaveCount(0);
+  // The replay has settled. Detach background Jobs reads before the
+  // deliberate outage, then verify durable history through the restarted API.
+  await page.goto("about:blank");
+  await app.restartApi();
+  expect(await committed()).toEqual(events);
+  expect(await deleted()).toEqual(retained);
+  expect((await api.get(targetPath)).status()).toBe(404);
   expect(app.external.calls).toHaveLength(0);
 });
 

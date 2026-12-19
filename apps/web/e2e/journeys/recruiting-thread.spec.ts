@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { expect, json, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
+import { expect, json, workspaceHeaders, modelCall, test, type ExternalCall } from "../harness/fixtures.js";
 import { createPosting } from "./core-data.js";
 
 const mailbox = "researcher@example.com";
@@ -72,7 +72,7 @@ test("recruiting mail verifies the account and bounds its review to the selected
     if (posting === unrelated) {
       await json(api, "post", `${path}/${outcome.outcomeId}/corrections`, {
         requestId: randomUUID(), expectedHeadId: null, action: "void", reason: "Synthetic mistaken interview record.",
-      });
+      }, await workspaceHeaders(api));
     }
   }
   // This anchor overlaps the scan's first morning but expires before the

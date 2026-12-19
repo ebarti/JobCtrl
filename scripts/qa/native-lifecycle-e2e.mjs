@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
-import {chmod, cp, mkdir, mkdtemp, readFile, readlink, readdir, rename, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {chmod, cp, mkdir, mkdtemp, readFile, readlink, readdir, realpath, rename, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,12 @@ for(let i=2;i<process.argv.length;i+=2) {
 }
 const suite=args.get('suite') ?? 'all';
 assert(['all','lifecycle','custody','reduced','credentials','recovery'].includes(suite),'--suite must be all, lifecycle, custody, reduced, credentials or recovery');
+const signedDir=args.get('signed-release-dir');
+if(signedDir!==undefined){
+ assert.equal(suite,'recovery','Signed recovery uses only the bounded recovery suite');
+ assert(path.isAbsolute(signedDir) && path.isAbsolute(args.get('installer') ?? ''),'Supply the absolute signed release directory and verified installer');
+ assert(!args.has('launcher') && !args.has('api-port'),'The signed payload owns its launcher and API port');
+}
 const lifecycleSelected=suite==='all'||suite==='lifecycle';
 const custodySelected=suite==='all'||suite==='custody';
 const recoverySelected=lifecycleSelected||suite==='recovery';
@@ -27,7 +33,7 @@ assert.equal(process.platform,'darwin','Native lifecycle qualification requires 
 assert.equal(process.arch,'arm64','The native distribution currently supports arm64');
 const taskParent=path.resolve(args.get('output-parent') ?? os.tmpdir());
 await mkdir(taskParent,{recursive:true,mode:0o700});
-const root=await mkdtemp(path.join(taskParent,'jobctrl-native-lifecycle-'));
+const root=await mkdtemp(path.join(await realpath(taskParent),'jobctrl-native-lifecycle-'));
 const home=path.join(root,'home'), workspace=path.join(root,'workspace'), runtime=path.join(root,'runtime');
 for(const dir of [home,workspace,path.join(root,'tmp'),path.join(root,'bin')]) await mkdir(dir,{recursive:true,mode:0o700});
 const python=path.resolve(args.get('python') ?? path.join(repo,'workers/automation/.venv/bin/python'));
@@ -120,7 +126,36 @@ async function payload(sequence){
  await put(path.join(out,'descriptor.sig'),JSON.stringify({schemaVersion:1,status:'unsigned-local',algorithm:'ed25519',keyId:'local-development',signature:null})+'\n');
  return {buildId,out,payload};
 }
-async function install(release,{stage=false,commandEnv=env}={}){return run(installer,['--allow-unsigned-local','--home',runtime,'--descriptor-file',path.join(release.out,'descriptor.json'),'--signature-file',path.join(release.out,'descriptor.sig'),'--archive-file',path.join(release.out,'payload.zip'),'--json',...(stage?['--stage-only']:[])],{commandEnv});}
+async function install(release,{stage=false,commandEnv=env}={}){
+ return run('/bin/sh',['-c','umask 077; exec "$@"','jobctrl-qa-installer',installer,
+  '--allow-unsigned-local','--home',runtime,'--descriptor-file',path.join(release.out,'descriptor.json'),
+  '--signature-file',path.join(release.out,'descriptor.sig'),'--archive-file',path.join(release.out,'payload.zip'),
+  '--json',...(stage?['--stage-only']:[])],{commandEnv});
+}
+// Exercise the signed cached acquisition path without changing user-level
+// exposure, using the same private HOME, runtime and workspace as the fixture.
+async function installSignedRecovery(directory){
+ const pointer=await json(path.join(directory,'channel-pointer.json'));
+ const descriptorFile=path.join(directory,'release-descriptor.json');
+ const bytes=await readFile(descriptorFile);
+ assert.equal(digest(bytes),pointer.descriptor.sha256);
+ const descriptor=JSON.parse(bytes);
+ assert.equal(descriptor.buildId,pointer.buildId);
+ assert.equal(descriptor.channel,'stable');
+ const archive=path.join(directory,path.basename(new URL(descriptor.artifact.url).pathname));
+ await run('/usr/bin/codesign',['--verify','--strict',installer]);
+ const installResult=await run(installer,['--source','homebrew','--home',runtime,
+  '--descriptor-url',pointer.descriptor.url,'--descriptor-file',descriptorFile,
+  '--signature-file',descriptorFile+'.sig','--archive-file',archive,'--json']);
+ const receipt=JSON.parse(installResult.stdout);
+ assert.equal(receipt.buildId,pointer.buildId);
+ assert.equal(receipt.descriptorSha256,pointer.descriptor.sha256);
+ assert.equal(receipt.artifactSha256,descriptor.artifact.sha256);
+ assert.equal(receipt.manifestSha256,descriptor.artifact.manifestSha256);
+ await run('/usr/bin/codesign',['--verify','--strict',selector]);
+ return receipt;
+}
+
 async function verifyCurlReinstall(candidate) {
   const directory = path.join(root, 'curl-reinstall');
   const user = path.join(directory, 'user');
@@ -192,12 +227,9 @@ print(file)`,workspace,socket]);
  return result.stdout.trim();
 }
 
-async function raceRollbackWithSettledCall(first){
+async function atReleaseCheckpoint(argv,pause,operation) {
  await put(path.join(root,'.jobctrl-release-qa'),'jobctrl-release-qa-v1\n',0o600);
- const before=await liveAuthority();
- const oldWorker=(await api('/v1/health')).worker.pid;
- const pause='rollback_prechecked';
- const child=spawn(selector,['rollback','--to',first.buildId],{
+ const child=spawn(selector,argv,{
   env:{...env,TMPDIR:path.dirname(taskParent),JOBCTRL_RELEASE_QA_ROOT:root,JOBCTRL_RELEASE_QA_PAUSE:pause},
   stdio:['ignore','ignore','pipe'],
  });
@@ -210,14 +242,24 @@ async function raceRollbackWithSettledCall(first){
  const timeout=setTimeout(()=>{child.kill('SIGCONT');child.kill('SIGTERM');},300000);
  try{
   await ready;
-  await workspaceSql("INSERT INTO app_model_calls(receipt_id,operation,provider,model,lane,prompt_version,input_fingerprint,created_at,status,owner_pid,provider_started,input_tokens,output_tokens,cost_usd,cost_source) VALUES('qa-late','native.qa','synthetic','synthetic','interactive','1','hash','2026-11-25T00:00:00Z','completed',0,1,10,10,0.2,'usage')");
+  await operation();
   child.kill('SIGCONT');
-  assert.notEqual(await ended,0);assert.match(diagnostics,/revert approvals, submission or provider receipts/);
-  assert.deepEqual(await liveAuthority(),before);
-  const restored=await api('/v1/health');assert.equal(restored.worker.status,'healthy');assert.notEqual(restored.worker.pid,oldWorker);
-  const kept=await workspaceSql("SELECT count(*) FROM app_model_calls WHERE receipt_id='qa-late'");assert.equal(kept.stdout.trim(),'1');
-  await workspaceSql("DELETE FROM app_model_calls WHERE receipt_id='qa-late'");
+  const code=await ended;
+  return {code,diagnostics};
  }finally{clearTimeout(timeout);if(child.exitCode===null && child.signalCode===null){child.kill('SIGCONT');child.kill('SIGTERM');await ended;}}
+}
+
+async function raceRollbackWithSettledCall(first){
+ const before=await liveAuthority();
+ const oldWorker=(await api('/v1/health')).worker.pid;
+ const {code,diagnostics}=await atReleaseCheckpoint(['rollback','--to',first.buildId],'rollback_prechecked',async()=>{
+  await workspaceSql("INSERT INTO app_model_calls(receipt_id,operation,provider,model,lane,prompt_version,input_fingerprint,created_at,status,owner_pid,provider_started,input_tokens,output_tokens,cost_usd,cost_source) VALUES('qa-late','native.qa','synthetic','synthetic','interactive','1','hash','2026-11-25T00:00:00Z','completed',0,1,10,10,0.2,'usage')");
+ });
+ assert.notEqual(code,0);assert.match(diagnostics,/revert approvals, submission or provider receipts/);
+ assert.deepEqual(await liveAuthority(),before);
+ const restored=await api('/v1/health');assert.equal(restored.worker.status,'healthy');assert.notEqual(restored.worker.pid,oldWorker);
+ const kept=await workspaceSql("SELECT count(*) FROM app_model_calls WHERE receipt_id='qa-late'");assert.equal(kept.stdout.trim(),'1');
+ await workspaceSql("DELETE FROM app_model_calls WHERE receipt_id='qa-late'");
  passed('settlement-between-precheck-and-drain-restarts-previous-release-and-preserves-receipt');
 }
 
@@ -259,15 +301,33 @@ with psycopg.connect(host=sys.argv[1],port=5432,user='jobctrl',dbname='jobctrl')
  }
 }
 
-async function automaticRecovery(artifact) {
+async function automaticRecovery(artifact, signedReceipt) {
  const initial=await currentNativeState();
  const statePath=path.join(runtime,'instances',initial.instanceId,'state.json');
  const previousHealth=await api('/v1/health');
+ assert.equal(initial.canonicalStateDir,workspace);
+ if(signedReceipt){
+  assert.equal(initial.buildId,signedReceipt.buildId);
+  assert.equal(initial.manifestSha256,signedReceipt.manifestSha256);
+ }
+ let crashTime;
+ async function crash(name,record){
+  const current=await currentNativeState();
+  assert.equal(current.canonicalStateDir,workspace);
+  assert.equal(current.instanceId,initial.instanceId);
+  assert.equal(current.buildId,initial.buildId);
+  assert.deepEqual(current.components[name],record);
+  assert(!record.exitedAt && record.pid>1);
+  const health=await api('/v1/health');
+  assert.equal(health.databaseInstanceId,previousHealth.databaseInstanceId);
+  assert.equal(name==='worker'?health.worker.pid:health.apiPid,record.pid);
+  crashTime=performance.now();
+  process.kill(record.pid,'SIGKILL');
+ }
  const acceptedBytes=await readFile(artifact);
  const records=async()=>json(statePath);
- async function replace(name, trigger=(record)=>process.kill(record.pid,'SIGKILL')) {
+ async function replace(name, trigger=(record)=>crash(name,record)) {
   const prior=await records();
-  const started=performance.now();
   await trigger(prior.components[name]);
   await awaitRecovery(async()=>{
    const state=await records();
@@ -284,7 +344,7 @@ async function automaticRecovery(artifact) {
   assert.equal(health.databaseInstanceId,previousHealth.databaseInstanceId);
   assert.equal(health.apiPid,after.components.api.pid);
   assert.equal(health.worker.pid,after.components.worker.pid);
-  recoveryMilliseconds[name]=Math.round(performance.now()-started);
+  recoveryMilliseconds[name]=Math.round(performance.now()-crashTime);
   assert.equal((await api('/v1/settings')).targetCriteria,'native-original');
   assert.deepEqual(await readFile(artifact),acceptedBytes);
   assert(await alive(control.pid));
@@ -298,8 +358,7 @@ async function automaticRecovery(artifact) {
   const runPath=`/v1/action-runs/${admitted.runId}`;
   await awaitRecovery(async()=>(await api(runPath)).status==='running',
    'The DBOS action never started before fault injection',15000);
-  assert.equal((await api('/v1/health')).worker.pid,record.pid);
-  process.kill(record.pid,'SIGKILL');
+  await crash('worker',record);
  }));
  const runPath=`/v1/action-runs/${admitted.runId}`;
  await awaitRecovery(async()=>(await api(runPath)).status==='failed',
@@ -315,7 +374,7 @@ async function automaticRecovery(artifact) {
  assert.deepEqual(await readFile(artifact),acceptedBytes);
  passed('active-read-only-action-retains-run-and-workflow-id-and-settles-once');
  const replacement=await records();
- process.kill(replacement.components.worker.pid,'SIGKILL');
+ await crash('worker',replacement.components.worker);
  await dead(replacement.components.worker.pid);
  const logPath=path.join(path.dirname(replacement.components.worker.logPath),'supervisor.log');
  await awaitRecovery(async()=>/worker: manual Stop\/Start required; automatic attempt already used/.test(await readFile(logPath,'utf8')),
@@ -332,8 +391,21 @@ async function automaticRecovery(artifact) {
  assert.equal((await api('/v1/health')).databaseInstanceId,previousHealth.databaseInstanceId);
  passed('repeated-crash-keeps-original-cause-and-requires-a-manual-restart');
  const beforeStop=await records();
- process.kill(beforeStop.components.api.pid,'SIGKILL');
- await stop();
+ await crash('api',beforeStop.components.api);
+ if(signedReceipt){
+  // Exercise the published CLI with its actual verification time.
+  await stop();
+ }else{
+  // Force even a tiny fixture to outrun the one-second backoff. Stop
+  // has announced intent but hasn't taken selection or control yet.
+  const {code,diagnostics}=await atReleaseCheckpoint(['stop'],'stop_announced',async()=>{
+   await awaitRecovery(async()=>(await readFile(logPath,'utf8')).includes('cannot exclude a pending Stop'),
+    'Recovery did not observe Stop during release verification');
+   assert.equal((await records()).components.api.pid,beforeStop.components.api.pid);
+  });
+  assert.equal(code,0,diagnostics);
+  for(const pid of await childPids())await dead(pid);
+ }
  const afterStop=await records();
  assert(afterStop.stoppedAt&&afterStop.ownershipVerified);
  assert.equal(afterStop.components.api.pid,beforeStop.components.api.pid);
@@ -670,17 +742,23 @@ async function verifyCleanup(){
 const started=Date.now();let installed=false,control;
 try{
  for(const port of [apiPort])await freePort(port);
- if(!args.has('launcher')||!args.has('installer')){
-  const compileEnv={...process.env,GOCACHE:path.join(root,'go-cache')};
-  await run(args.get('go')??'go',['build','-buildvcs=false','-ldflags',`-X github.com/ebarti/jobctrl/launcher/internal/launcher.manifestAPIPort=${apiPort}`,'-o',path.join(root,'bin')+'/', './cmd/jobctrl','./cmd/jobctrl-installer'],{commandEnv:compileEnv,cwd:path.join(repo,'launcher'),timeout:60000});
+ let first, signedReceipt;
+ if(signedDir){
+  signedReceipt=await installSignedRecovery(signedDir);
+ }else{
+  if(!args.has('launcher')||!args.has('installer')){
+   const compileEnv={...process.env,GOCACHE:path.join(root,'go-cache')};
+   await run(args.get('go')??'go',['build','-buildvcs=false','-ldflags',`-X github.com/ebarti/jobctrl/launcher/internal/launcher.manifestAPIPort=${apiPort}`,'-o',path.join(root,'bin')+'/', './cmd/jobctrl','./cmd/jobctrl-installer'],{commandEnv:compileEnv,cwd:path.join(repo,'launcher'),timeout:60000});
+  }
+  pythonInfo=JSON.parse((await run(python,['-I','-B','-c','import json,sys,sysconfig,pathlib,jobctrl.app.server,jobctrl.app.worker; print(json.dumps({"executable":str(pathlib.Path(sys.executable).resolve()),"base_prefix":sys.base_prefix,"purelib":sysconfig.get_path("purelib"),"version":f"{sys.version_info.major}.{sys.version_info.minor}"}))'])).stdout);
+  await cp(path.join(repo,'workers/automation/src/jobctrl'),path.join(root,'application-source'),{recursive:true,filter:source=>!source.split(path.sep).includes('__pycache__')&&!source.endsWith('.pyc')});
+  if(suite==='custody')await put(path.join(workspace,'.qa-custody'),'owned native process control\n',0o600);
+  first=await payload(1);
+  if(lifecycleSelected)await verifyCurlReinstall(first);
+  await install(first);
  }
- pythonInfo=JSON.parse((await run(python,['-I','-B','-c','import json,sys,sysconfig,pathlib,jobctrl.app.server,jobctrl.app.worker; print(json.dumps({"executable":str(pathlib.Path(sys.executable).resolve()),"base_prefix":sys.base_prefix,"purelib":sysconfig.get_path("purelib"),"version":f"{sys.version_info.major}.{sys.version_info.minor}"}))'])).stdout);
- await cp(path.join(repo,'workers/automation/src/jobctrl'),path.join(root,'application-source'),{recursive:true,filter:source=>!source.split(path.sep).includes('__pycache__')&&!source.endsWith('.pyc')});
- if(suite==='custody')await put(path.join(workspace,'.qa-custody'),'owned native process control\n',0o600);
+ installed=true;
  control=spawn('/bin/sleep',['3600'],{env:{},stdio:'ignore'});
- const first=await payload(1);
- if(lifecycleSelected)await verifyCurlReinstall(first);
- await install(first);installed=true;
  await run(selector,['start','--no-open']);
  const health=await api('/v1/health');assert.equal(health.application,'jobctrl-python');assert.equal(health.worker.status,'healthy');
  const actions=JSON.parse((await run(selector,['actions'])).stdout);assert(Array.isArray(actions.actions)&&actions.actions.length>0,'Installed CLI did not dispatch canonical application actions');
@@ -691,7 +769,7 @@ try{
  await api('/v1/settings','PATCH',{expectedRevision:settings.revision,targetCriteria:'native-original',aiExecutionPolicy:{enabled:false},applyAutomationEnabled:false,compensationAutomationEnabled:false});
  passed('compiled-installer-start-real-python-worker-postgres-dbos-and-canonical-cli');
  const artifact=recoverySelected?await acceptedArtifactFixture():null;
- if(recoverySelected)await automaticRecovery(artifact);
+ if(recoverySelected)await automaticRecovery(artifact,signedReceipt);
  const second=lifecycleSelected?await payload(2):null;
  if(lifecycleSelected)await lifecycle(first,second,artifact);
  if(suite==='reduced')await reducedLifecycle(first,await payload(2));
@@ -711,7 +789,14 @@ try{
  const required=lifecycleSelected?['coherent-paired-backup-readback-and-restart','explicit-rollback-restores-postgres-and-dbos-with-previous-generation-preserved','legacy-start-backup-update-rollback-refuse-with-exact-source-preservation']:[];
  if(custodySelected)required.push('malformed-linked-wrong-boot-receipts-refuse-before-process-or-registry-mutation','owned-new-session-term-ignoring-children-cleaned-after-parents-exit-peer-preserved','failed-start-preserves-live-state-and-resumes-forward-with-correct-pair-receipts');
  for(const name of required)assert(cases.includes(name),`Selected ${suite} suite did not execute ${name}`);
- const report={status:'passed',suite,scriptSha256,root,cases,cleanup,recoveryMilliseconds,nativeBinaries:{launcherSha256:digest(await readFile(launcher)),installerSha256:digest(await readFile(installer))},databaseIdentity:{engine:'postgresql',schemaVersion:2,workflow:'dbos'},orphanCount:cleanup.orphanPidsVerifiedAbsent.length,elapsedSeconds:(Date.now()-started)/1000,qualification:'local synthetic payload, real application/runtime; signed/notarized published predecessor remains a distinct release gate'};
+ const report={
+  status:'passed',suite,scriptSha256,root,cases,cleanup,recoveryMilliseconds,signedReceipt,
+  nativeBinaries:{launcherSha256:digest(await readFile(signedReceipt?selector:launcher)),installerSha256:digest(await readFile(installer))},
+  databaseIdentity:{engine:'postgresql',schemaVersion:2,workflow:'dbos'},
+  orphanCount:cleanup.orphanPidsVerifiedAbsent.length,elapsedSeconds:(Date.now()-started)/1000,
+  qualification:signedReceipt?'signed stable archive, isolated synthetic workspace and controlled recovery faults'
+   :'local synthetic payload, real application/runtime; signed/notarized published predecessor remains a distinct release gate',
+ };
  await put(path.join(root,'result.json'),JSON.stringify(report,null,2)+'\n',0o600);console.log(JSON.stringify(report,null,2));
 }finally{
  if(installed)await run(selector,['stop'],{acceptFailure:true}).catch(()=>{});

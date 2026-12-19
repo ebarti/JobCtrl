@@ -45,7 +45,11 @@ billing or semantic accuracy.
 For a Codex subscription with a weekly limit, the gateway binds account
 observations to the workspace, the account binding and the provider's actual
 weekly window. Admission stores the settings revision and its observation with
-the model receipt. One workspace serializes affected Codex dispatches. A check
+the model receipt. The gateway retains each binding's last usage and reset
+while its window remains active. A contradictory reading cannot lower usage
+or clear a refusal of included usage. Only a consistent window with explicit
+permission clears that refusal. Other bindings remain private to admission.
+One workspace serializes affected Codex dispatches. A check
 during a running call can request interruption. Any usage still unsettled
 retains that status across restart. Per-thread credit estimates and total
 account usage have different units and ownership. The public usage read

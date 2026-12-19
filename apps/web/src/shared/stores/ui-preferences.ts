@@ -1,9 +1,7 @@
 import { create } from "zustand";
-import { persist, type StorageValue } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 
-import { LocalStorageAdapter } from "../adapters/local/LocalStorageAdapter.js";
-import type { StoragePort } from "../ports/StoragePort.js";
-
+import { preferenceStorage } from "./preference-storage.js";
 import { isColorScheme, isFontScheme, type ColorScheme, type FontScheme } from "./appearance-options.js";
 
 export type Theme = "light" | "dark";
@@ -23,9 +21,6 @@ interface UiPreferencesState {
   setSidebarOpen: (sidebarOpen: boolean) => void;
 }
 
-// The empty prefix retains the existing jh:ui-preferences browser key.
-const preferenceStorage: StoragePort = new LocalStorageAdapter("");
-
 export const useUiPreferencesStore = create<UiPreferencesState>()(
   persist(
     (set) => ({
@@ -44,11 +39,7 @@ export const useUiPreferencesStore = create<UiPreferencesState>()(
     {
       name: "jh:ui-preferences",
       version: 1,
-      storage: {
-        getItem: (name) => preferenceStorage.get<StorageValue<UiPreferencesState>>(name),
-        setItem: (name, value) => preferenceStorage.set(name, value),
-        removeItem: (name) => preferenceStorage.remove(name),
-      },
+      storage: preferenceStorage<UiPreferencesState>("Appearance and navigation"),
       // Existing version-one preferences contain only theme, density and rail
       // state. Merge their values while rejecting unknown appearance IDs.
       merge: (persisted, current) => {

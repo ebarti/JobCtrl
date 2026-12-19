@@ -174,7 +174,13 @@ async function flushSnapshot(
 }
 
 export function clearCaptureQueue(storage: BrowserStorageArea): Promise<void> {
-  return withQueueLock(storage, () => storage.remove(CAPTURE_QUEUE_STORAGE_KEY));
+  return withQueueLock(storage, async () => {
+    try {
+      await storage.remove(CAPTURE_QUEUE_STORAGE_KEY);
+    } catch {
+      throw new CaptureQueueUnavailableError("Could not confirm clearing the queue. Review saved captures before trying again.");
+    }
+  });
 }
 
 export function discardQueuedCapture(storage: BrowserStorageArea, id: string): Promise<boolean> {
@@ -183,7 +189,11 @@ export function discardQueuedCapture(storage: BrowserStorageArea, id: string): P
     const index = queue.findIndex((item) => item.id === id);
     if (index < 0) return false;
     queue.splice(index, 1);
-    await storage.set({ [CAPTURE_QUEUE_STORAGE_KEY]: queue });
+    try {
+      await storage.set({ [CAPTURE_QUEUE_STORAGE_KEY]: queue });
+    } catch {
+      throw new CaptureQueueUnavailableError("Could not confirm discarding the capture. Review the queue before trying again.");
+    }
     return true;
   });
 }

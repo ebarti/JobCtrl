@@ -56,8 +56,13 @@ After an abnormal API or DBOS worker exit, the installed supervisor waits
 one second before attempting replacement. Each can be replaced once per
 supervisor lifetime. The launcher checks the current release and selector,
 native ownership, and the original PostgreSQL instance before it starts a
-replacement. Release transitions and Stop take precedence. Old process groups
-and unexplained processes block replacement. The replacement becomes healthy
+replacement. Release transitions and Stop take precedence. Stop takes a
+shared lock on the instance's `stop-intent.lock` before verifying the
+payload. A replacement must acquire that lock exclusively without waiting
+just before spawn. The lock grants no authority to signal processes. Verified
+ownership and instance control are still required for cleanup. Exiting Stop
+releases its intent even when verification fails. Old process groups and
+unexplained processes block replacement. The replacement becomes healthy
 after both process IDs and the database identity match the readiness response.
 Readiness has a 45-second bound. The supervisor log retains crash causes and
 the outcome. Repeated crashes, PostgreSQL failure and loss of the supervisor

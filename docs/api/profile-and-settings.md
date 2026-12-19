@@ -12,6 +12,18 @@ preferences, the complete authored baseline and wording text/approval. It import
 no Fit or Requirements implementation. Other owners consume immutable public
 snapshots and source/revision guards.
 
+In `application_attestations`, the fields `age_18_plus`,
+`background_check_consent`, `felony_conviction` and
+`previously_worked_at_employer` accept JSON booleans or `null` (unknown).
+Omitted answers default to unknown. Values inside the `additional` object
+may also be text. `application_preferences.how_heard` accepts text.
+Invalid types return 400 `invalid_profile` without advancing the version.
+
+Older Profiles with malformed declarations remain readable via
+`GET /v1/profile`. Until corrected with a versioned save, extension
+autofill returns 409 `application_declarations_invalid`. Screening
+reports that code in `sourceFailure`, with no current facts or binding.
+
 The saved document has `resume.language_entries`, defaulting to `[]`, with
 authored rows `{id, language, proficiency}`. Entry IDs are stable across edits.
 `GET /v1/profile/sources` exposes each as `kind: language`, with
@@ -196,7 +208,9 @@ with the saved limit, usage percentage, source, reason, timestamps and status.
 The estimate uses the high end of comparable calibration samples for the
 same verified weekly window and counts only receipts in this JobCtrl
 workspace. It stops new work when the estimate reaches the configured threshold or attribution is incomplete. The exact policy remains
-separate. Unavailable percentages are `null`. A check and a settings save each leave the
+separate. Unavailable percentages are `null`. Returning to an account with
+a lower percentage or changed reset before its previous window ends yields
+`weekly_window_unavailable`. Checks expose only the current observation. A check and a settings save each leave the
 decision to retry an interrupted task with the caller. [Weekly limits](../user/configuration.md#codex-weekly-limits).
 
 ## Discovery Controls

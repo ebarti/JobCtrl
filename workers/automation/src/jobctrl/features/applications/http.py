@@ -98,6 +98,9 @@ def routes(service, screening, autofill, feedback):
 
     @public_error
     async def outcome_correct(request):
+        # The local API middleware checks the value against the serving database.
+        if not request.headers.get("expected-database-instance-id"):
+            raise AppError("invalid_database_precondition", "Review the outcome in the current workspace before correcting it.", 400)
         result = feedback.correct_outcome(request.path_params["job_id"], request.path_params["outcome_id"], await request.json())
         return JSONResponse(result, status_code=201 if result["disposition"] == "applied" else 200)
 

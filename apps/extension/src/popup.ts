@@ -77,9 +77,17 @@ autofillButton.addEventListener("click", () => {
 });
 
 clearQueueButton.addEventListener("click", () => {
+  clearQueueButton.disabled = true;
   void sendMessage({ type: "clearQueue" }).then((response) => {
-    if (response.ok) { queueReviewRequest += 1; queueDetailRequest += 1; queueReview.hidden = true; clearQueuePreview(); }
-    setStatus(response.ok ? "Local capture queue cleared." : response.message);
+    if (response.ok && response.status === "ready" && isCurrentReadyResponse(response) && response.queueSize === 0) {
+      queueReviewRequest += 1;
+      queueDetailRequest += 1;
+      queueReview.hidden = true;
+      clearQueuePreview();
+      setStatus("Local capture queue cleared.");
+    } else {
+      setStatus(response.ok ? "Review the current queue before trying again." : response.message);
+    }
     return refreshStatus({ preserveStatus: true });
   });
 });
@@ -251,7 +259,16 @@ function isCurrentReadyResponse(
 }
 
 async function sendMessage(message: unknown): Promise<PopupResponse> {
-  return browserApi.runtime.sendMessage<PopupResponse>(message);
+  try {
+    const reply = await browserApi.runtime.sendMessage<PopupResponse | undefined>(message);
+    if (reply) return reply;
+  } catch {
+    // The worker may already have committed the action. Never replay it here.
+  }
+  return {
+    ok: false, error: "extension_unconfirmed",
+    message: "The extension did not confirm the request. Reopen JobCtrl and check the result before trying again.",
+  };
 }
 
 function setStatus(message: string): void {

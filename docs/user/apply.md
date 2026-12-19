@@ -46,6 +46,12 @@ preferences, such as how you heard about a role, are separate from legal
 attestations. The [Candidate Profile](candidate-profile.md) guide owns editing,
 sources and confirmations.
 
+If an older Profile stored an answer in the wrong format, review and
+save the declarations again before preparing a packet, using autofill
+or choosing screening facts. The saved data stays available through the
+[Profile API](../api/profile-and-settings.md#candidate-profile). A failed
+save leaves the previous version in place.
+
 ## Materials And Resume Rendering
 
 Resumes owns the editable resume, its accepted revision and PDF. Review and
@@ -101,6 +107,10 @@ coverage is partial. Findings can report a login, CAPTCHA, expired page,
 email-only route, manual work or uncertainty; they do not grant permission to
 submit or bypass the site's controls. The browser extension can offer
 user-reviewed autofill, but it has no submit capability.
+
+Stopping a browser rehearsal closes its temporary browser and leaves
+your other tabs open. If the page arrives after Stop, JobCtrl skips model
+inspection. You can reopen the saved job and its prepared packet.
 
 When inspection identifies an email-only route, treat the suggestion as a new
 email candidate. Review its destination and content, prepare and rehearse that
@@ -183,8 +193,13 @@ review.
 
 ## Gmail Connector And Sending Boundary
 
-Gmail access is optional and requires your account authorization. For a reviewed
-email application, JobCtrl binds the exact recipient, subject, body and accepted
+Gmail access is optional and requires your account authorization. When
+you run `gmail-auth`, use the link from that sign-in once. If you cancel
+or the link expires, start a new sign-in. Return to the command to check
+the result before relying on the connection. A failed sign-in retains the
+previously saved credential.
+
+For a reviewed email application, JobCtrl binds the exact recipient, subject, body and accepted
 resume bytes to your approval. Immediately before a send, Applications rechecks
 current sources, rehearsal, approval, eligibility, stop and repeat protections,
 then commits a unique intent and sends the pinned attachment once. A valid

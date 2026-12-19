@@ -114,6 +114,8 @@ let verifyOwnedRun;
 let removeAllocated;
 let snapshotIdentity;
 let webIdentity;
+const pythonCache = path.join(evidence, "python-cache");
+let pythonCacheIdentity;
 
 async function greenBrowserReport() {
   // Listing, custom reporters/configs, zero tests, retries, skips and incomplete
@@ -299,6 +301,8 @@ try {
     await import("../apps/web/e2e/harness/runtime.mjs");
   verifyOwnedRun = ownedRun;
   removeAllocated = removeOwnedDirectory;
+  await mkdir(pythonCache, { mode: 0o700 });
+  pythonCacheIdentity = await lstat(pythonCache, { bigint: true });
   const preflightDatabase = await postgresStack();
   let preflight;
   try {
@@ -354,6 +358,17 @@ try {
   summary.exitCode = 1;
   process.exitCode = 1;
 } finally {
+  // The cache belongs to one invocation. Never retain or publish it as evidence.
+  if (pythonCacheIdentity) {
+    try {
+      if (await verifyOwnedRun() !== evidence) throw new Error("E2E run directory changed");
+      await removeAllocated(pythonCache, pythonCacheIdentity);
+    } catch (error) {
+      summary.cacheCleanupError = error.message;
+      summary.exitCode = 1;
+      process.exitCode = 1;
+    }
+  }
   summary.totalMs = Math.round(performance.now() - started);
   summary.signal = interrupted ?? null;
   // Lockfile mutation is a failed run, even if the browser assertions passed.

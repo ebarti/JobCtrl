@@ -42,6 +42,8 @@ class ApplicationsService:
             try:
                 async with asyncio.timeout(admission.timeout_seconds):
                     details = await self.rehearsal.inspect(payload["applicationUrl"])
+                    if is_cancelled(context):
+                        raise ApplicationFailure("application_cancelled")
                     details["inspection"] = await self.inspection.classify(tenant_id, payload, details, admission.source_fence)
             except TimeoutError:
                 raise ApplicationFailure("application_rehearsal_timeout") from None

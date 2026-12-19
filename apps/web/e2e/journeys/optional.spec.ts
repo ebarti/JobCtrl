@@ -8,6 +8,7 @@ import {
   test,
   expect,
   json,
+  workspaceHeaders,
   modelCall,
   action,
   completed,
@@ -23,6 +24,61 @@ import {
   type SendLog,
   type Thread,
 } from "./optional-data.js";
+
+test("a failed contact import retains submitted input and requires another preview after reopening", async ({
+  api, page, allowRequestFailure,
+}, info) => {
+  await page.goto("/outreach");
+  await expect(page.getByText("No contacts yet.", { exact: true })).toBeVisible();
+  const open = page.getByRole("button", { name: "Import contacts", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Import contacts", exact: true });
+  const filename = dialog.getByLabel("Source filename", { exact: true });
+  const rows = dialog.getByLabel("CSV rows", { exact: true });
+  const preview = dialog.getByRole("button", { name: "Preview import" });
+  const commit = dialog.getByRole("button", { name: "Confirm import" });
+  const path = "**/v1/contacts/import";
+  const source = { filename: "synthetic.csv", content: "name,employer,title\nSynthetic Contact,Example,Coordinator", format: "csv" };
+  const failed = async (mode: "preview" | "commit") => {
+    await page.route(path, async (route) => {
+      const dropped = page.waitForEvent("requestfailed", { predicate: (request) => request === route.request() });
+      await route.abort("failed");
+      allowRequestFailure(await dropped, "net::ERR_FAILED");
+    }, { times: 1 });
+    const attempted = page.waitForRequest(path);
+    await (mode === "preview" ? preview : commit).click();
+    expect((await attempted).postDataJSON()).toEqual({ ...source, mode });
+    await expect(dialog.getByRole("alert")).toContainText(mode === "commit" ? "Import could not be confirmed" : "Preview unavailable");
+    if (mode === "commit") await info.attach("contact-import-refused", {
+      contentType: "image/png", body: await page.screenshot({ animations: "disabled" }),
+    });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(await json(api, "get", "/v1/contacts")).toMatchObject({ items: [] });
+    await open.click();
+    await expect(filename).toHaveValue(source.filename);
+    await expect(rows).toHaveValue(source.content);
+    await expect(commit).toHaveCount(0);
+  };
+  await open.click();
+  await filename.fill(source.filename);
+  await rows.fill(source.content);
+  await failed("preview");
+  for (const attempt of ["drop", "retry"]) {
+    const response = page.waitForResponse(path);
+    await preview.click();
+    expect((await response).request().postDataJSON()).toEqual({ ...source, mode: "preview" });
+    await expect(dialog.getByRole("list", { name: "Contact import preview" })).toContainText("Synthetic Contact");
+    await dialog.getByRole("button", { name: "Continue" }).click();
+    if (attempt === "drop") await failed("commit");
+  }
+  const confirmed = page.waitForResponse(path);
+  await commit.click();
+  const result = await confirmed;
+  expect(result.request().postDataJSON()).toEqual({ ...source, mode: "commit" });
+  expect(await result.json()).toMatchObject({ imported: 1, skipped: 0 });
+  await expect(dialog).toHaveCount(0);
+  expect((await json<{ items: unknown[] }>(api, "get", "/v1/contacts")).items).toHaveLength(1);
+});
 
 test("reviewed outreach records a manual send once and preserves its receipt after sources change", async ({
   app,
@@ -234,13 +290,27 @@ test("reviewed outreach records a manual send once and preserves its receipt aft
       .getByRole("region", { name: `Review ${composeAudit.determinationId}` })
       .getByText(contactSource, { exact: false }),
   ).toBeVisible();
-  const copy = await json<{ bodyText: string }>(
-    api,
-    "post",
-    `/v1/outreach/threads/${thread.threadId}/drafts/${draft.draftId}/copy`,
-    { expectedFingerprint: thread.fingerprint },
-  );
-  expect(copy.bodyText).toBe("Hello, Synthetic Recruiter.");
+  // Deny the real browser permission before the first copy. The server
+  // authorizes the text but cannot attest that a local write succeeded.
+  const context = page.context();
+  const copy = page.getByRole("button", { name: "Copy approved message", exact: true });
+  const copyPath = `**/v1/outreach/threads/${thread.threadId}/drafts/${draft.draftId}/copy`;
+  await context.grantPermissions([], { origin: app.baseURL });
+  const refused = page.waitForResponse(copyPath);
+  await copy.click();
+  expect(await (await refused).json()).toMatchObject({ bodyText: "Hello, Synthetic Recruiter." });
+  const denied = page.getByRole("alert").filter({ hasText: /clipboard|permission|write/i });
+  await expect(denied).toBeVisible();
+  await expect(copy).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Copied", exact: true })).toHaveCount(0);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: app.baseURL });
+  const retriedCopy = page.waitForResponse(copyPath);
+  await copy.click();
+  expect((await retriedCopy).status()).toBe(200);
+  await expect(denied).toHaveCount(0);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Hello, Synthetic Recruiter.");
+  expect((await json<{ thread: Thread }>(api, "get", `/v1/outreach/threads/${thread.threadId}`)).thread).toEqual(thread);
+  expect(app.external.sends).toHaveLength(0);
 
   // A malformed external response must not replace the accepted message.
   const revision = api.post(`/v1/outreach/threads/${thread.threadId}/drafts`, {
@@ -2032,7 +2102,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
   };
   // Repeat the explicit choices against each new request's actual source IDs;
   // this is not a saved provider-output fixture or a semantic matcher.
-  const respondToPreparation = async (qualityVerdict: "pass" | "fail") => {
+  const respondToPreparation = async (qualityVerdict: "pass" | "fail", beforePublication?: () => Promise<void>) => {
     const plan = await modelCall(app, "interviews.preparation");
     expect((plan.body["response_schema"] as { title: string }).title).toBe(
       "InterviewPlan",
@@ -2129,6 +2199,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
     expect((quality.body["response_schema"] as { title: string }).title).toBe(
       "ArtifactQuality",
     );
+    await beforePublication?.();
     quality.reply({
       verdict: qualityVerdict,
       score: 0.8,
@@ -2218,12 +2289,36 @@ test("interview preparation honors an explicit empty evidence selection and reta
     notePath,
   );
   expect(notes.notes[0]?.noteText).toBe("A separate synthetic note.");
+
+  // Edit the posting while the final model judgment is outstanding. An
+  // otherwise successful reply may only publish against its actual inputs.
+  const revised = "Coordinate incident reviews and recovery for the revised service.";
+  const interrupted = await submit();
+  await respondToPreparation("pass", async () => {
+    const changed = await json<{ revision: number }>(api, "patch", `/v1/jobs/${job.job_id}`, {
+      expectedRevision: job.revision, description: revised,
+    });
+    expect(changed.revision).toBe(job.revision + 1);
+  });
+  expect((await completed(api, interrupted.runId)).result).toMatchObject({
+    status: "failed", itemCount: 0, errors: ["persistence:sources_changed"],
+  });
+  expect(await json(api, "get", latestPath)).toMatchObject({
+    prep: { generation: accepted.generation, items: accepted.items, staleReasons: ["job_changed"] },
+  });
+  expect(await json(api, "get", latestPath + "/history")).toMatchObject({
+    generations: [{ status: "failed" }, { status: "failed" }, { generation: accepted.generation, status: "accepted" }],
+  });
+  expect(await json(api, "get", notePath)).toEqual(notes);
   const retry = await submit();
   await respondToPreparation("pass");
   const retried = await completed(api, retry.runId);
   expect(retried["result"]).toMatchObject({ status: "accepted", itemCount: 1 });
   const latest = (await json<{ prep: Prep }>(api, "get", latestPath)).prep;
   expect(latest.generation).toBeGreaterThan(accepted.generation);
+  expect(latest).toMatchObject({ staleReasons: [], generationContext: {
+    jobContext: { descriptionExcerpt: expect.stringContaining(revised) },
+  } });
   expect(
     latest.generationContext.selectedQuestions[0]?.selectedEvidenceIds,
   ).toEqual([]);
@@ -2270,7 +2365,7 @@ test("interview preparation honors an explicit empty evidence selection and reta
     requestId: randomUUID(), kind: "interview", interviewPrepGeneration: accepted.generation, note,
   });
   const correctionPath = `${outcomes}/${original.outcomeId}/corrections`;
-  const invalidCorrection = await api.post(correctionPath, { data: {
+  const invalidCorrection = await api.post(correctionPath, { headers: await workspaceHeaders(api), data: {
     requestId: randomUUID(), expectedHeadId: null, action: "supersede", reason: "Synthetic rejected review.",
     replacement: { kind: "offer", occurredAt: original.occurredAt, note },
   } });

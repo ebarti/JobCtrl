@@ -159,31 +159,45 @@ def authenticate_gmail(workspace: Path, *, open_browser: bool = True, timeout_se
         port = 0 if oauth.kind == "installed" else parsed.port
         path = parsed.path or "/oauth2callback"
 
+        callback_lock = threading.Lock()
+        deadline = time.monotonic() + timeout_seconds
+
         class Callback(BaseHTTPRequestHandler):
             def log_message(self, _format, *_args):
                 pass
 
             def do_GET(self):  # noqa: N802 - stdlib HTTP callback
                 request = urlsplit(self.path)
-                query = parse_qs(request.query)
+                query = parse_qs(request.query, keep_blank_values=True)
                 if request.path != path:
                     self.send_error(404)
                     return
                 supplied = query.get("state", [""])
-                if len(supplied) != 1 or not hmac.compare_digest(supplied[0], state):
+                if len(supplied) != 1 or not supplied[0].isascii() or not hmac.compare_digest(supplied[0], state):
                     self.send_error(400)
                     return
                 codes = query.get("code", [])
-                if query.get("error") or len(codes) != 1 or not codes[0]:
-                    result["error"] = True
-                else:
-                    result["code"] = codes[0]
-                self.send_response(400 if result.get("error") else 200)
+                # This server handles requests concurrently and stays up
+                # through token exchange. Settle the flow exactly once.
+                with callback_lock:
+                    if done.is_set() or time.monotonic() >= deadline:
+                        status = 409
+                    else:
+                        if query.get("error") or len(codes) != 1 or not codes[0]:
+                            result["error"] = True
+                            status = 400
+                        else:
+                            result["code"] = codes[0]
+                            status = 200
+                        done.set()
+                if status == 409:
+                    self.send_error(status)
+                    return
+                self.send_response(status)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(b"Return to JobCtrl to finish Gmail authorization.")
-                done.set()
 
         server = ThreadingHTTPServer(("127.0.0.1", port), Callback)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -197,7 +211,7 @@ def authenticate_gmail(workspace: Path, *, open_browser: bool = True, timeout_se
             print("Open this URL to authorize Gmail connector access:\n" + url, flush=True)
             if open_browser:
                 webbrowser.open(url)
-            if not done.wait(timeout_seconds) or result.get("error") or "code" not in result:
+            if not done.wait(max(0, deadline - time.monotonic())) or result.get("error") or "code" not in result:
                 raise GmailAuthError("authorization_not_completed")
             with private_gmail_operation("gmail.authorization"):
                 token = (_synthetic_exchange(workspace, oauth_root, oauth, redirect, result["code"])
