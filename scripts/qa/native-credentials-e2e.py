@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import json
 import os
 import platform
@@ -25,6 +26,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -398,6 +400,48 @@ def credential_metadata(client) -> dict:
     return response.json()
 
 
+@contextmanager
+def denied_bus_connection(owned, service):
+    # Deny only this client's connection. Never change the bus or the user's
+    # keyring permissions. Confirm the kernel refused access before testing.
+    address = service.environ["DBUS_SESSION_BUS_ADDRESS"]
+    denied = owned / "denied"
+    denied.mkdir(mode=0o700)
+    endpoint = str(denied / "bus")
+    with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_UNIX) as probe:
+        listener.bind(endpoint)
+        listener.listen()
+        denied.chmod(0)
+        try:
+            if probe.connect_ex(endpoint) != errno.EACCES:
+                raise RuntimeError("Could not establish an inaccessible D-Bus endpoint.")
+            service.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + endpoint
+            yield
+        finally:
+            service.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+            denied.chmod(0o700)
+
+
+@contextmanager
+def paused_secret_service(daemon):
+    # This foreground child belongs to this run. Pause it through the real
+    # secret-tool read deadline, then recover the very same stored credential.
+    if daemon.poll() is not None:
+        raise RuntimeError("Owned Secret Service exited.")
+    daemon.send_signal(signal.SIGSTOP)
+    try:
+        deadline = time.monotonic() + 3
+        while os.waitid(os.P_PID, daemon.pid, os.WSTOPPED | os.WNOHANG) is None:
+            if daemon.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("Could not pause the owned Secret Service.")
+            time.sleep(0.01)
+        yield
+    finally:
+        daemon.send_signal(signal.SIGCONT)
+    if daemon.poll() is not None:
+        raise RuntimeError("Owned Secret Service exited during the outage.")
+
+
 def error_metadata(error: Exception) -> dict:
     """Report allowlisted execution metadata without response bodies or locals."""
     metadata = {"errorType": type(error).__name__}
@@ -593,6 +637,9 @@ def main() -> int:
             def metadata():
                 return credential_metadata(client)
 
+            def credential_events():
+                return sum(event["type"] == "CredentialsUpdated" for event in application.runtime.events.since())
+
             def batch(operations, revision=None):
                 saved = metadata() if revision is None else {"revision": revision}
                 return client.patch("/v1/credentials/batch", json={"expectedRevision": saved["revision"], "operations": operations})
@@ -627,6 +674,43 @@ def main() -> int:
                               {"operation": "set", "key": "GEMINI_API_KEY", "value": secret}])
             check("combined_secret_configuration", response.status_code == 200 and client.get("/v1/settings").json()["providerConfiguration"]["GOOGLE_CLOUD_PROJECT"] == "synthetic-project")
             check("events_ids_only", secret not in json.dumps(application.runtime.events.since()))
+            if not args.platform_native or daemon is not None:
+                phase = "store_outage"
+                before = metadata()
+                event_count = credential_events()
+
+                def refused_delete(name):
+                    failed = batch([{"operation": "delete", "key": "GEMINI_API_KEY"}], before["revision"])
+                    error = CredentialInspectionError(failed)
+                    check(name, failed.status_code == 503 and error.error_code == "credential_store_unavailable"
+                          and error.store_reason == "operational_failure" and secret not in failed.text)
+
+                def verify_recovery(name):
+                    check(name, metadata() == before and credential_events() == event_count
+                          and service.execution_environment(provider="google").get("GEMINI_API_KEY") == secret)
+
+                if daemon is not None:
+                    from jobctrl.native_credentials import NATIVE_COMMAND_TIMEOUT_SECONDS
+
+                    phase = "native_access_denied"
+                    with denied_bus_connection(owned, service):
+                        unavailable = metadata()
+                        items = [item for item in unavailable["credentials"] if item["storage"] == "native_store"]
+                        check("native_denial_is_unknown", unavailable["store"]["available"] is False
+                              and unavailable["store"]["unavailableReason"] == "inspection_failed"
+                              and items and all(item["configured"] is None and not item["editable"] for item in items))
+                        refused_delete("native_denied_delete")
+                    verify_recovery("native_denial_recovered")
+                    phase = "native_service_timeout"
+                    with paused_secret_service(daemon):
+                        started = time.monotonic()
+                        refused_delete("native_timeout_delete")
+                        check("native_read_deadline", time.monotonic() - started >= NATIVE_COMMAND_TIMEOUT_SECONDS)
+                    verify_recovery("native_timeout_recovered")
+                else:
+                    (workspace / "control.json").write_text(json.dumps({"fail_operation": "read", "once": True}))
+                    refused_delete("helper_unreadable_delete")
+                    verify_recovery("helper_read_recovered")
             if not args.platform_native:
                 phase = "rollback"
                 before = metadata()["revision"]
@@ -656,8 +740,6 @@ def main() -> int:
             security = file_security(source)
             before = metadata()["revision"]
             marker = workspace / ".native-credentials-migrated.json"
-            def migration_events():
-                return sum(event["type"] == "CredentialsUpdated" for event in application.runtime.events.since())
 
             def migrate_cli(check_name):
                 outcome = subprocess.run([sys.executable, "-m", "jobctrl", "credentials", "migrate",
@@ -667,7 +749,7 @@ def main() -> int:
                       and secret not in outcome.stdout + outcome.stderr)
                 return outcome.stdout
 
-            event_count = migration_events()
+            event_count = credential_events()
             if args.platform_native:
                 # The real native test owns a random OS store namespace. The
                 # public subprocess test runs only with our synthetic helper.
@@ -680,7 +762,7 @@ def main() -> int:
                   and "KEEP_SYNTHETIC=yes" in source.read_text() and secret not in marker.read_text())
             check("migration_source_permissions_preserved", file_security(source) == security)
             check("migration_fences_credential_edits", metadata()["revision"] == before + 1
-                  and migration_events() == event_count + 1)
+                  and credential_events() == event_count + 1)
             saved = [(file.read_bytes(), file.stat().st_mtime_ns) for file in (source, marker)]
             if args.platform_native:
                 repeated = service.migrate_persistent_env([source], marker).already_completed
@@ -692,7 +774,7 @@ def main() -> int:
                 repeated = ("Credential migration already completed" in migrate_cli("migration_replay_cli_exit_and_secret_free")
                             and calls.read_bytes() == before_replay)
             check("migration_is_once", repeated and metadata()["revision"] == before + 1
-                  and migration_events() == event_count + 1
+                  and credential_events() == event_count + 1
                   and [(file.read_bytes(), file.stat().st_mtime_ns) for file in (source, marker)] == saved)
             if not args.platform_native:
                 phase = "codex_explicit_login"

@@ -23,6 +23,65 @@ are controlled. Model responses are explicit source-bound choices made for each
 journey. They test authority, validation, persistence and failures; they do not
 grade semantic accuracy or replay a corpus. Unexpected external calls fail.
 
+## December 16 acceptance checks
+
+On December 16, 2026 the remote main tip was
+[`1a9f2c584`](https://github.com/ebarti/JobCtrl/commit/1a9f2c5846575f87a5e62b93d57ee9bdbadd24a4),
+one commit after [#1661](https://github.com/ebarti/JobCtrl/pull/1661).
+The first installed pass used that checkout's harness. Subsequent runs
+added worker refusal and retry assertions and wording timing, then the
+edit, defer and reject case. Application code was unchanged.
+
+The host was macOS 27.2.1 arm64, 12 logical CPUs, Node 22.21.1, pnpm 10.24.0,
+Playwright 1.64.1 and PostgreSQL 17.12. The extracted [published v0.6.0](installed-reliability.md#candidate-boundaries)
+web digest was `7136e42d801d16578ff1d0c33c46dfc0ed3d9d694e54dd19b6b3be835f91c9ef`.
+Source used Python 3.14.10, candidate SHA-256
+`d18de18d9238f28e46666d4d05eeff6d65252e300c53352512b7f602c2716ef0`
+and built web SHA-256 `3462c85e9b9de452825002327326535eb7bcc61096dd646884436afee4e76096`.
+All six invocations passed preflight, retained the same lockfiles and web
+build during execution, and had zero skips, retries or unexpected results.
+The installed runs covered **111 distinct IDs in 119 executions**. Source
+repeated ten selected cases. The timings overlap and exclude dependency setup.
+
+| Playwright start UTC | Mode and selection | Workers | Passed | Preflight / build / journeys / total (s) |
+| --- | --- | ---: | ---: | --- |
+| 13:15:26 | Installed redesign, scheduler, Profile, Settings, recovery, accounting, handoff and PDF | 2 | 56/56 | 8.117 / — / 491.811 / 500.027 |
+| 13:25:19 | Installed wording publication races, mixed retries and worker restart | 1 | 11/11 | 2.897 / — / 153.009 / 155.980 |
+| 13:27:25 | Source identity, refusal, cancellation, recovery and wording | 1 | 10/10 | 3.821 / 9.174 / 146.458 / 159.720 |
+| 13:29:23 | Installed Profile, approved PDF, wording decisions, selected retry and worker restart | 1 | 8/8 | 2.982 / — / 138.425 / 141.473 |
+| 13:33:58 | Installed failed rehearsal readback only, zero sends | 1 | 1/1 | 2.752 / — / 10.997 / 13.801 |
+| 13:34:24 | Installed appearance, discovery, extension, receipt authority, refusal and worker loss | 2 | 43/43 | 2.743 / — / 306.576 / 309.387 |
+
+To repeat the ten-case check with the locked source environment, set
+`JOBCTRL_E2E_PARENT_DIR` to an owned private parent and
+`JOBCTRL_POSTGRES_BIN_DIR` to the PostgreSQL tools. For the installed
+counterpart use the extracted payload variables described above and add
+`--installed` after the argument separator.
+
+```sh
+corepack pnpm e2e -- --project=chromium --workers=1 --grep 'workspace identity and saved work|a tailored draft uses the relevant approved wording|editing, deferring and rejecting alternatives|the job pane recovers a dropped selected-job retry|a delayed save keeps an equal-version Profile draft|a queued Stop preserves|cancellation survives an actual worker kill|a database outage becomes unavailable|a logical backup cannot replay|Jobs reconciles a lost search acknowledgement'
+```
+
+The [worker journey](../../../apps/web/e2e/journeys/worker-readiness.spec.ts)
+observed Check again while the process was absent. A 503 admitted no run.
+Replacement preserved the saved job and build. Retrying the same key after
+the UI showed Live and replaying it produced one run and one page request.
+The [wording journey](../../../apps/web/e2e/journeys/tailoring.spec.ts) read
+back the edited pending revision and its source IDs before deferral. It
+rejected a second proposal. Neither gained approval or changed the approved
+variant or accepted export bytes. The separate approval path reused the exact
+approved wording. See the [timing observations](participant-workflows.md#december-16-technical-rehearsal).
+
+The installed redesign matrix covered 27 primary surfaces at 1440×1000,
+1860×1227, 2943×1227 and 390×844. Spot inspection of fresh captures found
+the Fit score and accepted-copy status visible on mobile, the unchecked
+connection state visible for each provider, and current versus proposed
+wording and all four review controls visible on desktop. The
+[incident map](installed-reliability.md#incident-map) separates installed
+outcomes, source-only evidence and open cases. No participant was observed.
+
+## Journey harness and recovery
+
 There are no dispatch stubs, mocked internal API routes, domain/repository replacements,
 direct database seeds, arbitrary sleeps or test retries. Startup waits and
 assertion polling have explicit deadlines and inspect actual service state.
