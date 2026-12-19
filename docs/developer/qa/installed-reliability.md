@@ -176,6 +176,29 @@ Launcher SHA-256 `e7f657cbe74df92a96fd37c1b570383137413970ff9e727c66acef36d2d9e6
 Repeat the signed check
 on a release containing the fix before marking installed recovery complete.
 
+## December 19 Gmail callback
+
+On macOS 27.2.1 arm64 the
+[public CLI proof](../../../scripts/qa/gmail-token-e2e.py) ran
+`gmail-auth --no-open` in a new marked workspace with a loopback provider.
+Use `--installed-payload <extracted-archive>` on the proof script to run
+the bundled interpreter and verify the imported package location.
+No browser, personal credentials, Google interaction or send was involved.
+
+On v0.6.0 a wrong route and wrong state were refused. Two overlapping
+attempts had separate states and listeners. An explicit denial, missing
+code and timeout left the accepted token unchanged and closed the
+listeners. The run failed when a second callback during a held exchange
+also received a success response. The defect was a second acknowledgement.
+There was no evidence of a second exchange.
+
+Source passed 16 checks, including a 409 on replay, a single exchange per
+accepted callback, a measured ten-second timeout, private file permissions,
+interruption during publication and subsequent recovery. The CLI children,
+callback listeners and synthetic provider exited and the passing workspace
+was removed. Verify the replay check on a signed candidate with the fix.
+Windows file permissions have a separate platform gate.
+
 ## December 19 outcome corrections
 
 For [#1195](https://github.com/ebarti/JobCtrl/issues/1195), the installed
@@ -540,7 +563,7 @@ Earlier scenarios and test names alone receive no credit.
 
 | Historical case | Current owner and acceptance |
 | --- | --- |
-| REL-012 | Applications Gmail OAuth. Unresolved callback failure, state and deadline checks, preservation of accepted native credentials and listener cleanup. No account connected. |
+| REL-012 | Applications Gmail OAuth. [Signed replay failure and source recovery](#december-19-gmail-callback). No account connected. |
 | REL-013 | Applications. Installed rehearsal refused a changed source, retained the failure on reload and sent nothing. Release shard 4 passed `submission-uncertainty` with a controlled sink. Worker replacement left one intent, one send, verification required, reset refused and accepted PDF unchanged. Callback versus send cancellation ordering remains open. |
 | REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. Installed stale Profile save and exact approval conflicts preserved the newer source. Declaration-specific unavailable reads, saves and downstream consumers remain open. |
 | REL-019 | Discovery. Installed and source `search-preferences` passed. Dropping the real 202 response, then reloading, recovered the admitted ID. Exact Stop cancelled that run with one board request, one run and zero model calls. |

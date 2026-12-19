@@ -21,6 +21,12 @@ grammar, `mail_support.py` explicit-path OAuth and atomic token persistence,
 support. Importing these owners does not load the retired global configuration
 or legacy Gmail runtime.
 
+The local authorization listener accepts the first matching callback
+before its deadline. Concurrent handlers settle under a lock. A denial
+or missing code ends that attempt. Repeating a callback during exchange
+cannot change the result. The public CLI proof in
+`scripts/qa/gmail-token-e2e.py` runs with a synthetic loopback provider.
+
 The retained capabilities are:
 
 - Application-bound screening capture, source-selected drafting, user edits,
