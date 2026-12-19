@@ -199,6 +199,35 @@ def _interpret(started: float, billing: str, generation: str | None, data: dict)
     return Observation(started, observed, billing, generation, ordinary_usage_allowed=ordinary, reason="weekly_window_unavailable")
 
 
+def _update_account_window(observation: Observation, previous: dict | None) -> tuple[Observation, dict]:
+    # Keep the active window in the original v1 shape. Only retain other
+    # bindings while their provider window or an explicit denial still matters.
+    windows = {}
+    if previous:
+        active = previous.copy()
+        windows = active.pop("otherWindows", {})
+        windows[active["generation"]] = active
+    generation = observation.generation
+    last = windows.pop(generation, {"generation": generation})
+    others = {key: value for key, value in windows.items()
+              if value.get("reset", 0) > observation.observed or value.get("includedDenied")}
+    if observation.reset is not None:
+        if (last.get("reset", 0) > observation.observed
+                and (last["reset"] != observation.reset or observation.used < last["used"])):
+            observation = observation.invalidate("weekly_window_unavailable", preserve_billing=True)
+        else:
+            last.update(reset=observation.reset, used=observation.used)
+    # A missing or contradictory window cannot restore included usage.
+    if observation.ordinary_usage_allowed is False:
+        last["includedDenied"] = True
+    elif observation.ordinary_usage_allowed is True and observation.reset is not None:
+        last.pop("includedDenied", None)
+    if last.get("includedDenied"):
+        observation = replace(observation, ordinary_usage_allowed=False,
+                              reason=observation.reason or "included_usage_unavailable")
+    return observation, {**last, "otherWindows": others}
+
+
 def verify_admission(settings, observation: Observation | None, *, read_required: bool) -> None:
     if observation is not None and observation.billing == "api_key":
         return
@@ -359,19 +388,7 @@ class CodexSubscription:
                 return observation.invalidate("stale")
             last = json.loads(row[1]) if row and row[1] else None
             if observation.billing == "chatgpt_subscription":
-                if last is None or last["generation"] != observation.generation:
-                    last = {"generation": observation.generation}
-                if observation.ordinary_usage_allowed is None and last.get("includedDenied") is True:
-                    observation = replace(observation, ordinary_usage_allowed=False,
-                                          reason=observation.reason or "included_usage_unavailable")
-                if observation.ordinary_usage_allowed is not None:
-                    last["includedDenied"] = not observation.ordinary_usage_allowed
-                if observation.reset is not None:
-                    if (last.get("reset", 0) > observation.observed
-                            and (last["reset"] != observation.reset or observation.used < last.get("used", 0))):
-                        observation = observation.invalidate("weekly_window_unavailable", preserve_billing=True)
-                    else:
-                        last.update(reset=observation.reset, used=observation.used)
+                observation, last = _update_account_window(observation, last)
             connection.execute(
                 "INSERT INTO app_codex_subscription_observation VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET "
                 "observation_json=excluded.observation_json,last_window_json=excluded.last_window_json",

@@ -172,6 +172,34 @@ test("weekly checks reject ambiguous periods, stale replies and preserve API-key
   expect(await spend(api)).toMatchObject({ costUsd: 0.05 });
 });
 
+test("returning to a Codex account cannot erase its active weekly window or included-usage refusal", async ({ api, app }) => {
+  const posting = await postingForAnalysis(api);
+  await settings(api, { dailyBudgetUsd: 0, codexSharedWeeklyMaxUsedPercent: 80 });
+  const reset = Math.floor(Date.now() / 1000) + 86400;
+  const check = async (metadata: unknown) => {
+    const result = json(api, "post", subscriptionPath, {});
+    (await nextQuota(app)).respond(metadata);
+    return result;
+  };
+  const denied = { ...weeklyReading(50, reset), ordinaryUsageAllowed: false };
+  const other = { ...weeklyReading(4, reset), account: { type: "chatgpt", binding: "owned-other" } };
+  expect(await check(denied)).toMatchObject({ sharedAccount: { status: "unavailable", ordinaryUsageAllowed: false } });
+  expect(await check(other)).toMatchObject({ sharedAccount: { status: "available", usedPercent: 4 } });
+  await app.restartApi();
+  expect(await check({ ...weeklyReading(5, reset), ordinaryUsageAllowed: true }))
+    .toMatchObject({ sharedAccount: { status: "unavailable", usedPercent: null } });
+  expect(await check(weeklyReading(51, reset))).toMatchObject({
+    sharedAccount: { status: "unavailable", usedPercent: 51, ordinaryUsageAllowed: false },
+  });
+  const refused = await startAnalysis(api, posting);
+  (await nextQuota(app)).respond(weeklyReading(52, reset));
+  expect(await terminal(api, refused.runId)).toMatchObject({ status: "failed" });
+  expect(app.external.calls.every((call) => call.body?.operation === quotaOperation)).toBe(true);
+  expect(await check({ ...weeklyReading(53, reset), ordinaryUsageAllowed: true }))
+    .toMatchObject({ sharedAccount: { status: "available", usedPercent: 53 } });
+  expect(await check(other)).toMatchObject({ sharedAccount: { status: "available", usedPercent: 4 } });
+});
+
 test("unlimited money accepts repeated settled token receipts without inventing spend or reconciliation and finite money still refuses", async ({ api, app, page }, testInfo) => {
   const posting = await postingForAnalysis(api);
   await settings(api, { dailyBudgetUsd: 0 });
