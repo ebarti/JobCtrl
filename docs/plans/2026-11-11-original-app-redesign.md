@@ -336,6 +336,13 @@ and failed to unhide a restored Search mismatch on a new match. Both fixes
 passed on source. Signed requalification, remaining installed incident cases
 and [human observations](../developer/qa/participant-workflows.md) remain pending.
 
+The [Applications review](../developer/qa/reviewed-workflows.md#application-review-and-follow-through)
+keeps the existing selected-job tasks, explicit handoff and private
+correction history. It records which workflows passed on the release
+and where the [installed evidence](../developer/qa/installed-reliability.md)
+requires another signed build. The participant protocol still covers
+unassisted navigation and the separate wording decision.
+
 **December 16 decision — keep [#1124](https://github.com/ebarti/JobCtrl/issues/1124) open.**
 The redesign shipped in [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
 All three recovery children are closed. The [focused recheck](../developer/qa/python-journeys.md#december-16-acceptance-checks)

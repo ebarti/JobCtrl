@@ -206,6 +206,7 @@ const SIDEBAR: DefaultTheme.SidebarItem[] = [
         items: [
           { text: "What To Run", link: "/local-reliability-qa" },
           { text: "Regression Catalog", link: "/developer/qa/regression-catalog" },
+          { text: "Review Decisions", link: "/developer/qa/reviewed-workflows" },
           { text: "Installed Runtime Reliability", link: "/developer/qa/installed-reliability" },
           { text: "Doctor Diagnostic Coverage", link: "/developer/qa/doctor-diagnostics" },
           { text: "Browser Smoke", link: "/developer/qa/browser-smoke" },
