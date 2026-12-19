@@ -7,6 +7,33 @@ elapsed-time targets were missed. The historical 50.2-minute PR median included
 different checks and a heavily queued burst before the Python application
 transformation.
 
+## December 19 journey startup
+
+The source and installed suites now share compiled Python imports within a
+single run. API and worker process groups shut down concurrently at final
+teardown. Each group still has to exit before workspace cleanup. Explicit
+restarts, readiness checks, deadlines and retry settings are unchanged.
+
+On macOS arm64 with one Chromium worker, eight cases passed once per mode
+before and after this change. The selection covered complete postings,
+posting rules, durable recovery and outcome corrections. Within each pair
+the case IDs and web build hashes matched. The frozen source hash matched
+across source runs and the same extracted bundle passed manifest checks
+before and after installed execution.
+
+| Mode | Median runtime setup per case | Journey step | Full command |
+| --- | ---: | ---: | ---: |
+| Source | 5.89 → 3.03 s | 106.0 → 71.1 s | 121.9 → 82.4 s |
+| Installed | 6.39 → 2.93 s | 110.1 → 70.4 s | 114.2 → 74.4 s |
+
+These are local observations from one pair per mode. Hosted queue time,
+runner setup and the other gates also affect time to merge. The Linux jobs
+now probe package mirrors once and install PostgreSQL and Poppler together.
+Shards 2, 7, 15, 14, 16 and 11 had the six longest median build-and-run
+steps across eight recent successful CI runs. The matrix lists them first.
+GitHub controls actual start order. Installed qualification checks out one
+commit and fetches the exact upgrade predecessors separately.
+
 ## PR verification
 
 The six- and eight-shard samples below are successful first attempts. Each passed all

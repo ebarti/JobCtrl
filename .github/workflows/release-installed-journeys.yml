@@ -27,7 +27,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_ref }}
-          fetch-depth: 0
+          # The upgrade step below fetches and verifies each required predecessor.
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Check the qualification inputs

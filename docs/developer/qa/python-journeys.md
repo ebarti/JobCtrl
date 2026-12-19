@@ -17,6 +17,13 @@ Dependency installation belongs to runner setup and is included separately
 in the hosted job's total. A listed scenario is not verified until its observed
 result is recorded on the exact candidate.
 
+The composition preflight writes Python bytecode to a private cache in the
+new run directory. Each journey starts fresh interpreters with bytecode
+writes disabled. They can reuse preflight imports from that run only.
+The runner checks directory ownership before removing the cache on success
+or failure. A cleanup error fails the run. The cache stays outside the frozen
+source, installed payload and uploaded evidence.
+
 The suite starts the actual Python HTTP server and worker, real PostgreSQL, DBOS, file storage and resume renderer. Browser requests reach the Python
 application. Only external models, job sources, mail and other external APIs
 are controlled. Model responses are explicit source-bound choices made for each
