@@ -28,7 +28,11 @@ const usageSchema = z.object({
     usedPercent: z.number().nonnegative().nullable(),
     reason: z.string().nullable(),
     sampleCount: z.number().int().nonnegative(),
-  }).optional(),
+    source: z.literal("codex_account_calibrated_estimate").nullable(),
+    resetsAt: z.iso.datetime({ offset: true }).nullable(),
+  }).refine((value) => value.usedPercent === null || (
+    value.source === "codex_account_calibrated_estimate" && value.sampleCount >= 2 && value.resetsAt !== null
+  )).optional(),
 });
 type Policy = z.infer<typeof policySchema>;
 
@@ -121,6 +125,7 @@ export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlCont
     meta: { suppressGlobalErrorToast: true },
   });
   const estimate = query.data?.jobctrlEstimate;
+  const observedAt = query.data?.sharedAccount.observedAt;
   return <section className="codex-weekly-limits" aria-labelledby="codex-weekly-title">
     <h3 id="codex-weekly-title">Codex weekly limits</h3>
     <p>Reserve part of your weekly ChatGPT allowance for other apps. JobCtrl checks total account usage before starting Codex work.</p>
@@ -139,8 +144,17 @@ export function CodexWeeklyLimits({ active, revision, sharedControl, jobCtrlCont
       <p>Counts only Codex usage recorded in this JobCtrl workspace. It does not enforce an exact limit across other installs.</p>
       <p>Each weekly reset requires two new calibration intervals. Other clients can skew the estimate, and a running call can exceed the threshold.</p>
       {estimateControl}
-      {estimate?.usedPercent != null ? <p role="status"><strong>{estimatedUsageFormat.format(estimate.usedPercent)}% estimated JobCtrl usage</strong>
-        {estimate.status === "limit_reached" ? " · Budget reached. New Codex calls are paused." : null}</p> : null}
+      {estimate?.usedPercent != null && estimate.resetsAt ? <div role="status">
+        <p><strong>{estimatedUsageFormat.format(estimate.usedPercent)}% estimated JobCtrl usage</strong>
+          {estimate.status === "limit_reached" ? " · Budget reached. New Codex calls are paused." : null}</p>
+        <meter min={0} max={Math.max(100, estimate.usedPercent)} value={estimate.usedPercent}
+          low={estimate.limitPercent ?? undefined} high={estimate.limitPercent ?? undefined} optimum={0}
+          aria-label="Estimated JobCtrl weekly usage"
+          aria-valuetext={`${estimatedUsageFormat.format(estimate.usedPercent)}% estimated`} />
+        <p>Based on recorded usage and {estimate.sampleCount} intervals between Codex account readings.</p>
+        <p>{observedAt ? <>Account checked <time dateTime={observedAt}>{formatDateTime(observedAt)}</time> · </> : null}
+          Resets <time dateTime={estimate.resetsAt}>{formatDateTime(estimate.resetsAt)}</time></p>
+      </div> : null}
       {estimate?.status === "unavailable" ? <p role="status"><strong>Estimated budget paused.</strong>{" "}
         {estimateReasons[estimate.reason ?? ""] ?? "Estimated usage is unavailable."} Leave this budget off while JobCtrl gathers evidence, then turn it back on.</p> : null}
       {query.data?.billingMode === "api_key" && estimate?.limitPercent != null ? <p>This estimate budget applies to ChatGPT subscription usage.</p> : null}

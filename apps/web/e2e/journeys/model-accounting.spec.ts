@@ -412,6 +412,13 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   await page.getByRole("spinbutton", { name: "Pause when estimated JobCtrl usage reaches (%)" }).fill("8");
   await page.getByRole("button", { name: "Save settings", exact: true }).click();
   await expect(page.getByText("6% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  const meter = page.getByRole("meter", { name: "Estimated JobCtrl weekly usage" });
+  await expect(meter).toHaveAttribute("value", "6");
+  const estimate = page.getByRole("status").filter({ has: meter });
+  await expect(estimate).toContainText("2 intervals between Codex account readings");
+  const observed = await json<{ sharedAccount: { observedAt: string } }>(api, "get", subscriptionPath);
+  await expect(estimate.locator("time").first()).toHaveAttribute("datetime", observed.sharedAccount.observedAt);
+  await expect(estimate.locator("time").last()).toHaveAttribute("datetime", new Date(reset * 1000).toISOString().replace(".000Z", "Z"));
   expect(await json(api, "get", subscriptionPath)).toMatchObject({
     jobctrl: { limitPercent: null, usedPercent: null },
     jobctrlEstimate: { status: "available", usedPercent: 6, sampleCount: 2 },
@@ -429,6 +436,12 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   expect((await spend(api)).costUsd).toBeNull();
   await page.reload();
   await expect(page.getByText("9% estimated JobCtrl usage", { exact: true })).toBeVisible();
+  await expect(meter).toHaveAttribute("value", "9");
+  await expect(estimate).toContainText("New Codex calls are paused.");
+  await expect(meter).toHaveAttribute("high", "8");
+  await testInfo.attach("estimated-weekly-desktop", { contentType: "image/png", body: await estimate.screenshot() });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await estimate.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await testInfo.attach("estimated-weekly-budget-reached", {
     contentType: "image/png", body: await page.getByRole("region", { name: "Codex weekly limits" }).screenshot(),
   });
@@ -445,5 +458,8 @@ test("the opt-in estimated JobCtrl weekly budget pauses uncalibrated or spent wo
   expect(await json(api, "get", subscriptionPath)).toMatchObject({
     jobctrlEstimate: { status: "unavailable", reason: "attribution_unavailable" },
   });
+  await page.reload();
+  await expect(page.getByText("Estimated budget paused.", { exact: true })).toBeVisible();
+  await expect(meter).toHaveCount(0);
   expect(app.external.calls.filter(call => call.body?.operation === "jobs.role_analysis")).toHaveLength(4);
 });

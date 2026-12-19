@@ -596,7 +596,9 @@ Use **Limit estimated JobCtrl weekly usage** for an optional stop based on
 Codex usage recorded in this JobCtrl workspace. The setting has no authority
 over other installs and does not provide exact global enforcement. When
 calibrated, JobCtrl converts thread usage using the highest rate in the
-qualifying samples.
+qualifying samples. The estimate shows how many intervals between account
+readings supplied those samples, when the account was checked and when
+the weekly window resets. The shared meter shows total account usage.
 Other clients and provider rounding can skew those samples. A running model
 call can also exceed the threshold before its usage settles. The setting is
 off by default and separate from the shared reserve and the exact allowance.
