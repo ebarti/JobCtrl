@@ -51,15 +51,16 @@ export function OutcomeCorrections({ data, label, retention, generation }: {
   return <section aria-label="Manual outcome corrections">
     <h3>Manual outcome corrections</h3>
     {facts.map(({ original, corrections }) => {
-      const key = JSON.stringify([tenantId, data.jobKey, original.outcomeId]);
+      const key = JSON.stringify([tenantId, data.reviewDatabaseId, data.jobKey, original.outcomeId]);
       return <OutcomeCorrectionReview key={key} reviewKey={key} original={original} corrections={corrections}
-        jobId={data.jobKey} label={label} retention={retention ?? local.current} />;
+        databaseId={data.reviewDatabaseId} jobId={data.jobKey} label={label} retention={retention ?? local.current} />;
     })}
   </section>;
 }
 
-function OutcomeCorrectionReview({ original, corrections, jobId, reviewKey, label, retention }: OutcomeCorrectionHistory & {
+function OutcomeCorrectionReview({ original, corrections, databaseId, jobId, reviewKey, label, retention }: OutcomeCorrectionHistory & {
   readonly jobId: string;
+  readonly databaseId: string;
   readonly reviewKey: string;
   readonly label: LabelOutcome;
   readonly retention: CorrectionRetention;
@@ -84,14 +85,15 @@ function OutcomeCorrectionReview({ original, corrections, jobId, reviewKey, labe
           <span className="meta">Correction {index + 1} by you · {correction.correctionId}</span>
         </li>)}
       </ol> : null}
-      <CorrectionForm key={head?.correctionId ?? original.outcomeId} jobId={jobId} original={original}
+      <CorrectionForm key={head?.correctionId ?? original.outcomeId} databaseId={databaseId} jobId={jobId} original={original}
         effective={effective} headId={head?.correctionId ?? null} reviewKey={reviewKey} label={label} retention={retention} />
     </> : null}
   </details>;
 }
 
-function CorrectionForm({ jobId, original, effective, headId, reviewKey, label, retention }: {
+function CorrectionForm({ databaseId, jobId, original, effective, headId, reviewKey, label, retention }: {
   readonly jobId: string;
+  readonly databaseId: string;
   readonly original: ApplicationOutcome;
   readonly effective: ApplicationOutcome | null;
   readonly headId: string | null;
@@ -136,7 +138,7 @@ function CorrectionForm({ jobId, original, effective, headId, reviewKey, label, 
     const body = retry.prepare(preview);
     retention.reviews.set(reviewKey, body);
     try {
-      await correction.mutateAsync({ jobId, originalId: original.outcomeId, body });
+      await correction.mutateAsync({ databaseId, jobId, originalId: original.outcomeId, body });
       if (retention.reviews.get(reviewKey) === body) dismiss();
     } catch { /* The same reviewed command remains available for an exact retry. */ }
   }

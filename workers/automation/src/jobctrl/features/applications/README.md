@@ -126,7 +126,7 @@ review data; failed refreshes preserve previous accepted artifacts.
 | `GET /v1/extension/autofill/profile` | Restricted saved Profile values |
 | `POST /v1/extension/autofill/mapping` | Persisted model proposals bound to captured questions |
 | `GET /v1/outcomes`, `GET/POST /v1/jobs/{id}/outcomes` | Reviewed outcome reads and idempotent writes |
-| `POST /v1/jobs/{id}/outcomes/{outcome}/corrections` | Append a reviewed void or replacement against the current correction head |
+| `POST /v1/jobs/{id}/outcomes/{outcome}/corrections` | Require the reviewed database identity in `Expected-Database-Instance-Id` and append a void or replacement against the current correction head |
 | `POST /v1/outcomes/suggestions/{id}/decision` | Exact review/correction/ignore receipt |
 | `GET /v1/outcomes/suggestions/{id}/audit` | Saved source request and model authority; no rerun |
 | `POST /v1/outcomes/gmail/scan` | Bounded user-started scan with truthful committed progress |

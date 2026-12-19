@@ -330,11 +330,11 @@ export async function postgresStack() {
       allocated.set(url, name);
       return url;
     },
-    async withDeletionConstraint(url, attempt) {
-      // A deferred FK fails at the real transaction commit, after cascades
+    async withCommitConstraint(url, operation, attempt) {
+      // A deferred FK fails at the real transaction commit, after domain
       // and event writes. Only this worker's new database may be modified.
       const name = allocated.get(url);
-      if (!name || await ownedRun() !== root) throw new Error("Unowned deletion fixture");
+      if (!name || await ownedRun() !== root) throw new Error("Unowned commit fixture");
       const execute = async (sql) => {
         await verifyAllocated(directory, identity);
         service.assertRunning();
@@ -342,22 +342,33 @@ export async function postgresStack() {
           "-h", directory, "-p", String(pgPort), "-U", "jobctrl", "-d", name, "-c", sql],
         { env, timeout: 10_000 });
       };
-      await execute(`CREATE TABLE qa_protected_jobs (
+      const deletion = operation === "delete";
+      const tables = deletion ? [
+        "jobs_jobs", "jobs_postings", "jobs_observations", "jobs_identity_keys",
+        "jobs_delete_selections", "resumes_documents", "resumes_artifact_retirements",
+      ] : [
+        "application_feedback_outcomes", "application_feedback_corrections", "application_feedback_receipts",
+      ];
+      const inspect = async () => {
+        const { stdout } = await execute(tables.map((table) =>
+          `SELECT '${table}', count(*), md5(jsonb_agg(t ORDER BY to_jsonb(t))::text) FROM ${table} t`).join(";"));
+        return stdout;
+      };
+      await execute(deletion ? `CREATE TABLE qa_protected_jobs (
         job_id text REFERENCES jobs_jobs(job_id) DEFERRABLE INITIALLY DEFERRED
-      ); INSERT INTO qa_protected_jobs SELECT job_id FROM jobs_jobs WHERE deleted_at IS NOT NULL`);
+      ); INSERT INTO qa_protected_jobs SELECT job_id FROM jobs_jobs WHERE deleted_at IS NOT NULL`
+        : `CREATE TABLE qa_allowed_corrections (id text PRIMARY KEY);
+          ALTER TABLE application_feedback_corrections ADD CONSTRAINT qa_refuse_correction
+          FOREIGN KEY (correction_id) REFERENCES qa_allowed_corrections(id)
+          DEFERRABLE INITIALLY DEFERRED NOT VALID`);
       try {
-        const inspect = async () => {
-          const { stdout } = await execute([
-            "jobs_jobs", "jobs_postings", "jobs_observations", "jobs_identity_keys",
-            "jobs_delete_selections", "resumes_documents", "resumes_artifact_retirements",
-          ].map((table) => `SELECT '${table}', count(*), md5(jsonb_agg(t ORDER BY to_jsonb(t))::text) FROM ${table} t`).join(";"));
-          return stdout;
-        };
         const before = await inspect();
         await attempt();
-        if (await inspect() !== before) throw new Error("Deletion rollback changed the saved job graph");
+        if (await inspect() !== before) throw new Error(`${operation} rollback changed the saved records`);
       } finally {
-        await execute("DROP TABLE qa_protected_jobs");
+        await execute(deletion ? "DROP TABLE qa_protected_jobs" :
+          `ALTER TABLE application_feedback_corrections DROP CONSTRAINT qa_refuse_correction;
+          DROP TABLE qa_allowed_corrections`);
       }
     },
     pause: stop,

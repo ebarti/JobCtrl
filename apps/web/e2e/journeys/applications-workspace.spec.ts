@@ -236,7 +236,7 @@ test("application tasks retain edits and selection across desktop and mobile nav
     ).toBeGreaterThanOrEqual(10);
     await testInfo.attach(`applications-preparation-expanded-${width}`, {
       contentType: "image/png",
-      body: await page.screenshot(),
+      body: await page.screenshot({ animations: "disabled" }),
     });
     await tools.click();
     await options.click();
@@ -306,7 +306,7 @@ test("application tasks retain edits and selection across desktop and mobile nav
     .toBe("application");
   await testInfo.attach("applications-desktop", {
     contentType: "image/png",
-    body: await page.screenshot(),
+    body: await page.screenshot({ animations: "disabled" }),
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -423,7 +423,7 @@ test("application tasks retain edits and selection across desktop and mobile nav
     .click();
   await testInfo.attach("applications-screening-mobile", {
     contentType: "image/png",
-    body: await page.screenshot(),
+    body: await page.screenshot({ animations: "disabled" }),
   });
   expect(
     app.external.calls.filter((call) => call.path === "/model"),

@@ -945,7 +945,7 @@ test("single and all-matching permanent deletion roll back the saved graph and P
   for (const [route, selection] of [
     [`/v1/jobs/${target.job_id}/permanent-delete`, single], [bulk, all],
   ] as const) {
-    await app.withDeletionConstraint(async () => {
+    await app.withCommitConstraint("delete", async () => {
       const result = await api.post(route, { data: { selectionId: selection.selectionId } });
       expect(result.status()).toBe(500);
       expect(await result.json()).toMatchObject({ error: { code: "internal_error" } });

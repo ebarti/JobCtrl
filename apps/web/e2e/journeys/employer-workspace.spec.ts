@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, json } from "../harness/fixtures.js";
+import { test, expect, json, workspaceHeaders } from "../harness/fixtures.js";
 
 type EmployerWorkspace = {
   companyId: string;
@@ -118,7 +118,7 @@ test("employer responses use only effective outcomes from confirmed linked jobs"
   await expect(workspace.getByRole("link", { name: "Synthetic opening C" })).toHaveCount(0);
   await json(api, "post", `/v1/jobs/${first}/outcomes/${reply.outcomeId}/corrections`, {
     requestId: randomUUID(), expectedHeadId: null, action: "void", reason: "Synthetic duplicate correction.",
-  });
+  }, await workspaceHeaders(api));
   expect((await read()).responseHistory).toEqual([
     expect.objectContaining({ jobId: pending, ...noResponse }),
     expect.objectContaining({ jobId: first, ...noResponse }),

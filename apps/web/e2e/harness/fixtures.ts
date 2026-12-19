@@ -85,7 +85,7 @@ export type ApplicationStack = {
     evidenceComplete: boolean; visibilityVerified: boolean; staleRootUnchanged: boolean;
   }>;
   fitRefreshCheckpoint(operationId: string): Promise<{ calls: Record<string, { kind: string; status: string; result?: { value: unknown; provenance: Record<string, unknown> } }>; checkpoints: Record<string, unknown>; impact_selection_scope_version?: string; qualification_transport_version?: string }>;
-  withDeletionConstraint(attempt: () => Promise<void>): Promise<void>;
+  withCommitConstraint(operation: "delete" | "correct", attempt: () => Promise<void>): Promise<void>;
   databaseSchemaFingerprint(): Promise<string>;
   databaseSchemaInventory(): Promise<{ type: string; name: string; table: string; sql: string | null }[]>;
   inspectPredecessorJobHistory(jobId: string): Promise<unknown>;
@@ -122,7 +122,7 @@ export type ApplicationStack = {
 type WorkerFixtures = {
   postgres: {
     createDatabase(): Promise<string>;
-    withDeletionConstraint(url: string, attempt: () => Promise<void>): Promise<void>;
+    withCommitConstraint(url: string, operation: "delete" | "correct", attempt: () => Promise<void>): Promise<void>;
     pause(): Promise<void>;
     resume(): Promise<void>;
     retainForDiagnosis(): void;
@@ -278,7 +278,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         database,
         { features, discoveryTransport, nativeAccountingPreflight, sourceRevision, sqlitePredecessor, fitRecoveryDebugger, cohortBoundaryDebugger, modelReceiptDebugger, searchTimerDebugger, atsRehearsalFixture, createDatabase: () => postgres.createDatabase() },
       );
-      runtime.withDeletionConstraint = (attempt) => postgres.withDeletionConstraint(database, attempt);
+      runtime.withCommitConstraint = (operation, attempt) => postgres.withCommitConstraint(database, operation, attempt);
       await testInfo.attach("runtime-setup", {
         contentType: "application/json",
         body: JSON.stringify({
@@ -354,13 +354,19 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 
 export { expect };
 
+export async function workspaceHeaders(api: APIRequestContext) {
+  const { databaseInstanceId } = await json<{ databaseInstanceId: string }>(api, "get", "/v1/health");
+  return { "Expected-Database-Instance-Id": databaseInstanceId };
+}
+
 export async function json<T = Record<string, unknown>>(
   api: APIRequestContext,
   method: "get" | "post" | "put" | "patch" | "delete",
   url: string,
   data?: unknown,
+  headers?: Record<string, string>,
 ): Promise<T> {
-  const result = await api[method](url, data === undefined ? {} : { data });
+  const result = await api[method](url, { ...(data === undefined ? {} : { data }), ...(headers ? { headers } : {}) });
   expect(
     result.ok(),
     `${method.toUpperCase()} ${url}: ${await result.text()}`,

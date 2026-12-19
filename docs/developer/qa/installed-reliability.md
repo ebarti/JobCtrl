@@ -176,6 +176,25 @@ Launcher SHA-256 `e7f657cbe74df92a96fd37c1b570383137413970ff9e727c66acef36d2d9e6
 Repeat the signed check
 on a release containing the fix before marking installed recovery complete.
 
+## December 19 outcome corrections
+
+For [#1195](https://github.com/ebarti/JobCtrl/issues/1195), the installed
+v0.6.0 archive on macOS 27.2.1 arm64 passed the original
+[manual correction](../../../apps/web/e2e/journeys/outcome-corrections.spec.ts)
+and [interview reflection](../../../apps/web/e2e/journeys/optional.spec.ts)
+journeys. Two competing reviews produced one successor. Replaying a lost
+confirmation after another correction and API restart returned the original
+receipt. The reflection kept its preparation generation. The reviewed
+history retained private text and the two events omitted it.
+
+The signed browser failed a stricter check. Its confirmation omitted the
+database identity. An independent API check on the same release passed
+rollback with a deferred foreign key, retry and preservation of a second
+manual confirmation with identical text. A rejected commit left no event.
+The source fix binds the reviewed read, confirmation and retry to the
+same database. It also refuses missing preconditions at the endpoint.
+Repeat the expanded journeys on a signed candidate containing this change.
+
 ## December 19 browser storage
 
 [Browser preferences](../../../apps/web/e2e/journeys/browser-preferences.spec.ts)

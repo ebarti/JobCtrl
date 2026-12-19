@@ -2,6 +2,7 @@ import type { ApplicationOutcomeListResponse, JobApplicationOutcomeListResponse,
 import type { TenantId } from "@jobctrl/domain-types";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
+import { useRuntimeHealth } from "../runtime/index.js";
 import type { HttpLoaderReadContext, HttpReadContext } from "../../shared/lib/loaderReadContext.js";
 import type { FeatureEventHandler } from "../../shared/ports/FeatureEvents.js";
 import { usePorts } from "../../shared/providers/PortsProvider.js";
@@ -13,6 +14,7 @@ export type OutcomeList = Omit<ApplicationOutcomeListResponse, "suggestions"> & 
   readonly suggestions: VersionedOutcomeSuggestion[];
 };
 export type JobOutcomeList = Omit<JobApplicationOutcomeListResponse, "suggestions"> & {
+  readonly reviewDatabaseId: string;
   readonly suggestions: VersionedOutcomeSuggestion[];
 };
 
@@ -59,10 +61,16 @@ export function useApplicationOutcomesQuery(): UseQueryResult<OutcomeList> {
 export function useJobApplicationOutcomesQuery(jobId: string): UseQueryResult<JobOutcomeList> {
   const tenantId = useTenantId();
   const { http } = usePorts();
+  const database = useRuntimeHealth().data?.databaseInstanceId;
   return useQuery({
-    queryKey: outcomesKeys.detail(tenantId, jobId),
-    queryFn: () => http.json<JobOutcomeList>("GET", `/v1/jobs/${encodeURIComponent(jobId)}/outcomes`),
-    enabled: Boolean(jobId),
+    queryKey: [...outcomesKeys.detail(tenantId, jobId), database],
+    queryFn: async () => {
+      if (!database) throw new Error("Reload to verify the current workspace.");
+      const result = await http.json<Omit<JobOutcomeList, "reviewDatabaseId">>("GET",
+        `/v1/jobs/${encodeURIComponent(jobId)}/outcomes`, { expectedDatabaseInstanceId: database });
+      return { ...result, reviewDatabaseId: database };
+    },
+    enabled: Boolean(jobId && database),
   });
 }
 export function useOutcomeAnalyticsQuery(filters: OutcomeAnalyticsFilters = {}): UseQueryResult<OutcomeAnalyticsSummary> {
