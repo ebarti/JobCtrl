@@ -12,11 +12,9 @@ import {
   type TableId,
 } from "@jobctrl/contracts";
 import { create } from "zustand";
-import {
-  createJSONStorage,
-  persist,
-  type StateStorage,
-} from "zustand/middleware";
+import { persist } from "zustand/middleware";
+
+import { preferenceStorage } from "./preference-storage.js";
 
 export const SAVED_TABLE_VIEW_STORE_VERSION = 4;
 export const SAVED_TABLE_VIEW_SCHEMA_VERSION = 1;
@@ -192,37 +190,6 @@ interface SavedTableViewsState {
   renameView: (tableId: TableId, viewId: string, name: string) => boolean;
   deleteView: (tableId: TableId, viewId: string) => boolean;
   reset: () => void;
-}
-
-function createMemoryStorage(): StateStorage {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => {
-      values.set(key, value);
-    },
-    removeItem: (key) => {
-      values.delete(key);
-    },
-  };
-}
-
-const fallbackStorage = createMemoryStorage();
-
-function getStorage(): StateStorage {
-  if (typeof window === "undefined") {
-    return fallbackStorage;
-  }
-  const storage = window.localStorage as Partial<StateStorage> | undefined;
-  if (
-    storage &&
-    typeof storage.getItem === "function" &&
-    typeof storage.setItem === "function" &&
-    typeof storage.removeItem === "function"
-  ) {
-    return storage as StateStorage;
-  }
-  return fallbackStorage;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -703,7 +670,7 @@ function configFor(tableId: TableId): KnownTableConfig {
   return config;
 }
 
-function createSavedTableViewsStore(storageName: string) { return create<SavedTableViewsState>()(
+function createSavedTableViewsStore(storageName: string, label: string) { return create<SavedTableViewsState>()(
   persist(
     (set, get) => ({
       ...initialState,
@@ -829,7 +796,7 @@ function createSavedTableViewsStore(storageName: string) { return create<SavedTa
     }),
     {
       name: storageName,
-      storage: createJSONStorage(getStorage),
+      storage: preferenceStorage<unknown>(label),
       version: SAVED_TABLE_VIEW_STORE_VERSION,
       migrate: migrateSavedTableViewsState,
       partialize: ({ views, activeViewIdByTable, presentationByTable }) => ({
@@ -845,7 +812,7 @@ function createSavedTableViewsStore(storageName: string) { return create<SavedTa
   ),
 ); }
 
-export const useSavedTableViewsStore = createSavedTableViewsStore("jh:saved-table-views");
+export const useSavedTableViewsStore = createSavedTableViewsStore("jh:saved-table-views", "Table views");
 /** Python-cutover Jobs views begin fresh; this key never reads legacy Jobs state. */
-export const usePythonJobsTableViewsStore = createSavedTableViewsStore("jh:python-jobs-table-views:v1");
-export const useRequirementsTableViewsStore = createSavedTableViewsStore("jh:requirements-table-views:v1");
+export const usePythonJobsTableViewsStore = createSavedTableViewsStore("jh:python-jobs-table-views:v1", "Jobs views");
+export const useRequirementsTableViewsStore = createSavedTableViewsStore("jh:requirements-table-views:v1", "Requirements views");

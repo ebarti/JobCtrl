@@ -215,6 +215,12 @@ choose **Confirm import** to save the ready records. Confirmation checks for
 duplicates again against current contacts, so the final imported count can
 change if another import committed meanwhile.
 
+If a preview or confirmation fails, keep the tab open. You can close the
+dialog and reopen **Import contacts** to review the last submitted filename
+and contents. Check the contacts list, then preview again before confirming.
+A lost reply alone does not establish whether an import succeeded. Text
+you never submitted for preview is not saved by this recovery path.
+
 Every saved attribute retains the filename as `sourceRef`, with
 `sourceKind = user_imported_list`, `captureMethod = manual`, a capture timestamp,
 confidence `1`, and `userConfirmed = true`. Import does not fetch linked content,

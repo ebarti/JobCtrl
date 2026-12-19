@@ -176,6 +176,33 @@ Launcher SHA-256 `e7f657cbe74df92a96fd37c1b570383137413970ff9e727c66acef36d2d9e6
 Repeat the signed check
 on a release containing the fix before marking installed recovery complete.
 
+## December 19 browser storage
+
+[Browser preferences](../../../apps/web/e2e/journeys/browser-preferences.spec.ts)
+filled the real Chromium storage quota in a fresh test origin on macOS
+27.2.1 arm64. The published v0.6.0 web assets raised uncaught quota errors
+on saving a named Jobs view and changing the theme. The Save dialog stayed
+open. The appearance menu prevented the next navigation action.
+
+The source fix passed three journeys in 32.361 s. The named view, hidden
+column and compact density survived a refused retry and persisted after
+freeing space. The same check retained dark mode and collapsed navigation
+across a reload after retry. A separate second tab saved its theme while a
+retry was pending. Retrying in the first tab preserved the newer version.
+Desktop and narrow dark-mode screenshots showed the warning and retry action.
+Repeat these checks on an archive containing the fix.
+
+The [contact journeys](../../../apps/web/e2e/journeys/optional.spec.ts)
+dropped CSV preview and confirmation requests before dispatch. The
+published build retained the failed preview, but refreshing the empty
+list unmounted the confirmation error. Source kept the dialog open
+through refresh. Reopening retained the submitted filename and rows,
+required a new preview and imported one synthetic contact on confirmation.
+Both installed and source builds reported denied clipboard permission for
+an approved outreach message. Granting access and clicking again copied
+the exact approved text. Thread contents stayed unchanged and no message
+was sent. The source pair passed in 22.2 s.
+
 ## December 16 installed and recovery checks
 
 **Keep #1135 open.** On macOS 27.2.1 (26B131) arm64, both public ZIPs and
@@ -494,8 +521,8 @@ Earlier scenarios and test names alone receive no credit.
 | REL-051 | PDF export. Installed extraction, three-page visual inspection and private pasteboard readback passed. Earlier one-page desktop checks cover Preview copy/paste. Multi-page Preview interaction, other templates and printing remain open. |
 | REL-052 | Artifacts. Hosted native rejected missing and replaced accepted PDFs before rollback. Installed failed refresh retained the accepted export. Transfer interruption and exact restored artifact readback remain open. |
 | REL-053 | Legacy résumé-only migration retired. Hosted native imported the admitted Python SQLite workspace and verified the source event through PostgreSQL. Full Profile transfer has separate scope. |
-| REL-060 | Jobs attention and dashboard. Installed stale Fit cohort opened and reloaded without starting work. Failed or late responses across selected-evidence readers remain open. |
-| REL-061 | Clipboard and browser-local state. Installed accepted-material handoff copied the selected generation and rejected mixed revisions. Storage denial and copy rejection across React and extension callers remain open. |
+| REL-060 | Jobs attention and dashboard. Installed stale Fit cohort opened and reloaded without starting work. The [workspace switch](../../../apps/web/e2e/journeys/shared-event-stream.spec.ts) passed three consecutive source runs with two tabs. Both old Search and URL import reads returned workspace_changed and required reload. Late responses across selected-evidence readers remain open. |
+| REL-061 | Clipboard and browser-local state. Installed accepted-material handoff copied the selected generation and rejected mixed revisions. [The published build failed two quota checks](#december-19-browser-storage). Corrected source passed named views, density, columns, theme and sidebar persistence after retry. The same section records approved draft copy recovery and the contact import fix. Extension storage is tracked in REL-062. |
 | REL-062 | Extension capture. Installed concurrent refusal and restart replay kept the canonical job. Refused dismissal and failed local queue clearing remain open. |
 | REL-063 | Jobs and Preparation. Installed mixed retry recovered the cancelled sibling and retried refused Requirements. Release shard 2 fenced bulk deletion to the reviewed selection. Other bulk owners still need mixed-outcome proof. |
 | REL-READS | Core React and extension query boundaries. Route-level existing journeys do not establish failed/stale behavior for every reader. Audit each affected current reader with the real failure response. |
