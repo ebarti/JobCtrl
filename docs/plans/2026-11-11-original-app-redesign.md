@@ -328,6 +328,14 @@ qualification, merge, release and deployment remain separately reported.
 
 ## Remaining acceptance for the shipped redesign
 
+**December 19 review.** Keep #1124 open. The [current checks](../developer/qa/python-journeys.md#december-19-recovery-and-publication)
+confirmed the saved schedule can still be corrected and manual search remains
+available. Keep additional status and recovery work deferred under #1131.
+The published archive failed [Stop during recovery](../developer/qa/installed-reliability.md#december-19-native-recovery)
+and failed to unhide a restored Search mismatch on a new match. Both fixes
+passed on source. Signed requalification, remaining installed incident cases
+and [human observations](../developer/qa/participant-workflows.md) remain pending.
+
 **December 16 decision — keep [#1124](https://github.com/ebarti/JobCtrl/issues/1124) open.**
 The redesign shipped in [v0.5.0](https://github.com/ebarti/JobCtrl/releases/tag/v0.5.0).
 All three recovery children are closed. The [focused recheck](../developer/qa/python-journeys.md#december-16-acceptance-checks)

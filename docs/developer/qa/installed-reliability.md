@@ -169,7 +169,11 @@ API and worker recovery took 3,939 ms and 4,355 ms respectively. The
 subsequent lifecycle run forced the race by pausing the real Stop process
 after announcing intent and before taking control. The supervisor recorded
 a pending Stop, the API PID stayed unchanged, and resuming Stop retired the
-owned processes. The launcher then started again. Repeat the signed check
+owned processes. The launcher then started again. The full lifecycle run passed 21/21
+in 246.125 s, with 4,320 ms API and 4,729 ms worker recovery, verified
+rollback, a released port and zero remaining execution receipts.
+Launcher SHA-256 `e7f657cbe74df92a96fd37c1b570383137413970ff9e727c66acef36d2d9e692`.
+Repeat the signed check
 on a release containing the fix before marking installed recovery complete.
 
 ## December 16 installed and recovery checks
@@ -473,19 +477,19 @@ Earlier scenarios and test names alone receive no credit.
 | REL-019 | Discovery. Installed and source `search-preferences` passed. Dropping the real 202 response, then reloading, recovered the admitted ID. Exact Stop cancelled that run with one board request, one run and zero model calls. |
 | REL-020 | Extension token persistence. Installed `extension-runtime` returned 503 when a directory obstructed token rotation. Restoring the original file retained pairing. Successful rotation revoked the old token. Capture replay survived worker restart. Interruption inside a file write remains open. |
 | REL-021 | Discovery. Installed preferences, board opt-ins and missing or refused board credentials passed with controlled sources. Spain, work-model and unknown-state behavior across all retained boards remains open. |
-| REL-022 | Jobs visibility. Release shard 4 re-observed the same posting under a matching search. Search-hidden returned to active, operator-hidden stayed hidden and neither created another job. Shard 3 retained accepted bytes through delete and restore. Combined restore and re-observation remains open. |
+| REL-022 | Jobs visibility. Release shard 4 re-observed the same posting under a matching search. Search-hidden returned to active, operator-hidden stayed hidden and neither created another job. Shard 3 retained accepted bytes through delete and restore. [Combined restore and re-observation](python-journeys.md#december-19-recovery-and-publication) failed for the Search-owned hide in v0.6.0 and passed on corrected source. An older missing receipt cannot be reconstructed. Archived replay is separate. |
 | REL-RESOLVER | Applications posting URL/rehearsal and controlled browser. Exercise cancellation of the owned renderer/browser, preservation of unrelated tabs and rejection of late results at the surviving autonomous boundary. Retired resolver-specific commands do not apply. |
 | REL-031 | Preparation. Installed and source selected-job retry reconciled a lost reply and preserved its sibling. The former broad CLI retry is retired. |
 | REL-032 | Supervisor, API and DBOS worker. Recovery passed on the December source fixture and hosted native. Installed worker replacement retained identity and saved work. A queued Stop left the next run unaffected. [Signed v0.6.0 spawned a replacement during Stop](#december-19-native-recovery). The corrected source refused that spawn. Temporal is retired. |
-| REL-033 | Optional telemetry. Doctor exposes configuration only. Exercise a failed actual exporter and bounded cooperative shutdown during useful work. This is the historical P4 acceptance. |
+| REL-033 | The former optional trace exporter is retired from the current product. Doctor reports configuration only. The standalone adapter span has no application caller and the Python runtime installs no exporter or flush queue. There is no current exporter shutdown guarantee. Reopen this test if export returns. |
 | REL-034 | Preparation cohort. Installed refusal, cancellation, SQLite history import and worker loss after receipt settlement passed. Retained-history versus missing-file diagnostics remain open. |
 | REL-PROGRESS | Discovery. Installed Jobs showed active and queued Fit work during acquisition. Traversal units and unknown totals across providers remain open. |
 | REL-039 | Model admission. Installed weekly reserve interruption, ambiguous and stale replies, and refusal with unresolved usage under finite limits passed. External invoice limits are outside this proof. |
 | REL-040 | Settings and model gateway. Installed pack and metadata checks passed. One configured Codex Profile task succeeded as recorded in the [follow-up](#december-17-follow-up). Other tasks, Claude and Google remain open. |
 | REL-041 | Managed Codex login. Installed helper fenced concurrent login and preserved prior state on failed verification. Source SDK checks separated terminal failure from unresolved disconnect. Real overlapping refresh and login with isolated native storage remain open. |
 | REL-042 | Stopped credential migration. Hosted native reduced-feature suite passed a single revision and event with idempotent retry using a synthetic store. Real interrupted writes and a competing native process remain open. |
-| REL-045 | Fit and Requirements. Installed invalid decisions, foreign and non-verbatim citations, stale revisions and a Profile edit during qualification preserved accepted scores. Six prior-receipt cases covered exact, changed effort/source, invalid evidence and unsettled authority. Simultaneous catalog and job changes at publication remain open. |
-| REL-046 | Interviews. Release shard 2 passed source-owned notes and reviewed learning activity in `optional`. Source changes during adoption still need a concurrent observation. |
+| REL-045 | Fit and Requirements. Installed invalid decisions, foreign and non-verbatim citations, stale revisions and a Profile edit during qualification preserved accepted scores. Six prior-receipt cases covered exact, changed effort/source, invalid evidence and unsettled authority. [Independent posting and requirement-binding changes](python-journeys.md#concurrent-changes-and-transaction-rollback) during qualification and cancellation also refused publication. Simultaneous changes remain separate. |
+| REL-046 | Interviews. Release shard 2 passed source-owned notes and reviewed learning activity in `optional`. [Changing the posting during final review](python-journeys.md#concurrent-changes-and-transaction-rollback) blocked adoption, preserved stale accepted work and allowed a fresh retry. |
 | REL-047 | Résumé publication. Installed `approved-wording-drafts` refused conflicting vacancy sources and a manual application recorded during PDF render. Failed refreshes, editing, deferral and rejection retained the accepted PDF. |
 | REL-051 | PDF export. Installed extraction, three-page visual inspection and private pasteboard readback passed. Earlier one-page desktop checks cover Preview copy/paste. Multi-page Preview interaction, other templates and printing remain open. |
 | REL-052 | Artifacts. Hosted native rejected missing and replaced accepted PDFs before rollback. Installed failed refresh retained the accepted export. Transfer interruption and exact restored artifact readback remain open. |
@@ -500,7 +504,7 @@ Earlier scenarios and test names alone receive no credit.
 | REL-066 | Launcher. Hosted native refused changed pairs, unresolved receipts and settlement during drain. Recovery after failed start preserved live state. Disk exhaustion and write denial remain open. |
 | REL-067 | Permanent deletion. Release shard 2 `jobs-query` observed committed deletion, canonical 404 and pending file cleanup with a hard-linked PDF. Retrying the same request after removing the obstruction finished cleanup. An abrupt commit-boundary interruption remains open. |
 | REL-068 | PostgreSQL backup. Hosted native verified coherent readback, rollback and previous-generation retention. Installed and source passed scratch inspection and refused replay on another database as required. Source archive activation is unsupported. |
-| REL-069 | Permanent deletion. Release shard 2 proved cleanup replay after an acknowledged commit. Unresolved pre-commit and lost-response readback need separate observations. |
+| REL-069 | Permanent deletion. Release shard 2 proved cleanup replay after an acknowledged commit. [Both public routes rolled back on a deferred constraint](python-journeys.md#concurrent-changes-and-transaction-rollback). Dropped dispatch and a lost bulk response preserved the reviewed cohort, one event and the unselected peer across restart. |
 | REL-070 | Protected signing and release acquisition. Published v0.6.0 passed signed transition from v0.5.0 and public acquisition on hosted macOS 15 arm64. The source fix for the restrictive-mask refusal passed the compiled local lifecycle and acquired the same signed v0.6.0 archive under that mask. |
 | REL-071 | Source PostgreSQL tools, Python server and DBOS executor. The native harness and standalone doctor probe demonstrate local composition with locked dependencies on 27.2.1. Clean-machine start from the documented developer workflow is a separate result. |
 

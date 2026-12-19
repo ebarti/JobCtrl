@@ -23,6 +23,57 @@ are controlled. Model responses are explicit source-bound choices made for each
 journey. They test authority, validation, persistence and failures; they do not
 grade semantic accuracy or replay a corpus. Unexpected external calls fail.
 
+## December 19 recovery and publication
+
+On macOS 27.2.1 arm64, Chromium used one worker with PostgreSQL and DBOS.
+The [published v0.6.0 files](installed-reliability.md#candidate-boundaries)
+passed six of seven checks in 111.403 s. The Jobs repair passed nine of
+nine on source in 155.248 s including the two original direct matches.
+The source candidate hash was
+`aa263c7738250ade090cd71d0bcacbc07769414c707e243d2132888f20cebf1c`.
+These are Playwright durations. There were no retries.
+
+- [Search admission](../../../apps/web/e2e/journeys/search-role-admission.spec.ts)
+  found a new match for the same posting under a different saved role.
+  After delete and restore, v0.6.0 left the Search mismatch hidden. The
+  corrected reader used the carried receipt to return it to Active. Both
+  versions respected a repeated manual Hide. No duplicate job was created.
+- [Reviewed deletion](../../../apps/web/e2e/journeys/jobs-query.spec.ts)
+  stopped a request before dispatch and dropped the next reply after
+  commit. Both candidates retained the exact selection for explicit retry.
+  Readback after the first failure showed both jobs and zero deletion
+  events. The second showed a 404 only for the target. Replaying the same
+  selection returned the committed result. The single event and untouched
+  peer survived API restart.
+- [Schedule recovery](../../../apps/web/e2e/journeys/discovery-provider-scopes.spec.ts)
+  exercised an invalid schedule saved by a predecessor, correction and
+  manual search. A separate [installed scheduler run](../../../apps/web/e2e/journeys/jobstreaming-scheduler.spec.ts)
+  observed enabled and disabled ticks. The remaining checks covered
+  [worker replacement](../../../apps/web/e2e/journeys/worker-readiness.spec.ts)
+  and two [wording and PDF rehearsals](participant-workflows.md#december-19-rehearsal-without-participants).
+
+### Concurrent changes and transaction rollback
+
+The installed archive passed all six additional cases in 62.081 s. The
+same six passed in 61.400 s against the source candidate above.
+
+- A deferred foreign key in the newly allocated journey database forced
+  both the single and all-matching delete routes to fail on commit. Reads
+  of job rows, posting history, observations, identity keys, selections,
+  résumé documents, retirement records, grid rows and PDF bytes agreed
+  with their pre-request values. After restart the original reviewed
+  selection committed once, replayed once and excluded a later deletion.
+- [Fit](../../../apps/web/e2e/journeys/fit-batching.spec.ts) refused a
+  held qualification when the Profile, posting or requirement binding
+  changed independently. No current score or assessment appeared. A
+  separate cancellation also published nothing.
+- [Interview preparation](../../../apps/web/e2e/journeys/optional.spec.ts)
+  received a valid final judgment after the posting changed. Publication
+  returned `persistence:sources_changed`. The accepted items stayed readable
+  with `job_changed`, the notes survived, and a deliberate retry bound the
+  revised posting with no stale reasons. The exercise concerns preparation
+  freshness only.
+
 ## December 16 acceptance checks
 
 On December 16, 2026 the remote main tip was

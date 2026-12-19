@@ -321,11 +321,44 @@ export async function postgresStack() {
     service = null;
   }
   let retainState = false;
+  const allocated = new Map();
   return {
     async createDatabase() {
       const name = `e2e_${randomUUID().replaceAll("-", "")}`;
       await execFile(pgCommand("createdb"), ["-h", directory, "-p", String(pgPort), "-U", "jobctrl", name], { env, timeout: 10_000 });
-      return `postgresql://jobctrl@/${name}?host=${encodeURIComponent(directory)}&port=${pgPort}`;
+      const url = `postgresql://jobctrl@/${name}?host=${encodeURIComponent(directory)}&port=${pgPort}`;
+      allocated.set(url, name);
+      return url;
+    },
+    async withDeletionConstraint(url, attempt) {
+      // A deferred FK fails at the real transaction commit, after cascades
+      // and event writes. Only this worker's new database may be modified.
+      const name = allocated.get(url);
+      if (!name || await ownedRun() !== root) throw new Error("Unowned deletion fixture");
+      const execute = async (sql) => {
+        await verifyAllocated(directory, identity);
+        service.assertRunning();
+        return execFile(pgCommand("psql"), ["-XAtw", "-v", "ON_ERROR_STOP=1",
+          "-h", directory, "-p", String(pgPort), "-U", "jobctrl", "-d", name, "-c", sql],
+        { env, timeout: 10_000 });
+      };
+      await execute(`CREATE TABLE qa_protected_jobs (
+        job_id text REFERENCES jobs_jobs(job_id) DEFERRABLE INITIALLY DEFERRED
+      ); INSERT INTO qa_protected_jobs SELECT job_id FROM jobs_jobs WHERE deleted_at IS NOT NULL`);
+      try {
+        const inspect = async () => {
+          const { stdout } = await execute([
+            "jobs_jobs", "jobs_postings", "jobs_observations", "jobs_identity_keys",
+            "jobs_delete_selections", "resumes_documents", "resumes_artifact_retirements",
+          ].map((table) => `SELECT '${table}', count(*), md5(jsonb_agg(t ORDER BY to_jsonb(t))::text) FROM ${table} t`).join(";"));
+          return stdout;
+        };
+        const before = await inspect();
+        await attempt();
+        if (await inspect() !== before) throw new Error("Deletion rollback changed the saved job graph");
+      } finally {
+        await execute("DROP TABLE qa_protected_jobs");
+      }
     },
     pause: stop,
     async resume() { service = await start(); },
