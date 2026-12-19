@@ -301,7 +301,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   api: async ({ playwright, app }, use) => {
     const request = await playwright.request.newContext({
       baseURL: app.baseURL,
-      extraHTTPHeaders: { Origin: app.baseURL },
+      // Both Playwright and Uvicorn expire idle sockets at five seconds.
+      // Control reads after a held action must not race a closing socket.
+      extraHTTPHeaders: { Origin: app.baseURL, Connection: "close" },
       timeout: 20_000,
     });
     try {
