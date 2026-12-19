@@ -14,7 +14,7 @@ import (
 )
 
 // releaseQACheckpoint is an opt-in pause for crash-testing the actual signed
-// binary. It can only stop the current process, after its journal was synced;
+// binary. It can only pause the current process at an explicit checkpoint;
 // it cannot admit a release, alter migration decisions, or grant authority.
 // Both the runtime and data directories must be inside a marked temporary root.
 func releaseQACheckpoint(store *release.Store, state release.State) error {

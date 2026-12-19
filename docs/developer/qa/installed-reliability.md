@@ -141,6 +141,37 @@ was later qualified on v0.6.0.
 | macOS 27.2.1 arm64, installed CLI | A separate disposable workspace used the notarized installer and immutable public pointer. With a system PATH and `umask 022`, acquisition, start, exact build readback, doctor and stop passed. The installed `provider-pack-install` command activated the published Codex 0.171.0, Claude 0.2.186 and Antigravity 0.1.24 packs together. Doctor succeeded and reported that all three providers required configuration in this workspace. |
 | macOS 27.2.1 arm64, restrictive file-creation mask | The published installer refused its own archive under `umask 077`. Extracted files inherited the mask and their modes disagreed with the signed manifest. A locally compiled installer with the repair and the stable release trust key accepted the exact same public archive under `umask 077`, returning the archive and manifest digests above. The existing reduced native lifecycle suite passed 5/5 with the restrictive mask, using a local fixture archive and real Python, PostgreSQL and DBOS processes. |
 
+## December 19 native recovery
+
+On macOS 27.2.1 arm64 the signed v0.6.0 archive above **failed** the
+Stop-during-backoff case in [#1134](https://github.com/ebarti/JobCtrl/issues/1134).
+Run the [native harness](../../../scripts/qa/native-lifecycle-e2e.mjs)
+with `--suite recovery --signed-release-dir <absolute-directory> --installer <absolute-path>`.
+Use a verified installer extracted from the same signed archive. The directory
+must contain the stable channel pointer, descriptor, detached signature and
+archive with their published filenames. The harness verifies the descriptor
+digest and checks the signed install receipt in a temporary runtime. Use
+an unused port 8766, the matching PostgreSQL tools and a test interpreter
+with psycopg. All workspace data is synthetic.
+
+Both API and active worker replacements took about five seconds from exit
+to readiness in the supervisor log. Database, supervisor, accepted bytes,
+run and workflow identities survived. The repeated worker crash required
+manual restart and retained the cause. During the next API backoff, Stop
+began verification but the supervisor created a new API process before Stop
+acquired control. The stopped registry confirmed ownership and the listener
+was gone. That cleanup does not erase the unexpected spawn.
+
+The local source fix uses an instance lock to announce Stop before
+verification. The first compiled recovery run passed seven checks in
+54.182 s including port release and zero remaining execution receipts.
+API and worker recovery took 3,939 ms and 4,355 ms respectively. The
+subsequent lifecycle run forced the race by pausing the real Stop process
+after announcing intent and before taking control. The supervisor recorded
+a pending Stop, the API PID stayed unchanged, and resuming Stop retired the
+owned processes. The launcher then started again. Repeat the signed check
+on a release containing the fix before marking installed recovery complete.
+
 ## December 16 installed and recovery checks
 
 **Keep #1135 open.** On macOS 27.2.1 (26B131) arm64, both public ZIPs and
@@ -445,7 +476,7 @@ Earlier scenarios and test names alone receive no credit.
 | REL-022 | Jobs visibility. Release shard 4 re-observed the same posting under a matching search. Search-hidden returned to active, operator-hidden stayed hidden and neither created another job. Shard 3 retained accepted bytes through delete and restore. Combined restore and re-observation remains open. |
 | REL-RESOLVER | Applications posting URL/rehearsal and controlled browser. Exercise cancellation of the owned renderer/browser, preservation of unrelated tabs and rejection of late results at the surviving autonomous boundary. Retired resolver-specific commands do not apply. |
 | REL-031 | Preparation. Installed and source selected-job retry reconciled a lost reply and preserved its sibling. The former broad CLI retry is retired. |
-| REL-032 | Supervisor, API and DBOS worker. Recovery passed on the December source fixture and hosted native. Installed worker replacement retained identity and saved work. A queued Stop left the next run unaffected. Temporal is retired. |
+| REL-032 | Supervisor, API and DBOS worker. Recovery passed on the December source fixture and hosted native. Installed worker replacement retained identity and saved work. A queued Stop left the next run unaffected. [Signed v0.6.0 spawned a replacement during Stop](#december-19-native-recovery). The corrected source refused that spawn. Temporal is retired. |
 | REL-033 | Optional telemetry. Doctor exposes configuration only. Exercise a failed actual exporter and bounded cooperative shutdown during useful work. This is the historical P4 acceptance. |
 | REL-034 | Preparation cohort. Installed refusal, cancellation, SQLite history import and worker loss after receipt settlement passed. Retained-history versus missing-file diagnostics remain open. |
 | REL-PROGRESS | Discovery. Installed Jobs showed active and queued Fit work during acquisition. Traversal units and unknown totals across providers remain open. |

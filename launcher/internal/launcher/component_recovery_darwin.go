@@ -208,6 +208,11 @@ func (r componentRecovery) start(ctx launchContext, state *instanceState, name s
 			return nil, err
 		}
 	}
+	intent, err := lockStopIntent(ctx.Instance, syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return nil, fmt.Errorf("cannot exclude a pending Stop: %w", err)
+	}
+	defer releaseLock(intent)
 	select {
 	case <-signals:
 		return nil, errStartupInterrupted
