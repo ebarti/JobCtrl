@@ -17,6 +17,7 @@ export function useImportContactsMutation(): UseMutationResult<
   // meaningful client-side patch (imported count and contact ids are derived
   // server-side), so it only invalidates the contact lists once settled.
   return useMutation({
+    meta: { suppressGlobalErrorToast: true },
     mutationKey: outreachKeys.contacts(tenantId),
     mutationFn: (body: ContactImportRequest) => http.json<ContactImportResponse>("POST", "/v1/contacts/import", { body }),
     onSettled: (_response, _error, variables) => {

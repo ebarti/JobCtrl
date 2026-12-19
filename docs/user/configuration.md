@@ -78,6 +78,19 @@ immediately and save automatically in this browser. **Restore Graphite & Geist**
 restores the defaults. Resume typography, template layout and accepted export
 bytes stay under the document owner, independent from app appearance.
 
+### If this browser cannot save
+
+When storage is full, JobCtrl keeps your current appearance, navigation
+and table settings in the open tab. The warning identifies which settings
+need attention. Free space or allow browser storage, then choose **Retry
+save** before reloading. You can continue making changes while the warning
+is visible. The retry saves the latest changes together.
+
+If JobCtrl could not read the previous settings or another tab changed them
+before a retry, it leaves the stored version alone. Make a note of any
+changes you want to keep, then reload to read the saved version. Closing
+or reloading the tab discards unsaved preferences.
+
 ## Configuration Sources
 
 | Source | Purpose |

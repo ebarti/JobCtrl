@@ -131,7 +131,6 @@
 .artifact-filter-actions,
 .runs-filter-actions,
 .debug-filter-actions,
-.contacts-empty-actions,
 .runs-row-actions,
 .artifact-mobile-row__actions {
   display: flex;

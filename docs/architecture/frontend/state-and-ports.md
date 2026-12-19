@@ -6,6 +6,15 @@ Server, URL and ephemeral client state have distinct owners. TanStack Query stor
 
 Search, sort, pagination and selected detail routes are navigable URL state; the query cache holds their corresponding server responses. Checked bulk rows are deliberately transient. Saved table definitions, widths, column order, density and theme are user preferences rather than duplicate live query filters. Applying a saved view updates the route explicitly. Tenant identity and the single Query client come from providers; private form drafts stay with their owning feature.
 
+Appearance, sidebar state and table views share a browser preference adapter
+with separate existing keys. The Zustand store retains the current choice if
+the browser refuses persistence. An in-memory notification retains only the
+latest retry per key. A retry writes that snapshot without invoking the
+original action. A failed initial read or a different stored value before
+retry blocks the write until reload. This protects a newer save observed
+during recovery. Normal simultaneous edits remain subject to browser
+storage ordering. These controls do not persist Profile or application drafts.
+
 ### 5.2 URL, cache and draft ownership
 
 Route search is validated before it becomes query input. A list and its detail route preserve the user's navigable filters when opening and closing the detail. A feature's read factory builds the same tenant-scoped key for both an observer and its route loader; a required detail read can propagate a not-found error while an optional prefetch remains best effort. Do not prefetch a competing list key before saved-view and URL inputs have been resolved.

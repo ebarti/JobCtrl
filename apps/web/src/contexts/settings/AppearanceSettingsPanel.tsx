@@ -18,7 +18,7 @@ export function AppearanceSettingsPanel() {
     <section className="appearance-settings" aria-labelledby="appearance-settings-title">
       <div className="appearance-settings__intro">
         <h2 id="appearance-settings-title">Make it yours</h2>
-        <p>Changes apply immediately and save automatically in this browser.</p>
+        <p>Changes apply immediately. This browser saves them when storage is available.</p>
       </div>
       <div className="appearance-settings__content">
         <div className="appearance-settings__fields">
