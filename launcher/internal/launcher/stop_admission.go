@@ -23,6 +23,9 @@ func stopUnsafeActiveBeforePrepare(executable string, args, env []string) (bool,
 	if err != nil {
 		return true, err
 	}
+	if err := releaseQACheckpoint(store, release.State("stop_announced")); err != nil {
+		return true, err
+	}
 	selection, err := store.SelectionLock(false)
 	if err != nil {
 		return true, err

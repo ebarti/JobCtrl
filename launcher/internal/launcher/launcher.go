@@ -319,6 +319,17 @@ func Run(executable string, args, inheritedEnv []string, stdout, stderr io.Write
 		if handled, err := stopForwardUpdate(inheritedEnv, stdout); handled {
 			return err
 		}
+		// Verifying a full signed payload can outlast the recovery backoff.
+		// Announce Stop now, without taking control or authorizing any signal.
+		inst, err := resolveInstance(inheritedEnv)
+		if err != nil {
+			return err
+		}
+		intent, err := lockStopIntent(inst, syscall.LOCK_SH)
+		if err != nil {
+			return fmt.Errorf("announce Stop: %w", err)
+		}
+		defer releaseLock(intent)
 	}
 	if err := refuseUnfinishedForwardUpdate(runtimeHome, args, inheritedEnv); err != nil {
 		return err
@@ -1598,6 +1609,27 @@ func componentByName(manifest runtimeManifest, name string) (commandSpec, error)
 	}
 	return commandSpec{}, fmt.Errorf("runtime manifest has no %s component", name)
 }
+
+// Multiple Stop callers may announce intent together. Recovery only tries the
+// exclusive lock at the last possible moment and never waits under control.
+// Kernel locks disappear on process exit, including an interrupted Stop.
+func lockStopIntent(inst instance, flags int) (*os.File, error) {
+	file, err := os.OpenFile(filepath.Join(inst.Dir, "stop-intent.lock"),
+		os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, errors.New("stop intent lock is not a regular file")
+	}
+	if err := syscall.Flock(int(file.Fd()), flags); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
 func acquireLock(path string, nonBlocking bool) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
