@@ -248,8 +248,14 @@ for (const failure of ["unknown", "malformed"] as const) {
   });
 }
 
-for (const hideOwner of ["search", "operator"] as const) {
-  test(`Search role visibility respects a ${hideOwner} hide when another search matches the saved posting`, async ({ api, app }) => {
+for (const { hideOwner, restored } of [
+  { hideOwner: "search", restored: false },
+  { hideOwner: "operator", restored: false },
+  { hideOwner: "search", restored: true },
+  { hideOwner: "operator", restored: true },
+]) {
+  const subject = restored ? "restored" : "saved";
+  test(`Search role visibility respects a ${hideOwner} hide when another search matches the ${subject} posting`, async ({ api, app }) => {
     const { library } = await setup(api);
     const paragraphs = [preface, duty];
     const original = await admit(api, app, "linkedin", paragraphs, { searchQuery: savedRole, prepareResumes: false });
@@ -260,6 +266,18 @@ for (const hideOwner of ["search", "operator"] as const) {
     expect(await readOnlyJob(api, "hidden")).toMatchObject({ job_id: before.job_id, hidden: true });
     if (hideOwner === "operator") {
       expect(await json(api, "post", `/v1/jobs/${before.job_id}/hide`, {})).toMatchObject({ jobIds: [before.job_id], affected: 1 });
+    }
+
+    if (restored) {
+      const path = `/v1/jobs/${before.job_id}`;
+      await json(api, "post", `${path}/delete`, {});
+      expect(await json(api, "get", "/v1/jobs?status=deleted&include_hidden=true")).toMatchObject({
+        jobs: [{ job_id: before.job_id, deleted: true, hidden: true }],
+      });
+      await json(api, "post", `${path}/restore`, {});
+      expect(await readOnlyJob(api, "hidden")).toMatchObject({
+        job_id: before.job_id, revision: before.revision, source_hash: before.source_hash, deleted: false, hidden: true,
+      });
     }
 
     const next = await action(api, "discovery.search", { queries: [savedRetryRole], locations, boards: ["linkedin"],

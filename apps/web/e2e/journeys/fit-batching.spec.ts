@@ -538,7 +538,7 @@ for (const defect of ["schema", "incomplete", "duplicate", "foreign requirement"
   });
 }
 
-for (const changedSource of ["Profile", "requirement binding"] as const) {
+for (const changedSource of ["Profile", "posting", "requirement binding"] as const) {
   test(`Fit qualification batch rejects an in-flight ${changedSource} change before current publication`, async ({ api, app }) => {
     const seed = await cold(api, app, `batch-stale-${changedSource.replaceAll(" ", "-")}`);
     if (changedSource === "requirement binding") {
@@ -552,6 +552,11 @@ for (const changedSource of ["Profile", "requirement binding"] as const) {
     if (changedSource === "Profile") {
       const profile = await json<Profile>(api, "get", "/v1/profile");
       await json(api, "patch", "/v1/profile", { expectedProfileVersion: profile.profileVersion, profile: { ...profile.profile, resume: { ...profile.profile.resume, experience_entries: profile.profile.resume.experience_entries.map((row, index) => index === 0 ? { ...row, summary: "Maintained services with reviewed recovery evidence: Synthetic In-flight Profile." } : row) } } });
+    } else if (changedSource === "posting") {
+      const updated = await json<{ revision: number }>(api, "patch", `/v1/jobs/${seed.posting.job_id}`, {
+        expectedRevision: seed.posting.revision, description: "Maintain the revised synthetic processing service.",
+      });
+      expect(updated.revision).toBe(seed.posting.revision + 1);
     } else {
       const occurrence = seed.snapshot.requirements[0]!;
       const correcting = api.post(`/v1/jobs/${seed.posting.job_id}/requirements/${occurrence.occurrence_id}/binding`, { data: {
