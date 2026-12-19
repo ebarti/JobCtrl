@@ -183,8 +183,13 @@ review.
 
 ## Gmail Connector And Sending Boundary
 
-Gmail access is optional and requires your account authorization. For a reviewed
-email application, JobCtrl binds the exact recipient, subject, body and accepted
+Gmail access is optional and requires your account authorization. When
+you run `gmail-auth`, use the link from that sign-in once. If you cancel
+or the link expires, start a new sign-in. Return to the command to check
+the result before relying on the connection. A failed sign-in retains the
+previously saved credential.
+
+For a reviewed email application, JobCtrl binds the exact recipient, subject, body and accepted
 resume bytes to your approval. Immediately before a send, Applications rechecks
 current sources, rehearsal, approval, eligibility, stop and repeat protections,
 then commits a unique intent and sends the pinned attachment once. A valid
