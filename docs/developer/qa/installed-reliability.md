@@ -199,6 +199,28 @@ callback listeners and synthetic provider exited and the passing workspace
 was removed. Verify the replay check on a signed candidate with the fix.
 Windows file permissions have a separate platform gate.
 
+## December 19 application declarations
+
+On macOS 27.2.1 arm64 the signed v0.6.0 archive failed both
+[declaration journeys](../../../apps/web/e2e/journeys/profile-declarations.spec.ts).
+A Profile PATCH accepted the string `"false"` for background-check consent.
+After upgrade from `e23c0c3ca`, the extension returned 200 and supplied
+the same autofill value as an explicit negative answer.
+
+The source repair passed both journeys and both Profile concurrency cases
+with one Chromium worker. Invalid saves returned 400. A stale save returned
+409. Restart preserved the accepted revision, explicit yes and no, and
+omitted unknowns. Clearing the answers removed them from both consumers.
+The predecessor's malformed Profile remained readable for correction.
+Autofill refused it and screening returned no selectable facts until an
+explicit versioned correction restored both readers.
+
+Six synthetic stopped legacy inputs exercised the transfer command with
+no target database configured. Text, 2 and 1.5 failed declaration validation.
+Null, 0 and 1 reached the expected missing-destination check. Each source
+digest stayed identical, and no target was created. This covers input
+validation only. Full transfer and a signed build with the fix remain separate.
+
 ## December 19 outcome corrections
 
 For [#1195](https://github.com/ebarti/JobCtrl/issues/1195), the installed
@@ -565,7 +587,7 @@ Earlier scenarios and test names alone receive no credit.
 | --- | --- |
 | REL-012 | Applications Gmail OAuth. [Signed replay failure and source recovery](#december-19-gmail-callback). No account connected. |
 | REL-013 | Applications. Installed rehearsal refused a changed source, retained the failure on reload and sent nothing. Release shard 4 passed `submission-uncertainty` with a controlled sink. Worker replacement left one intent, one send, verification required, reset refused and accepted PDF unchanged. Callback versus send cancellation ordering remains open. |
-| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. Installed stale Profile save and exact approval conflicts preserved the newer source. Declaration-specific unavailable reads, saves and downstream consumers remain open. |
+| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. [Two installed failures and source recovery](#december-19-application-declarations) covered stale and failed saves, unknown answers, extension autofill and screening. Separate Settings default-policy failures remain open. |
 | REL-019 | Discovery. Installed and source `search-preferences` passed. Dropping the real 202 response, then reloading, recovered the admitted ID. Exact Stop cancelled that run with one board request, one run and zero model calls. |
 | REL-020 | Extension token persistence. Installed `extension-runtime` returned 503 when a directory obstructed token rotation. Restoring the original file retained pairing. Successful rotation revoked the old token. Capture replay survived worker restart. Interruption inside a file write remains open. |
 | REL-021 | Discovery. Installed preferences, board opt-ins and missing or refused board credentials passed with controlled sources. Spain, work-model and unknown-state behavior across all retained boards remains open. |

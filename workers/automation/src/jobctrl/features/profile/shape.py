@@ -6,6 +6,7 @@ from datetime import datetime
 import math
 
 from jobctrl.app.errors import AppError
+from .models import ATTESTATION_KEYS, valid_application_declarations
 
 DEFAULT_STYLE = {
     "document_font_size": "11pt", "paper_size": "a4paper", "font_family": "sans",
@@ -91,8 +92,11 @@ def canonical_profile(value):
             result[section].setdefault(key, "Decline to self-identify" if section == "eeo_voluntary" else "USD" if section == "compensation" and key == "salary_currency" else "")
     if "target_location_bindings" in result["experience"]:
         result["experience"]["target_location_bindings"] = target_location_bindings(result["experience"])
+    if not valid_application_declarations(result):
+        raise AppError("invalid_profile", "Check application declarations. Use true, false or null for each attestation "
+                       "and text for how you heard about the opening.")
     result.setdefault("application_attestations", {})
-    for key in ("age_18_plus", "background_check_consent", "felony_conviction", "previously_worked_at_employer"):
+    for key in ATTESTATION_KEYS:
         result["application_attestations"].setdefault(key, None)
     result["application_attestations"].setdefault("additional", {})
     result.setdefault("application_preferences", {}).setdefault("how_heard", "")

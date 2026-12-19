@@ -46,6 +46,12 @@ preferences, such as how you heard about a role, are separate from legal
 attestations. The [Candidate Profile](candidate-profile.md) guide owns editing,
 sources and confirmations.
 
+If an older Profile stored an answer in the wrong format, review and
+save the declarations again before preparing a packet, using autofill
+or choosing screening facts. The saved data stays available through the
+[Profile API](../api/profile-and-settings.md#candidate-profile). A failed
+save leaves the previous version in place.
+
 ## Materials And Resume Rendering
 
 Resumes owns the editable resume, its accepted revision and PDF. Review and
