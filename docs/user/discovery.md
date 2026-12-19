@@ -272,7 +272,9 @@ details to request a separate role analysis.
 If a Codex weekly limit pauses an assessment, open **Settings → Budgets** to
 check the account reading or change the limit. Then retry the unfinished
 assessment from the job. Saved postings and earlier accepted assessments stay
-available. [Codex weekly limits](configuration.md#codex-weekly-limits).
+available. Switching accounts and returning to the same weekly
+window preserves any earlier refusal of included usage.
+[Codex weekly limits](configuration.md#codex-weekly-limits).
 
 The Jobs table and job details show when Fit is queued, when the worker is
 checking the posting and requirements, and when it is assessing Fit. These

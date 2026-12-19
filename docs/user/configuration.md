@@ -417,6 +417,12 @@ verified, new Codex subscription work pauses. An in-flight call or another app
 can still consume allowance before a pause takes effect. After checking usage or
 turning the limit off, retry the task you want to continue.
 
+Switching accounts and switching back preserves the earlier weekly check.
+If the percentage drops or the reset time changes before that window ends,
+JobCtrl pauses work under the shared limit. Check again after Codex reports
+a consistent reading. If Codex denied included usage, a new check must also
+explicitly confirm it is available.
+
 **JobCtrl-only allowance** requires a percentage attributable solely to this app.
 The current Codex sign-in exposes account-wide percentages and per-thread credit
 estimates, with no comparable weekly total in credits. JobCtrl displays this
