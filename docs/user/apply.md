@@ -108,6 +108,10 @@ email-only route, manual work or uncertainty; they do not grant permission to
 submit or bypass the site's controls. The browser extension can offer
 user-reviewed autofill, but it has no submit capability.
 
+Stopping a browser rehearsal closes its temporary browser and leaves
+your other tabs open. If the page arrives after Stop, JobCtrl skips model
+inspection. You can reopen the saved job and its prepared packet.
+
 When inspection identifies an email-only route, treat the suggestion as a new
 email candidate. Review its destination and content, prepare and rehearse that
 candidate, and explicitly approve it before any send.
