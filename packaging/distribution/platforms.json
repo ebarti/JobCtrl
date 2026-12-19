@@ -19,7 +19,7 @@
         {
           "componentId": "chromium-core",
           "observedMinimum": "13.0",
-          "observedPath": "chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+          "observedPath": "chromium_headless_shell-1259/chrome-headless-shell-mac-arm64/chrome-headless-shell",
           "method": "Mach-O LC_BUILD_VERSION"
         },
         {
