@@ -62,6 +62,29 @@ def request(url):
         return error.code, dict(error.headers), error.read(8192)
 
 
+def windows_callback_owners(port):
+    # A closed loopback connection can time out on Windows. Check the
+    # listening socket, excluding prior connections in TIME_WAIT. Verify the
+    # live CLI as a positive control before using absence as evidence.
+    netstat = Path(os.environ["SystemRoot"]) / "System32" / "netstat.exe"
+    output = subprocess.check_output([netstat, "-ano", "-p", "tcp"], timeout=5)
+    endpoint = f"127.0.0.1:{port}".encode()
+    return {int(fields[-1]) for line in output.splitlines()
+            if len(fields := line.split()) == 5 and fields[:3] == [b"TCP", endpoint, b"0.0.0.0:0"]}
+
+
+def verify_windows_listener(port, pid):
+    owners = windows_callback_owners(port)
+    require(len(owners) == 1, "The CLI did not expose a unique callback listener.")
+    owner = owners.pop()
+    if owner == pid:
+        return
+    # A Windows virtual environment may run the interpreter via a launcher.
+    command = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={owner}').ParentProcessId"
+    parent = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], timeout=6)
+    require(parent.strip() == str(pid).encode(), "A different process owns the callback listener.")
+
+
 def windows_dacl(path):
     """Read the actual protected DACL and every ACE through Windows APIs."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -260,14 +283,19 @@ class Proof:
             callback = urlsplit(parse_qs(urlsplit(url).query)["redirect_uri"][0])
             require(callback.scheme == "http" and callback.hostname == "127.0.0.1" and callback.port
                     and callback.path == "/oauth2callback", "The CLI did not allocate a loopback callback.")
-            yield child, url
+            listening = time.monotonic()
+            if os.name == "nt":
+                verify_windows_listener(callback.port, child.pid)
+            yield child, url, listening
             require(child.poll() is not None, "The authorization process did not finish.")
             # Check listener retirement without sending any state to a reused port.
-            with socket.socket() as probe:
-                probe.settimeout(5)
-                refused = {errno.ECONNREFUSED, getattr(errno, "WSAECONNREFUSED", errno.ECONNREFUSED)}
-                require(probe.connect_ex(("127.0.0.1", callback.port)) in refused,
-                        "The CLI left its callback listener running.")
+            if os.name == "nt":
+                require(not windows_callback_owners(callback.port), "The CLI callback port still has a listener.")
+            else:
+                with socket.socket() as probe:
+                    probe.settimeout(5)
+                    require(probe.connect_ex(("127.0.0.1", callback.port)) == errno.ECONNREFUSED,
+                            "The CLI callback port did not refuse a new connection.")
         finally:
             self.release.set()
             if child.poll() is None:
@@ -280,8 +308,7 @@ class Proof:
 
     def callback_failures(self):
         before, calls = self.token.read_bytes(), len(self.calls)
-        with self.callback() as (denied, two), self.callback(timeout=10) as (timed, one):
-            started = time.monotonic()
+        with self.callback() as (denied, two, _), self.callback(timeout=10) as (timed, one, started):
             first, second = [parse_qs(urlsplit(url).query) for url in (one, two)]
             require(first["state"] != second["state"], "Overlapping reviews must have distinct states.")
             redirect = first["redirect_uri"][0]
@@ -294,7 +321,7 @@ class Proof:
             require(denied.wait(timeout=8) != 0, "A denied callback completed authorization.")
             require(timed.poll() is None and timed.wait(timeout=15) != 0, "The bounded other flow did not expire.")
             require(9 <= time.monotonic() - started <= 16, "The callback stopped outside its ten-second timeout window.")
-        with self.callback() as (missing, url):
+        with self.callback() as (missing, url, _):
             values = parse_qs(urlsplit(url).query)
             query = urlencode({"state": values["state"][0]})
             require(request(values["redirect_uri"][0] + "?" + query)[0] == 400, "A callback without a code succeeded.")
@@ -307,7 +334,7 @@ class Proof:
         self.mode = mode
         self.received, self.release = threading.Event(), threading.Event()
         before = len(self.calls)
-        with self.callback() as (child, url):
+        with self.callback() as (child, url, _):
             values = parse_qs(urlsplit(url).query)
             if wrong_state:
                 wrong_path = values["redirect_uri"][0] + "/other?" + urlencode({"state": values["state"][0], "code": "synthetic-code"})
