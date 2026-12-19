@@ -43,20 +43,20 @@ const EXPECTED_CAPABILITY_POLICY = new Map([
   ["authenticated-linkedin-browser", { defaultEnabled: false, componentIds: ["jobctrl-worker"] }],
 ]);
 const EXPECTED_PYTHON_LICENSE_EVIDENCE = new Map([
-  ["opentelemetry-util-http@0.66b2", { license: "Apache-2.0" }],
+  ["opentelemetry-util-http@0.67b1", { license: "Apache-2.0" }],
   ["publicsuffix2@2.20191221", { license: "MIT AND MPL-2.0" }],
 ]);
 const EXPECTED_NODE_LICENSE_EVIDENCE = new Map([
-  ["@napi-rs/canvas-darwin-arm64@1.0.9", { license: "MIT", evidenceKind: "license-text" }],
+  ["@napi-rs/canvas-darwin-arm64@1.2.1", { license: "MIT", evidenceKind: "license-text" }],
   ["@radix-ui/react-use-escape-keydown@1.1.1", { license: "MIT", evidenceKind: "license-text" }],
   ["@udecode/react-hotkeys@52.0.11", { license: "MIT", evidenceKind: "license-text" }],
   ["jotai-x@2.3.4", { license: "MIT", evidenceKind: "license-text" }],
   ["react-compiler-runtime@1.0.0", { license: "MIT", evidenceKind: "license-text" }],
   ["react-remove-scroll-bar@2.3.8", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate@0.146.0", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate-dom@0.146.0", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate@0.147.7", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate-dom@0.147.3", { license: "MIT", evidenceKind: "license-text" }],
   ["slate-hyperscript@0.138.3", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate-react@0.145.1", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate-react@0.147.7", { license: "MIT", evidenceKind: "license-text" }],
   ["zustand-x@6.2.1", { license: "MIT", evidenceKind: "license-text" }],
 ]);
 

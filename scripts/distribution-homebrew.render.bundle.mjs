@@ -7620,20 +7620,20 @@ var EXPECTED_CAPABILITY_POLICY = /* @__PURE__ */ new Map([
   ["authenticated-linkedin-browser", { defaultEnabled: false, componentIds: ["jobctrl-worker"] }]
 ]);
 var EXPECTED_PYTHON_LICENSE_EVIDENCE = /* @__PURE__ */ new Map([
-  ["opentelemetry-util-http@0.66b2", { license: "Apache-2.0" }],
+  ["opentelemetry-util-http@0.67b1", { license: "Apache-2.0" }],
   ["publicsuffix2@2.20191221", { license: "MIT AND MPL-2.0" }]
 ]);
 var EXPECTED_NODE_LICENSE_EVIDENCE = /* @__PURE__ */ new Map([
-  ["@napi-rs/canvas-darwin-arm64@1.0.9", { license: "MIT", evidenceKind: "license-text" }],
+  ["@napi-rs/canvas-darwin-arm64@1.2.1", { license: "MIT", evidenceKind: "license-text" }],
   ["@radix-ui/react-use-escape-keydown@1.1.1", { license: "MIT", evidenceKind: "license-text" }],
   ["@udecode/react-hotkeys@52.0.11", { license: "MIT", evidenceKind: "license-text" }],
   ["jotai-x@2.3.4", { license: "MIT", evidenceKind: "license-text" }],
   ["react-compiler-runtime@1.0.0", { license: "MIT", evidenceKind: "license-text" }],
   ["react-remove-scroll-bar@2.3.8", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate@0.146.0", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate-dom@0.146.0", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate@0.147.7", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate-dom@0.147.3", { license: "MIT", evidenceKind: "license-text" }],
   ["slate-hyperscript@0.138.3", { license: "MIT", evidenceKind: "license-text" }],
-  ["slate-react@0.145.1", { license: "MIT", evidenceKind: "license-text" }],
+  ["slate-react@0.147.7", { license: "MIT", evidenceKind: "license-text" }],
   ["zustand-x@6.2.1", { license: "MIT", evidenceKind: "license-text" }]
 ]);
 function invariant(condition, message) {
@@ -9866,7 +9866,7 @@ async function assembleExternalRuntimes(payloadRoot, root, contracts, cacheDirec
     await requireFile(path3.join(postgresRoot, "bin", executable), `bundled PostgreSQL ${executable}`);
   }
   const chromiumRoot = componentRoot(payloadRoot, contracts, "chromium-core");
-  const headlessRevisionRoot = path3.join(chromiumRoot, "chromium_headless_shell-1248");
+  const headlessRevisionRoot = path3.join(chromiumRoot, "chromium_headless_shell-1259");
   const headlessEntries = await extractVerifiedArchive({
     archivePath: archiveById.get("chromium-core-headless-archive"),
     lock: lockById.get("chromium-core-headless-archive"),
@@ -10714,7 +10714,7 @@ async function browserCreditsEvidence(payloadRoot, contracts) {
 async function captureChromiumCredits(payloadRoot, contracts, scratchDirectory) {
   const source = path3.join(
     componentRoot(payloadRoot, contracts, "chromium-core"),
-    "chromium_headless_shell-1248",
+    "chromium_headless_shell-1259",
     "chrome-headless-shell-mac-arm64",
     "LICENSE.headless_shell"
   );
@@ -11174,7 +11174,7 @@ async function managedMcpChromiumExecutable(payloadRoot, contracts) {
   invariant3(contracts.platform.id === "darwin-arm64", `unsupported MCP Chromium smoke platform: ${contracts.platform.id}`);
   const executable = path3.join(
     componentRoot(payloadRoot, contracts, "chromium-core"),
-    "chromium_headless_shell-1248",
+    "chromium_headless_shell-1259",
     "chrome-headless-shell-mac-arm64",
     "chrome-headless-shell"
   );
@@ -11183,11 +11183,11 @@ async function managedMcpChromiumExecutable(payloadRoot, contracts) {
 async function assertHeadlessChromiumPayload(payloadRoot, contracts) {
   const chromiumRoot = componentRoot(payloadRoot, contracts, "chromium-core");
   const files = await buildFileInventory(chromiumRoot);
-  const required = "chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell";
+  const required = "chromium_headless_shell-1259/chrome-headless-shell-mac-arm64/chrome-headless-shell";
   const executable = files.filter((file) => file.type === "file" && file.path === required);
   invariant3(executable.length === 1, "core Chromium payload must contain exactly one managed headless-shell executable");
   const topLevel = [...new Set(files.map((file) => file.path.split("/")[0]))].sort(bytewiseCompare3);
-  invariant3(JSON.stringify(topLevel) === JSON.stringify(["chromium_headless_shell-1248"]), `core Chromium payload has unexpected browser revisions: ${topLevel.join(", ")}`);
+  invariant3(JSON.stringify(topLevel) === JSON.stringify(["chromium_headless_shell-1259"]), `core Chromium payload has unexpected browser revisions: ${topLevel.join(", ")}`);
   invariant3(files.filter((file) => file.type === "file" && path3.posix.basename(file.path) === "chrome-headless-shell").length === 1, "core Chromium payload must not contain an extra headless-shell revision");
   const forbidden = files.filter((file) => file.path.startsWith("chromium-") || file.path.includes(".app/") || file.path.includes("Google Chrome for Testing"));
   invariant3(forbidden.length === 0, `core Chromium payload must exclude the full browser topology: ${forbidden.map((file) => file.path).join(", ")}`);
@@ -11331,7 +11331,7 @@ finally:
     playwrightMcp: mcpProtocol,
     jobStreamingTransport: "darwin-arm64-load-pass",
     dbBackedRoute: "/v1/jobs",
-    browserRevision: 1248,
+    browserRevision: 1259,
     applicationJourneys,
     nativeLauncherLifecycle,
     networkIsolation,
@@ -12955,7 +12955,7 @@ ${details.stderr}`;
 }
 function chromiumEntitlementsForTarget(target, entitlements = CHROMIUM_ENTITLEMENTS) {
   const normalized = target.split(path4.sep).join("/");
-  if (/chromium_headless_shell-1248\/chrome-headless-shell-mac-arm64\/chrome-headless-shell$/.test(normalized)) return entitlements.headlessShell;
+  if (/chromium_headless_shell-1259\/chrome-headless-shell-mac-arm64\/chrome-headless-shell$/.test(normalized)) return entitlements.headlessShell;
   return null;
 }
 function createAppleSigningPlan({ machO, appBundles = [], codeBundles = appBundles, identity, chromiumEntitlements = CHROMIUM_ENTITLEMENTS }) {

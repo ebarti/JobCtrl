@@ -5,11 +5,11 @@
     "javascriptUniqueDirect": 55,
     "javascriptUniqueRuntimeDirect": 29,
     "javascriptUniqueDevelopmentDirect": 26,
-    "pnpmPackageRecords": 1052,
+    "pnpmPackageRecords": 1022,
     "pythonCoreRuntimeDirect": 28,
     "pythonProviderRuntimeDirect": 4,
     "pythonDevelopmentDirect": 6,
-    "uvPackageRecords": 105
+    "uvPackageRecords": 104
   },
   "referenceFootprint": {
     "status": "observational",

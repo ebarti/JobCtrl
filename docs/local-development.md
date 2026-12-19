@@ -18,7 +18,7 @@ scripts/install
 ```
 
 `scripts/install` is the first-run path for new contributors. It checks for
-Node.js 22.13 or newer, Corepack, uv (the Python worker needs Python 3.11 or
+Node.js 22.13 or newer, Corepack, uv (the Python worker needs Python 3.11.5 or
 newer), PostgreSQL 17 runtime tools, and Go 1.24 or newer on macOS, offers
 Homebrew installs for missing machine-level tools when available, then runs the
 repository dependency setup: frozen corepack pnpm install, uv sync, and Playwright
