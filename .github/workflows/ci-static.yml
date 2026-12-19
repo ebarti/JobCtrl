@@ -34,6 +34,9 @@ jobs:
           cache: pnpm
       - name: Install the exact Node graph
         run: corepack pnpm install --frozen-lockfile
+      - name: Verify the tracked release-authority bundles are reproducible
+        if: inputs.surface == 'backend'
+        run: node scripts/check-release-authority-bundles.mjs
       - name: Set up Python
         if: inputs.surface == 'backend'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0

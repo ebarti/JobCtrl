@@ -120,7 +120,8 @@ def observe_stage(_code, line):
     if not arm.exists() or arm.read_text() != boundary:
         return
     pause_at(boundary, line, thread_only=boundary in {
-        "compose-inputs-frozen", "fit-result-saved", "wording-before-publication", "render-before-publication",
+        "compose-inputs-frozen", "compose-before-publication", "fit-result-saved",
+        "wording-before-publication", "render-before-publication",
     })
 
 
