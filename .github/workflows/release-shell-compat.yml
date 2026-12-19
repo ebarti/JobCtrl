@@ -57,6 +57,9 @@ jobs:
       - name: Install locked workspace dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: Assemble the unsigned bundle and check the extracted runtime
+        env:
+          # Match release preparation when Vite generates hidden source maps.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           node scripts/distribution-build.mjs real --output "$RUNNER_TEMP/unsigned" \
             --build-id "local-qualification-${GITHUB_SHA}" \

@@ -165,7 +165,7 @@ async function launch(name, executable, args, {
         return Boolean(payloadPid);
       },
       `${name} process start`,
-      { timeout: 10_000 },
+      { timeout: 10_000, interval: 10 },
     );
   } catch (error) {
     if (leader.connected) leader.send({ type: "stop" });
@@ -228,7 +228,7 @@ async function launch(name, executable, args, {
       await waitFor(
         () => leader.exitCode !== null || leader.signalCode !== null,
         `${name} leader exit`,
-        { timeout: 3_000 },
+        { timeout: 3_000, interval: 10 },
       );
       log.end();
     },
@@ -422,6 +422,9 @@ export async function applicationStack(
   const baseURL = `http://127.0.0.1:${await port(root)}`;
   const env = {
     ...environment(home),
+    // Only the composition preflight writes bytecode. Fresh interpreters in
+    // this run may read it, including after worker or server replacement.
+    PYTHONPYCACHEPREFIX: path.join(root, "python-cache"),
     JOBCTRL_DIR: workspace,
     JOBCTRL_API_HOST: "127.0.0.1",
     JOBCTRL_API_PORT: baseURL.split(":")[2],
@@ -437,6 +440,7 @@ export async function applicationStack(
     JOBCTRL_E2E_DNS_URL: `${external.url}/dns`,
     JOBCTRL_POSTING_PROVIDER_ENDPOINT: `${external.url}/posting-page`,
   };
+  if (preflight) delete env.PYTHONDONTWRITEBYTECODE;
   if (nativeAccountingPreflight) {
     // Exercise the ordinary native cost gate, never a model execution. The
     // journey uses only settings/profile/Discovery and denies credential and
@@ -1245,12 +1249,11 @@ print(json.dumps({"adapters": adapters, "received": received, "receipts": receip
       },
       async close({ retainState = false } = {}) {
         const problems = [];
-        for (const service of services.reverse())
-          try {
-            await service.stop();
-          } catch (error) {
-            problems.push(error);
-          }
+        // API and worker own separate process groups. Reap both before
+        // checking external calls or releasing any shared workspace state.
+        const stopped = await Promise.allSettled(services.map((service) => service.stop()));
+        for (const result of stopped)
+          if (result.status === "rejected") problems.push(result.reason);
         try {
           external.assertDrained();
         } catch (error) {
