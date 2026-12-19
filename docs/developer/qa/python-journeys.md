@@ -2036,7 +2036,10 @@ publishes its own receipt.
 The journeys also cover a weekly window in either provider slot, conflicting
 windows, an out-of-order check that finishes after a newer check, restart,
 account switch, API-key billing and a required JobCtrl-only share whose
-denominator is unavailable. The native transport check exercised the pinned
+denominator is unavailable. A round trip between accounts across an API
+restart must reject a lower reading in the original window and prevent
+dispatch while included usage is still denied. A consistent positive
+reading restores availability for that account alone. The native transport check exercised the pinned
 Codex SDK and CLI 0.171.0 against an owned loopback service. A pre-turn
 refusal made zero inference requests. The CLI acknowledged a turn interruption
 after the service received a synthetic request. Neither check measured a real
