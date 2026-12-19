@@ -24,7 +24,12 @@ class ApplicationSources:
         self.profile, self.jobs, self.resumes = profile, jobs, resumes
 
     def profile_snapshot(self, tenant="local", connection=None):
-        return self.profile.snapshot(profile_id="default", tenant_id=tenant, connection=connection)
+        snapshot = self.profile.snapshot(profile_id="default", tenant_id=tenant, connection=connection)
+        # Older versions accepted non-boolean consent. Keep the saved Profile
+        # readable for correction, but never offer those values as answers.
+        if not snapshot.application_declarations_valid:
+            raise ApplicationFailure("application_declarations_invalid", conflict=True)
+        return snapshot
 
     def job_snapshot(self, job, connection=None):
         return self.jobs.get_posting_snapshot(job, connection=connection)

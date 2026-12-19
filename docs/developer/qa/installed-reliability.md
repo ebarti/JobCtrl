@@ -199,6 +199,48 @@ callback listeners and synthetic provider exited and the passing workspace
 was removed. Verify the replay check on a signed candidate with the fix.
 Windows file permissions have a separate platform gate.
 
+## December 19 rehearsal cancellation
+
+The current owner is the isolated read-only browser rehearsal. The
+[Stop checks](../../../apps/web/e2e/journeys/rehearsal-cancellation.spec.ts)
+held the GET at a synthetic destination, sampled the new worker descendants
+and checked those process IDs after cancellation. A separate Jobs page and
+an unrelated tab stayed usable. No submission or live provider was involved.
+
+On macOS 27.2.1 arm64, signed v0.6.0 closed the browser while the destination
+withheld headers. If the page arrived immediately after Stop, the run ended
+cancelled and its browser exited, but the model boundary still received
+`applications.rehearsal_inspection`. The source now rechecks cancellation
+between reading the page and requesting model work.
+
+Both timings passed three consecutive source runs each. All six ended
+cancelled with no model request, no send, no rehearsal or submission
+receipt and no surviving observed renderer processes. The saved posting
+revision, description and prepared packet stayed unchanged. Repeat on a
+signed candidate with the fix.
+
+## December 19 application declarations
+
+On macOS 27.2.1 arm64 the signed v0.6.0 archive failed both
+[declaration journeys](../../../apps/web/e2e/journeys/profile-declarations.spec.ts).
+A Profile PATCH accepted the string `"false"` for background-check consent.
+After upgrade from `e23c0c3ca`, the extension returned 200 and supplied
+the same autofill value as an explicit negative answer.
+
+The source repair passed both journeys and both Profile concurrency cases
+with one Chromium worker. Invalid saves returned 400. A stale save returned
+409. Restart preserved the accepted revision, explicit yes and no, and
+omitted unknowns. Clearing the answers removed them from both consumers.
+The predecessor's malformed Profile remained readable for correction.
+Autofill refused it and screening returned no selectable facts until an
+explicit versioned correction restored both readers.
+
+Six synthetic stopped legacy inputs exercised the transfer command with
+no target database configured. Text, 2 and 1.5 failed declaration validation.
+Null, 0 and 1 reached the expected missing-destination check. Each source
+digest stayed identical, and no target was created. This covers input
+validation only. Full transfer and a signed build with the fix remain separate.
+
 ## December 19 outcome corrections
 
 For [#1195](https://github.com/ebarti/JobCtrl/issues/1195), the installed
@@ -565,12 +607,12 @@ Earlier scenarios and test names alone receive no credit.
 | --- | --- |
 | REL-012 | Applications Gmail OAuth. [Signed replay failure and source recovery](#december-19-gmail-callback). No account connected. |
 | REL-013 | Applications. Installed rehearsal refused a changed source, retained the failure on reload and sent nothing. Release shard 4 passed `submission-uncertainty` with a controlled sink. Worker replacement left one intent, one send, verification required, reset refused and accepted PDF unchanged. Callback versus send cancellation ordering remains open. |
-| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. Installed stale Profile save and exact approval conflicts preserved the newer source. Declaration-specific unavailable reads, saves and downstream consumers remain open. |
+| REL-DECLARATIONS | Profile attestations, Settings defaults and Applications readers. [Two installed failures and source recovery](#december-19-application-declarations) covered stale and failed saves, unknown answers, extension autofill and screening. Separate Settings default-policy failures remain open. |
 | REL-019 | Discovery. Installed and source `search-preferences` passed. Dropping the real 202 response, then reloading, recovered the admitted ID. Exact Stop cancelled that run with one board request, one run and zero model calls. |
 | REL-020 | Extension token persistence. Installed `extension-runtime` returned 503 when a directory obstructed token rotation. Restoring the original file retained pairing. Successful rotation revoked the old token. Capture replay survived worker restart. Interruption inside a file write remains open. |
 | REL-021 | Discovery. Installed preferences, board opt-ins and missing or refused board credentials passed with controlled sources. Spain, work-model and unknown-state behavior across all retained boards remains open. |
 | REL-022 | Jobs visibility. Release shard 4 re-observed the same posting under a matching search. Search-hidden returned to active, operator-hidden stayed hidden and neither created another job. Shard 3 retained accepted bytes through delete and restore. [Combined restore and re-observation](python-journeys.md#december-19-recovery-and-publication) failed for the Search-owned hide in v0.6.0 and passed on corrected source. An older missing receipt cannot be reconstructed. Archived replay is separate. |
-| REL-RESOLVER | Applications posting URL/rehearsal and controlled browser. Exercise cancellation of the owned renderer/browser, preservation of unrelated tabs and rejection of late results at the surviving autonomous boundary. Retired resolver-specific commands do not apply. |
+| REL-RESOLVER | Applications. [Rehearsal cancellation](#december-19-rehearsal-cancellation) covers the current browser owner. The old authenticated tab resolver is retired. |
 | REL-031 | Preparation. Installed and source selected-job retry reconciled a lost reply and preserved its sibling. The former broad CLI retry is retired. |
 | REL-032 | Supervisor, API and DBOS worker. Recovery passed on the December source fixture and hosted native. Installed worker replacement retained identity and saved work. A queued Stop left the next run unaffected. [Signed v0.6.0 spawned a replacement during Stop](#december-19-native-recovery). The corrected source refused that spawn. Temporal is retired. |
 | REL-033 | The former optional trace exporter is retired from the current product. Doctor reports configuration only. The standalone adapter span has no application caller and the Python runtime installs no exporter or flush queue. There is no current exporter shutdown guarantee. Reopen this test if export returns. |

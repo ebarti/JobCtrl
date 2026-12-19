@@ -20,7 +20,7 @@ import struct
 from tempfile import TemporaryDirectory, gettempdir
 
 from jobctrl.app.errors import AppError, ConflictError
-from .models import canonical, fingerprint, profile_identity, validate_transfer_bundle
+from .models import ATTESTATION_KEYS, canonical, fingerprint, profile_identity, validate_transfer_bundle
 from .repository import DEFAULT_STYLE, DEFAULT_TEMPLATE, now
 from .service import ProfileService, normalize_style, validate_profile
 
@@ -134,9 +134,12 @@ def _decode_legacy_profile(root, tables):
         ("salary_range_min", "salary_range_min"), ("salary_range_max", "salary_range_max"), ("currency_conversion_note", "currency_note"))}
     document["availability"] = {key: root.get("availability_" + column, "") for key, column in (
         ("earliest_start_date", "earliest_start_date"), ("available_for_full_time", "full_time"), ("available_for_contract", "contract"))}
-    document["application_attestations"] = {key: bool(root["application_attestation_" + key])
-        if root.get("application_attestation_" + key) is not None else None for key in
-        ("age_18_plus", "background_check_consent", "felony_conviction", "previously_worked_at_employer")}
+    document["application_attestations"] = {}
+    for key in ATTESTATION_KEYS:
+        value = root.get("application_attestation_" + key)
+        if value is not None and (type(value) is not int or value not in (0, 1)):
+            raise AppError("invalid_legacy_profile", "A legacy application declaration is invalid.")
+        document["application_attestations"][key] = None if value is None else bool(value)
     document["application_attestations"]["additional"] = json_value(root.get("application_attestation_additional_json", "{}"), {})
     document["application_preferences"] = {"how_heard": root.get("application_preference_how_heard", "")}
     roles = []
