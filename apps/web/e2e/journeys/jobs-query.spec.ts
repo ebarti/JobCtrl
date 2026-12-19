@@ -1018,6 +1018,9 @@ test("the reviewed deletion survives a dropped request and a lost commit reply w
   expect(replay.request().postDataJSON()).toEqual(reviewed);
   expect(await replay.json()).toMatchObject({ deletionCommitted: true, replayed: true, jobIds: [target.job_id] });
   await expect(review).toHaveCount(0);
+  // The replay has settled. Detach background Jobs reads before the
+  // deliberate outage, then verify durable history through the restarted API.
+  await page.goto("about:blank");
   await app.restartApi();
   expect(await committed()).toEqual(events);
   expect(await deleted()).toEqual(retained);
