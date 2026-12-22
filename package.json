@@ -84,8 +84,8 @@
   },
   "homepage": "https://github.com/ebarti/JobCtrl#readme",
   "devDependencies": {
-    "@iconify-json/tabler": "^1.2.50",
-    "@tabler/icons-vue": "^3.57.0",
+    "@iconify-json/tabler": "^1.2.51",
+    "@tabler/icons-vue": "^3.58.0",
     "ajv": "8.20.0",
     "esbuild": "0.28.2",
     "mermaid": "^11.17.2",
