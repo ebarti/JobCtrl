@@ -38,7 +38,7 @@ dependencies = [
     "pyyaml>=6.0",
     "pandas>=2.0",
     # The application and its durable work share the workspace's PostgreSQL database.
-    "dbos==3.7.0",
+    "dbos==3.8.0",
     "croniter>=6,<8",
     "psycopg[binary]>=3.2,<4",
     "sqlalchemy>=2.0,<3",
@@ -65,7 +65,7 @@ dev = [
     "google-auth>=2.0",
     "hatchling==1.33.0",
     "python-docx>=1.2,<2",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 jobs-mcp = ["mcp==1.30.0"]
 providers = [
